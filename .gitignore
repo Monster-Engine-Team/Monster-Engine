@@ -2,6 +2,7 @@
 .vscode
 .vs
 build/
+build_*/
 dist/
 logs/
 compile_commands.json
