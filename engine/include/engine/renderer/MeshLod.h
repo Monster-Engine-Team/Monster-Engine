@@ -1,0 +1,60 @@
+#pragma once
+/**
+ * MeshLod.h - Levels of detail for a mesh, and which of them to draw.
+ *
+ * A level is a shorter list of triangles over the mesh's own vertices (nothing is copied or
+ * moved: a mesh whose vertices are changed afterwards, dented or skinned, takes its levels with
+ * it). Each knows how far its surface strays from the original's, in the mesh's units; drawn
+ * from far enough that this is less than a pixel, it cannot be told from the original. Select
+ * picks the coarsest level that is, with a margin against going back and forth at the boundary.
+ *
+ * The simplification is meshoptimizer's (third_party/meshoptimizer, MIT): quadric edge collapse,
+ * led by the normals as well as the positions where they are given.
+ *
+ * tools/lod_tool builds the levels of a model file and prints, for each, its triangles, its
+ * error and the distance from which it can stand in for the original.
+ */
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace se {
+
+struct MeshLodLevel {
+    std::vector<uint32_t> Indices;       // into the mesh's own vertices; in an order kind to the vertex cache
+    float                 Error = 0.0f;  // the furthest its surface is from the original's, in the mesh's units
+};
+
+struct MeshLodOptions {
+    // The share of the original's triangles each level keeps (level 0 is the original itself).
+    std::vector<float> Ratios{0.5f, 0.25f, 0.12f, 0.05f};
+    // No level strays further than this share of the mesh's size; one that would is cut short
+    // of its ratio (and the levels after it are not made, if it gains nothing over the one before).
+    float MaxError = 0.05f;
+    // The mesh's open edges stay where they are (a part that meets another along them).
+    bool LockBorder = false;
+    // Unit normals, three floats a vertex, `NormalStride` bytes apart: where given, a collapse
+    // that would turn the shading is put off (0: positions alone).
+    const float* Normals      = nullptr;
+    size_t       NormalStride = 0;
+    float        NormalWeight = 0.5f;
+};
+
+class MeshLod {
+   public:
+    // The levels after the original, coarser and coarser. `positions`: three floats a vertex,
+    // `stride` bytes apart.
+    static std::vector<MeshLodLevel> Build(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount, const MeshLodOptions& options = {});
+
+    // How many pixels `error` covers seen from `distance` (a view `fovY` radians tall drawn `viewportHeight` pixels tall).
+    static float Pixels(float error, float distance, float fovY, float viewportHeight);
+    // The distance from which `error` covers `pixels` pixels.
+    static float Distance(float error, float fovY, float viewportHeight, float pixels = 1.0f);
+    // The level to draw. `errors[i]` is level i's error (level 0, the original: 0), growing with
+    // i. The coarsest whose error covers no more than `pixels`; `current` (the level drawn last,
+    // -1 none) is kept until the choice is clear by a fifth either way.
+    static int Select(const std::vector<float>& errors, float distance, float fovY, float viewportHeight, float pixels = 1.0f, int current = -1);
+};
+
+}  // namespace se
