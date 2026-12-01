@@ -34,14 +34,36 @@ public:
     TonemapOperator GetOperator() const { return tonemapOp_; }
     void SetOperator(TonemapOperator op) { tonemapOp_ = op; }
 
+    // Exposure that follows the picture, as an eye does: the scene's mean luminance (eased over
+    // time: faster going into the light than into the dark) is brought to `key`, the exposure
+    // kept between `minExposure` and `maxExposure`. Off by default: the exposure set is the one.
+    void SetAutoExposure(bool on, float key = 0.18f, float minExposure = 0.5f, float maxExposure = 3.0f) {
+        autoExposure_ = on;
+        key_          = key;
+        minExposure_  = minExposure;
+        maxExposure_  = maxExposure;
+    }
+    bool IsAutoExposure() const { return autoExposure_; }
+
 private:
     void RenderQuad();
+    void Adapt(GLuint inputTexture);
 
     std::shared_ptr<Shader> tonemapShader_;
+    std::shared_ptr<Shader> luminanceShader_, adaptShader_;
 
     float exposure_ = 0.898f;
     float gamma_ = 1.161f;
     TonemapOperator tonemapOp_ = TonemapOperator::ACES;
+
+    bool  autoExposure_ = false;
+    float key_ = 0.18f, minExposure_ = 0.5f, maxExposure_ = 3.0f;
+    // The scene's log luminance at 64 x 64 with mips, and the adapted luminance (two 1 x 1
+    // textures, one read while the other is written).
+    GLuint luminanceFBO_ = 0, luminanceTex_ = 0;
+    GLuint adaptFBO_[2] = {0, 0}, adaptTex_[2] = {0, 0};
+    int    adaptNow_ = 0;
+    double lastTime_ = -1.0;
 
     GLuint quadVAO_ = 0;
     GLuint quadVBO_ = 0;

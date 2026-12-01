@@ -19,5 +19,5 @@ void main() {
         }
     }
     
-    FragColor = result / float(samples);
+    FragColor = clamp(result / float(samples), 0.0, 1.0);
 }

@@ -35,6 +35,7 @@ class Shader {
     void setVec3(const char* name, const Vector3& value) const;
     void setVec3Array(const char* name, const Vector3* values, int count) const;
     void setVec4(const char* name, const Vector4& value) const;
+    void setVec4Array(const char* name, const Vector4* values, int count) const;
     void setMat4(const char* name, const Matrix4& value) const;
     
     // Location-based uniform setting (avoids repeated glGetUniformLocation calls)

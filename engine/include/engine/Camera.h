@@ -63,6 +63,8 @@ class Camera {
         updateCameraVectors();
     }
 
+    // The nearest and the furthest that is drawn, m (0.1 and 100 unless set).
+    void SetClip(float nearPlane, float farPlane) { near_ = nearPlane, far_ = farPlane; }
     void SetZoom(float zoom) {
         fov_ = glm::clamp(zoom, 1.0f, 90.0f);
     }
@@ -93,4 +95,5 @@ class Camera {
     float movement_speed_    = 5.0f;
     float mouse_sensitivity_ = 0.1f;
     float fov_               = 60.0f;
+    float near_ = 0.1f, far_ = 100.0f;
 };

@@ -57,7 +57,15 @@ struct IBLData {
     float Intensity = 1.0f;                      // Overall IBL intensity
     Vector3 SkyColor{0.5f, 0.7f, 1.0f};         // Fallback sky color
     Vector3 GroundColor{0.2f, 0.15f, 0.1f};     // Fallback ground color
-    
+    float SkyIntensity = 1.0f;                   // Skybox brightness (lower for a night sky)
+    float AmbientFloorCut = 0.0f;                // 0 keeps the shaders' fills (minimum ambient, all-round ambient, rim light), 1 removes them
+    // A plain sky drawn in place of the panorama (1), down to a level horizon: for a view where
+    // the panorama's own horizon (hills, trees) does not belong. Colours are linear, HDR.
+    float   SkyOpen = 0.0f;
+    Vector3 SkyZenith{0.10f, 0.26f, 0.62f};
+    Vector3 SkyHorizon{0.50f, 0.66f, 0.86f};
+    Vector3 SkyBelow{0.03f, 0.14f, 0.22f};
+
     // HDR Cubemap textures (0 = not set, use SH fallback)
     uint32_t EnvironmentCubemap = 0;             // Original HDR environment (for skybox)
     uint32_t IrradianceCubemap = 0;              // Diffuse irradiance cubemap

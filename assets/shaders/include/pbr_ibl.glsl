@@ -74,7 +74,7 @@ vec3 evaluateIBL_Cubemap(
 ) {
     // Diffuse IBL from irradiance cubemap
     vec3 irradiance = texture(irradianceMap, normal).rgb;
-    vec3 Fd = diffuseColor * irradiance * Fd_Lambert();
+    vec3 Fd = diffuseColor * irradiance;  // the map holds irradiance / pi (see evaluateIBL_CubemapSplit)
     
     // Specular IBL with split-sum approximation
     vec3 prefilteredColor = samplePrefilteredEnvMap(prefilteredMap, reflected, perceptualRoughness, maxPrefilteredLod);
@@ -82,6 +82,44 @@ vec3 evaluateIBL_Cubemap(
     vec3 Fr = prefilteredColor * (f0 * dfg.x + f90 * dfg.y);
     
     return (Fd + Fr) * intensity;
+}
+
+// The share of the light round it a surface reflects as a mirror does: what a reflection of its
+// surroundings (the sky's map, a room's) is multiplied by.
+vec3 iblMirrored(sampler2D dfgLut, vec3 f0, float f90, float NoV, float perceptualRoughness) {
+    vec2 dfg = prefilteredDFG_LUT(dfgLut, NoV, perceptualRoughness);
+    // What one bounce off the microfacets loses the next ones give back: a rough metal is as
+    // bright as a smooth one, not darker (Kulla and Conty 2017, as Filament applies it).
+    vec3 again = vec3(1.0) + f0 * (1.0 / max(dfg.x + dfg.y, 0.05) - 1.0);
+    return (f0 * dfg.x + f90 * dfg.y) * again;
+}
+// The same, its diffuse and specular parts kept apart (for what takes one's place and not the
+// other's: baked light probes).
+void evaluateIBL_CubemapSplit(
+    samplerCube irradianceMap,
+    samplerCube prefilteredMap,
+    sampler2D dfgLut,
+    float maxPrefilteredLod,
+    vec3 diffuseColor,
+    vec3 f0,
+    float f90,
+    float perceptualRoughness,
+    vec3 normal,
+    vec3 reflected,
+    float NoV,
+    float intensity,
+    out vec3 diffuse,
+    out vec3 specular
+) {
+    // The irradiance map holds the irradiance already divided by pi (a white surface under an even
+    // sky is as bright as the sky): the colour times it is the light sent back. (It was divided
+    // by pi once more here, and every surface was a third as bright in the sky's light as it is.)
+    vec3 irradiance = texture(irradianceMap, normal).rgb;
+    diffuse = diffuseColor * irradiance * intensity;
+    vec3 prefilteredColor = samplePrefilteredEnvMap(prefilteredMap, reflected, perceptualRoughness, maxPrefilteredLod);
+    vec3 mirrored = iblMirrored(dfgLut, f0, f90, NoV, perceptualRoughness);
+    specular = prefilteredColor * mirrored * intensity;
+    diffuse *= vec3(1.0) - mirrored;                     // and only the rest goes on into it
 }
 
 // -----------------------------------------------------------------------------
@@ -111,7 +149,7 @@ vec3 evaluateIBL(
     vec3 view,
     vec3 reflected
 ) {
-    float NoV = abs(dot(normal, view)) + MIN_N_DOT_V;
+    float NoV = min(abs(dot(normal, view)) + MIN_N_DOT_V, 1.0);
     vec3 irradiance = irradianceSH(normal, ibl.sh);
     vec3 Fd = surface.diffuseColor * irradiance * Fd_Lambert();
     vec3 Fr = approximateSpecularIBL(irradiance, surface.f0, surface.f90, NoV, surface.roughness);
@@ -126,7 +164,7 @@ vec3 evaluateIBLSimple(
     vec3 groundColor,
     float intensity
 ) {
-    float NoV = abs(dot(normal, view)) + MIN_N_DOT_V;
+    float NoV = min(abs(dot(normal, view)) + MIN_N_DOT_V, 1.0);
     vec3 irradiance = defaultAmbient(normal, skyColor, groundColor);
     vec3 Fd = surface.diffuseColor * irradiance * Fd_Lambert();
     vec2 dfg = prefilteredDFG_Karis(NoV, surface.roughness);

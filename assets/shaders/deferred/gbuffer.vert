@@ -1,9 +1,13 @@
 #version 430 core
 
-// Layout must match MeshManager: Position(0), Color(1), Normal(2)
+// The layout of the meshes that come here: the scene's submissions, which are drawn by
+// model.vert (position 0, normal 1, texture coordinate 2). (This read a colour at 1 and the
+// normal at 2, the layout of the instanced primitives, which have a shader of their own: every
+// normal written to the G-buffer was a texture coordinate, and the ambient occlusion worked out
+// from them was wrong everywhere.)
 layout(location = 0) in vec3 a_Position;
-layout(location = 1) in vec3 a_Color;
-layout(location = 2) in vec3 a_Normal;
+layout(location = 1) in vec3 a_Normal;
+layout(location = 2) in vec2 a_TexCoord;
 
 out vec3 v_WorldPos;
 out vec3 v_Normal;
@@ -16,11 +20,11 @@ uniform mat4 uProj;
 void main() {
     vec4 worldPos = uModel * vec4(a_Position, 1.0);
     v_WorldPos = worldPos.xyz;
-    
+
     mat3 normalMatrix = transpose(inverse(mat3(uModel)));
     v_Normal = normalize(normalMatrix * a_Normal);
-    
-    v_Color = a_Color;
-    
+
+    v_Color = vec3(1.0);
+
     gl_Position = uProj * uView * worldPos;
 }

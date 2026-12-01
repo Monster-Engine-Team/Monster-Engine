@@ -1,4 +1,7 @@
 #include "engine/renderer/IBLProcessor.h"
+#include <algorithm>
+#include <cmath>
+#include <vector>
 
 #include <glad/glad.h>
 #include <stb_image.h>
@@ -136,7 +139,7 @@ void main() {
 
 static const char* kDfgLutFrag = R"(
 #version 430 core
-out vec2 FragColor;
+out vec4 FragColor;
 in vec2 TexCoords;
 const float PI = 3.14159265359;
 
@@ -211,7 +214,9 @@ vec2 IntegrateBRDF(float NdotV, float roughness) {
 }
 
 void main() {
-    FragColor = IntegrateBRDF(TexCoords.x, TexCoords.y);
+    // All four written: with only two, the alpha is whatever it happens to be, and a blend left
+    // on by whoever drew last then keeps the table from being written at all.
+    FragColor = vec4(IntegrateBRDF(max(TexCoords.x, 1e-3), TexCoords.y), 0.0, 1.0);
 }
 )";
 
@@ -512,61 +517,69 @@ uint32_t IBLProcessor::GeneratePrefilteredCubemap(uint32_t envCubemap, int baseS
     return prefilteredMap;
 }
 
+// The table's two terms for a view angle and a roughness (Karis 2013, "split sum"): what a
+// surface of specular colour f0 reflects of an even environment is f0 * scale + bias. Worked out
+// here, on the CPU, with the visibility term the shaders light with (Smith, height correlated):
+// the same numbers on every machine, and nothing of the GL state can get between them and the
+// texture. `out`: size * size pairs, the view angle's cosine along x, the roughness along y.
+void IBLProcessor::ComputeDfg(int size, std::vector<float>& out) {
+    out.assign(static_cast<size_t>(size) * size * 2, 0.0f);
+    const int   samples = 512;
+    const float pi      = 3.14159265358979f;
+    for (int y = 0; y < size; ++y) {
+        const float perceptual = (static_cast<float>(y) + 0.5f) / static_cast<float>(size);
+        const float a          = std::max(perceptual * perceptual, 1e-3f), a2 = a * a;
+        for (int x = 0; x < size; ++x) {
+            const float NoV = std::max((static_cast<float>(x) + 0.5f) / static_cast<float>(size), 1e-3f);
+            const float Vx = std::sqrt(1.0f - NoV * NoV), Vz = NoV;
+            double scale = 0.0, bias = 0.0;
+            for (int i = 0; i < samples; ++i) {
+                // Hammersley point, then a half vector drawn from the GGX distribution.
+                uint32_t bits = static_cast<uint32_t>(i);
+                bits = (bits << 16u) | (bits >> 16u);
+                bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
+                bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
+                bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
+                bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
+                const float u1 = (static_cast<float>(i) + 0.5f) / static_cast<float>(samples), u2 = static_cast<float>(bits) * 2.3283064365386963e-10f;
+                const float phi = 2.0f * pi * u1;
+                const float cosT = std::sqrt(std::max(0.0f, (1.0f - u2) / (1.0f + (a2 - 1.0f) * u2))), sinT = std::sqrt(std::max(0.0f, 1.0f - cosT * cosT));
+                const float Hx = std::cos(phi) * sinT, Hy = std::sin(phi) * sinT, Hz = cosT;
+                const float VoH = Vx * Hx + Vz * Hz;
+                const float Lz  = 2.0f * VoH * Hz - Vz;  // the light's direction: the view mirrored in the half vector
+                if (Lz <= 0.0f || VoH <= 0.0f || Hz <= 0.0f) continue;
+                const float NoL = Lz;
+                const float vis = 0.5f / (NoL * std::sqrt(NoV * NoV * (1.0f - a2) + a2) + NoV * std::sqrt(NoL * NoL * (1.0f - a2) + a2));
+                const float w   = 4.0f * vis * NoL * VoH / Hz;
+                const float fc  = std::pow(1.0f - VoH, 5.0f);
+                scale += (1.0 - fc) * w;
+                bias  += fc * w;
+            }
+            out[(static_cast<size_t>(y) * size + x) * 2]     = static_cast<float>(scale / samples);
+            out[(static_cast<size_t>(y) * size + x) * 2 + 1] = static_cast<float>(bias / samples);
+        }
+    }
+}
+
 uint32_t IBLProcessor::GenerateDfgLut(int size) {
+    static std::vector<float> table;  // the same for every environment: worked out once
+    static int                tableSize = 0;
+    if (tableSize != size) {
+        ComputeDfg(size, table);
+        tableSize = size;
+    }
     uint32_t lutTexture;
     glGenTextures(1, &lutTexture);
     glBindTexture(GL_TEXTURE_2D, lutTexture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG16F, size, size, 0, GL_RG, GL_FLOAT, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RG16F, size, size, 0, GL_RG, GL_FLOAT, table.data());
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    
-    uint32_t fbo, rbo;
-    glGenFramebuffers(1, &fbo);
-    glGenRenderbuffers(1, &rbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    glBindRenderbuffer(GL_RENDERBUFFER, rbo);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, size, size);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, lutTexture, 0);
-    
-    float quadVertices[] = {
-        -1.0f,  1.0f, 0.0f, 0.0f, 1.0f,
-        -1.0f, -1.0f, 0.0f, 0.0f, 0.0f,
-         1.0f,  1.0f, 0.0f, 1.0f, 1.0f,
-         1.0f, -1.0f, 0.0f, 1.0f, 0.0f,
-    };
-    
-    uint32_t quadVAO, quadVBO;
-    glGenVertexArrays(1, &quadVAO);
-    glGenBuffers(1, &quadVBO);
-    glBindVertexArray(quadVAO);
-    glBindBuffer(GL_ARRAY_BUFFER, quadVBO);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(quadVertices), quadVertices, GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)0);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3 * sizeof(float)));
-    
-    uint32_t shader = CreateCubemapShader(kQuadVertexShader, kDfgLutFrag);
-    glUseProgram(shader);
-    
-    glViewport(0, 0, size, size);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    
-    glDeleteProgram(shader);
-    glDeleteVertexArrays(1, &quadVAO);
-    glDeleteBuffers(1, &quadVBO);
-    glDeleteFramebuffers(1, &fbo);
-    glDeleteRenderbuffers(1, &rbo);
-    
+    glBindTexture(GL_TEXTURE_2D, 0);
     SE_LOG_INFO("[IBL] Created DFG LUT: {}x{}", size, size);
     return lutTexture;
 }
-
 IBLResult IBLProcessor::ProcessHDR(const std::filesystem::path& hdrPath, int cubemapSize) {
     IBLResult result;
     
@@ -588,6 +601,27 @@ IBLResult IBLProcessor::ProcessHDR(const std::filesystem::path& hdrPath, int cub
     glDeleteTextures(1, &hdrTexture);
     
     SE_LOG_INFO("[IBL] HDR processing complete");
+    return result;
+}
+
+IBLResult IBLProcessor::ProcessEquirect(const float* rgb, int width, int height, int cubemapSize) {
+    IBLResult result;
+    if (!rgb || width <= 0 || height <= 0) return result;
+    uint32_t texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, width, height, 0, GL_RGB, GL_FLOAT, rgb);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    result.EnvironmentCubemap = EquirectToCubemap(texture, cubemapSize);
+    result.IrradianceCubemap  = GenerateIrradianceCubemap(result.EnvironmentCubemap, 32);
+    result.PrefilteredCubemap = GeneratePrefilteredCubemap(result.EnvironmentCubemap, 128, result.PrefilteredMipLevels);
+    result.DfgLut             = GenerateDfgLut(128);
+    result.CubemapSize        = cubemapSize;
+    result.Valid              = true;
+    glDeleteTextures(1, &texture);
     return result;
 }
 

@@ -257,20 +257,28 @@ float V_SmithGGXCorrelated_Anisotropic(float at, float ab, float ToV, float BoV,
 // f0 = reflectance at normal incidence
 // f90 = reflectance at grazing angle (usually 1.0 for smooth materials)
 
+// (1 - cos)^5 by multiplying: pow() of a number below zero is not a number, and a cosine with a
+// margin added to it can pass 1 by that margin (the middle of a ball, seen straight on).
+float pow5(float x) {
+    x = clamp(x, 0.0, 1.0);
+    float x2 = x * x;
+    return x2 * x2 * x;
+}
+
 vec3 F_Schlick(float VoH, vec3 f0, float f90) {
-    float fc = pow(1.0 - VoH, 5.0);
+    float fc = pow5(1.0 - VoH);
     return f0 + (vec3(f90) - f0) * fc;
 }
 
 // Simplified version assuming f90 = 1.0 (common for smooth materials)
 vec3 F_Schlick(float VoH, vec3 f0) {
-    float f = pow(1.0 - VoH, 5.0);
+    float f = pow5(1.0 - VoH);
     return f + f0 * (1.0 - f);
 }
 
 // Scalar version for single-channel Fresnel
 float F_Schlick(float VoH, float f0, float f90) {
-    float fc = pow(1.0 - VoH, 5.0);
+    float fc = pow5(1.0 - VoH);
     return f0 + (f90 - f0) * fc;
 }
 
@@ -319,7 +327,7 @@ LightVectors computeLightVectors(vec3 n, vec3 v, vec3 l) {
     vec3 h = normalize(v + l);
     
     LightVectors lv;
-    lv.NoV = abs(dot(n, v)) + MIN_N_DOT_V;  // Avoid artifacts for back-facing
+    lv.NoV = min(abs(dot(n, v)) + MIN_N_DOT_V, 1.0);  // Avoid artifacts for back-facing
     lv.NoL = saturate(dot(n, l));
     lv.NoH = saturate(dot(n, h));
     lv.LoH = saturate(dot(l, h));

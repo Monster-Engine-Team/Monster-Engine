@@ -129,6 +129,11 @@ void Shader::setVec4(const char* name, const Vector4& value) const {
     if (loc >= 0) glUniform4fv(loc, 1, glm::value_ptr(value));
 }
 
+void Shader::setVec4Array(const char* name, const Vector4* values, int count) const {
+    int loc = getUniformLocation(name);
+    if (loc >= 0 && count > 0) glUniform4fv(loc, count, glm::value_ptr(values[0]));
+}
+
 void Shader::setMat4(const char* name, const Matrix4& value) const {
     int loc = getUniformLocation(name);
     if (loc >= 0) glUniformMatrix4fv(loc, 1, GL_FALSE, glm::value_ptr(value));

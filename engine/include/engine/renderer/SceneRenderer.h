@@ -1,6 +1,8 @@
 #pragma once
 
+#include "engine/renderer/CloudPass.h"
 #include <glm.hpp>
+#include <gtc/quaternion.hpp>
 #include <memory>
 #include <vector>
 
@@ -101,6 +103,195 @@ class SceneRenderer {
         bool    CastShadows = true;
         bool    Active      = false;
     };
+
+    // Point lights without shadows, drawn by the forward PBR shaders (model, instanced, skinned).
+    // Up to kMaxPointLights; the list stays until it is set again.
+    struct PointLightData {
+        Vector3 Position{0.0f};
+        float   Range = 6.0f;         // m: the light falls to nothing here
+        Vector3 Color{1.0f};
+        float   Intensity = 1.0f;     // as the sun's, at 1 m
+        // A spot: the way it points and the cosine of its cone's half angle. ConeCos <= -1 (the
+        // default): the light shines all round.
+        Vector3 Direction{0.0f, -1.0f, 0.0f};
+        float   ConeCos = -2.0f;
+        float   Volumetric = 1.0f;    // how much of it the volumetric pass scatters in the air (0: none)
+        bool    CastShadows = true;   // a spot only: one of the kMaxSpotShadows nearest the camera gets a shadow map
+    };
+    // Spots with a shadow map of their own, drawn every frame (level, props and the characters
+    // near them): the first of the list that are spots and ask for one.
+    static constexpr int kMaxSpotShadows = 8;
+    static constexpr int kSpotShadowSize = 512;
+    void SetSpotShadowsEnabled(bool on) { spotShadowsEnabled_ = on; }
+    int  SpotShadowsDrawn() const { return spotShadowCount_; }
+    // Lamps that shine all round, with a shadow map of their own: a cube of depth each, for the
+    // kMaxOmniShadows nearest the camera. What stands still is drawn into it once; what moves
+    // within the lamp's reach is drawn over that, for two lamps a frame at most (its shadow
+    // follows a frame or two late where many lamps reach it). (Without one, a lamp lit the far
+    // side of walls.)
+    static constexpr int kMaxOmniShadows = 8;
+    static constexpr int kOmniShadowSize = 256;
+    static constexpr int kMaxPointLights = 96;
+    // The lamps sorted into the cells of the view each frame, so that a pixel works out only
+    // those that reach it (on by default; off: every lamp for every pixel, as before).
+    void SetLightClusters(bool on, int fromLamps = 24) { lightClusters_ = on, clusterFrom_ = fromLamps; }
+    // The sorting itself, for a view and a list of lamps (no drawing: a test can ask it). `data`:
+    // for each cell (x + kClusterX * (y + kClusterY * z)) where its list starts and how long it is,
+    // then the lists. A cell is a tile of the picture (y from the bottom) by a slice of depth, the
+    // slices from kClusterNear to kClusterFar each as much deeper than the last. False for a view
+    // that is not a perspective.
+    static constexpr int   kClusterX = 16, kClusterY = 9, kClusterZ = 16;
+    static constexpr float kClusterNear = 0.1f, kClusterFar = 100.0f;
+    static bool ClusterLights(const Matrix4& view, const Matrix4& projection, const std::vector<PointLightData>& lights, std::vector<uint32_t>& data);
+    // The shadow maps, the picture's depth and the rest that what is drawn in colour reads: done by
+    // EndScene, or here, earlier, by whoever draws something of its own before EndScene (after
+    // everything that casts a shadow has been submitted).
+    void RenderLightPasses();
+    void SetPointLights(const std::vector<PointLightData>& lights);
+    // Marks laid over what stands still (include/decals.glsl): each a flat box, its z the way
+    // it faces. The scenery inside it takes the mark's colour and roughness in the mark's
+    // shape. The first kMaxDecals are drawn: send the ones nearest the eye.
+    struct Decal {
+        Vector3   Position{0.0f};
+        glm::quat Rotation{1.0f, 0.0f, 0.0f, 0.0f};
+        Vector3   Half{0.1f, 0.1f, 0.03f};
+        Vector4   Color{0.02f, 0.02f, 0.02f, 1.0f};
+        int       Kind      = 0;  // 0 a bullet's hole, 1 a stain, 2 a tyre's skid, 3 blood, 4 soot
+        float     Roughness = 0.9f;
+    };
+    static constexpr int kMaxDecals = 64;
+    // Particles: smoke, fire, sparks, chips, drops, glass, a muzzle's flash (effects/particle.frag
+    // draws each kind from noise and lights it as the scene is lit). Drawn after the glass,
+    // blended, the farthest first; soft where they meet what is behind them. Given each frame.
+    enum ParticleKind : int { kParticleSmoke = 0, kParticleFire, kParticleSpark, kParticleChip, kParticleDrop, kParticleGlint, kParticleFlash, kParticleTracer };
+    struct ParticleData {
+        Vector3 Position{0.0f};
+        float   Size = 0.1f;            // m, half the quad's side
+        Vector4 Color{1.0f};            // rgb: colour (what it reflects, or what it glows), a: opacity
+        Vector3 Light{0.0f};            // light added to what the scene gives it (W/m2 / pi)
+        float   Glow     = 0.0f;        // how bright it glows (fire, sparks, flash), x Color
+        Vector3 Velocity{0.0f};         // m/s
+        float   Kind     = 0.0f;        // ParticleKind
+        float   Rotation = 0.0f;        // rad, turned in the picture
+        float   Age      = 0.0f;        // 0..1 of its life
+        float   Seed     = 0.0f;        // 0..1, its own noise
+        float   Streak   = 0.0f;        // s of its motion drawn behind it (0: round)
+    };
+    // Clouds as volumes (CloudPass.h): a layer over the sky or a bank in a box. Off unless Enabled.
+    void SetClouds(const CloudSettings& clouds) { clouds_ = clouds; }
+    static constexpr int kMaxParticles = 16384;
+    void SetParticles(std::vector<ParticleData> particles) { particles_ = std::move(particles); }
+    void SetDecals(const std::vector<Decal>& decals) { decals_.assign(decals.begin(), decals.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(decals.size(), kMaxDecals))); }
+    const std::vector<PointLightData>& GetPointLights() const { return pointLights_; }
+    // What stands still, as shapes a ray can be followed through (traced_shadow.glsl). Given, a
+    // lamp's shadow map is read twice, loosely and strictly (point_lights.glsl); where the two
+    // disagree (the foot of a thin wall, a corner, a shadow's edge, a point the map does not
+    // cover) a ray is followed from the point to the lamp: exact where things meet, however thin
+    // the wall. A shape may be a little smaller than what is drawn of it, never larger (a surface
+    // would shadow itself). Empty: off, the maps alone.
+    struct Occluder {
+        Vector3   Center{0.0f};
+        Vector3   Half{0.5f};                     // a ball: Half.x its radius; an upright cylinder: Half.x its radius, Half.y half its height
+        glm::quat Rotation{1.0f, 0.0f, 0.0f, 0.0f};
+        int       Kind = 0;                       // 0 a box, 1 a ball, 2 a cylinder along its own y
+    };
+    void SetStaticOccluders(const std::vector<Occluder>& shapes);
+    int  StaticOccluderCount() const { return occluderCount_; }
+    // Sets the uniforms of point_lights.glsl and scene_light.glsl on a shader that is bound.
+    void BindLightingExtras(const Shader& shader) const;
+    // Sets the sun's cascades (sun_shadow.glsl) on a shader that is bound: for what is drawn outside this renderer's own passes.
+    void BindSunShadow(const Shader& shader) const;
+
+    // How much of the sun a shadow takes away (scene_light.glsl). 0: the old 0.65.
+    void  SetShadowStrength(float strength) { shadowStrength_ = strength; }
+    float GetShadowStrength() const { return shadowStrength_; }
+
+    // A box of baked light probes on a regular grid (scene_light.glsl). Each probe is the light
+    // arriving there as irradiance: for red, green and blue, four numbers (from all round, and
+    // its lean towards +X, +Y, +Z), so that a surface facing n receives a + dot(lean, n).
+    // `Red`, `Green`, `Blue`: Count.x * Count.y * Count.z probes of four floats, x fastest, then
+    // y, then z. Surfaces inside the box take their indirect diffuse light from the probes in
+    // place of the sky; reflections of the sky are scaled by ambient luma / SkyRef.
+    struct LightProbeVolume {
+        Vector3 Min{0.0f}, Max{0.0f};  // the first and the last probe
+        int     CountX = 0, CountY = 0, CountZ = 0;
+        float   NormalOffset = 0.3f;   // m off the surface the probes are read at
+        float   SkyRef = 0.0f;         // the ambient luma of a probe under the open sky (0: reflections not scaled)
+        std::vector<float> Red, Green, Blue;
+        // How far each probe sees each way (scene_light.glsl): a picture ReachWidth x ReachHeight
+        // of two floats a texel (the mean distance to what stands round the probe, the mean of
+        // its square; a negative mean: the probe is inside something), each probe a tile of
+        // ReachTile x ReachTile texels, ReachPerRow tiles to a row, in the probes' order. Up to
+        // ReachMax metres. Empty: probes count by nearness alone.
+        std::vector<float> Reach;
+        int   ReachWidth = 0, ReachHeight = 0, ReachTile = 0, ReachPerRow = 0;
+        float ReachMax = 0.0f;
+    };
+    void SetLightProbes(const LightProbeVolume& volume);
+    void ClearLightProbes();
+    bool HasLightProbes() const { return probeOn_; }
+    // Reflections of what is on the screen (scene_light.glsl, screenReflection): a smooth surface
+    // mirrors what the last frame showed where its reflected ray meets this frame's depth; where
+    // it meets nothing on the screen, the room's or the sky's reflection stays. On by default.
+    void SetScreenReflections(bool on) { screenReflections_ = on; }
+    // The shadow of what touches (a foot on the floor, a cup on a table), followed through the
+    // picture's own depth for this many metres towards each light (0: none; 0.25 is usual).
+    void SetContactShadows(float metres) { contactShadow_ = metres; }
+    // A rough surface's reflection of the screen, blurred by its roughness (on; off: sharp).
+    void SetReflectionBlur(bool on) { reflectionBlur_ = on; }
+    // Light bounced off what is not in the baked light (what moves: a car beside a wall tints it),
+    // followed through the picture for this many metres (0: none; 2 is usual). BouncePass.
+    void SetScreenBounce(float metres) { bounceReach_ = metres; }
+    // The light the ground in the open sends back up: what falls on it (sun and sky), times its
+    // colour. Added, where no baked light covers a point, to what faces the ground (scene_light.glsl).
+    void SetGroundBounce(const Vector3& light) { groundBounce_ = light; }
+    // A lens in focus `focus` m away, sharp `range` m either side, the rest a blur up to
+    // `maxBlur` of the picture's height wide (0: none; a portrait lens 0.012). For filmed scenes.
+    void SetDepthOfField(float focus, float range, float maxBlur) { dofFocus_ = focus, dofRange_ = range, dofMaxBlur_ = maxBlur; }
+    // The camera's own movement smeared over the share of the frame its shutter is open (0:
+    // none; a film camera 0.5).
+    // `keepCentre` 1: only towards the picture's edges (behind a car, the car itself and the road
+    // ahead stay sharp, what goes past at the sides streaks: speed, without a blurred car).
+    void SetMotionBlur(float shutter, float keepCentre = 0.0f) { motionShutter_ = shutter, motionKeepCentre_ = keepCentre; }
+    bool GetScreenReflections() const { return screenReflections_; }
+
+    // A texture of baked light for TextureMaterial::Lightmap: width * height RGB floats (irradiance).
+    static uint32_t CreateLightmapTexture(const float* rgb, int width, int height);
+
+    // Local reflections (scene_light.glsl): a room's own picture of itself, a prefiltered cubemap
+    // (IBLProcessor) made at `Position`, shown on what is inside the box Min..Max with the
+    // reflected ray followed to the box's walls (parallax-corrected). Up to kMaxReflectionProbes;
+    // where boxes overlap the first of the list shows. The cubemaps stay the caller's (all of
+    // one size: they are copied into one array of cubemaps, read through one texture unit).
+    struct ReflectionProbe {
+        Vector3  Min{0.0f}, Max{0.0f}, Position{0.0f};
+        uint32_t Cubemap = 0;      // prefiltered: each mip a rougher surface's view
+        int      MipLevels = 5;
+        float    Ambient = 0.0f;   // the light probes' ambient luma at Position: a darker corner reflects darker (0: not scaled)
+        float    Fade = 0.3f;      // m outside the box over which it fades out
+    };
+    static constexpr int kMaxReflectionProbes = 16;
+    void SetReflectionProbes(const std::vector<ReflectionProbe>& probes);
+    const std::vector<ReflectionProbe>& GetReflectionProbes() const { return reflectionProbes_; }
+
+    // Light scattered by the air (VolumetricPass): how much it scatters per metre (0: clear air,
+    // the pass does not run; a misty night about 0.03) and the light from all round it scatters.
+    void  SetVolumetric(float densityPerMetre, const Vector3& ambient = Vector3(0.0f)) {
+        volumetricDensity_ = densityPerMetre;
+        volumetricAmbient_ = ambient;
+    }
+    // Fog that thins with height, in the same pass: its density per metre at `baseHeight`, and
+    // how fast it thins above it (per metre). Summed to `farDistance` for the sky and what is far.
+    void  SetHeightFog(float densityAtBase, float falloffPerMetre, float baseHeight, float farDistance = 600.0f) {
+        fogDensity_ = densityAtBase;
+        fogFalloff_ = falloffPerMetre;
+        fogBase_    = baseHeight;
+        fogFar_     = farDistance;
+    }
+    // Specks of dust in the air that catch the light where it falls (VolumetricPass): 0 none, a
+    // lived-in room 1. Seen in a sunbeam or a lamp's cone, not in the shade.
+    void  SetDust(float amount) { dust_ = amount; }
+    float GetVolumetricDensity() const { return volumetricDensity_; }
 
     void                 SetDirectionalLight(const DirectionalLightData& light);
     void                 ClearDirectionalLight();
@@ -243,6 +434,85 @@ class SceneRenderer {
     };
     
     IBLData iblData_;
+    std::vector<PointLightData> pointLights_;
+    float    shadowStrength_ = 0.0f;
+    // Light probes: three 3D textures (red, green, blue), on units 15 to 17.
+    bool     probeOn_ = false;
+    uint32_t probeTextures_[3] = {0, 0, 0};
+    Vector3  probeMin_{0.0f}, probeInvSpan_{0.0f}, probeCount_{1.0f};
+    float    probeNormalOffset_ = 0.3f, probeSkyRef_ = 0.0f;
+    uint32_t probeReachTexture_ = 0;   // unit 24
+    // The last frame's picture before the lens (unit 26), and how the world was seen then.
+    bool     screenReflections_ = true, historyValid_ = false;
+    float    contactShadow_ = 0.0f, bounceReach_ = 0.0f;
+    Vector3  groundBounce_{0.0f};
+    void     BuildLightClusters();
+    bool     lightClusters_ = true, clusterReady_ = false, reflectionBlur_ = true;
+    bool     lightPassesDone_ = false;
+    int      clusterFrom_ = 24;
+    uint32_t clusterBuffer_ = 0;
+    Vector4  clusterInfo_{0.0f};
+    float    dofFocus_ = 4.0f, dofRange_ = 1.0f, dofMaxBlur_ = 0.0f, motionShutter_ = 0.0f, motionKeepCentre_ = 0.0f;
+    Matrix4  lensPrevViewProj_{1.0f};
+    bool     lensPrevValid_ = false;
+    std::vector<Decal> decals_;
+    bool     bounceReady_ = false;
+    std::unique_ptr<class BouncePass> bouncePass_;
+    uint32_t historyTexture_ = 0;
+    int      historyWidth_ = 0, historyHeight_ = 0, historyFormat_ = 0;
+    Matrix4  historyViewProj_{1.0f};
+    Vector4  probeReachInfo_{0.0f};
+    std::vector<ReflectionProbe> reflectionProbes_;
+    uint32_t reflectionArray_ = 0;   // their cubemaps, one after the other, on unit 19
+    bool     spotShadowsEnabled_ = true;
+    // What stands still, for the lamps' traced shadows: a tree of boxes (SSBO binding 4) over the
+    // shapes (binding 5).
+    uint32_t occluderNodes_ = 0, occluderShapes_ = 0;
+    int      occluderCount_ = 0;
+    void     RenderSpotShadowPass();
+    void     RenderOmniShadowPass();
+    struct OmniSlot {
+        Vector3  position{0.0f};
+        float    range = 0.0f;
+        bool     ready = false;  // its cube of what stands still is drawn
+        bool     stale = false;  // the cube that is read holds something that moved: to be redone
+        uint64_t drawn = 0;      // the frame the cube that is read was last redone
+    };
+    uint32_t omniShadowFBO_ = 0, omniShadowArray_ = 0;   // the cubes, on unit 25
+    OmniSlot omniSlots_[kMaxOmniShadows];
+    int      omniShadowOf_[kMaxPointLights] = {};        // for each point light: its cube; -1: none
+    uint64_t omniFrame_ = 0;
+    // Clear glass (a TextureMaterial with Glass over 0): left out of the scene pass, the G-buffer
+    // and the depth, and drawn last, blended (RenderGlassPass).
+    static bool IsGlass(const Submission& s);
+    void        DrawSubmission(const Submission& submission);
+    void        RenderGlassPass();
+    std::vector<const Submission*> glassQueue_;
+    uint32_t glassBehind_ = 0;
+    CloudSettings             clouds_;
+    CloudPass::Shade          cloudShade_;
+    std::vector<ParticleData> particles_;
+    std::shared_ptr<Shader>   particleShader_;
+    uint32_t                  particleVao_ = 0, particleVbo_ = 0;
+    size_t                    particleCapacity_ = 0;
+    void                      RenderParticlePass();
+    int      glassBehindW_ = 0, glassBehindH_ = 0, glassBehindFormat_ = 0;
+    bool     glassBehindOn_ = false;
+    struct SpotSlot {
+        Vector3 position{0.0f}, direction{0.0f};
+        float   range = 0.0f, cone = 0.0f;
+        bool    ready = false;  // its layer of what stands still is drawn
+        bool    stale = false;  // the layer that is read is to be made again (it held what moved, or is new)
+    };
+    SpotSlot spotSlots_[kMaxSpotShadows];
+    uint32_t spotShadowFBO_ = 0, spotShadowArray_ = 0;
+    int      spotShadowCount_ = 0;
+    Matrix4  spotShadowMatrix_[kMaxSpotShadows];
+    int      spotShadowOf_[kMaxPointLights] = {};  // for each point light: its layer in the array + 1 is sent; -1 here: none
+    float    volumetricDensity_ = 0.0f;
+    Vector3  volumetricAmbient_{0.0f};
+    float    fogDensity_ = 0.0f, fogFalloff_ = 0.2f, fogBase_ = 0.0f, fogFar_ = 600.0f;
+    float    dust_ = 0.0f;
 
     // Instanced submission for batched rendering
     struct InstancedSubmission {
@@ -291,6 +561,7 @@ class SceneRenderer {
     std::unique_ptr<GBufferPass> gbuffer_;
     std::shared_ptr<Shader> gbufferShader_;
     std::shared_ptr<Shader> gbufferInstancedShader_;
+    std::shared_ptr<Shader> gbufferSkinnedShader_;
     
     // SSGI (Screen Space Global Illumination)
     std::unique_ptr<SSGIPass> ssgiPass_;

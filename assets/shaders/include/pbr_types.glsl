@@ -170,7 +170,7 @@ ShadingData initShadingData(vec3 position, vec3 normal, vec3 viewPos) {
     s.normal = normalize(normal);
     s.view = normalize(viewPos - position);
     s.reflected = reflect(-s.view, s.normal);
-    s.NoV = abs(dot(s.normal, s.view)) + 1e-4;
+    s.NoV = min(abs(dot(s.normal, s.view)) + 1e-4, 1.0);  // never past 1: (1 - NoV)^5 of a number below zero is not a number
     s.tangent = vec3(1.0, 0.0, 0.0);
     s.bitangent = vec3(0.0, 1.0, 0.0);
     return s;

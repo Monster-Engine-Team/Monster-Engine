@@ -1,4 +1,4 @@
-#version 330 core
+#version 430 core
 
 // =============================================================================
 // PBR Skinned Model Fragment Shader - Based on Google Filament Standard Model
@@ -9,6 +9,14 @@
 #include "../include/shading_standard.glsl"
 #include "../include/pbr_ibl.glsl"
 #include "../include/pbr_fog.glsl"
+#define NO_CONTACT_SHADOW_HERE
+#include "../include/point_lights.glsl"
+#include "../include/scene_light.glsl"
+#include "../include/sun_shadow.glsl"
+
+// 0 keeps the engine's fills under the indirect light (a floor of 8% of the diffuse colour, an
+// all-round ambient, a rim light); 1 removes them: only light that is there.
+uniform float uAmbientFloorCut;
 
 // Inputs from Vertex Shader
 in vec3 v_FragPos;
@@ -172,16 +180,19 @@ void main() {
     if (uHasNormal == 1) {
         vec3 normalMapValue = texture(uNormalMap, v_TexCoord).rgb * 2.0 - 1.0;
         normalMapValue.xy *= uNormalScale;
-        normal = normalize(v_TBN * normalMapValue);
+        // A mesh without tangents has none to turn the map by: its own normal then.
+        vec3 mapped = v_TBN * normalMapValue;
+        normal = length(v_TBN[0]) > 0.1 && length(v_TBN[1]) > 0.1 && dot(mapped, mapped) > 1e-12 ? normalize(mapped) : normalize(v_Normal);
     } else {
         normal = normalize(v_Normal);
     }
     
     // Build material and shading data
     MaterialInputs material = getMaterialInputs(normal);
+    material.roughness = specularAntiAliasing(material.roughness, normal);
     ShadingData shading = initShadingData(v_FragPos, normal, v_ViewPos);
     
-    if (uHasNormal == 1) {
+    if (uHasNormal == 1 && length(v_TBN[0]) > 0.1 && length(v_TBN[1]) > 0.1) {
         shading.tangent = normalize(v_TBN[0]);
         shading.bitangent = normalize(v_TBN[1]);
     }
@@ -189,46 +200,81 @@ void main() {
     PixelParams pixel = getPixelParams(material, shading);
     
     // Create directional light
-    Light light = createDirectionalLight(uLightDirection, uLightColor, uLightIntensity);
+    Light light = createDirectionalLight(uLightDirection, uLightColor, uLightIntensity * cloudShade(v_FragPos));
     light.NoL = saturate(dot(normal, light.l));
     
     // Shadow
     float shadow = 0.0;
     if (uReceiveShadows > 0.5 && uShadowsEnabled > 0.5) {
-        shadow = CalculateShadow(v_LightSpacePos, normal, light.l);
+        // The cascades, as the level takes its shadow (the single old map is coarse on a face).
+        shadow = uUseCSM == 1 ? CalculateCascadedShadow(v_FragPos, 0.0, normal, light.l) : CalculateShadow(v_LightSpacePos, normal, light.l);
     }
-    float visibility = 1.0 - shadow * 0.65;
+    float visibility = 1.0 - shadow * sunShadowStrength();
+    // (No shadow of what touches here, as the scenery has: contact_shadow.glsl. A body is round
+    // everywhere, and a ray from it towards the light passes behind its own outline as the eye
+    // sees it: the picture's depth cannot tell that from something in the way, and the shoulder
+    // would be stippled dark. A body still lays that shadow on the floor it stands on.)
     visibility *= computeMicroShadowing(light.NoL, material.ambientOcclusion);
-    
+
     // Direct lighting
-    vec3 directLight = surfaceShading(pixel, shading, light, visibility);
-    
-    // IBL
-    vec3 indirectLight = vec3(0.0);
+    // (No pixel is lit by the sun to more than a few times what falls on it: its glint in a small
+    // smooth thing is a spark that the bloom spreads.)
+    vec3 directLight = min(surfaceShading(pixel, shading, light, visibility), uLightColor * (uLightIntensity * 4.0));
+    // Light under the skin (uSubsurfaceColor): it goes a little way in and comes out near by, so
+    // the line between light and shade is not a line: the light carries on past it, in the
+    // colour of what is under the surface, and thin parts (uThickness) glow when the sun is
+    // behind them. Only where the sun gets to: the shadow is read a hand's width towards it,
+    // out of the body's own (a back turned to the sun stays dark, an arm's edge does not).
+    if (pixel.subsurfacePower > 0.0 && uLightIntensity > 0.0) {
+        float raw   = dot(normal, light.l);
+        float wrap  = saturate((raw + 0.5) / 1.5);
+        float extra = max(wrap * wrap - saturate(raw), 0.0);
+        float back  = pow(saturate(dot(shading.view, -light.l)), pixel.subsurfacePower) * pixel.thickness * saturate(-raw + 0.3);
+        if (extra + back > 0.001) {
+            float under = 1.0;
+            if (uReceiveShadows > 0.5 && uShadowsEnabled > 0.5 && uUseCSM == 1) under = 1.0 - CalculateCascadedShadow(v_FragPos + light.l * 0.10, 0.0, light.l, light.l) * sunShadowStrength();
+            directLight += pixel.subsurfaceColor * pixel.diffuseColor * ((extra + back) * (1.0 / 3.14159265) * under) * uLightColor * uLightIntensity;
+        }
+    }
+    directLight += evaluatePointLights(pixel, shading, v_FragPos, normal);
+
+    // IBL: what the sky gives, diffuse and specular apart
+    vec3 skyDiffuse = vec3(0.0), skySpecular = vec3(0.0);
     if (length(uSH[0]) > 0.001) {
         vec3 irradiance = irradianceSH(normal, uSH);
         vec3 Fd = pixel.diffuseColor * irradiance * Fd_Lambert();
         vec2 dfg = prefilteredDFG_Karis(shading.NoV, pixel.perceptualRoughness);
         vec3 specularColor = pixel.f0 * dfg.x + vec3(pixel.f90 * dfg.y);
         vec3 Fr = irradiance * specularColor * (1.0 - pixel.roughness * 0.5);
-        indirectLight = (Fd + Fr) * uIBLIntensity;
+        skyDiffuse  = Fd * uIBLIntensity;
+        skySpecular = Fr * uIBLIntensity;
     } else {
         vec3 ambientColor = mix(uGroundColor, uSkyColor, normal.y * 0.5 + 0.5);
-        indirectLight = pixel.diffuseColor * ambientColor * uAmbientStrength;
+        skyDiffuse = pixel.diffuseColor * ambientColor * uAmbientStrength;
     }
-    
+    // Baked light probes take the sky's place where a volume covers the point.
+    float skyOpen;
+    vec3  roomMirror    = mix(pixel.f0, vec3(pixel.f90), pow(1.0 - saturate(shading.NoV), 5.0)) * (1.0 - pixel.roughness);
+    // (A room's own reflection, where there is one: by the share of its surroundings the surface mirrors, worked out without the table.)
+    vec2  dfgRoom       = prefilteredDFG_Karis(shading.NoV, pixel.perceptualRoughness);
+    vec3  mirrored      = pixel.f0 * dfgRoom.x + vec3(pixel.f90 * dfgRoom.y);
+    vec3  indirectLight = indirectWithProbes(skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, pixel.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, vec4(0.0), skyOpen);
+
     // Apply AO
     vec3 aoColor = multiBounceAO(material.ambientOcclusion, pixel.diffuseColor);
     indirectLight *= aoColor;
-    
-    vec3 omniAmbient = pixel.diffuseColor * uSH[0] * 0.15;
+
+    // Fills, not light that is there: uAmbientFloorCut takes them away, and under a roof they
+    // go with the sky.
+    float fills = (1.0 - saturate(uAmbientFloorCut)) * skyOpen;
+    vec3 omniAmbient = pixel.diffuseColor * uSH[0] * 0.15 * fills;
     float rimFactor = pow(1.0 - saturate(dot(normal, shading.view)), 3.0) * 0.3;
-    vec3 rimLight = uSkyColor * rimFactor * (1.0 - material.metallic);
-    vec3 minAmbient = pixel.diffuseColor * 0.08;
+    vec3 rimLight = uSkyColor * rimFactor * (1.0 - material.metallic) * fills;
+    vec3 minAmbient = pixel.diffuseColor * 0.08 * fills;
     indirectLight = max(indirectLight + omniAmbient + rimLight, minAmbient);
-    
+
     // Combine and tone map with dithering
-    vec3 hdrColor = directLight + indirectLight + material.emissive.rgb;
+    vec3 hdrColor = safeRadiance(directLight + indirectLight + material.emissive.rgb);
     float exposure = uExposure > 0.0 ? uExposure : 1.0;
     vec3 ldrColor = finalColorOutputDithered(hdrColor, exposure, gl_FragCoord.xy);
     

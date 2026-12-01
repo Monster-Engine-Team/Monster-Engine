@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace se {
 
@@ -20,7 +21,12 @@ struct IBLResult {
 class IBLProcessor {
 public:
     static IBLResult ProcessHDR(const std::filesystem::path& hdrPath, int cubemapSize = 512);
+    // The same from a panorama in memory: width * height RGB floats, the first row the lowest
+    // (straight down), u from -180 to 180 degrees about +Y starting at -X. For a sky made in code.
+    static IBLResult ProcessEquirect(const float* rgb, int width, int height, int cubemapSize = 256);
     static uint32_t GenerateDfgLut(int size = 128);
+    // The split-sum table itself (scale, bias for each view angle and roughness), on the CPU.
+    static void ComputeDfg(int size, std::vector<float>& out);
     static void Cleanup(IBLResult& result);
     
 private:
