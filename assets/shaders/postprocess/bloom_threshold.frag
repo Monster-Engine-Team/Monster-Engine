@@ -20,5 +20,9 @@ vec3 prefilter(vec3 c) {
 
 void main() {
     vec3 color = texture(uTexture, vTexCoord).rgb;
+    // One pixel that is not a number, or far brighter than anything lit, would be spread into a
+    // white spark by the blur that follows.
+    if (any(isnan(color)) || any(isinf(color))) color = vec3(0.0);
+    color = min(max(color, vec3(0.0)), vec3(24.0));
     FragColor = vec4(prefilter(color), 1.0);
 }

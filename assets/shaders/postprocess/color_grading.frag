@@ -28,6 +28,11 @@ uniform float uHighlights;      // Highlight adjustment (-1 to 1)
 uniform float uVignetteIntensity;   // 0 = off, 1 = full
 uniform float uVignetteFalloff;     // Falloff curve (default 0.5)
 
+// Night vision (an image intensifier tube): 0 off, 1 on
+uniform float uNightVision;
+uniform float uNightVisionGain;  // how much the dark is brightened before the phosphor saturates
+uniform float uGrainTime;        // changes every frame: the grain moves
+
 // Color luminance weights (Rec. 709)
 const vec3 LUMINANCE_WEIGHTS = vec3(0.2126, 0.7152, 0.0722);
 
@@ -132,6 +137,22 @@ void main() {
         color = applyShadowsHighlights(color, uShadows, uHighlights);
     }
     
+    // Night vision: the tube turns the little light there is into a green picture. Its gain
+    // saturates (1 - e^-x), the phosphor glows a little even in the dark, the picture is grainy
+    // (more so where it is dark) and falls off towards the edge of the tube.
+    if (uNightVision > 0.001) {
+        float lum        = getLuminance(max(color, vec3(0.0)));
+        float lit        = 1.0 - exp(-lum * max(uNightVisionGain, 0.0));
+        vec2  cell       = floor(gl_FragCoord.xy);
+        float n          = fract(sin(dot(cell + vec2(uGrainTime * 61.7, uGrainTime * 37.3), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+        float level      = 0.045 + lit * 1.25 + n * (0.06 + 0.10 * (1.0 - lit));
+        vec2  size       = vec2(textureSize(uSceneTexture, 0));
+        vec2  fromCentre = (vTexCoord - 0.5) * vec2(size.x / max(size.y, 1.0), 1.0);
+        float tube       = 1.0 - 0.8 * smoothstep(0.38, 0.95, length(fromCentre));
+        vec3  phosphor   = vec3(0.26, 1.0, 0.32) * max(level, 0.0) * tube;
+        color            = mix(color, phosphor, clamp(uNightVision, 0.0, 1.0));
+    }
+
     // Apply vignette
     if (uVignetteIntensity > 0.001) {
         float vignette = computeVignette(vTexCoord, uVignetteIntensity, uVignetteFalloff);

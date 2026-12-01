@@ -83,7 +83,12 @@ void ColorGradingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     shader_->setFloat("uHighlights", highlights_);
     shader_->setFloat("uVignetteIntensity", vignetteIntensity_);
     shader_->setFloat("uVignetteFalloff", vignetteFalloff_);
-    
+    // The grain changes every frame; the time wraps so the noise keeps its precision.
+    grainTime_ = grainTime_ > 1000.0f ? 0.0f : grainTime_ + 0.0167f;
+    shader_->setFloat("uNightVision", nightVision_);
+    shader_->setFloat("uNightVisionGain", nightVisionGain_);
+    shader_->setFloat("uGrainTime", grainTime_);
+
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, inputTexture);
     
@@ -106,6 +111,9 @@ void ColorGradingPass::RenderUI() {
     ImGui::Separator();
     ImGui::SliderFloat("Vignette", &vignetteIntensity_, 0.0f, 1.0f);
     ImGui::SliderFloat("Vignette Falloff", &vignetteFalloff_, 0.1f, 1.0f);
+    ImGui::Separator();
+    ImGui::SliderFloat("Night Vision", &nightVision_, 0.0f, 1.0f);
+    ImGui::SliderFloat("Night Vision Gain", &nightVisionGain_, 1.0f, 60.0f);
 }
 
 void ColorGradingPass::RenderQuad() {

@@ -17,7 +17,7 @@ se::Matrix4 Camera::getViewMatrix() const {
 }
 
 se::Matrix4 Camera::getProjectionMatrix(float aspectRatio) const {
-    return glm::perspective(glm::radians(fov_), aspectRatio, 0.1f, 100.0f);
+    return glm::perspective(glm::radians(fov_), aspectRatio, near_, far_);
 }
 
 void Camera::ProcessKeyboard(CameraMovement direction, float deltaTime) {

@@ -24,6 +24,26 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     float MetallicFactor = 0.0f;
     float RoughnessFactor = 0.5f;
     float Shininess = 32.0f;
+    // The rest of the standard model (all off at these values).
+    float Reflectance = 0.5f;          // of a dielectric at normal incidence: 0.5 is the common 4%
+    float ClearCoat = 0.0f;            // a clear layer over it (car paint, lacquer): 0..1
+    float ClearCoatRoughness = 0.0f;
+    float Anisotropy = 0.0f;           // highlights stretched along the tangent (brushed metal): -1..1
+    glm::vec3 SheenColor{0.0f};        // the soft glow of cloth at grazing angles
+    float SheenRoughness = 0.0f;
+    // Light that goes a little way into the surface and comes out near by (skin, rubber, wax):
+    // its colour in there (zero: none), and how thin the thing is where light shows through it
+    // from behind (0 not at all, 1 an ear). Read by the characters' shader.
+    glm::vec3 SubsurfaceColor{0.0f};
+    float SubsurfaceThin = 0.0f;
+    // Baked light: a texture of irradiance read with the mesh's own coordinates for it
+    // (a_LightUV, attribute 5; a vertex with a negative one has none). 0: none.
+    uint32_t Lightmap = 0;
+    // Clear glass: the share of what is behind it the pane lets through (0: not glass; float glass
+    // about 0.9). Drawn after everything else, blended, never into the depth or the shadows.
+    float Glass = 0.0f;
+    // The dirt on it: dust in patches and the streaks of a cloth, that catch the light (0: clean).
+    float GlassDirt = 0.0f;
 
     bool HasAlbedo() const { return Albedo != nullptr; }
     bool HasNormal() const { return Normal != nullptr; }

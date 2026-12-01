@@ -134,11 +134,16 @@ void VertexBuffer::SetData(const void* data, uint32_t size) {
 
 IndexBuffer::IndexBuffer(const uint32_t* indices, uint32_t count) : count_(count) {
     glGenBuffers(1, &rendererId_);
-    // Temporarily bind outside of any VAO to upload data
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, rendererId_);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, count * sizeof(uint32_t), indices, GL_STATIC_DRAW);
-    // NOTE: We do NOT unbind here because the caller (VertexArray::SetIndexBuffer) 
-    // needs this buffer to remain bound to be associated with the VAO
+    // GL_ELEMENT_ARRAY_BUFFER is state of whichever vertex array is bound right now, and that is
+    // usually the last mesh created or drawn: uploading through it would silently replace that
+    // mesh's index buffer with this one. A buffer has no type of its own, so the data goes in
+    // through GL_ARRAY_BUFFER (global state, restored below). VertexArray::SetIndexBuffer makes
+    // the association with the right vertex array.
+    GLint previousArrayBuffer = 0;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previousArrayBuffer);
+    glBindBuffer(GL_ARRAY_BUFFER, rendererId_);
+    glBufferData(GL_ARRAY_BUFFER, count * sizeof(uint32_t), indices, GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(previousArrayBuffer));
 }
 
 IndexBuffer::~IndexBuffer() {

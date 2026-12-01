@@ -1,0 +1,235 @@
+#include "engine/renderer/VolumetricPass.h"
+#include "engine/Shader.h"
+#include "engine/Log.h"
+
+#include <imgui.h>
+#include <string>
+
+namespace se {
+
+void VolumetricPass::Init(uint32_t width, uint32_t height) {
+    width_ = width;
+    height_ = height;
+
+    shader_ = Shader::CreateFromFiles(
+        "assets/shaders/postprocess/fullscreen_quad.vert",
+        "assets/shaders/postprocess/volumetric.frag"
+    );
+    compositeShader_ = Shader::CreateFromFiles(
+        "assets/shaders/postprocess/fullscreen_quad.vert",
+        "assets/shaders/postprocess/volumetric_composite.frag"
+    );
+    dustShader_ = Shader::CreateFromFiles(
+        "assets/shaders/postprocess/fullscreen_quad.vert",
+        "assets/shaders/postprocess/dust.frag"
+    );
+    if (!shader_ || shader_->getID() == 0 || !compositeShader_ || compositeShader_->getID() == 0) {
+        SE_LOG_ERROR("[VolumetricPass] Failed to load shaders");
+        return;
+    }
+    if (!dustShader_ || dustShader_->getID() == 0) {
+        SE_LOG_ERROR("[VolumetricPass] Failed to load the dust shader: no dust");
+        dustShader_.reset();
+    }
+
+    float quadVertices[] = {
+        -1.0f,  1.0f, 0.0f, 1.0f,
+        -1.0f, -1.0f, 0.0f, 0.0f,
+         1.0f, -1.0f, 1.0f, 0.0f,
+        -1.0f,  1.0f, 0.0f, 1.0f,
+         1.0f, -1.0f, 1.0f, 0.0f,
+         1.0f,  1.0f, 1.0f, 1.0f
+    };
+    glGenVertexArrays(1, &quadVAO_);
+    glGenBuffers(1, &quadVBO_);
+    glBindVertexArray(quadVAO_);
+    glBindBuffer(GL_ARRAY_BUFFER, quadVBO_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(quadVertices), quadVertices, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+    glBindVertexArray(0);
+
+    SE_LOG_INFO("[VolumetricPass] Initialized {}x{}", width, height);
+}
+
+void VolumetricPass::Shutdown() {
+    if (quadVAO_ != 0) {
+        glDeleteVertexArrays(1, &quadVAO_);
+        quadVAO_ = 0;
+    }
+    if (quadVBO_ != 0) {
+        glDeleteBuffers(1, &quadVBO_);
+        quadVBO_ = 0;
+    }
+    if (airFBO_ != 0) glDeleteFramebuffers(1, &airFBO_);
+    if (airTexture_ != 0) glDeleteTextures(1, &airTexture_);
+    airFBO_ = airTexture_ = 0;
+    shader_.reset();
+    compositeShader_.reset();
+    dustShader_.reset();
+}
+
+void VolumetricPass::Resize(uint32_t width, uint32_t height) {
+    width_ = width;
+    height_ = height;
+}
+
+// The half-resolution target, made (again) when the picture's size changes.
+void VolumetricPass::EnsureTarget() {
+    const uint32_t w = width_ / 2 > 0 ? width_ / 2 : 1, h = height_ / 2 > 0 ? height_ / 2 : 1;
+    if (airFBO_ != 0 && w == airWidth_ && h == airHeight_) return;
+    if (airFBO_ == 0) glGenFramebuffers(1, &airFBO_);
+    if (airTexture_ != 0) glDeleteTextures(1, &airTexture_);
+    glGenTextures(1, &airTexture_);
+    glBindTexture(GL_TEXTURE_2D, airTexture_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindFramebuffer(GL_FRAMEBUFFER, airFBO_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, airTexture_, 0);
+    airWidth_  = w;
+    airHeight_ = h;
+}
+
+// What the air pass and the dust share: the frame's matrices, the sun and its cascades, the lamps.
+void VolumetricPass::SetAirUniforms(Shader& shader, bool csm, int lights, int spots) {
+    shader.bind();
+    shader.setInt("uDepthTexture", 1);
+    shader.setInt("uShadowCascades", 2);
+    shader.setMat4("uInvViewProj", frame_.InvViewProj);
+    shader.setMat4("uView", frame_.View);
+    shader.setVec3("uCameraPos", frame_.CameraPos);
+    shader.setVec3("uToSun", frame_.ToSun);
+    shader.setVec3("uSunColor", frame_.SunColor);
+    shader.setFloat("uSunIntensity", frame_.SunIntensity);
+    shader.setInt("uUseCSM", csm ? 1 : 0);
+    CloudPass::BindShade(frame_.CloudShade, shader, frame_.CloudShadeOn);
+    shader.setInt("uCascadeCount", frame_.CascadeCount);
+    for (int i = 0; i < 4; ++i) {
+        const std::string index = "[" + std::to_string(i) + "]";
+        shader.setMat4(("uCascadeMatrices" + index).c_str(), frame_.CascadeMatrices[i]);
+        shader.setFloat(("uCascadeSplits" + index).c_str(), frame_.CascadeSplits[i]);
+    }
+    shader.setFloat("uDensity", density_);
+    shader.setFloat("uFogDensity", fogDensity_);
+    shader.setFloat("uFogFalloff", fogFalloff_);
+    shader.setFloat("uFogBase", fogBase_);
+    shader.setFloat("uAnisotropy", anisotropy_);
+    shader.setFloat("uMaxDistance", maxDistance_);
+    shader.setFloat("uFarDistance", farDistance_ > maxDistance_ ? farDistance_ : maxDistance_);
+    shader.setInt("uSteps", steps_);
+    shader.setVec3("uAmbient", ambient_);
+    shader.setFloat("uTime", time_);
+    shader.setInt("uLightCount", lights);
+    if (lights > 0) {
+        shader.setVec4Array("uLightPosRange", frame_.LightPosRange, lights);
+        shader.setVec4Array("uLightColor", frame_.LightColor, lights);
+        shader.setVec4Array("uLightDirCone", frame_.LightDirCone, lights);
+        shader.setVec4Array("uLightExtra", frame_.LightExtra, lights);
+    }
+    shader.setInt("uSpotShadowCount", spots);
+    for (int i = 0; i < spots && i < 8; ++i) {
+        const std::string name = "uSpotShadowMatrix[" + std::to_string(i) + "]";
+        shader.setMat4(name.c_str(), frame_.SpotShadowMatrices[i]);
+    }
+}
+
+void VolumetricPass::Execute(GLuint inputTexture, GLuint outputFBO) {
+    if (!shader_ || !compositeShader_ || !enabled_) return;
+    GLint viewport[4];
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    EnsureTarget();
+    time_ = time_ > 1000.0f ? 0.0f : time_ + 1.0f / 60.0f;
+    const bool csm    = frame_.UseCSM && frame_.CascadeArray != 0 && frame_.CascadeCount > 0;
+    const int  lights = frame_.LightCount < kMaxLights ? frame_.LightCount : kMaxLights;
+    const int  spots  = frame_.SpotShadowArray != 0 ? frame_.SpotShadowCount : 0;
+    const bool air    = density_ > 0.0f || fogDensity_ > 0.0f;
+
+    // 1. The air, at half resolution (none: the target is cleared and the picture goes through).
+    glBindFramebuffer(GL_FRAMEBUFFER, airFBO_);
+    glViewport(0, 0, static_cast<GLsizei>(airWidth_), static_cast<GLsizei>(airHeight_));
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, frame_.DepthTexture);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, csm ? frame_.CascadeArray : 0);
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, spots > 0 ? frame_.SpotShadowArray : 0);
+    if (air) {
+        SetAirUniforms(*shader_, csm, lights, spots);
+        RenderQuad();
+    } else {
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+
+    // 2. Over the picture.
+    glBindFramebuffer(GL_FRAMEBUFFER, outputFBO);
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    glClear(GL_COLOR_BUFFER_BIT);
+    compositeShader_->bind();
+    compositeShader_->setInt("uSceneTexture", 0);
+    compositeShader_->setInt("uAirTexture", 2);
+    compositeShader_->setInt("uDepthTexture", 1);
+    compositeShader_->setVec2("uAirTexel", glm::vec2(1.0f / static_cast<float>(airWidth_), 1.0f / static_cast<float>(airHeight_)));
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    glBindTexture(GL_TEXTURE_2D, airTexture_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, inputTexture);
+    RenderQuad();
+
+    // 3. The dust, added at full resolution: a speck is about a pixel wide.
+    if (dust_ > 0.0f && dustShader_) {
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, csm ? frame_.CascadeArray : 0);
+        SetAirUniforms(*dustShader_, csm, lights, spots);
+        dustShader_->setFloat("uDust", dust_);
+        dustShader_->setVec2("uScreen", glm::vec2(static_cast<float>(viewport[2] > 0 ? viewport[2] : 1), static_cast<float>(viewport[3] > 0 ? viewport[3] : 1)));
+        const bool traced = frame_.OccluderNodes != 0 && frame_.OccluderShapes != 0;
+        dustShader_->setInt("uOccluderCount", traced ? frame_.OccluderCount : 0);
+        if (traced) {
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, frame_.OccluderNodes);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, frame_.OccluderShapes);
+        }
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        RenderQuad();
+        glDisable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    }
+
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glEnable(GL_DEPTH_TEST);
+}
+
+void VolumetricPass::RenderUI() {
+    ImGui::SliderFloat("Haze (per m)", &density_, 0.0f, 0.2f, "%.4f");
+    ImGui::SliderFloat("Fog at its base (per m)", &fogDensity_, 0.0f, 0.3f, "%.4f");
+    ImGui::SliderFloat("Fog falloff (per m)", &fogFalloff_, 0.01f, 2.0f);
+    ImGui::SliderFloat("Fog base height", &fogBase_, -20.0f, 50.0f);
+    ImGui::SliderFloat("Anisotropy", &anisotropy_, 0.0f, 0.9f);
+    ImGui::SliderFloat("Stepped distance", &maxDistance_, 10.0f, 200.0f);
+    ImGui::SliderInt("Steps", &steps_, 4, 48);
+    ImGui::SliderFloat("Dust", &dust_, 0.0f, 3.0f);
+}
+
+void VolumetricPass::RenderQuad() {
+    glBindVertexArray(quadVAO_);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+}
+
+} // namespace se

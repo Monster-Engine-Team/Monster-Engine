@@ -35,6 +35,10 @@ public:
     float& Highlights() { return highlights_; }
     float& VignetteIntensity() { return vignetteIntensity_; }
     float& VignetteFalloff() { return vignetteFalloff_; }
+    // Night vision (an image intensifier): 0 off, 1 on. The gain is how much a dark scene is
+    // brightened before the green phosphor saturates.
+    float& NightVision() { return nightVision_; }
+    float& NightVisionGain() { return nightVisionGain_; }
 
 private:
     void RenderQuad();
@@ -54,6 +58,9 @@ private:
     float highlights_ = 0.011f;
     float vignetteIntensity_ = 0.726f;
     float vignetteFalloff_ = 0.347f;
+    float nightVision_ = 0.0f;
+    float nightVisionGain_ = 14.0f;
+    float grainTime_ = 0.0f;
 };
 
 } // namespace se

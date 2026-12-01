@@ -7,6 +7,13 @@ uniform sampler2D uHDRTexture;
 uniform float uExposure;
 uniform float uGamma;
 uniform int uTonemapOperator;
+// Exposure that follows the picture, as an eye or a camera does: the scene's mean luminance,
+// eased over time (a 1 x 1 texture the pass keeps), is brought to uKey. Off (0): uExposure alone.
+uniform sampler2D uAdaptedLuminance;
+uniform float uAutoExposure;
+uniform float uKey;
+uniform float uMinExposure;
+uniform float uMaxExposure;
 
 // ACES Filmic Tone Mapping
 vec3 ACESFilm(vec3 x) {
@@ -88,7 +95,13 @@ vec3 AgX(vec3 color) {
 
 void main() {
     vec3 hdr = texture(uHDRTexture, vTexCoord).rgb;
-    hdr *= uExposure;
+    if (any(isnan(hdr)) || any(isinf(hdr))) hdr = vec3(0.0);
+    float exposure = uExposure;
+    if (uAutoExposure > 0.5) {
+        float seen = max(texelFetch(uAdaptedLuminance, ivec2(0), 0).r, 1e-3);
+        exposure *= clamp(uKey / seen, uMinExposure, uMaxExposure);
+    }
+    hdr *= exposure;
     
     vec3 ldr;
     switch (uTonemapOperator) {
