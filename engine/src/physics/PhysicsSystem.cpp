@@ -14,6 +14,7 @@
 #include "engine/ecs/Scene.h"
 #include "engine/ecs/SimpleComponents.h"
 #include "engine/physics/Collider.h"
+#include "engine/physics/PhysicsDebugDraw.h"
 #include "engine/physics/RigidbodyComponent.h"
 #include "engine/physics/ShapeCache.h"
 
@@ -73,9 +74,8 @@ void PhysicsSystem::Initialize(const PhysicsConfig& config) {
     dynamics_world_->getSolverInfo().m_numIterations = config_.solverIterations;
     dynamics_world_->getSolverInfo().m_splitImpulse  = true;
 
-    // TODO: Implement Filament-based physics debug drawer
-    // debug_drawer_ = new PhysicsDebugDraw();
-    // dynamics_world_->setDebugDrawer(debug_drawer_);
+    debug_drawer_ = new PhysicsDebugDraw();
+    dynamics_world_->setDebugDrawer(debug_drawer_);
     
     // Set pre-tick callback to sync game logic with physics substeps
     // isPreTick=true means callback runs BEFORE each substep
@@ -90,6 +90,12 @@ void PhysicsSystem::Initialize(const PhysicsConfig& config) {
     running_ = true;
     // NOTE: No separate physics thread! Bullet MT manages its own worker threads internally.
     // stepSimulation is called from Update() on the main thread.
+}
+
+void PhysicsSystem::SetDebugDrawMode(int mode) {
+    if (debug_drawer_) {
+        static_cast<btIDebugDraw*>(debug_drawer_)->setDebugMode(mode);
+    }
 }
 
 void PhysicsSystem::Shutdown() {
@@ -127,8 +133,7 @@ void PhysicsSystem::Shutdown() {
         delete overlapping_pair_cache_broadphase_interface_;
         delete dispatcher_;
         delete collision_configuration_;
-        // debug_drawer_ no longer created — Filament debug draw TBD
-        debug_drawer_ = nullptr;
+        delete debug_drawer_;
 
         // Reset task scheduler
         if (task_scheduler_) {
@@ -138,14 +143,6 @@ void PhysicsSystem::Shutdown() {
         }
 
         dynamics_world_ = nullptr;
-    }
-}
-
-void PhysicsSystem::SetDebugDrawMode(int mode) {
-    if (dynamics_world_) {
-        if (auto* debugDrawer = dynamics_world_->getDebugDrawer()) {
-            debugDrawer->setDebugMode(mode);
-        }
     }
 }
 
@@ -454,17 +451,15 @@ void PhysicsSystem::RemoveBodyInternal(btRigidBody* body) {
 }
 
 void PhysicsSystem::RenderDebug(const Camera& camera) {
-    // TODO: Implement Filament-based physics debug rendering
-    // std::lock_guard<std::mutex> lock(physics_mutex_);
-    // if (dynamics_world_ && debug_drawer_) {
-    //     dynamics_world_->debugDrawWorld();
-    //     debug_drawer_->Flush(camera);
-    // }
+    std::lock_guard<std::mutex> lock(physics_mutex_);
+    if (dynamics_world_ && debug_drawer_) {
+        dynamics_world_->debugDrawWorld();
+        debug_drawer_->Flush(camera);
+    }
 }
 
 void PhysicsSystem::UpdateDebugDraw(float dt) {
-    // TODO: Implement Filament-based physics debug draw update
-    // if (debug_drawer_) { debug_drawer_->UpdateTimedElements(dt); }
+    if (debug_drawer_) { debug_drawer_->UpdateTimedElements(dt); }
 }
 
 struct RaycastCallback : public btCollisionWorld::ClosestRayResultCallback {
@@ -597,3 +592,4 @@ bool PhysicsSystem::OverlapAABB(const glm::vec3& min, const glm::vec3& max) {
     return callback.hasOverlap;
 }
 }  // namespace se
+

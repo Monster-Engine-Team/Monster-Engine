@@ -6,8 +6,11 @@
 layout(location = 0) in vec3 a_Position;
 layout(location = 1) in vec3 a_Normal;
 layout(location = 2) in vec2 a_TexCoord;
-layout(location = 3) in ivec4 a_BoneIDs;
-layout(location = 4) in vec4 a_BoneWeights;
+// As the mesh lays them out (SkinnedMesh.cpp; 3 and 4 are its tangent and bitangent): read from
+// there, the weights came out as nothing and the body was drawn here as it was modelled, arms out,
+// a second body in the depth that everything reading it took for real (a ghost against the sky).
+layout(location = 5) in ivec4 a_BoneIDs;
+layout(location = 6) in vec4 a_BoneWeights;
 
 out vec3 v_WorldPos;
 out vec3 v_Normal;
@@ -17,7 +20,7 @@ uniform mat4 uView;
 uniform mat4 uProj;
 uniform mat4 uModel;
 
-const int MAX_BONES = 100;
+const int MAX_BONES = 128;
 uniform mat4 uBoneMatrices[MAX_BONES];
 uniform bool uHasBones;
 

@@ -11,6 +11,18 @@
 #include "../include/pbr_ibl.glsl"
 #include "../include/pbr_fog.glsl"
 #include "../include/pbr_contact_shadows.glsl"
+#include "../include/point_lights.glsl"
+#include "../include/scene_light.glsl"
+#include "../include/sun_shadow.glsl"
+#include "../include/decals.glsl"
+
+// 0 keeps the engine's fills under the indirect light (a floor of 8% of the diffuse colour, an
+// all-round ambient, a rim light); 1 removes them: only light that is there.
+uniform float uAmbientFloorCut;
+
+// Screen-space ambient occlusion (the renderer's standalone pass), by screen position.
+layout(binding = 13) uniform sampler2D uSSAOTexture;
+uniform int uHasSSAO;
 
 // -----------------------------------------------------------------------------
 // Inputs from Vertex Shader
@@ -21,6 +33,7 @@ in vec2 v_TexCoord;
 in vec3 v_ViewPos;
 in vec4 v_LightSpacePos;
 in mat3 v_TBN;
+in vec2 v_LightUV;   // the mesh's place in the lightmap (negative: none)
 
 out vec4 FragColor;
 
@@ -87,6 +100,14 @@ uniform float uSubsurfacePower;
 uniform float uThickness;
 uniform float uTransmission;
 uniform float uIOR;
+// Clear glass: the share of what is behind it the pane lets through (0: not glass). Drawn after
+// everything else, blended over it and not into the depth (SceneRenderer::RenderGlassPass).
+uniform float uGlass;
+uniform float uGlassDirt;    // 0: clean. Up to 1: dust and wiping marks on the pane, that catch the light
+uniform int   uGlassBehindOn;  // 1: the picture behind the glass is in uGlassBehind (it is seen a little bent)
+layout(binding = 31) uniform sampler2D uGlassBehind;
+// Across a pane: its two coordinates in its own plane, from the world's.
+vec2 glassPlane(vec3 p, vec3 n) { return abs(n.y) > 0.7 ? p.xz : (abs(n.x) > abs(n.z) ? p.zy : p.xy); }
 
 // Legacy fallback
 uniform float uShininess;
@@ -110,10 +131,6 @@ uniform int uHasGI;
 uniform float uGIIntensity;
 
 // CSM (Cascaded Shadow Maps) Uniforms
-uniform int uUseCSM;
-uniform sampler2DArray uShadowCascades;
-uniform mat4 uCascadeMatrices[4];
-uniform float uCascadeSplits[4];
 uniform int uCascadeCount;
 uniform int uVisualizeCascades;
 
@@ -167,46 +184,7 @@ float CalculateShadow(vec4 lightSpacePos, vec3 normal, vec3 lightDir) {
 // -----------------------------------------------------------------------------
 // CSM Shadow Calculation
 // -----------------------------------------------------------------------------
-int getCascadeIndex(float viewDepth) {
-    for (int i = 0; i < 4; i++) {
-        if (viewDepth < uCascadeSplits[i]) return i;
-    }
-    return 3;
-}
-
-float CalculateCascadedShadow(vec3 worldPos, float viewDepth, vec3 normal, vec3 lightDir) {
-    int cascade = getCascadeIndex(viewDepth);
-    vec4 shadowCoord = uCascadeMatrices[cascade] * vec4(worldPos, 1.0);
-    vec3 projCoords = shadowCoord.xyz / shadowCoord.w;
-    projCoords = projCoords * 0.5 + 0.5;
-    
-    if (projCoords.z > 1.0 || projCoords.z < 0.0) return 0.0;
-    if (projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0) return 0.0;
-    
-    float ndotl = max(dot(normal, lightDir), 0.0);
-    float baseBias = 0.0001 * (1.0 + float(cascade) * 0.3);
-    float bias = max(baseBias * (1.0 - ndotl), baseBias * 0.05);
-    
-    // PCF 3x3
-    float shadow = 0.0;
-    vec2 texelSize = 1.0 / vec2(textureSize(uShadowCascades, 0).xy);
-    for (int x = -1; x <= 1; ++x) {
-        for (int y = -1; y <= 1; ++y) {
-            vec3 sampleCoord = vec3(projCoords.xy + vec2(x, y) * texelSize, float(cascade));
-            float pcfDepth = texture(uShadowCascades, sampleCoord).r;
-            shadow += projCoords.z - bias > pcfDepth ? 1.0 : 0.0;
-        }
-    }
-    shadow /= 9.0;
-    
-    // Edge fade
-    float fadeStart = 0.85;
-    vec2 absCoord = abs(projCoords.xy * 2.0 - 1.0);
-    float maxCoord = max(absCoord.x, absCoord.y);
-    float edgeFade = maxCoord > fadeStart ? 1.0 - smoothstep(fadeStart, 1.0, maxCoord) : 1.0;
-    
-    return shadow * edgeFade;
-}
+// (The sun's shadow from the cascades: include/sun_shadow.glsl.)
 
 // -----------------------------------------------------------------------------
 // Build MaterialInputs from uniforms and textures
@@ -250,7 +228,9 @@ MaterialInputs getMaterialInputs(vec3 normal) {
     m.ambientOcclusion = uHasAO == 1 ? texture(uAOMap, v_TexCoord).r : 1.0;
     m.ambientOcclusion = mix(1.0, m.ambientOcclusion, uAOFactor * uAOStrength);
     
-    // Emissive
+    // Emissive: the material's colour of light, times its map where it has one. (With no map the
+    // colour was multiplied by nothing: a surface said to glow gave no light at all.)
+    m.emissive = vec4(1.0);
     if (uHasEmissive == 1) {
         m.emissive = vec4(pow(texture(uEmissiveMap, v_TexCoord).rgb, vec3(2.2)), 1.0);
     }
@@ -281,6 +261,7 @@ MaterialInputs getMaterialInputs(vec3 normal) {
 void main() {
     // 1. Sample/compute normal
     vec3 normal;
+    vec3 tangentW = vec3(0.0), bitangentW = vec3(0.0);  // the tangent frame, where there is one
     if (uHasNormal == 1) {
         // Check if TBN is valid (primitives without tangent data will have zero vectors)
         bool hasTangent = length(v_TBN[0]) > 0.1 && length(v_TBN[1]) > 0.1;
@@ -299,11 +280,20 @@ void main() {
             vec2 dTexdy = dFdy(v_TexCoord);
             
             vec3 N = normalize(v_Normal);
-            vec3 T = normalize(dPosdx * dTexdy.y - dPosdy * dTexdx.y);
-            vec3 B = normalize(dPosdy * dTexdx.x - dPosdx * dTexdy.x);
-            mat3 TBN = mat3(T, B, N);
-            
-            normal = normalize(TBN * normalMapValue);
+            vec3 Traw = dPosdx * dTexdy.y - dPosdy * dTexdx.y;
+            vec3 Braw = dPosdy * dTexdx.x - dPosdx * dTexdy.x;
+            // Square to the normal, and nothing at all where the derivatives give no direction
+            // (a pixel on an edge, a texture seen from far): a tangent of no length made the
+            // normal, and the pixel, not a number.
+            Traw -= N * dot(N, Traw);
+            Braw -= N * dot(N, Braw);
+            if (dot(Traw, Traw) > 1e-20 && dot(Braw, Braw) > 1e-20) {
+                mat3 TBN = mat3(normalize(Traw), normalize(Braw), N);
+                normal = normalize(TBN * normalMapValue);
+                tangentW = TBN[0], bitangentW = TBN[1];
+            } else {
+                normal = N;
+            }
         }
     } else {
         normal = normalize(v_Normal);
@@ -311,21 +301,44 @@ void main() {
     
     // 2. Build MaterialInputs from uniforms/textures
     MaterialInputs material = getMaterialInputs(normal);
+    // Marks on the surface (a hole, a stain, a skid): its own colour and roughness there.
+    if (uDecalCount > 0 && uGlass <= 0.0) applyDecals(v_FragPos, normalize(v_Normal), material.baseColor.rgb, material.roughness);
+    material.roughness = specularAntiAliasing(material.roughness, normal);
     
     // 3. Initialize ShadingData
     ShadingData shading = initShadingData(v_FragPos, normal, v_ViewPos);
     
-    // Use TBN for anisotropy if available
-    if (uHasNormal == 1) {
+    // Use TBN for anisotropy if available (primitives have none: their tangents have no length)
+    if (uHasNormal == 1 && length(v_TBN[0]) > 0.1 && length(v_TBN[1]) > 0.1) {
         shading.tangent = normalize(v_TBN[0]);
         shading.bitangent = normalize(v_TBN[1]);
+    } else if (uAnisotropy != 0.0) {
+        // No tangents in the mesh: along the texture's u, from how it lies on the surface.
+        if (dot(tangentW, tangentW) < 0.5) {
+            vec3 N  = normalize(v_Normal);
+            vec3 T  = dFdx(v_FragPos) * dFdy(v_TexCoord).y - dFdy(v_FragPos) * dFdx(v_TexCoord).y;
+            T      -= N * dot(N, T);
+            tangentW   = dot(T, T) > 1e-20 ? normalize(T) : normalize(cross(N, abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+            bitangentW = cross(N, tangentW);
+        }
+        shading.tangent   = tangentW;
+        shading.bitangent = bitangentW;
     }
     
     // 4. Convert to PixelParams for shading
     PixelParams pixel = getPixelParams(material, shading);
-    
+    // Glass scatters none of the light, it mirrors and lets it through; the dirt on it does: a
+    // film of dust, thicker in patches, and the streaks a cloth left (fine, along the pane).
+    float glassDirt = 0.0;
+    if (uGlass > 0.0) {
+        vec2 g    = glassPlane(v_FragPos, normalize(v_Normal));
+        glassDirt = uGlassDirt * (0.18 + 0.55 * smoothstep(0.45, 0.85, decalNoise(g * 2.1)) + 0.35 * smoothstep(0.5, 0.9, decalNoise(vec2(g.x * 1.3 + g.y * 0.6, g.y * 22.0))) *
+                                                                                                 decalNoise(g * 0.9 + 7.0));
+        pixel.diffuseColor = vec3(0.5, 0.49, 0.46) * (0.30 * glassDirt);
+    }
+
     // 5. Create directional light
-    Light light = createDirectionalLight(uLightDirection, uLightColor, uLightIntensity);
+    Light light = createDirectionalLight(uLightDirection, uLightColor, uLightIntensity * cloudShade(v_FragPos));
     light.NoL = saturate(dot(normal, light.l));
     
     // 6. Calculate shadow
@@ -338,8 +351,10 @@ void main() {
             shadow = CalculateShadow(v_LightSpacePos, normal, light.l);
         }
     }
-    float visibility = 1.0 - shadow * 0.65;
-    
+    float visibility = 1.0 - shadow * sunShadowStrength();
+    // The last centimetres of the sun's shadow, where things touch (contact_shadow.glsl).
+    if (visibility > 0.0 && light.NoL > 0.0) visibility *= mix(1.0, contactLit(v_FragPos, normal, light.l, 1e6, 10), sunShadowStrength() * smoothstep(0.08, 0.35, light.NoL));
+
     // Apply contact shadows (screen-space detail shadows)
     if (uContactShadowsEnabled == 1 && visibility > 0.0 && light.NoL > 0.0) {
         int steps = uContactShadowSteps > 0 ? uContactShadowSteps : 16;
@@ -350,7 +365,14 @@ void main() {
         );
         visibility *= (1.0 - contactShadow * 0.5);
     }
-    
+
+    // Screen-space ambient occlusion, where the renderer made it (the corners of a room, under
+    // furniture): the darker of it and the material's own.
+    if (uHasSSAO == 1 && uScreenSize.x > 0.0 && uGlass <= 0.0) {  // (glass: the screen's occlusion there is that of what is behind it)
+        float ssao = texture(uSSAOTexture, gl_FragCoord.xy / uScreenSize).r;
+        material.ambientOcclusion = min(material.ambientOcclusion, mix(1.0, ssao, saturate(uAOStrength)));
+    }
+
     // Apply micro-shadowing from AO
     visibility *= computeMicroShadowing(light.NoL, material.ambientOcclusion);
     
@@ -374,14 +396,21 @@ void main() {
     }
     
     // 7. Evaluate direct lighting using Filament pipeline
-    vec3 directLight = surfaceShading(pixel, shading, light, visibility);
-    
-    // 8. Evaluate IBL (indirect lighting)
-    vec3 indirectLight = vec3(0.0);
-    
+    // (No pixel is lit by the sun to more than a few times what falls on it: its glint in a small
+    // smooth thing is a spark that the bloom spreads.)
+    vec3 directLight = min(surfaceShading(pixel, shading, light, visibility), uLightColor * (uLightIntensity * 4.0));
+    vec3 lampLight   = evaluatePointLights(pixel, shading, v_FragPos, normal);
+    // Debug views of the direct light's parts: 11 the sun's, 12 the lamps'.
+    if (uDebugMode == 11) { FragColor = vec4(directLight, 1.0); return; }
+    if (uDebugMode == 12) { FragColor = vec4(lampLight, 1.0); return; }
+    directLight += lampLight;
+
+    // 8. Evaluate IBL (indirect lighting): what the sky gives, diffuse and specular apart
+    vec3 skyDiffuse = vec3(0.0), skySpecular = vec3(0.0);
+
     if (uHasIBLCubemaps == 1) {
         // HDR cubemap-based IBL (highest quality)
-        indirectLight = evaluateIBL_Cubemap(
+        evaluateIBL_CubemapSplit(
             uIrradianceMap,
             uPrefilteredMap,
             uDfgLut,
@@ -393,41 +422,96 @@ void main() {
             normal,
             shading.reflected,
             shading.NoV,
-            uIBLIntensity
+            uIBLIntensity,
+            skyDiffuse,
+            skySpecular
         );
     } else if (length(uSH[0]) > 0.001) {
         // Diffuse IBL via Spherical Harmonics (fallback)
         vec3 irradiance = irradianceSH(normal, uSH);
         vec3 Fd = pixel.diffuseColor * irradiance * Fd_Lambert();
-        
+
         // Specular IBL approximation
         vec2 dfg = prefilteredDFG_Karis(shading.NoV, pixel.perceptualRoughness);
         vec3 specularColor = pixel.f0 * dfg.x + vec3(pixel.f90 * dfg.y);
         float specularAttenuation = 1.0 - pixel.roughness * 0.5;
         vec3 Fr = irradiance * specularColor * specularAttenuation;
-        
-        indirectLight = (Fd + Fr) * uIBLIntensity;
+
+        skyDiffuse  = Fd * uIBLIntensity;
+        skySpecular = Fr * uIBLIntensity;
     } else {
         // Fallback ambient
         vec3 ambientColor = mix(uGroundColor, uSkyColor, normal.y * 0.5 + 0.5);
-        indirectLight = pixel.diffuseColor * ambientColor * uAmbientStrength;
+        skyDiffuse = pixel.diffuseColor * ambientColor * uAmbientStrength;
     }
-    
+    // Debug views of the environment light's parts: 7 its specular, 8 its diffuse, 9 the DFG
+    // table's two terms (red: scale, green: bias), 10 the environment as this roughness sees it.
+    if (uDebugMode == 7) { FragColor = vec4(skySpecular, 1.0); return; }
+    if (uDebugMode == 8) { FragColor = vec4(skyDiffuse, 1.0); return; }
+    if (uDebugMode == 9) { FragColor = vec4(prefilteredDFG_LUT(uDfgLut, shading.NoV, pixel.perceptualRoughness), 0.0, 1.0); return; }
+    if (uDebugMode == 10) { FragColor = vec4(textureLod(uPrefilteredMap, shading.reflected, pixel.perceptualRoughness * uMaxPrefilteredLod).rgb, 1.0); return; }
+
+    // Baked light probes take the sky's place where a volume covers the point.
+    float skyOpen;
+    vec3  roomMirror    = mix(pixel.f0, vec3(pixel.f90), pow(1.0 - saturate(shading.NoV), 5.0)) * (1.0 - pixel.roughness);
+    // (A room's own reflection, where there is one: by the share of its surroundings the surface mirrors.)
+    vec3  mirrored      = ((uReflCount > 0 || uSsrOn == 1) && uHasIBLCubemaps == 1) ? iblMirrored(uDfgLut, pixel.f0, pixel.f90, shading.NoV, pixel.perceptualRoughness) : roomMirror;
+    vec4  baked         = (uHasLightmap == 1 && v_LightUV.x >= 0.0) ? vec4(max(texture(uLightmap, v_LightUV).rgb, vec3(0.0)), 1.0) : vec4(0.0);
+    vec3  indirectLight = indirectWithProbes(skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, pixel.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, baked, skyOpen);
+    // A clear coat (car paint, lacquer) mirrors its surroundings too, not only the lamps: the sky
+    // where it is open, the room's picture, what is on the screen. That is most of what makes
+    // paint look like paint: sharp reflections lying on a colour that is itself matt.
+    if (uClearCoat > 0.0) {
+        float coatF   = (0.04 + 0.96 * pow(1.0 - saturate(shading.NoV), 5.0)) * uClearCoat;
+        vec3  coatSky = uHasIBLCubemaps == 1 ? textureLod(uPrefilteredMap, shading.reflected, uClearCoatRoughness * uMaxPrefilteredLod).rgb * uIBLIntensity * skyOpen : vec3(0.0);
+        vec3  coatRoom;
+        float coatRef;
+        float coatW = localReflection(v_FragPos, shading.reflected, uClearCoatRoughness, coatRoom, coatRef);
+        vec3  coat  = coatSky * (1.0 - coatW) + coatRoom;
+        vec4  coatSeen = screenReflection(v_FragPos, normal, shading.reflected, uClearCoatRoughness);
+        if (coatSeen.a > 0.0) coat = mix(coat, coatSeen.rgb, coatSeen.a);
+        indirectLight = indirectLight * (1.0 - coatF) + coat * coatF;
+    }
+
+    // Debug views of the baked light: 13 the light the bake gives the surface, on white (no sun, no
+    // lamps, no colour of its own); 14 the same with the lightmap's texels ruled on it (surfaces
+    // lit by the probes are ruled in blue, half a metre apart); 15 what the surface gives off.
+    if (uDebugMode == 13 || uDebugMode == 14) {
+        vec3  e, ambient;
+        float w = baked.a;
+        e = baked.rgb;
+        if (baked.a < 0.5) w = lightProbes(v_FragPos, normal, e, ambient);
+        vec3 shown = e * (1.0 / 3.14159265) * w;
+        if (uDebugMode == 14) {
+            vec2 cell = baked.a > 0.5 ? fract(v_LightUV * vec2(textureSize(uLightmap, 0))) : fract(v_FragPos.xz * 2.0);
+            float line = step(min(min(cell.x, 1.0 - cell.x), min(cell.y, 1.0 - cell.y)), 0.06);
+            shown = mix(shown, baked.a > 0.5 ? vec3(1.0, 0.25, 0.0) : vec3(0.0, 0.35, 1.0), line * 0.6);
+        }
+        FragColor = vec4(shown, 1.0);
+        return;
+    }
+    if (uDebugMode == 15) { FragColor = vec4(material.emissive.rgb, 1.0); return; }
+
     // 9. Apply AO with multi-bounce correction
     vec3 aoColor = multiBounceAO(material.ambientOcclusion, pixel.diffuseColor);
     float specAO = specularAO(shading.NoV, material.ambientOcclusion, pixel.roughness);
-    indirectLight *= aoColor;
-    
+    // (Baked light already holds the dark of a corner: the screen's own estimate of it counts for half there.)
+    indirectLight *= baked.a > 0.5 ? sqrt(aoColor) : aoColor;
+
+    // The three fills below are not light that is there: uAmbientFloorCut takes them away
+    // (and under a roof they go with the sky they stand for).
+    float fills = (1.0 - saturate(uAmbientFloorCut)) * skyOpen;
+
     // Omnidirectional ambient (fills deep shadows)
-    vec3 omniAmbient = pixel.diffuseColor * uSH[0] * 0.15;
-    
+    vec3 omniAmbient = pixel.diffuseColor * uSH[0] * 0.15 * fills;
+
     // Rim lighting for edge definition
     float rimFactor = 1.0 - saturate(dot(normal, shading.view));
     rimFactor = pow(rimFactor, 3.0) * 0.3;
-    vec3 rimLight = uSkyColor * rimFactor * (1.0 - material.metallic);
-    
+    vec3 rimLight = uSkyColor * rimFactor * (1.0 - material.metallic) * fills * (uGlass > 0.0 ? 0.0 : 1.0);
+
     // Minimum ambient floor
-    vec3 minAmbient = pixel.diffuseColor * 0.08;
+    vec3 minAmbient = pixel.diffuseColor * 0.08 * fills;
     indirectLight = max(indirectLight + omniAmbient + rimLight, minAmbient);
     
     // 10. GI contribution (Radiance Cascades / SSGI)
@@ -446,12 +530,39 @@ void main() {
     
     // 11. Combine all lighting
     vec3 hdrColor = directLight + indirectLight + material.emissive.rgb;
-    
+    // One pixel that is not a number, or brighter than anything lit can be, becomes a white
+    // spark once the bloom spreads it.
+    hdrColor = safeRadiance(hdrColor);
+    // Glass: a thin pane mirrors at both its faces, 2F / (1 + F) of the light (F, one face's at
+    // this angle: what the lighting above already weighs its mirroring by), and lets the rest
+    // through, times what the glass itself lets pass (the blend: this over what is behind).
+    float glassR = 0.0;
+    if (uGlass > 0.0) {
+        float F  = 0.04 + 0.96 * pow(1.0 - saturate(shading.NoV), 5.0);
+        glassR   = 2.0 * F / (1.0 + F);
+        hdrColor *= 2.0 / (1.0 + F);
+    }
+
     // 12. Tone mapping, gamma correction, and dithering
     float exposure = uExposure > 0.0 ? uExposure : 1.0;
     vec3 ldrColor = finalColorOutputDithered(hdrColor, exposure, gl_FragCoord.xy);
     
-    vec4 color = vec4(ldrColor, material.baseColor.a);
+    vec4 color = vec4(ldrColor, uGlass > 0.0 ? 1.0 - (1.0 - glassR) * uGlass * (1.0 - 0.25 * glassDirt) : material.baseColor.a);
+    // No pane is quite flat: what is behind it is seen a little out of place, by how the glass
+    // waves there, less the further off the pane is. The blend lays what is straight behind
+    // under this; the difference between that and what is seen bent is added here.
+    if (uGlass > 0.0 && uGlassBehindOn == 1) {
+        vec2  g    = glassPlane(v_FragPos, normalize(v_Normal)) * 1.7;
+        vec2  wave = vec2(decalNoise(g + vec2(0.37, 0.0)) - decalNoise(g - vec2(0.37, 0.0)), decalNoise(g + vec2(0.0, 0.37)) - decalNoise(g - vec2(0.0, 0.37)));
+        float away = 1.0 / gl_FragCoord.w;
+        vec2  size = vec2(textureSize(uGlassBehind, 0));
+        vec2  uv   = gl_FragCoord.xy / size, bent = uv + wave * (0.012 / max(away, 0.6));
+        // Only what is behind the pane (not a thing in front of it, pulled into the glass).
+        if (all(greaterThan(bent, vec2(0.0))) && all(lessThan(bent, vec2(1.0))) && ssrSceneAhead(bent) > away) {
+            vec3 moved = textureLod(uGlassBehind, bent, 0.0).rgb - textureLod(uGlassBehind, uv, 0.0).rgb;
+            if (!any(isnan(moved)) && !any(isinf(moved))) color.rgb += moved * (1.0 - color.a);
+        }
+    }
 
     // Debug visualization: tint by cascade
     if (uVisualizeCascades == 1) {

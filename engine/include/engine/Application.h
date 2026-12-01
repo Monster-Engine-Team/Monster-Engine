@@ -4,19 +4,12 @@
 #include <vector>
 
 #include "Engine.h"
+#include "engine/ImGuiLayer.h"
 #include "engine/Layer.h"
+#include "engine/Renderer.h"
 #include "engine/Window.h"
 #include "engine/events/EventBus.h"
 #include "engine/events/Events.h"
-#include "engine/renderer/FilamentContext.h"
-#include "engine/renderer/FilamentRenderer.h"
-#include "engine/renderer/MaterialSystem.h"
-#include "engine/renderer/MeshSystem.h"
-#include "engine/renderer/LightSystem.h"
-#include "engine/renderer/TextureSystem.h"
-#include "engine/renderer/FilamentModelLoader.h"
-#include "engine/renderer/RenderSettingsSystem.h"
-#include "engine/ui/imgui/ImGuiRenderer.h"
 
 namespace se {
 
@@ -29,7 +22,7 @@ struct ApplicationSpecification {
     std::string           WorkingDirectory;
     bool                  StartMaximized = true;
     bool                  Resizable      = true;
-    bool                  EnableImGui    = false;
+    bool                  EnableImGui    = true;
     std::filesystem::path IconPath;
 };
 
@@ -61,32 +54,8 @@ class Application {
     Window& GetWindow() {
         return *window_;
     }
-    FilamentContext& GetFilamentContext() {
-        return *filament_context_;
-    }
-    FilamentRenderer& GetFilamentRenderer() {
-        return *filament_renderer_;
-    }
-    MaterialSystem& GetMaterialSystem() {
-        return *material_system_;
-    }
-    MeshSystem& GetMeshSystem() {
-        return *mesh_system_;
-    }
-    LightSystem& GetLightSystem() {
-        return *light_system_;
-    }
-    TextureSystem& GetTextureSystem() {
-        return *texture_system_;
-    }
-    FilamentModelLoader& GetModelLoader() {
-        return *model_loader_;
-    }
-    RenderSettingsSystem& GetRenderSettingsSystem() {
-        return *render_settings_system_;
-    }
-    ui::imgui::ImGuiRenderer* GetImGuiRenderer() {
-        return imgui_renderer_.get();
+    Renderer& GetRenderer() {
+        return *renderer_;
     }
     EventBus& GetEventBus() {
         return *event_bus_;
@@ -108,21 +77,14 @@ class Application {
     float GetTime();
 
    private:
-    // Event handlers
+    // Event handlers for the new EventBus system
     bool OnWindowResize(const WindowResizeEvent& e);
     bool OnWindowMinimize(const WindowMinimizeEvent& e);
     bool OnWindowClose(const WindowCloseEvent& e);
 
-    std::unique_ptr<Window>           window_;
-    std::unique_ptr<FilamentContext>   filament_context_;
-    std::unique_ptr<FilamentRenderer> filament_renderer_;
-    std::unique_ptr<MaterialSystem>   material_system_;
-    std::unique_ptr<MeshSystem>       mesh_system_;
-    std::unique_ptr<LightSystem>      light_system_;
-    std::unique_ptr<TextureSystem>    texture_system_;
-    std::unique_ptr<FilamentModelLoader> model_loader_;
-    std::unique_ptr<RenderSettingsSystem> render_settings_system_;
-    std::unique_ptr<ui::imgui::ImGuiRenderer> imgui_renderer_;
+    std::unique_ptr<Window>     window_;
+    std::unique_ptr<Renderer>   renderer_;
+    std::shared_ptr<ImGuiLayer> imguiLayer_;
 
     ApplicationSpecification specification_;
 

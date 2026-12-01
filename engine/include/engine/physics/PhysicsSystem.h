@@ -105,9 +105,9 @@ class PhysicsSystem {
     PhysicsDebugDraw* GetDebugDrawer() {
         return debug_drawer_;
     }
-    void SetDebugDrawMode(int mode);
 
     void UpdateDebugDraw(float dt);
+    void SetDebugDrawMode(int mode);
 
     // Force processing of any pending add/remove body commands
     // Call this before raycasting if bodies were recently added

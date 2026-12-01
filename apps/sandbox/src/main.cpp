@@ -1,30 +1,30 @@
 #include <engine/Application.h>
 #include <engine/Log.h>
-#include "ThirdPersonLayer.h"
 
+#include "AppLayer.h"
+#include "ThirdPersonLayer.h"
+#include "UILayer.h"
+#include "engine/ui/RmlUiLayer.h"
+#include "event_sample/EventSampleLayer.h"
+#include "input_sample/InputSampleLayer.h"
+#include "physics_sample/PhysicsSampleLayer.h"
+
+using namespace std;
 using namespace se;
 
 int main() {
     ApplicationSpecification appSpec;
-    appSpec.Name         = "Monster Engine - Third Person Demo";
+    appSpec.Name         = "Simple engine - Third Person Demo";
     appSpec.WindowWidth  = 1280;
     appSpec.WindowHeight = 720;
-    appSpec.EnableImGui  = true;
 
     Application application(appSpec);
-
-    // Push the third-person gameplay layer (Filament rendering + Bullet physics)
+    // application.PushOverlay<RmlUiLayer>();
+    // application.PushLayer<UILayer>();
+    // application.PushLayer<AppLayer>();
     application.PushLayer<ThirdPersonLayer>();
-
-    SE_LOG_INFO("=== Third Person Demo (Filament) ===");
-    SE_LOG_INFO("  WASD - Move");
-    SE_LOG_INFO("  Mouse - Look around");
-    SE_LOG_INFO("  Space - Jump");
-    SE_LOG_INFO("  Shift - Sprint");
-    SE_LOG_INFO("  E - Grab/Release objects");
-    SE_LOG_INFO("  LMB - Shoot");
-    SE_LOG_INFO("  Tab - Toggle mouse capture");
-    SE_LOG_INFO("Close the window to exit.");
-
-    return application.Run();
+    // application.PushLayer<PhysicsSampleLayer>();
+    // application.PushLayer<EventSampleLayer>();
+    application.PushLayer<InputSampleLayer>();
+    application.Run();
 }

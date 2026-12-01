@@ -1,0 +1,184 @@
+#include "engine/renderer/TonemappingPass.h"
+#include "engine/Log.h"
+
+#include <imgui.h>
+
+#include <chrono>
+#include <cmath>
+
+namespace se {
+
+namespace {
+constexpr int kLuminanceSize = 64, kLuminanceLastMip = 6;
+}
+
+void TonemappingPass::Init(uint32_t width, uint32_t height) {
+    width_ = width;
+    height_ = height;
+
+    SE_LOG_INFO("[TonemappingPass] Initializing");
+
+    tonemapShader_ = Shader::CreateFromFiles(
+        "assets/shaders/postprocess/fullscreen_quad.vert",
+        "assets/shaders/postprocess/tonemap.frag"
+    );
+
+    float quadVertices[] = {
+        -1.0f,  1.0f,  0.0f, 1.0f,
+        -1.0f, -1.0f,  0.0f, 0.0f,
+         1.0f, -1.0f,  1.0f, 0.0f,
+        -1.0f,  1.0f,  0.0f, 1.0f,
+         1.0f, -1.0f,  1.0f, 0.0f,
+         1.0f,  1.0f,  1.0f, 1.0f
+    };
+
+    glGenVertexArrays(1, &quadVAO_);
+    glGenBuffers(1, &quadVBO_);
+    glBindVertexArray(quadVAO_);
+    glBindBuffer(GL_ARRAY_BUFFER, quadVBO_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(quadVertices), quadVertices, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+    glBindVertexArray(0);
+
+    // Auto exposure: the scene's log luminance, small, with mips; and what the eye is adapted to.
+    luminanceShader_ = Shader::CreateFromFiles("assets/shaders/postprocess/fullscreen_quad.vert", "assets/shaders/postprocess/luminance.frag");
+    adaptShader_     = Shader::CreateFromFiles("assets/shaders/postprocess/fullscreen_quad.vert", "assets/shaders/postprocess/adapt_luminance.frag");
+    glGenTextures(1, &luminanceTex_);
+    glBindTexture(GL_TEXTURE_2D, luminanceTex_);
+    glTexStorage2D(GL_TEXTURE_2D, kLuminanceLastMip + 1, GL_RG16F, kLuminanceSize, kLuminanceSize);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers(1, &luminanceFBO_);
+    glBindFramebuffer(GL_FRAMEBUFFER, luminanceFBO_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, luminanceTex_, 0);
+    const float start[4] = {0.18f, 0.18f, 0.18f, 1.0f};
+    for (int i = 0; i < 2; ++i) {
+        glGenTextures(1, &adaptTex_[i]);
+        glBindTexture(GL_TEXTURE_2D, adaptTex_[i]);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R16F, 1, 1);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glGenFramebuffers(1, &adaptFBO_[i]);
+        glBindFramebuffer(GL_FRAMEBUFFER, adaptFBO_[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, adaptTex_[i], 0);
+        glClearBufferfv(GL_COLOR, 0, start);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+// Measures the picture and eases the adapted luminance towards it (the viewport is put back).
+void TonemappingPass::Adapt(GLuint inputTexture) {
+    if (!luminanceShader_ || !adaptShader_ || luminanceFBO_ == 0) return;
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const float  dt  = lastTime_ < 0.0 ? 1.0f / 60.0f : static_cast<float>(std::fmin(std::fmax(now - lastTime_, 0.0), 0.25));
+    lastTime_        = now;
+    GLint viewport[4];
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glDisable(GL_DEPTH_TEST);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, luminanceFBO_);
+    glViewport(0, 0, kLuminanceSize, kLuminanceSize);
+    luminanceShader_->bind();
+    luminanceShader_->setInt("uTexture", 0);
+    luminanceShader_->setVec2("uCell", glm::vec2(1.0f / kLuminanceSize));
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, inputTexture);
+    RenderQuad();
+    glBindTexture(GL_TEXTURE_2D, luminanceTex_);
+    glGenerateMipmap(GL_TEXTURE_2D);
+
+    const int to = 1 - adaptNow_;
+    glBindFramebuffer(GL_FRAMEBUFFER, adaptFBO_[to]);
+    glViewport(0, 0, 1, 1);
+    adaptShader_->bind();
+    adaptShader_->setInt("uLogLuminance", 0);
+    adaptShader_->setInt("uPrevious", 1);
+    adaptShader_->setFloat("uLastMip", static_cast<float>(kLuminanceLastMip));
+    adaptShader_->setFloat("uBlend", 1.0f - std::exp(-dt * 2.5f));      // into the light: about half a second
+    adaptShader_->setFloat("uBlendDown", 1.0f - std::exp(-dt * 1.0f));  // into the dark: slower
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, adaptTex_[adaptNow_]);
+    RenderQuad();
+    adaptNow_ = to;
+    glActiveTexture(GL_TEXTURE0);
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+}
+
+void TonemappingPass::Shutdown() {
+    if (quadVAO_) {
+        glDeleteVertexArrays(1, &quadVAO_);
+        quadVAO_ = 0;
+    }
+    if (quadVBO_) {
+        glDeleteBuffers(1, &quadVBO_);
+        quadVBO_ = 0;
+    }
+    tonemapShader_.reset();
+    luminanceShader_.reset();
+    adaptShader_.reset();
+    if (luminanceFBO_) glDeleteFramebuffers(1, &luminanceFBO_);
+    if (luminanceTex_) glDeleteTextures(1, &luminanceTex_);
+    glDeleteFramebuffers(2, adaptFBO_);
+    glDeleteTextures(2, adaptTex_);
+    luminanceFBO_ = luminanceTex_ = 0;
+    adaptFBO_[0] = adaptFBO_[1] = adaptTex_[0] = adaptTex_[1] = 0;
+}
+
+void TonemappingPass::Resize(uint32_t width, uint32_t height) {
+    width_ = width;
+    height_ = height;
+}
+
+void TonemappingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
+    if (autoExposure_) Adapt(inputTexture);
+    glBindFramebuffer(GL_FRAMEBUFFER, outputFBO);
+    // NOTE: Viewport is NOT set here - caller is responsible for setting correct viewport
+    // This allows external framebuffers with different sizes to work correctly
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_DEPTH_TEST);
+
+    tonemapShader_->bind();
+    tonemapShader_->setInt("uHDRTexture", 0);
+    tonemapShader_->setFloat("uExposure", exposure_);
+    tonemapShader_->setFloat("uGamma", gamma_);
+    tonemapShader_->setInt("uTonemapOperator", static_cast<int>(tonemapOp_));
+    tonemapShader_->setInt("uAdaptedLuminance", 1);
+    tonemapShader_->setFloat("uAutoExposure", autoExposure_ ? 1.0f : 0.0f);
+    tonemapShader_->setFloat("uKey", key_);
+    tonemapShader_->setFloat("uMinExposure", minExposure_);
+    tonemapShader_->setFloat("uMaxExposure", maxExposure_);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, adaptTex_[adaptNow_]);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, inputTexture);
+
+    RenderQuad();
+
+    glEnable(GL_DEPTH_TEST);
+}
+
+void TonemappingPass::RenderUI() {
+    ImGui::SliderFloat("Exposure##tonemap", &exposure_, 0.1f, 5.0f);
+    ImGui::SliderFloat("Gamma", &gamma_, 1.0f, 3.0f);
+    
+    const char* operators[] = { "ACES", "Reinhard", "Uncharted2", "Neutral", "AgX" };
+    int currentOp = static_cast<int>(tonemapOp_);
+    if (ImGui::Combo("Operator", &currentOp, operators, IM_ARRAYSIZE(operators))) {
+        tonemapOp_ = static_cast<TonemapOperator>(currentOp);
+    }
+}
+
+void TonemappingPass::RenderQuad() {
+    glBindVertexArray(quadVAO_);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+}
+
+}  // namespace se

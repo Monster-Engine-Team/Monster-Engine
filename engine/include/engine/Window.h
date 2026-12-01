@@ -12,6 +12,8 @@ struct GLFWwindow;
 
 namespace se {
 
+class GraphicsContext;
+
 struct WindowSpec {
     std::string           Title      = "Simple-Engine";
     uint32_t              Width      = 800;
@@ -24,16 +26,16 @@ struct WindowSpec {
     std::filesystem::path IconPath;
 };
 
-/**
- * Window class that uses GLFW with NO OpenGL context.
- * Rendering is handled entirely by Filament (Metal/Vulkan backend).
- */
 class Window {
    public:
     explicit Window(const WindowSpec& spec);
     ~Window();
 
     void OnUpdate();  // Poll events
+    // Windows: while on, the mouse is read as raw input, in batches, with the usual mouse messages
+    // switched off. Read one by one, those stall the frame when the mouse reports thousands of
+    // times a second. Elsewhere this does nothing.
+    void SetRawMouse(bool enabled);
     void Init();
 
     uint32_t GetWidth() const {
@@ -69,15 +71,19 @@ class Window {
         return window_handle_;
     }
 
+    void SwapBuffers() const;
+
     static Window* Create(const WindowSpec& specification);
 
    private:
     void Shutdown();
+    void PublishRawMouse();
 
     static void FramebufferSizeCallback(WindowHandle window, int width, int height);
 
    private:
     WindowHandle           window_handle_ = nullptr;
+    Scope<GraphicsContext> context_;
     WindowSpec             spec_;
     bool                   vsync_ = true;
     
