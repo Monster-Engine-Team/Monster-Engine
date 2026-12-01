@@ -75,6 +75,16 @@ set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
 set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
 add_subdirectory(${freetype_DIR})
 
+# OpenAL Soft (LGPL, kept as a shared library): 3D audio. Only the library is built.
+set(openal_DIR ${third_party_dir}/openal)
+foreach(opt ALSOFT_UTILS ALSOFT_EXAMPLES ALSOFT_TESTS ALSOFT_INSTALL ALSOFT_INSTALL_CONFIG
+        ALSOFT_INSTALL_HRTF_DATA ALSOFT_INSTALL_AMBDEC_PRESETS ALSOFT_INSTALL_EXAMPLES
+        ALSOFT_INSTALL_UTILS ALSOFT_UPDATE_BUILD_VERSION)
+    set(${opt} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(ALSOFT_NO_CONFIG_UTIL ON CACHE BOOL "" FORCE)
+add_subdirectory(${openal_DIR})
+
 # Create alias for RmlUI to find FreeType
 add_library(Freetype::Freetype ALIAS freetype)
 
@@ -110,6 +120,7 @@ add_library(simple_engine STATIC
 target_include_directories(simple_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${meshoptimizer_DIR}
+        ${openal_DIR}/include
         ${assimp_DIR}/contrib/rapidjson/include
         ${spdlog_DIR}/include
         ${imgui_DIR}
@@ -148,7 +159,19 @@ target_link_libraries(simple_engine PUBLIC
         BulletCollision
         LinearMath
         assimp
+        OpenAL
 )
+
+# OpenAL32.dll is loaded the first time audio is used, so programs without sound run without it.
+# A program that plays sound calls se_copy_audio_runtime(<target>) to get the DLL beside it.
+if (MSVC)
+    target_link_options(simple_engine INTERFACE "/DELAYLOAD:$<TARGET_FILE_NAME:OpenAL>")
+    target_link_libraries(simple_engine PUBLIC delayimp)
+endif ()
+function(se_copy_audio_runtime target)
+    add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:OpenAL> $<TARGET_FILE_DIR:${target}>)
+endfunction()
 
 # Adiciona definições de compilação necessárias
 target_compile_definitions(simple_engine PUBLIC
@@ -156,6 +179,7 @@ target_compile_definitions(simple_engine PUBLIC
         GLM_ENABLE_EXPERIMENTAL
         BT_THREADSAFE=1
 )
+target_compile_definitions(simple_engine PRIVATE SE_OPENAL_DLL="$<TARGET_FILE_NAME:OpenAL>")
 
 
 # ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
