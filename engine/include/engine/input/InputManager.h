@@ -47,6 +47,8 @@ class InputManager {
     void Shutdown();
     void Update();
     void SetCursorMode(CursorMode mode);
+    // Read the mouse as raw input while the cursor is locked (Window::SetRawMouse). Off unless asked.
+    void SetRawMouseMotion(bool enabled);
 
     // Keyboard/Mouse Binding
     void BindAction(const std::string& name, KeyCode key);
@@ -109,6 +111,8 @@ class InputManager {
     Vector2 lastMousePosition_{0.0f};
     Vector2 mouseDelta_{0.0f};
     bool    firstMouse_  = true;
+    bool    rawMouse_    = false;
+    bool    locked_      = false;
     float   scrollDelta_ = 0.0f;
 
     EventBus* eventBus_ = nullptr;
