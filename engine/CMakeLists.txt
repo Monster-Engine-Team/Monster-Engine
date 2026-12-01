@@ -84,6 +84,8 @@ foreach(opt ALSOFT_UTILS ALSOFT_EXAMPLES ALSOFT_TESTS ALSOFT_INSTALL ALSOFT_INST
 endforeach()
 set(ALSOFT_NO_CONFIG_UTIL ON CACHE BOOL "" FORCE)
 add_subdirectory(${openal_DIR})
+# Bullet sets a global postfix per configuration; the DLL keeps one name in every build.
+set_target_properties(OpenAL PROPERTIES DEBUG_POSTFIX "" RELWITHDEBINFO_POSTFIX "" MINSIZEREL_POSTFIX "" RELEASE_POSTFIX "")
 
 # Create alias for RmlUI to find FreeType
 add_library(Freetype::Freetype ALIAS freetype)
