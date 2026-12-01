@@ -32,6 +32,10 @@ class Window {
     ~Window();
 
     void OnUpdate();  // Poll events
+    // Windows: while on, the mouse is read as raw input, in batches, with the usual mouse messages
+    // switched off. Read one by one, those stall the frame when the mouse reports thousands of
+    // times a second. Elsewhere this does nothing.
+    void SetRawMouse(bool enabled);
     void Init();
 
     uint32_t GetWidth() const {
@@ -73,6 +77,7 @@ class Window {
 
    private:
     void Shutdown();
+    void PublishRawMouse();
 
     static void FramebufferSizeCallback(WindowHandle window, int width, int height);
 

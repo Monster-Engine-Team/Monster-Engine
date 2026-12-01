@@ -59,6 +59,16 @@ void InputManager::SetCursorMode(CursorMode mode) {
     }
 
     glfwSetInputMode(window, GLFW_CURSOR, glfwMode);
+    locked_ = mode == CursorMode::Locked;
+    if (rawMouse_) {
+        firstMouse_ = true;  // the cursor jumps with the mode: no movement comes of that
+        app.GetWindow().SetRawMouse(locked_);
+    }
+}
+
+void InputManager::SetRawMouseMotion(bool enabled) {
+    rawMouse_ = enabled;
+    Application::Get().GetWindow().SetRawMouse(enabled && locked_);
 }
 
 // Keyboard/Mouse Bindings
