@@ -98,12 +98,18 @@ file(GLOB_RECURSE PROJECT_SRCS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
 )
 
+# meshoptimizer (MIT): mesh simplification for the levels of detail (renderer/MeshLod.h).
+set(meshoptimizer_DIR ${third_party_dir}/meshoptimizer)
+file(GLOB MESHOPTIMIZER_SRCS "${CMAKE_CURRENT_SOURCE_DIR}/${meshoptimizer_DIR}/*.cpp")
+
 add_library(simple_engine STATIC
         ${PROJECT_SRCS}
+        ${MESHOPTIMIZER_SRCS}
 )
 
 target_include_directories(simple_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${meshoptimizer_DIR}
         ${spdlog_DIR}/include
         ${imgui_DIR}
         ${imnodes_DIR}
@@ -209,3 +215,7 @@ if (MSVC)
             /MP)
 endif ()
 
+# se_lod_tool: builds and reports the levels of detail of a model file (tools/lod_tool/main.cpp).
+add_executable(se_lod_tool EXCLUDE_FROM_ALL tools/lod_tool/main.cpp)
+target_link_libraries(se_lod_tool PRIVATE simple_engine)
+target_compile_features(se_lod_tool PRIVATE cxx_std_20)
