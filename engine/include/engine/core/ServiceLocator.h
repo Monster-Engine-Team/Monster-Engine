@@ -8,6 +8,8 @@ class Renderer;
 class InputManager;
 class EventBus;
 class SceneRenderer;
+class RenderSettingsSystem;
+class ConsoleSystem;
 
 /**
  * ServiceLocator provides centralized access to engine services.
@@ -35,6 +37,12 @@ class ServiceLocator {
     }
     void ProvideSceneRenderer(SceneRenderer* sceneRenderer) {
         scene_renderer_ = sceneRenderer;
+    }
+    void ProvideRenderSettingsSystem(RenderSettingsSystem* settings) {
+        render_settings_system_ = settings;
+    }
+    void ProvideConsoleSystem(ConsoleSystem* console) {
+        console_system_ = console;
     }
 
     // Service access with validation
@@ -73,6 +81,12 @@ class ServiceLocator {
     SceneRenderer* GetSceneRendererPtr() const {
         return scene_renderer_;
     }
+    RenderSettingsSystem* GetRenderSettingsSystemPtr() const {
+        return render_settings_system_;
+    }
+    ConsoleSystem* GetConsoleSystemPtr() const {
+        return console_system_;
+    }
 
     // Availability checks
     bool HasRenderer() const {
@@ -94,6 +108,8 @@ class ServiceLocator {
         input_manager_  = nullptr;
         event_bus_      = nullptr;
         scene_renderer_ = nullptr;
+        render_settings_system_ = nullptr;
+        console_system_         = nullptr;
     }
 
    private:
@@ -109,6 +125,8 @@ class ServiceLocator {
     InputManager*  input_manager_  = nullptr;
     EventBus*      event_bus_      = nullptr;
     SceneRenderer* scene_renderer_ = nullptr;
+    RenderSettingsSystem* render_settings_system_ = nullptr;
+    ConsoleSystem*        console_system_         = nullptr;
 };
 
 }  // namespace se

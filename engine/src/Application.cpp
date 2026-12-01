@@ -2,10 +2,14 @@
 
 #include <GLFW/glfw3.h>
 
+#include <cstdlib>
+
 #include <glm.hpp>
 
 #include "Engine.h"
 #include "engine/Log.h"
+#include "engine/console/ConsoleSystem.h"
+#include "engine/console/DeveloperConsoleLayer.h"
 #include "engine/core/ServiceLocator.h"
 #include "engine/core/Time.h"
 #include "engine/debug/DebugConfig.h"
@@ -13,6 +17,9 @@
 #include "engine/events/Events.h"
 #include "engine/input/InputManager.h"
 #include "engine/perf/PerfOverlay.h"
+#include "engine/ui/native/NativeUiLayer.h"
+#include "engine/ui/native/NativeUiRenderer.h"
+#include "engine/ui/native/retained/RetainedUi.h"
 
 namespace se {
 Application* Application::s_Instance = nullptr;
@@ -59,6 +66,23 @@ Application::Application(const ApplicationSpecification& specification) {
     // Set default clear color
     renderer_->SetClearColor(0.1f, 0.1f, 0.15f, 1.0f);
 
+    // Console render switches (r_*) drive the scene renderer.
+    render_settings_system_ = std::make_unique<RenderSettingsSystem>();
+    render_settings_system_->Init(&renderer_->GetSceneRenderer());
+    ServiceLocator::Get().ProvideRenderSettingsSystem(render_settings_system_.get());
+
+    // Native UI (console, retained widgets) lays out in window points; the framebuffer size is
+    // corrected on the first resize check of the main loop.
+    {
+        int winW = static_cast<int>(specification.WindowWidth);
+        int winH = static_cast<int>(specification.WindowHeight);
+        glfwGetWindowSize(window_->GetNativeWindow(), &winW, &winH);
+        ui::NativeUiRenderer::Get().Init(static_cast<uint32_t>(winW), static_cast<uint32_t>(winH));
+        ui::retained::RetainedUiContext::Get().Init();
+        ui::retained::RetainedUiContext::Get().SetViewport(static_cast<float>(winW),
+                                                           static_cast<float>(winH));
+    }
+
     // Create and attach ImGui layer with app name for per-app ini file (Debug only)
 #if SE_DEBUG
     imguiLayer_ = std::make_shared<ImGuiLayer>(specification.Name);
@@ -71,9 +95,12 @@ Application::Application(const ApplicationSpecification& specification) {
     event_bus_->AddListener<WindowMinimizeEvent>(SE_BIND_EVENT_FN(OnWindowMinimize));
     event_bus_->AddListener<WindowCloseEvent>(SE_BIND_EVENT_FN(OnWindowClose));
 
+    event_bus_->AddListener<WindowFocusEvent>(
+        [](const WindowFocusEvent& e) { InputManager::Get().OnWindowFocusChanged(e.focused); });
+
     // Forward input events to InputManager
     event_bus_->AddListener<KeyPressedEvent>(
-        [](const KeyPressedEvent& e) { InputManager::Get().OnKeyPressed(e.keyCode); });
+        [](const KeyPressedEvent& e) { InputManager::Get().OnKeyPressed(e.keyCode, e.IsRepeat()); });
     event_bus_->AddListener<KeyReleasedEvent>(
         [](const KeyReleasedEvent& e) { InputManager::Get().OnKeyReleased(e.keyCode); });
     event_bus_->AddListener<MouseButtonPressedEvent>([](const MouseButtonPressedEvent& e) {
@@ -86,6 +113,16 @@ Application::Application(const ApplicationSpecification& specification) {
         [](const MouseMovedEvent& e) { InputManager::Get().OnMouseMoved(e.x, e.y); });
     event_bus_->AddListener<MouseScrolledEvent>(
         [](const MouseScrolledEvent& e) { InputManager::Get().OnMouseScrolled(e.yOffset); });
+    event_bus_->AddListener<TextInputEvent>(
+        [](const TextInputEvent& e) { InputManager::Get().OnTextInput(e.codepoint); });
+
+    ConsoleSystem::Get().Init();
+    ServiceLocator::Get().ProvideConsoleSystem(&ConsoleSystem::Get());
+    PushOverlay<ui::NativeUiLayer>();
+    PushOverlay<DeveloperConsoleLayer>();
+    if (const char* open = std::getenv("SE_CONSOLE_OPEN"); open && open[0] == '1') {
+        ConsoleSystem::Get().SetVisible(true);
+    }
 
     SE_LOG_INFO("Application initialized successfully");
 }
@@ -98,6 +135,9 @@ Application::~Application() {
     if (imguiLayer_) { imguiLayer_->OnDetach(); }
 #endif
     
+    // Shutdown console before input, because it persists bindings through InputManager.
+    ConsoleSystem::Get().Shutdown();
+
     // Shutdown input manager
     InputManager::Get().Shutdown();
 
@@ -108,12 +148,18 @@ Application::~Application() {
     for (auto& layer : layer_stack_) { layer->OnDetach(); }
     layer_stack_.clear();
 
-    // Cleanup systems
+    // Cleanup systems (the GL context is still alive here)
+    ui::retained::RetainedUiContext::Get().Shutdown();
+    ui::NativeUiRenderer::Get().Shutdown();
+    if (render_settings_system_) render_settings_system_->Shutdown();
+    render_settings_system_.reset();
     renderer_.reset();
 
     // Reset ServiceLocator
     ServiceLocator::Get().Reset();
 
+    // The window goes before GLFW itself, or GLFW reports it is not initialized.
+    window_.reset();
     glfwTerminate();
 
     s_Instance = nullptr;
@@ -127,7 +173,9 @@ int Application::Run() {
 
     while (running_) {
         // Check for window close
-        if (InputManager::Get().IsKeyDown(Key::Escape)) { window_->RequestClose(); }
+        if (!ConsoleSystem::Get().IsVisible() && InputManager::Get().IsKeyDown(Key::Escape)) {
+            window_->RequestClose();
+        }
 
         // Calculate timestep
         float currentTime = GetTime();
@@ -159,11 +207,24 @@ int Application::Run() {
         glfwGetFramebufferSize(window_->GetNativeWindow(), &width, &height);
         if (width > 0 && height > 0) {
             glViewport(0, 0, width, height);
+            int winWidth = width, winHeight = height;
+            glfwGetWindowSize(window_->GetNativeWindow(), &winWidth, &winHeight);
+            auto& nativeUi = ui::NativeUiRenderer::Get();
             if (window_->GetWidth() != static_cast<uint32_t>(width) ||
-                window_->GetHeight() != static_cast<uint32_t>(height)) {
+                window_->GetHeight() != static_cast<uint32_t>(height) ||
+                nativeUi.GetViewportWidth() != static_cast<float>(winWidth) ||
+                nativeUi.GetViewportHeight() != static_cast<float>(winHeight)) {
                 window_->SetWidth(width);
                 window_->SetHeight(height);
+                nativeUi.OnResize(static_cast<uint32_t>(width), static_cast<uint32_t>(height),
+                                  static_cast<uint32_t>(winWidth), static_cast<uint32_t>(winHeight));
+                ui::retained::RetainedUiContext::Get().SetViewport(static_cast<float>(winWidth),
+                                                                   static_cast<float>(winHeight));
             }
+        }
+
+        if (render_settings_system_ && render_settings_system_->IsDirty()) {
+            render_settings_system_->Apply();
         }
 
         {
@@ -178,12 +239,25 @@ int Application::Run() {
 
         {
             SE_PROFILE_SCOPE_COLOR("Layers Update", ProfilerColors::Turquoise);
-            for (const std::unique_ptr<Layer>& layer : layer_stack_) { layer->OnUpdate(timestep); }
+            // While the console is open, only the console reads input.
+            for (const std::unique_ptr<Layer>& layer : layer_stack_) {
+                InputManager::Get().SetInputSuppressed(ConsoleSystem::Get().IsVisible() &&
+                                                       layer->GetName() != "DeveloperConsoleLayer");
+                layer->OnUpdate(timestep);
+            }
+            InputManager::Get().SetInputSuppressed(false);
         }
 
         {
             SE_PROFILE_SCOPE_COLOR("Layers Render", ProfilerColors::Emerald);
-            for (const std::unique_ptr<Layer>& layer : layer_stack_) { layer->OnRender(); }
+            ui::NativeUiRenderer::Get().BeginFrame();
+            for (const std::unique_ptr<Layer>& layer : layer_stack_) {
+                InputManager::Get().SetInputSuppressed(ConsoleSystem::Get().IsVisible() &&
+                                                       layer->GetName() != "DeveloperConsoleLayer");
+                layer->OnRender();
+            }
+            InputManager::Get().SetInputSuppressed(false);
+            ui::NativeUiRenderer::Get().EndFrame();
         }
         
         // Update and render performance overlay (works in both Debug and Release)
@@ -194,6 +268,9 @@ int Application::Run() {
             SE_PROFILE_SCOPE_COLOR("EndFrame", ProfilerColors::Clouds);
             renderer_->EndFrame();
         }
+
+        // Native UI (console, retained widgets) over the finished frame, under ImGui.
+        ui::NativeUiRenderer::Get().Render();
 
         // ImGui rendering (Debug only)
 #if SE_DEBUG

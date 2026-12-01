@@ -10,6 +10,7 @@
 #include "engine/Window.h"
 #include "engine/events/EventBus.h"
 #include "engine/events/Events.h"
+#include "engine/renderer/RenderSettingsSystem.h"
 
 namespace se {
 
@@ -85,6 +86,7 @@ class Application {
     std::unique_ptr<Window>     window_;
     std::unique_ptr<Renderer>   renderer_;
     std::shared_ptr<ImGuiLayer> imguiLayer_;
+    std::unique_ptr<RenderSettingsSystem> render_settings_system_;
 
     ApplicationSpecification specification_;
 

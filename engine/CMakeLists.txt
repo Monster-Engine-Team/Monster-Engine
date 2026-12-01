@@ -97,10 +97,6 @@ find_package(OpenGL REQUIRED)
 file(GLOB_RECURSE PROJECT_SRCS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
 )
-# Developer console and retained native UI still draw through the Filament experiment;
-# they come back once their renderer runs on OpenGL.
-list(FILTER PROJECT_SRCS EXCLUDE REGEX ".*/src/console/.*")
-list(FILTER PROJECT_SRCS EXCLUDE REGEX ".*/src/ui/native/.*")
 
 # meshoptimizer (MIT): mesh simplification for the levels of detail (renderer/MeshLod.h).
 set(meshoptimizer_DIR ${third_party_dir}/meshoptimizer)
@@ -114,6 +110,7 @@ add_library(simple_engine STATIC
 target_include_directories(simple_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${meshoptimizer_DIR}
+        ${assimp_DIR}/contrib/rapidjson/include
         ${spdlog_DIR}/include
         ${imgui_DIR}
         ${imnodes_DIR}

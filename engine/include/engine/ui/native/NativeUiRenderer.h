@@ -7,26 +7,11 @@
 #include <unordered_map>
 #include <vector>
 
-#include <utils/Entity.h>
-
 struct ImFont;
 struct ImFontAtlas;
 
-namespace filament {
-class Camera;
-class IndexBuffer;
-class Material;
-class MaterialInstance;
-class Scene;
-class Texture;
-class VertexBuffer;
-class View;
-}
 
 namespace se {
-
-class FilamentContext;
-class FilamentRenderer;
 
 namespace ui {
 
@@ -89,14 +74,15 @@ class NativeUiRenderer {
 
     static NativeUiRenderer& Get();
 
-    void Init(FilamentContext* context, FilamentRenderer* renderer, uint32_t width, uint32_t height);
+    // Needs a current OpenGL context. width/height are the window size in screen points.
+    void Init(uint32_t width, uint32_t height);
     void Shutdown();
 
     bool IsInitialized() const {
         return initialized_;
     }
 
-    // framebufferWidth/Height = pixel dimensions (for Filament viewport).
+    // framebufferWidth/Height = pixel dimensions (for the GL viewport).
     // windowWidth/Height      = screen-point dimensions (for UI layout & mouse hit-testing).
     // On non-HiDPI displays they are equal; on Retina they differ by the scale factor.
     void OnResize(uint32_t framebufferWidth, uint32_t framebufferHeight,
@@ -104,6 +90,8 @@ class NativeUiRenderer {
 
     void BeginFrame();
     void EndFrame();
+    // Draws the frame's UI over whatever is bound as the framebuffer (call after EndFrame).
+    void Render();
     bool BeginRetainedSource(RetainedSourceId sourceId, bool sourceDirty);
     void EndRetainedSource();
     void RetainPreviousFrameGeometry();
@@ -177,13 +165,10 @@ class NativeUiRenderer {
 
     static uint8_t ToByte(float value);
 
-    FilamentContext*  context_  = nullptr;
-    FilamentRenderer* renderer_ = nullptr;
-
     // Screen-point dimensions — used for ortho projection, UI layout, mouse coords.
     uint32_t viewport_width_  = 1;
     uint32_t viewport_height_ = 1;
-    // Framebuffer pixel dimensions — used only for Filament View::setViewport.
+    // Framebuffer pixel dimensions — used for glViewport.
     uint32_t framebuffer_width_  = 1;
     uint32_t framebuffer_height_ = 1;
     bool initialized_         = false;
@@ -204,18 +189,12 @@ class NativeUiRenderer {
         bool activeThisFrame = false;
     };
 
-    filament::Scene*            scene_             = nullptr;
-    filament::View*             view_              = nullptr;
-    filament::Camera*           camera_            = nullptr;
-    filament::Material*         material_          = nullptr;
-    filament::MaterialInstance* material_instance_ = nullptr;
-    filament::Texture*          atlas_texture_     = nullptr;
-    filament::VertexBuffer*     vertex_buffer_     = nullptr;
-    filament::IndexBuffer*      index_buffer_      = nullptr;
-    utils::Entity               camera_entity_;
-    utils::Entity               renderable_entity_;
-    bool                        has_camera_entity_     = false;
-    bool                        has_renderable_entity_ = false;
+    uint32_t program_       = 0;
+    int32_t  projection_loc_ = -1;
+    uint32_t atlas_texture_ = 0;
+    uint32_t vao_           = 0;
+    uint32_t vertex_buffer_ = 0;
+    uint32_t index_buffer_  = 0;
 
     std::vector<UiVertex>  vertices_;
     std::vector<uint32_t>  indices_;

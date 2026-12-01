@@ -301,6 +301,11 @@ class SceneRenderer {
     uint32_t GetShadowDepthTexture() const;
     Matrix4 GetLightSpaceMatrix() const;
     bool IsShadowsEnabled() const;
+    void SetShadowsEnabled(bool enabled) { sceneData_.ShadowsEnabled = enabled; }
+    void SetSSAOEnabled(bool enabled) { ssaoEnabled_ = enabled; }
+    bool IsSSAOEnabled() const { return ssaoEnabled_; }
+    float GetHeightFogDensity() const { return fogDensity_; }
+    void  SetHeightFogDensity(float densityAtBase) { fogDensity_ = densityAtBase; }
 
     void SetShadowMapSize(int width, int height);
     void SetShadowDistance(float distance);

@@ -172,8 +172,7 @@ void DeveloperConsoleLayer::OnUpdate(float ts) {
     auto& input   = InputManager::Get();
 
     const bool toggledThisFrame = input.IsActionJustPressed("engine_toggle_console") ||
-                                  input.IsKeyJustPressed(Key::GraveAccent) ||
-                                  input.IsKeyJustPressed(Key::F1);
+                                  input.IsKeyJustPressed(Key::GraveAccent);
     if (toggledThisFrame) {
         console.ToggleVisible();
         ClearOutputSelection();
@@ -299,7 +298,7 @@ void DeveloperConsoleLayer::OnRender() {
     ui::widgets::DrawPanel(nativeUi, header, {headerBg, headerBg, 0.0f});
     const float titleAreaX = std::round(header.x + 10.0f);
 
-    const std::string headerHint = "` / F1 toggle | drag title to move | drag corner to resize";
+    const std::string headerHint = "` toggle | drag title to move | drag corner to resize";
     const float hintX            = std::round(header.x + 220.0f);
     const float hintMaxWidth     = std::max(0.0f, clear.x - hintX - 8.0f);
     const float titleAreaW       = std::max(0.0f, hintX - titleAreaX - 10.0f);

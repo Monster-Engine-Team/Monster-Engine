@@ -1,31 +1,8 @@
 #include "engine/ui/native/NativeUiRenderer.h"
 
 #include "engine/Log.h"
-#include "engine/renderer/FilamentContext.h"
-#include "engine/renderer/FilamentRenderer.h"
-
-#include <filament/Camera.h>
-#include <filament/Engine.h>
-#include <filament/IndexBuffer.h>
-#include <filament/Material.h>
-#include <filament/MaterialInstance.h>
-#include <filament/RenderableManager.h>
-#include <filament/Scene.h>
-#include <filament/Texture.h>
-#include <filament/TextureSampler.h>
-#include <filament/TransformManager.h>
-#include <filament/VertexBuffer.h>
-#include <filament/View.h>
-#include <filament/Viewport.h>
-
-#include <filamat/MaterialBuilder.h>
-
+#include <glad/glad.h>
 #include <imgui.h>
-
-#include <math/mat4.h>
-#include <math/vec3.h>
-
-#include <utils/EntityManager.h>
 
 #include <algorithm>
 #include <array>
@@ -35,27 +12,56 @@
 #include <iostream>
 #include <limits>
 #include <system_error>
+#include <vector>
 
 namespace se::ui {
 
 namespace {
 
-constexpr uint8_t kUiLayerMask = 0x80;  // layer 7
 constexpr const char* kUiFontPath = "assets/fonts/Roboto-Regular.ttf";
 constexpr ImWchar kUiLatin1GlyphRanges[] = {0x0020, 0x00FF, 0};
 
-constexpr const char* kUiMaterialSource = R"FILAMENT(
-void material(inout MaterialInputs material) {
-    prepareMaterial(material);
-    float4 atlas = texture(materialParams_uiAtlas, getUV0());
-    // Be tolerant to backend texture swizzle differences.
-    float coverage = max(max(atlas.r, atlas.g), max(atlas.b, atlas.a));
-    float4 color = getColor();
-    // Filament TRANSPARENT expects premultiplied alpha.
-    float alpha = color.a * coverage;
-    material.baseColor = float4(color.rgb * alpha, alpha);
+constexpr const char* kUiVertexSource = R"(#version 330 core
+layout(location = 0) in vec3 a_Position;
+layout(location = 1) in vec2 a_TexCoord;
+layout(location = 2) in vec4 a_Color;
+uniform mat4 u_Projection;
+out vec2 v_TexCoord;
+out vec4 v_Color;
+void main() {
+    v_TexCoord = a_TexCoord;
+    v_Color = a_Color;
+    gl_Position = u_Projection * vec4(a_Position.xy, 0.0, 1.0);
 }
-)FILAMENT";
+)";
+
+constexpr const char* kUiFragmentSource = R"(#version 330 core
+in vec2 v_TexCoord;
+in vec4 v_Color;
+uniform sampler2D u_Atlas;
+out vec4 o_Color;
+void main() {
+    float coverage = texture(u_Atlas, v_TexCoord).r;
+    float alpha = v_Color.a * coverage;
+    o_Color = vec4(v_Color.rgb * alpha, alpha);  // premultiplied alpha
+}
+)";
+
+uint32_t CompileUiShader(GLenum type, const char* source) {
+    const GLuint shader = glCreateShader(type);
+    glShaderSource(shader, 1, &source, nullptr);
+    glCompileShader(shader);
+    GLint ok = GL_FALSE;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024] = {};
+        glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+        SE_LOG_ERROR("NativeUiRenderer shader compile failed: {}", log);
+        glDeleteShader(shader);
+        return 0;
+    }
+    return shader;
+}
 
 size_t NextPow2(size_t value) {
     size_t v = std::max<size_t>(1, value);
@@ -146,16 +152,9 @@ NativeUiRenderer& NativeUiRenderer::Get() {
     return instance;
 }
 
-void NativeUiRenderer::Init(FilamentContext* context, FilamentRenderer* renderer, uint32_t width,
-                            uint32_t height) {
+void NativeUiRenderer::Init(uint32_t width, uint32_t height) {
     if (initialized_) return;
-    if (!context || !renderer) {
-        SE_LOG_ERROR("NativeUiRenderer::Init called with null context/renderer.");
-        return;
-    }
 
-    context_         = context;
-    renderer_        = renderer;
     // At Init time we only receive one size; assume it's the window size (screen points).
     // The framebuffer size will be corrected on the first OnResize from the main loop.
     viewport_width_      = std::max<uint32_t>(1, width);
@@ -166,18 +165,14 @@ void NativeUiRenderer::Init(FilamentContext* context, FilamentRenderer* renderer
     CreateResources();
     if (!initialized_) {
         DestroyResources();
-        context_  = nullptr;
-        renderer_ = nullptr;
     }
 }
 
 void NativeUiRenderer::Shutdown() {
-    if (!initialized_ && !scene_ && !view_ && !material_ && !atlas_texture_ && !font_atlas_) {
+    if (!initialized_ && !program_ && !atlas_texture_ && !font_atlas_) {
         return;
     }
     DestroyResources();
-    context_  = nullptr;
-    renderer_ = nullptr;
 }
 
 void NativeUiRenderer::OnResize(uint32_t framebufferWidth, uint32_t framebufferHeight,
@@ -192,24 +187,6 @@ void NativeUiRenderer::OnResize(uint32_t framebufferWidth, uint32_t framebufferH
     // Screen-space UI geometry must be regenerated for the new viewport.
     InvalidateRetainedGeometry();
 
-    if (view_) {
-        // Filament viewport must be in framebuffer pixels.
-        view_->setViewport({0, 0, framebuffer_width_, framebuffer_height_});
-    }
-    // Ortho projection uses screen points so UI coordinates match mouse coords.
-    UpdateCameraProjection();
-
-    auto* engine = context_ ? context_->GetEngine() : nullptr;
-    if (engine && has_renderable_entity_) {
-        auto& rm = engine->getRenderableManager();
-        auto inst = rm.getInstance(renderable_entity_);
-        if (inst.isValid()) {
-            // AABB in framebuffer pixel space (must cover the full viewport).
-            rm.setAxisAlignedBoundingBox(inst,
-                                         {{framebuffer_width_ * 0.5f, framebuffer_height_ * 0.5f, 0.0f},
-                                          {framebuffer_width_ * 0.5f, framebuffer_height_ * 0.5f, 1.0f}});
-        }
-    }
 }
 
 void NativeUiRenderer::BeginFrame() {
@@ -565,11 +542,6 @@ float NativeUiRenderer::MeasureTextWidth(std::string_view text, float scale) con
 }
 
 void NativeUiRenderer::CreateResources() {
-    auto* engine = context_ ? context_->GetEngine() : nullptr;
-    if (!engine || !renderer_) {
-        SE_LOG_ERROR("NativeUiRenderer failed to initialize: missing engine/renderer.");
-        return;
-    }
 
     std::error_code cwdError;
     const auto cwd = std::filesystem::current_path(cwdError);
@@ -646,200 +618,75 @@ void NativeUiRenderer::CreateResources() {
         std::cerr << "NativeUiRenderer text rendering disabled (font unavailable)." << std::endl;
     }
 
-    atlas_texture_ = filament::Texture::Builder()
-                         .width(static_cast<uint32_t>(atlasWidth))
-                         .height(static_cast<uint32_t>(atlasHeight))
-                         .levels(1)
-                         .sampler(filament::Texture::Sampler::SAMPLER_2D)
-                         .format(filament::Texture::InternalFormat::RGBA8)
-                         .build(*engine);
-
-    if (!atlas_texture_) {
-        SE_LOG_ERROR("NativeUiRenderer failed to create atlas texture.");
-        delete font_atlas_;
-        font_atlas_ = nullptr;
-        font_       = nullptr;
-        return;
-    }
-
     const size_t atlasPixelsCount =
         static_cast<size_t>(atlasWidth) * static_cast<size_t>(atlasHeight);
-    const size_t atlasBytes = atlasPixelsCount * 4;
-    auto* atlasCopy = new uint8_t[atlasBytes];
-    for (size_t i = 0; i < atlasPixelsCount; ++i) {
-        const uint8_t coverage      = atlasPixels[i];
-        const size_t  base          = i * 4;
-        atlasCopy[base + 0] = coverage;
-        atlasCopy[base + 1] = coverage;
-        atlasCopy[base + 2] = coverage;
-        atlasCopy[base + 3] = coverage;
-    }
+    std::vector<uint8_t> coverage(atlasPixels, atlasPixels + atlasPixelsCount);
 
     const int whiteX = std::clamp(static_cast<int>(white_uv_x_ * static_cast<float>(atlasWidth)),
                                   0, atlasWidth - 1);
     const int whiteY = std::clamp(static_cast<int>(white_uv_y_ * static_cast<float>(atlasHeight)),
                                   0, atlasHeight - 1);
-    const size_t whiteBase =
-        (static_cast<size_t>(whiteY) * static_cast<size_t>(atlasWidth) +
-         static_cast<size_t>(whiteX)) *
-        4;
-    atlasCopy[whiteBase + 0] = 255;
-    atlasCopy[whiteBase + 1] = 255;
-    atlasCopy[whiteBase + 2] = 255;
-    atlasCopy[whiteBase + 3] = 255;
+    coverage[static_cast<size_t>(whiteY) * static_cast<size_t>(atlasWidth) +
+             static_cast<size_t>(whiteX)] = 255;
 
-    atlas_texture_->setImage(*engine, 0,
-                             filament::Texture::PixelBufferDescriptor(
-                                 atlasCopy, atlasBytes, filament::Texture::Format::RGBA,
-                                 filament::Texture::Type::UBYTE,
-                                 [](void* data, size_t, void*) { delete[] static_cast<uint8_t*>(data); }));
+    GLint previousTexture = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
+    GLint previousAlign = 4;
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &previousAlign);
+    glGenTextures(1, &atlas_texture_);
+    glBindTexture(GL_TEXTURE_2D, atlas_texture_);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, atlasWidth, atlasHeight, 0, GL_RED, GL_UNSIGNED_BYTE,
+                 coverage.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, previousAlign);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
 
-    filamat::MaterialBuilder builder;
-    builder.name("NativeUiMaterial")
-        .material(kUiMaterialSource)
-        .shading(filament::Shading::UNLIT)
-        .require(filament::VertexAttribute::UV0)
-        .require(filament::VertexAttribute::COLOR)
-        .parameter("uiAtlas", filamat::MaterialBuilder::SamplerType::SAMPLER_2D,
-                   filamat::MaterialBuilder::SamplerFormat::FLOAT)
-        .blending(filamat::MaterialBuilder::BlendingMode::TRANSPARENT)
-        .depthWrite(false)
-        .depthCulling(false)
-        .doubleSided(true)
-        .targetApi(filamat::MaterialBuilder::TargetApi::ALL)
-        .platform(filamat::MaterialBuilder::Platform::ALL);
-
-    filamat::Package package = builder.build(engine->getJobSystem());
-    if (!package.isValid()) {
-        SE_LOG_ERROR("NativeUiRenderer failed to compile UI material package.");
+    const GLuint vs = CompileUiShader(GL_VERTEX_SHADER, kUiVertexSource);
+    const GLuint fs = CompileUiShader(GL_FRAGMENT_SHADER, kUiFragmentSource);
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
         return;
     }
-
-    material_ = filament::Material::Builder().package(package.getData(), package.getSize()).build(*engine);
-    if (!material_) {
-        SE_LOG_ERROR("NativeUiRenderer failed to create material.");
+    program_ = glCreateProgram();
+    glAttachShader(program_, vs);
+    glAttachShader(program_, fs);
+    glLinkProgram(program_);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint linked = GL_FALSE;
+    glGetProgramiv(program_, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char log[1024] = {};
+        glGetProgramInfoLog(program_, sizeof(log), nullptr, log);
+        SE_LOG_ERROR("NativeUiRenderer shader link failed: {}", log);
         return;
     }
-
-    material_instance_ = material_->createInstance("NativeUiMaterialInstance");
-    if (!material_instance_) {
-        SE_LOG_ERROR("NativeUiRenderer failed to create material instance.");
-        return;
-    }
-
-    filament::TextureSampler atlasSampler(filament::TextureSampler::MinFilter::LINEAR,
-                                          filament::TextureSampler::MagFilter::LINEAR,
-                                          filament::TextureSampler::WrapMode::CLAMP_TO_EDGE);
-    material_instance_->setParameter("uiAtlas", atlas_texture_, atlasSampler);
-
-    scene_ = engine->createScene();
-    view_  = engine->createView();
-    if (!scene_ || !view_) {
-        SE_LOG_ERROR("NativeUiRenderer failed to create Filament scene/view.");
-        return;
-    }
-
-    camera_entity_     = utils::EntityManager::get().create();
-    has_camera_entity_ = true;
-    camera_            = engine->createCamera(camera_entity_);
-    if (!camera_) {
-        SE_LOG_ERROR("NativeUiRenderer failed to create camera.");
-        return;
-    }
-
-    view_->setScene(scene_);
-    view_->setCamera(camera_);
-    view_->setViewport({0, 0, framebuffer_width_, framebuffer_height_});
-    view_->setBlendMode(filament::View::BlendMode::TRANSLUCENT);
-    view_->setVisibleLayers(0xFF, kUiLayerMask);
-    view_->setPostProcessingEnabled(false);
-    view_->setFrustumCullingEnabled(false);
-    view_->setAntiAliasing(filament::AntiAliasing::NONE);
-    view_->setDithering(filament::Dithering::NONE);
-    UpdateCameraProjection();
+    projection_loc_ = glGetUniformLocation(program_, "u_Projection");
+    glUseProgram(program_);
+    glUniform1i(glGetUniformLocation(program_, "u_Atlas"), 0);
+    glUseProgram(0);
 
     RecreateGeometryBuffers(4096, 6144);
 
-    renderer_->RegisterOverlayView(view_);
-
-    initialized_ = true;
+    initialized_    = true;
     geometry_dirty_ = true;
     has_geometry_   = false;
-    std::cout << "NativeUiRenderer initialized (Filament overlay view)." << std::endl;
+    SE_LOG_INFO("NativeUiRenderer initialized (OpenGL overlay).");
 }
 
 void NativeUiRenderer::DestroyResources() {
-    auto* engine = context_ ? context_->GetEngine() : nullptr;
-
-    if (renderer_ && view_) {
-        renderer_->UnregisterOverlayView(view_);
-    }
-
-    if (engine && has_renderable_entity_) {
-        if (scene_) {
-            scene_->remove(renderable_entity_);
-        }
-        engine->destroy(renderable_entity_);
-        utils::EntityManager::get().destroy(renderable_entity_);
-        has_renderable_entity_ = false;
-    } else {
-        has_renderable_entity_ = false;
-    }
-
-    if (engine && vertex_buffer_) {
-        engine->destroy(vertex_buffer_);
-        vertex_buffer_ = nullptr;
-    }
-    if (engine && index_buffer_) {
-        engine->destroy(index_buffer_);
-        index_buffer_ = nullptr;
-    }
-    if (!engine) {
-        vertex_buffer_ = nullptr;
-        index_buffer_  = nullptr;
-    }
-
-    if (engine && material_instance_) {
-        engine->destroy(material_instance_);
-        material_instance_ = nullptr;
-    }
-    if (engine && material_) {
-        engine->destroy(material_);
-        material_ = nullptr;
-    }
-    if (engine && atlas_texture_) {
-        engine->destroy(atlas_texture_);
-        atlas_texture_ = nullptr;
-    }
-    if (!engine) {
-        material_instance_ = nullptr;
-        material_          = nullptr;
-        atlas_texture_     = nullptr;
-    }
-
-    if (engine && view_) {
-        engine->destroy(view_);
-        view_ = nullptr;
-    }
-    if (engine && scene_) {
-        engine->destroy(scene_);
-        scene_ = nullptr;
-    }
-    if (!engine) {
-        view_  = nullptr;
-        scene_ = nullptr;
-    }
-
-    if (has_camera_entity_) {
-        if (engine && camera_) {
-            engine->destroyCameraComponent(camera_entity_);
-            camera_ = nullptr;
-        }
-        utils::EntityManager::get().destroy(camera_entity_);
-        has_camera_entity_ = false;
-    } else {
-        camera_ = nullptr;
-    }
+    if (vao_) glDeleteVertexArrays(1, &vao_);
+    if (vertex_buffer_) glDeleteBuffers(1, &vertex_buffer_);
+    if (index_buffer_) glDeleteBuffers(1, &index_buffer_);
+    if (atlas_texture_) glDeleteTextures(1, &atlas_texture_);
+    if (program_) glDeleteProgram(program_);
+    vao_ = vertex_buffer_ = index_buffer_ = atlas_texture_ = program_ = 0;
+    projection_loc_ = -1;
 
     delete font_atlas_;
     font_atlas_ = nullptr;
@@ -868,79 +715,37 @@ void NativeUiRenderer::DestroyResources() {
 }
 
 void NativeUiRenderer::RecreateGeometryBuffers(size_t requiredVertexCount, size_t requiredIndexCount) {
-    auto* engine = context_ ? context_->GetEngine() : nullptr;
-    if (!engine) return;
-
     vertex_capacity_ = NextPow2(std::max<size_t>(requiredVertexCount, 6));
     index_capacity_  = NextPow2(std::max<size_t>(requiredIndexCount, 6));
 
-    if (has_renderable_entity_) {
-        if (scene_) {
-            scene_->remove(renderable_entity_);
-        }
-        engine->destroy(renderable_entity_);
-        utils::EntityManager::get().destroy(renderable_entity_);
-        has_renderable_entity_ = false;
-    }
+    GLint previousVao = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVao);
+    if (!vao_) glGenVertexArrays(1, &vao_);
+    if (!vertex_buffer_) glGenBuffers(1, &vertex_buffer_);
+    if (!index_buffer_) glGenBuffers(1, &index_buffer_);
 
-    if (vertex_buffer_) {
-        engine->destroy(vertex_buffer_);
-        vertex_buffer_ = nullptr;
-    }
-    if (index_buffer_) {
-        engine->destroy(index_buffer_);
-        index_buffer_ = nullptr;
-    }
-
-    vertex_buffer_ = filament::VertexBuffer::Builder()
-                         .vertexCount(static_cast<uint32_t>(vertex_capacity_))
-                         .bufferCount(1)
-                         .attribute(filament::VertexAttribute::POSITION, 0,
-                                    filament::VertexBuffer::AttributeType::FLOAT3,
-                                    offsetof(UiVertex, position), sizeof(UiVertex))
-                         .attribute(filament::VertexAttribute::UV0, 0,
-                                    filament::VertexBuffer::AttributeType::FLOAT2,
-                                    offsetof(UiVertex, uv), sizeof(UiVertex))
-                         .attribute(filament::VertexAttribute::COLOR, 0,
-                                    filament::VertexBuffer::AttributeType::UBYTE4,
-                                    offsetof(UiVertex, color), sizeof(UiVertex))
-                         .normalized(filament::VertexAttribute::COLOR)
-                         .build(*engine);
-
-    index_buffer_ = filament::IndexBuffer::Builder()
-                        .indexCount(static_cast<uint32_t>(index_capacity_))
-                        .bufferType(filament::IndexBuffer::IndexType::UINT)
-                        .build(*engine);
-
-    if (!vertex_buffer_ || !index_buffer_ || !material_instance_) {
-        SE_LOG_ERROR("NativeUiRenderer failed to recreate geometry buffers.");
-        return;
-    }
-
-    renderable_entity_     = utils::EntityManager::get().create();
-    has_renderable_entity_ = true;
-
-    filament::RenderableManager::Builder(1)
-        .geometry(0, filament::RenderableManager::PrimitiveType::TRIANGLES, vertex_buffer_,
-                  index_buffer_, 0, 0)
-        .material(0, material_instance_)
-        .boundingBox({{framebuffer_width_ * 0.5f, framebuffer_height_ * 0.5f, 0.0f},
-                      {framebuffer_width_ * 0.5f, framebuffer_height_ * 0.5f, 1.0f}})
-        .culling(false)
-        .castShadows(false)
-        .receiveShadows(false)
-        .priority(7)
-        .layerMask(0xFF, kUiLayerMask)
-        .build(*engine, renderable_entity_);
-
-    if (scene_) {
-        scene_->addEntity(renderable_entity_);
-    }
+    glBindVertexArray(vao_);
+    glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer_);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertex_capacity_ * sizeof(UiVertex)),
+                 nullptr, GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(UiVertex),
+                          reinterpret_cast<const void*>(offsetof(UiVertex, position)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(UiVertex),
+                          reinterpret_cast<const void*>(offsetof(UiVertex, uv)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(UiVertex),
+                          reinterpret_cast<const void*>(offsetof(UiVertex, color)));
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_buffer_);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(index_capacity_ * sizeof(uint32_t)),
+                 nullptr, GL_DYNAMIC_DRAW);
+    glBindVertexArray(static_cast<GLuint>(previousVao));
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
 void NativeUiRenderer::UploadGeometry() {
-    auto* engine = context_ ? context_->GetEngine() : nullptr;
-    if (!engine || !vertex_buffer_ || !index_buffer_ || !has_renderable_entity_) return;
+    if (!vao_) return;
 
     last_frame_stats_.drawCallsIssued  = 0;
     last_frame_stats_.verticesUploaded = 0;
@@ -949,40 +754,27 @@ void NativeUiRenderer::UploadGeometry() {
 
     if (vertices_.size() > vertex_capacity_ || indices_.size() > index_capacity_) {
         RecreateGeometryBuffers(vertices_.size(), indices_.size());
-        if (!vertex_buffer_ || !index_buffer_ || !has_renderable_entity_) return;
     }
 
+    GLint previousVao = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVao);
+    glBindVertexArray(vao_);
     if (!vertices_.empty()) {
-        auto* vertexCopy = new UiVertex[vertices_.size()];
-        std::memcpy(vertexCopy, vertices_.data(), vertices_.size() * sizeof(UiVertex));
-        vertex_buffer_->setBufferAt(
-            *engine, 0,
-            filament::VertexBuffer::BufferDescriptor(
-                vertexCopy, vertices_.size() * sizeof(UiVertex),
-                [](void* data, size_t, void*) { delete[] static_cast<UiVertex*>(data); }));
+        glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer_);
+        glBufferSubData(GL_ARRAY_BUFFER, 0,
+                        static_cast<GLsizeiptr>(vertices_.size() * sizeof(UiVertex)), vertices_.data());
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
         last_frame_stats_.verticesUploaded = static_cast<uint32_t>(vertices_.size());
         last_frame_stats_.geometryUploaded = true;
     }
-
     if (!indices_.empty()) {
-        auto* indexCopy = new uint32_t[indices_.size()];
-        std::memcpy(indexCopy, indices_.data(), indices_.size() * sizeof(uint32_t));
-        index_buffer_->setBuffer(
-            *engine,
-            filament::IndexBuffer::BufferDescriptor(
-                indexCopy, indices_.size() * sizeof(uint32_t),
-                [](void* data, size_t, void*) { delete[] static_cast<uint32_t*>(data); }));
-        last_frame_stats_.indicesUploaded = static_cast<uint32_t>(indices_.size());
+        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0,
+                        static_cast<GLsizeiptr>(indices_.size() * sizeof(uint32_t)), indices_.data());
+        last_frame_stats_.indicesUploaded  = static_cast<uint32_t>(indices_.size());
         last_frame_stats_.geometryUploaded = true;
     }
+    glBindVertexArray(static_cast<GLuint>(previousVao));
 
-    auto& rm = engine->getRenderableManager();
-    auto inst = rm.getInstance(renderable_entity_);
-    if (!inst.isValid()) return;
-
-    rm.setGeometryAt(inst, 0, filament::RenderableManager::PrimitiveType::TRIANGLES, vertex_buffer_,
-                     index_buffer_, 0, indices_.size());
-    rm.setLayerMask(inst, 0xFF, indices_.empty() ? 0x00 : kUiLayerMask);
     has_geometry_ = !indices_.empty();
     if (!indices_.empty()) {
         last_frame_stats_.drawCallsIssued = 1;
@@ -990,11 +782,60 @@ void NativeUiRenderer::UploadGeometry() {
 }
 
 void NativeUiRenderer::UpdateCameraProjection() {
-    if (!camera_) return;
+    // Render() builds the orthographic projection from the current viewport size.
+}
 
-    camera_->setProjection(filament::Camera::Projection::ORTHO, 0.0, static_cast<double>(viewport_width_),
-                           static_cast<double>(viewport_height_), 0.0, 0.1, 10.0);
-    camera_->lookAt({0.0, 0.0, 1.0}, {0.0, 0.0, 0.0}, {0.0, 1.0, 0.0});
+void NativeUiRenderer::Render() {
+    if (!initialized_ || !has_geometry_ || indices_.empty() || !program_) return;
+
+    GLint previousProgram = 0, previousVao = 0, previousTexture = 0, previousActive = 0;
+    GLint previousViewport[4] = {};
+    glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVao);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActive);
+    glGetIntegerv(GL_VIEWPORT, previousViewport);
+    const GLboolean blend   = glIsEnabled(GL_BLEND);
+    const GLboolean depth   = glIsEnabled(GL_DEPTH_TEST);
+    const GLboolean cull    = glIsEnabled(GL_CULL_FACE);
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    GLint srcRgb = 0, dstRgb = 0, srcA = 0, dstA = 0;
+    glGetIntegerv(GL_BLEND_SRC_RGB, &srcRgb);
+    glGetIntegerv(GL_BLEND_DST_RGB, &dstRgb);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA, &srcA);
+    glGetIntegerv(GL_BLEND_DST_ALPHA, &dstA);
+
+    glViewport(0, 0, static_cast<GLsizei>(framebuffer_width_), static_cast<GLsizei>(framebuffer_height_));
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_SCISSOR_TEST);
+
+    // Screen points, origin top-left, y down (matches mouse coordinates).
+    const float w = static_cast<float>(viewport_width_);
+    const float h = static_cast<float>(viewport_height_);
+    const float projection[16] = {2.0f / w, 0.0f,      0.0f,  0.0f,
+                                  0.0f,     -2.0f / h, 0.0f,  0.0f,
+                                  0.0f,     0.0f,      -1.0f, 0.0f,
+                                  -1.0f,    1.0f,      0.0f,  1.0f};
+    glUseProgram(program_);
+    glUniformMatrix4fv(projection_loc_, 1, GL_FALSE, projection);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
+    glBindTexture(GL_TEXTURE_2D, atlas_texture_);
+    glBindVertexArray(vao_);
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices_.size()), GL_UNSIGNED_INT, nullptr);
+
+    glBindVertexArray(static_cast<GLuint>(previousVao));
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
+    glActiveTexture(static_cast<GLenum>(previousActive));
+    glUseProgram(static_cast<GLuint>(previousProgram));
+    glBlendFuncSeparate(srcRgb, dstRgb, srcA, dstA);
+    if (!blend) glDisable(GL_BLEND);
+    if (depth) glEnable(GL_DEPTH_TEST);
+    if (cull) glEnable(GL_CULL_FACE);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+    glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
 }
 
 void NativeUiRenderer::ComposeFrameGeometryFromSources() {
