@@ -34,6 +34,27 @@ struct SoundDesc {
     float rolloff           = 1.0f;
     // Higher wins a voice when all are busy; between equals, the louder at the listener wins.
     int priority = 0;
+    // How much of it reaches the reverberation of the space the listener is in (SetReverb): 1 a
+    // sound in that space, less one heard from outside it through a wall, 0 none (music, interface).
+    // Dulled by `lowpass` like the direct sound.
+    float reverbSend = 1.0f;
+};
+
+// The reverberation of the space the listener is in (EFX reverb on an auxiliary send): a small
+// room rings briefly and close, a hall long, the open air hardly at all. The values are the EFX
+// reverb's own; the game measures the space and fills them in.
+struct ReverbDesc {
+    float gain             = 0.0f;    // level of the reverberation, 0..1 (0: none: the open air)
+    float decayTime        = 1.49f;   // s for the late reverberation to fall 60 dB, 0.1..20
+    float decayHFRatio     = 0.83f;   // the treble's decay time against that, 0.1..2
+    float gainHF           = 0.89f;   // the room's treble, 0..1 (soft furnishings take it)
+    float density          = 1.0f;    // 0..1
+    float diffusion        = 1.0f;    // 0..1
+    float reflectionsGain  = 0.05f;   // early reflections, 0..3.16
+    float reflectionsDelay = 0.007f;  // s after the sound, 0..0.3
+    float lateGain         = 1.26f;   // late reverberation, 0..10
+    float lateDelay        = 0.011f;  // s after the early reflections, 0..0.1
+    float airAbsorptionHF  = 0.994f;  // per metre, 0.892..1
 };
 
 enum class HrtfMode { Auto, On, Off };
@@ -97,6 +118,15 @@ class AudioSystem {
         return masterVolume_;
     }
     void SetMuted(bool muted);
+    // The listener's space. Values change smoothly enough to be set every frame; a set equal to the
+    // last is not sent again.
+    void              SetReverb(const ReverbDesc& reverb);
+    const ReverbDesc& GetReverb() const {
+        return reverb_;
+    }
+    bool ReverbAvailable() const {
+        return reverbSlot_ != 0;
+    }
     bool IsMuted() const {
         return muted_;
     }
@@ -123,6 +153,7 @@ class AudioSystem {
     struct Voice {
         uint32_t  source = 0;
         uint32_t  filter = 0;
+        uint32_t  send   = 0;  // the filter on its way to the reverberation
         SoundId   id     = 0;
         SoundDesc desc;
         bool      busy = false;
@@ -153,6 +184,9 @@ class AudioSystem {
     std::string deviceName_;
     bool        loopback_   = false;
     bool        efx_        = false;
+    uint32_t    reverbEffect_ = 0, reverbSlot_ = 0;
+    ReverbDesc  reverb_;
+    bool        reverbSet_ = false;
     int         sampleRate_ = 0;
 
     std::vector<Voice>   voices_;

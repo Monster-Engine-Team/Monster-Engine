@@ -42,6 +42,14 @@ LPALGENFILTERS                   pGenFilters    = nullptr;
 LPALDELETEFILTERS                pDeleteFilters = nullptr;
 LPALFILTERI                      pFilteri       = nullptr;
 LPALFILTERF                      pFilterf       = nullptr;
+LPALGENEFFECTS                   pGenEffects    = nullptr;
+LPALDELETEEFFECTS                pDeleteEffects = nullptr;
+LPALEFFECTI                      pEffecti       = nullptr;
+LPALEFFECTF                      pEffectf       = nullptr;
+LPALGENAUXILIARYEFFECTSLOTS      pGenSlots      = nullptr;
+LPALDELETEAUXILIARYEFFECTSLOTS   pDeleteSlots   = nullptr;
+LPALAUXILIARYEFFECTSLOTI         pSloti         = nullptr;
+LPALAUXILIARYEFFECTSLOTF         pSlotf         = nullptr;
 LPALCLOOPBACKOPENDEVICESOFT      pLoopbackOpen  = nullptr;
 LPALCISRENDERFORMATSUPPORTEDSOFT pFormatOk      = nullptr;
 LPALCRENDERSAMPLESSOFT           pRender        = nullptr;
@@ -133,7 +141,7 @@ bool AudioSystem::Open(const AudioOptions& options) {
         return false;
     }
     device_ = device;
-    attrs.insert(attrs.end(), {ALC_MONO_SOURCES, std::max(options.voices, 1), 0});
+    attrs.insert(attrs.end(), {ALC_MONO_SOURCES, std::max(options.voices, 1), ALC_MAX_AUXILIARY_SENDS, 1, 0});
     auto* context = alcCreateContext(device, attrs.data());
     if (!context || alcMakeContextCurrent(context) != ALC_TRUE) {
         if (context) alcDestroyContext(context);
@@ -158,6 +166,32 @@ bool AudioSystem::Open(const AudioOptions& options) {
         pFilterf       = Proc<LPALFILTERF>("alFilterf");
         efx_           = pGenFilters && pDeleteFilters && pFilteri && pFilterf;
     }
+    // The reverberation: one effect on one auxiliary slot, every voice sending to it.
+    if (efx_) {
+        pGenEffects    = Proc<LPALGENEFFECTS>("alGenEffects");
+        pDeleteEffects = Proc<LPALDELETEEFFECTS>("alDeleteEffects");
+        pEffecti       = Proc<LPALEFFECTI>("alEffecti");
+        pEffectf       = Proc<LPALEFFECTF>("alEffectf");
+        pGenSlots      = Proc<LPALGENAUXILIARYEFFECTSLOTS>("alGenAuxiliaryEffectSlots");
+        pDeleteSlots   = Proc<LPALDELETEAUXILIARYEFFECTSLOTS>("alDeleteAuxiliaryEffectSlots");
+        pSloti         = Proc<LPALAUXILIARYEFFECTSLOTI>("alAuxiliaryEffectSloti");
+        pSlotf         = Proc<LPALAUXILIARYEFFECTSLOTF>("alAuxiliaryEffectSlotf");
+        if (pGenEffects && pDeleteEffects && pEffecti && pEffectf && pGenSlots && pDeleteSlots && pSloti && pSlotf) {
+            alGetError();
+            ALuint effect = 0, slot = 0;
+            pGenEffects(1, &effect);
+            pEffecti(effect, AL_EFFECT_TYPE, AL_EFFECT_REVERB);
+            pGenSlots(1, &slot);
+            if (alGetError() == AL_NO_ERROR && effect && slot) {
+                reverbEffect_ = effect, reverbSlot_ = slot;
+                pSloti(slot, AL_EFFECTSLOT_AUXILIARY_SEND_AUTO, AL_FALSE);  // the game says how much each sound sends
+                pSlotf(slot, AL_EFFECTSLOT_GAIN, 0.0f);
+            } else {
+                if (slot) pDeleteSlots(1, &slot);
+                if (effect) pDeleteEffects(1, &effect);
+            }
+        }
+    }
 
     alDistanceModel(AL_INVERSE_DISTANCE_CLAMPED);
     alSpeedOfSound(options.speedOfSound);
@@ -176,6 +210,12 @@ bool AudioSystem::Open(const AudioOptions& options) {
             pGenFilters(1, &filter);
             pFilteri(filter, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
             if (alGetError() == AL_NO_ERROR) v.filter = filter;
+            if (reverbSlot_) {
+                ALuint send = 0;
+                pGenFilters(1, &send);
+                pFilteri(send, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+                if (alGetError() == AL_NO_ERROR) v.send = send;
+            }
         }
         voices_.push_back(v);
     }
@@ -186,8 +226,8 @@ bool AudioSystem::Open(const AudioOptions& options) {
     SetMasterVolume(masterVolume_);
     SetListener(glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, -1.0f));
     if (Logger()) {
-        SE_LOG_INFO("Audio: '{}' {} Hz, {} voices, HRTF {}, low-pass {}{}", deviceName_, sampleRate_, voices_.size(),
-                    HrtfActive() ? "on" : "off", efx_ ? "yes" : "no", loopback_ ? ", loopback" : "");
+        SE_LOG_INFO("Audio: '{}' {} Hz, {} voices, HRTF {}, low-pass {}, reverb {}{}", deviceName_, sampleRate_, voices_.size(),
+                    HrtfActive() ? "on" : "off", efx_ ? "yes" : "no", reverbSlot_ ? "yes" : "no", loopback_ ? ", loopback" : "");
     }
     return true;
 }
@@ -204,8 +244,19 @@ void AudioSystem::Close() {
                 ALuint f = v.filter;
                 pDeleteFilters(1, &f);
             }
+            if (v.send && pDeleteFilters) {
+                ALuint f = v.send;
+                pDeleteFilters(1, &f);
+            }
         }
         voices_.clear();
+        if (reverbSlot_) {
+            ALuint slot = reverbSlot_, effect = reverbEffect_;
+            pSloti(slot, AL_EFFECTSLOT_EFFECT, AL_EFFECT_NULL);
+            pDeleteSlots(1, &slot);
+            pDeleteEffects(1, &effect);
+            reverbSlot_ = reverbEffect_ = 0;
+        }
         alcMakeContextCurrent(nullptr);
         alcDestroyContext(static_cast<ALCcontext*>(context_));
         context_ = nullptr;
@@ -335,6 +386,32 @@ void AudioSystem::SetMuted(bool muted) {
     SetMasterVolume(masterVolume_);
 }
 
+void AudioSystem::SetReverb(const ReverbDesc& r) {
+    auto same = [](float a, float b) { return std::abs(a - b) <= 1e-3f * std::max(1.0f, std::abs(b)); };
+    if (reverbSet_ && same(r.gain, reverb_.gain) && same(r.decayTime, reverb_.decayTime) && same(r.decayHFRatio, reverb_.decayHFRatio) &&
+        same(r.gainHF, reverb_.gainHF) && same(r.density, reverb_.density) && same(r.diffusion, reverb_.diffusion) &&
+        same(r.reflectionsGain, reverb_.reflectionsGain) && same(r.reflectionsDelay, reverb_.reflectionsDelay) &&
+        same(r.lateGain, reverb_.lateGain) && same(r.lateDelay, reverb_.lateDelay) && same(r.airAbsorptionHF, reverb_.airAbsorptionHF))
+        return;
+    reverb_    = r;
+    reverbSet_ = true;
+    if (!reverbSlot_) return;
+    const ALuint e = reverbEffect_;
+    pEffectf(e, AL_REVERB_DENSITY, std::clamp(r.density, 0.0f, 1.0f));
+    pEffectf(e, AL_REVERB_DIFFUSION, std::clamp(r.diffusion, 0.0f, 1.0f));
+    pEffectf(e, AL_REVERB_GAIN, 1.0f);  // (the level is the slot's, below)
+    pEffectf(e, AL_REVERB_GAINHF, std::clamp(r.gainHF, 0.0f, 1.0f));
+    pEffectf(e, AL_REVERB_DECAY_TIME, std::clamp(r.decayTime, 0.1f, 20.0f));
+    pEffectf(e, AL_REVERB_DECAY_HFRATIO, std::clamp(r.decayHFRatio, 0.1f, 2.0f));
+    pEffectf(e, AL_REVERB_REFLECTIONS_GAIN, std::clamp(r.reflectionsGain, 0.0f, 3.16f));
+    pEffectf(e, AL_REVERB_REFLECTIONS_DELAY, std::clamp(r.reflectionsDelay, 0.0f, 0.3f));
+    pEffectf(e, AL_REVERB_LATE_REVERB_GAIN, std::clamp(r.lateGain, 0.0f, 10.0f));
+    pEffectf(e, AL_REVERB_LATE_REVERB_DELAY, std::clamp(r.lateDelay, 0.0f, 0.1f));
+    pEffectf(e, AL_REVERB_AIR_ABSORPTION_GAINHF, std::clamp(r.airAbsorptionHF, 0.892f, 1.0f));
+    pSloti(reverbSlot_, AL_EFFECTSLOT_EFFECT, static_cast<ALint>(e));  // (copies the effect's values)
+    pSlotf(reverbSlot_, AL_EFFECTSLOT_GAIN, std::clamp(r.gain, 0.0f, 1.0f));
+}
+
 AudioStats AudioSystem::Stats() const {
     AudioStats s;
     s.voices = static_cast<int>(voices_.size());
@@ -418,6 +495,16 @@ void AudioSystem::Apply(Voice& v) {
             alSourcei(s, AL_DIRECT_FILTER, static_cast<ALint>(v.filter));  // copies the filter's values
         } else {
             alSourcei(s, AL_DIRECT_FILTER, AL_FILTER_NULL);
+        }
+    }
+    if (reverbSlot_ && v.send) {
+        const float send = d.relative ? 0.0f : std::clamp(d.reverbSend, 0.0f, 1.0f);
+        if (send > 0.0f) {
+            pFilterf(v.send, AL_LOWPASS_GAIN, send);
+            pFilterf(v.send, AL_LOWPASS_GAINHF, std::clamp(d.lowpass, 0.0f, 1.0f));
+            alSource3i(s, AL_AUXILIARY_SEND_FILTER, static_cast<ALint>(reverbSlot_), 0, static_cast<ALint>(v.send));
+        } else {
+            alSource3i(s, AL_AUXILIARY_SEND_FILTER, AL_EFFECTSLOT_NULL, 0, AL_FILTER_NULL);
         }
     }
 }
