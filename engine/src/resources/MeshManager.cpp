@@ -1,4 +1,5 @@
 #include "engine/resources/MeshManager.h"
+#include <glm.hpp>
 
 #include "engine/Log.h"
 #include "engine/MeshFactory.h"
@@ -53,6 +54,16 @@ std::shared_ptr<VertexArray> MeshManager::CreateVertexArrayFromMesh(const Mesh& 
     auto vertexArray = std::make_shared<VertexArray>();
     vertexArray->AddVertexBuffer(vertexBuffer);
     vertexArray->SetIndexBuffer(indexBuffer);
+    // The box the positions lie in (8 floats a vertex, the position first): what it is culled by.
+    if (vertices.size() >= 8) {
+        glm::vec3 lo(vertices[0], vertices[1], vertices[2]), hi = lo;
+        for (size_t i = 0; i + 2 < vertices.size(); i += 8) {
+            const glm::vec3 p(vertices[i], vertices[i + 1], vertices[i + 2]);
+            lo = glm::min(lo, p);
+            hi = glm::max(hi, p);
+        }
+        vertexArray->SetLocalBounds(lo, hi);
+    }
 
     SE_LOG_INFO("VertexArray created successfully");
     return vertexArray;

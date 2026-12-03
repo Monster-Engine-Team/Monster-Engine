@@ -1,6 +1,7 @@
 #include "engine/renderer/SceneRenderer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <glad/glad.h>
 
@@ -385,8 +386,30 @@ void SceneRenderer::RenderLightPasses() {
     glGetIntegerv(GL_VIEWPORT, viewport);
     if (sceneData_.ShadowsEnabled) { 
         SE_PROFILE_GPU_COLOR("ShadowPass", ProfilerColors::Amethyst);
-        RenderShadowPass();
-        RenderCSMPass();  // Render cascaded shadow maps
+        // (Timed on the GPU: a start and an end each frame, read back two frames later, when the
+        // GPU is long done with them.)
+        if (!shadowTimer_[0]) glGenQueries(4, shadowTimer_);
+        const uint32_t slot = (shadowTimerFrames_ & 1u) * 2u;
+        if (shadowTimerFrames_ >= 2) {
+            GLint ready = 0;
+            glGetQueryObjectiv(shadowTimer_[slot + 1], GL_QUERY_RESULT_AVAILABLE, &ready);
+            if (ready) {
+                GLuint64 began = 0, ended = 0;
+                glGetQueryObjectui64v(shadowTimer_[slot], GL_QUERY_RESULT, &began);
+                glGetQueryObjectui64v(shadowTimer_[slot + 1], GL_QUERY_RESULT, &ended);
+                stats_.ShadowGpuMs = ended > began ? static_cast<float>(ended - began) * 1e-6f : 0.0f;
+            }
+        }
+        glQueryCounter(shadowTimer_[slot], GL_TIMESTAMP);
+        // The cascades, and the single wide map only if they were not drawn (it is read only
+        // then: every shader that takes the sun's shadow reads the cascades when they are on).
+        const bool cascades = RenderCSMPass();
+        if (!cascades || sunMapAlways_) {
+            RenderShadowPass();
+            stats_.SunMapDrawn = 1;
+        }
+        glQueryCounter(shadowTimer_[slot + 1], GL_TIMESTAMP);
+        ++shadowTimerFrames_;
     }
     RenderSpotShadowPass();  // the lamps' own shadows (they need no sun)
     RenderOmniShadowPass();
@@ -880,6 +903,34 @@ void SceneRenderer::FinishFrame() {
 }
 
 
+namespace {
+// A submission whose mesh knows the box its vertices lie in: the sphere round that box, placed by
+// the transform (the centre moved, the radius scaled by the largest scale). Without the box the
+// sphere stays at the transform's origin. (Meshes built in world coordinates, as a level's are,
+// have their origin at the world's: culled by that, they vanished or were never culled.)
+template <class S>
+void BoundByMesh(S& s) {
+    if (!s.vertex_array || !s.vertex_array->HasLocalBounds()) return;
+    const glm::vec3 lo = s.vertex_array->LocalBoundsMin(), hi = s.vertex_array->LocalBoundsMax();
+    const float     scale = glm::max(glm::max(glm::length(glm::vec3(s.Transform[0])), glm::length(glm::vec3(s.Transform[1]))), glm::length(glm::vec3(s.Transform[2])));
+    s.Center         = glm::vec3(s.Transform * glm::vec4(0.5f * (lo + hi), 1.0f));
+    s.BoundingRadius = 0.5f * glm::length(hi - lo) * scale;
+    s.BoundsKnown    = true;
+}
+
+// Whether a sphere can cast a shadow into what an orthographic light's view holds: inside its
+// sides, and not beyond its far end (nothing there is between the light and what it lights). What
+// is nearer the light than its near end is kept: the near end is where the view was put, not where
+// casters stop.
+bool InLightView(const glm::mat4& m, const glm::vec3& centre, float radius) {
+    const glm::vec4 c  = m * glm::vec4(centre, 1.0f);
+    const float     rx = radius * glm::length(glm::vec3(m[0][0], m[1][0], m[2][0]));
+    const float     ry = radius * glm::length(glm::vec3(m[0][1], m[1][1], m[2][1]));
+    const float     rz = radius * glm::length(glm::vec3(m[0][2], m[1][2], m[2][2]));
+    return std::abs(c.x) <= 1.0f + rx && std::abs(c.y) <= 1.0f + ry && c.z <= 1.0f + rz;
+}
+}  // namespace
+
 void SceneRenderer::Submit(const std::shared_ptr<VertexArray>& vertexArray,
                            const std::shared_ptr<Material>& material, const Matrix4& transform,
                            bool castsShadows, bool receiveShadows, float boundingRadius,
@@ -913,6 +964,7 @@ void SceneRenderer::Submit(const std::shared_ptr<VertexArray>& vertexArray,
 
     // For a unit cube, bounding sphere radius is sqrt(3)/2 ≈ 0.866
     submission.BoundingRadius = boundingRadius * maxScale;
+    BoundByMesh(submission);
 
     sceneData_.Submissions.emplace_back(std::move(submission));
 }
@@ -999,6 +1051,7 @@ void SceneRenderer::SubmitWithPBR(const std::shared_ptr<VertexArray>& vertexArra
     float scaleZ   = glm::length(Vector3(transform[2]));
     float maxScale = glm::max(glm::max(scaleX, scaleY), scaleZ);
     submission.BoundingRadius = 0.866f * maxScale;  // Unit cube bounding sphere
+    BoundByMesh(submission);
 
     sceneData_.Submissions.emplace_back(std::move(submission));
 }
@@ -2592,20 +2645,20 @@ void SceneRenderer::RenderSkybox() {
     glDepthFunc(GL_LESS);
 }
 
-void SceneRenderer::RenderCSMPass() {
+bool SceneRenderer::RenderCSMPass() {
     static int csmLogCount = 0;
     
     if (!csm_ || !csm_->IsInitialized()) {
         if (csmLogCount++ < 5) printf("[CSM] Skipped: CSM not initialized\n");
-        return;
+        return false;
     }
     if (!csmEnabled_) {
         if (csmLogCount++ < 5) printf("[CSM] Skipped: CSM disabled\n");
-        return;
+        return false;
     }
     if (sceneData_.Submissions.empty() && instancedSubmissions_.empty() && skinnedSubmissions_.empty()) {
         if (csmLogCount++ < 5) printf("[CSM] Skipped: No submissions\n");
-        return;
+        return false;
     }
     
     // Debug log for skinned submissions
@@ -2616,11 +2669,11 @@ void SceneRenderer::RenderCSMPass() {
     if (!sceneData_.directional_light.Active || !sceneData_.directional_light.CastShadows) {
         if (csmLogCount++ < 5) printf("[CSM] Skipped: Light inactive or no shadows (active=%d, castShadows=%d)\n", 
             sceneData_.directional_light.Active, sceneData_.directional_light.CastShadows);
-        return;
+        return false;
     }
     if (!sceneData_.CurrentCamera) {
         if (csmLogCount++ < 5) printf("[CSM] Skipped: No camera\n");
-        return;  // Need camera for cascade calculation
+        return false;  // Need camera for cascade calculation
     }
     
     // Calculate cascade splits and matrices
@@ -2667,7 +2720,13 @@ void SceneRenderer::RenderCSMPass() {
             for (const auto& submission : sceneData_.Submissions) {
                 if (!submission.CastsShadows) continue;
                 if (!submission.vertex_array) continue;
-                
+                // (Only what can shadow what this cascade holds: drawn into all four, every
+                // caster was drawn four times over.)
+                if (cascadeCulling_ && submission.BoundsKnown && !InLightView(lightSpaceMatrix, submission.Center, submission.BoundingRadius)) {
+                    ++stats_.CascadeCulled;
+                    continue;
+                }
+                ++stats_.CascadeCasters;
                 sceneData_.ShadowShader->setMat4("uModel", submission.Transform);
                 RenderCommand::DrawIndexed(submission.vertex_array.get());
             }
@@ -2738,6 +2797,7 @@ void SceneRenderer::RenderCSMPass() {
     
     glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
     glBindFramebuffer(GL_FRAMEBUFFER, previousFramebuffer);
+    return true;
 }
 
 // A shadow map for each of the first spots that ask for one (the list comes nearest first): the

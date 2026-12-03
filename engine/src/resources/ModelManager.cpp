@@ -1,4 +1,5 @@
 #include "engine/resources/ModelManager.h"
+#include <glm.hpp>
 
 #include <filesystem>
 
@@ -225,6 +226,11 @@ std::shared_ptr<Model> ModelManager::CreateModelFromData(const ModelData& data) 
             static_cast<uint32_t>(submeshData.Indices.size())
         );
         vertexArray->SetIndexBuffer(indexBuffer);
+        {  // the box the positions lie in: what it is culled by
+            glm::vec3 lo = submeshData.Vertices.front().Position, hi = lo;
+            for (const auto& v : submeshData.Vertices) lo = glm::min(lo, v.Position), hi = glm::max(hi, v.Position);
+            vertexArray->SetLocalBounds(lo, hi);
+        }
         
         vertexArray->Unbind();
 

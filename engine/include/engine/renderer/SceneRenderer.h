@@ -36,6 +36,15 @@ struct RenderStats {
     uint32_t VisibleObjects   = 0;
     uint32_t InstancedBatches = 0;
     uint32_t InstancedObjects = 0;
+    // The sun's shadow maps: what was drawn into the cascades (all of them together), what was
+    // left out of a cascade as outside it, and whether the single wide map was drawn as well.
+    uint32_t CascadeCasters  = 0;
+    uint32_t CascadeCulled   = 0;
+    uint32_t SunMapDrawn     = 0;
+    // The time the GPU took over the sun's shadow maps, ms, as it was a couple of frames ago (it is
+    // read back late so that nothing waits for it, and not reset with the rest). A frame's own time
+    // is a poor measure of one pass: the GPU's clock drops when it is given less to do.
+    float ShadowGpuMs = 0.0f;
 
     void Reset() {
         DrawCalls        = 0;
@@ -46,6 +55,9 @@ struct RenderStats {
         VisibleObjects   = 0;
         InstancedBatches = 0;
         InstancedObjects = 0;
+        CascadeCasters   = 0;
+        CascadeCulled    = 0;
+        SunMapDrawn      = 0;
     }
 };
 
@@ -382,6 +394,12 @@ class SceneRenderer {
     
     // Cascaded Shadow Maps control
     void SetCSMEnabled(bool enabled) { csmEnabled_ = enabled; }
+    // The single wide shadow map of the sun is what is read when the cascades are off; with them
+    // drawn it is not read at all, and is left undrawn. `always`: drawn anyway (to compare).
+    void SetSunMapAlways(bool always) { sunMapAlways_ = always; }
+    // Each cascade drawn with only what can shadow what it holds (a mesh that knows its box);
+    // off: everything into every cascade (to compare).
+    void SetCascadeCulling(bool on) { cascadeCulling_ = on; }
     bool IsCSMEnabled() const { return csmEnabled_; }
     void SetVisualizeCascades(bool enabled) { visualizeCascades_ = enabled; }
     bool IsVisualizeCascadesEnabled() const { return visualizeCascades_; }
@@ -400,6 +418,7 @@ class SceneRenderer {
         bool                         ReceiveShadows = true;
         float                        BoundingRadius = 1.0f;
         Vector3                      Center{0.0f};
+        bool                         BoundsKnown = false;  // Center and BoundingRadius from the mesh's own box
         uint32_t                     ObjectId = 0;
         std::shared_ptr<TextureMaterial> textureMaterial;  // PBR texture data
         Vector3                      EmissiveColor{0.0f, 0.0f, 0.0f};  // Emissive for GI
@@ -590,9 +609,13 @@ class SceneRenderer {
     // Cascaded Shadow Maps
     std::unique_ptr<CascadedShadowMap> csm_;
     bool csmEnabled_ = true;
+    bool sunMapAlways_ = false;
+    bool cascadeCulling_ = true;
+    uint32_t shadowTimer_[4] = {0, 0, 0, 0};  // GPU timestamps round the sun's shadow maps: two frames of a start and an end
+    uint32_t shadowTimerFrames_ = 0;
     bool visualizeCascades_ = false;
     int debugMode_ = 0;  // 0=off, 1=AO, 2=Normals, 3=Roughness, 4=Metallic
-    void RenderCSMPass();
+    bool RenderCSMPass();  // false: the cascades were not drawn this frame
     
     // Post-Processing Pipeline
     std::unique_ptr<PostProcessPipeline> postProcessPipeline_;
