@@ -3,6 +3,7 @@
 #include "engine/renderer/CloudPass.h"
 #include <glm.hpp>
 #include <gtc/quaternion.hpp>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -19,6 +20,7 @@
 #include "engine/renderer/SSGIPass.h"
 #include "engine/renderer/SSAOPass.h"
 #include "engine/renderer/CascadedShadowMap.h"
+#include "engine/renderer/LensPass.h"
 #include "engine/renderer/PostProcessPipeline.h"
 #include "engine/renderer/VertexArray.h"
 
@@ -191,6 +193,16 @@ class SceneRenderer {
     };
     // Clouds as volumes (CloudPass.h): a layer over the sky or a bank in a box. Off unless Enabled.
     void SetClouds(const CloudSettings& clouds) { clouds_ = clouds; }
+    // Called once a frame, after the scene's own objects are submitted and before any pass draws:
+    // the place for a caller that streams and picks its own meshes each frame (terrain tiles at
+    // the level of detail their distance asks, instanced vegetation) to Submit them.
+    void SetSubmitHook(std::function<void(SceneRenderer&)> hook) { submitHook_ = std::move(hook); }
+    // The clock the shaded surfaces move by (TextureMaterial::Shading: waves, caustics), s.
+    void  SetShadingTime(float seconds) { shadingTime_ = seconds; }
+    float GetShadingTime() const { return shadingTime_; }
+    // The camera's position this frame (after BeginScene).
+    const Vector3& GetCameraPosition() const { return sceneData_.CameraPosition; }
+    const Matrix4& GetViewProjection() const { return sceneData_.view_projection_matrix; }
     static constexpr int kMaxParticles = 16384;
     void SetParticles(std::vector<ParticleData> particles) { particles_ = std::move(particles); }
     void SetDecals(const std::vector<Decal>& decals) { decals_.assign(decals.begin(), decals.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(decals.size(), kMaxDecals))); }
@@ -260,6 +272,9 @@ class SceneRenderer {
     // A lens in focus `focus` m away, sharp `range` m either side, the rest a blur up to
     // `maxBlur` of the picture's height wide (0: none; a portrait lens 0.012). For filmed scenes.
     void SetDepthOfField(float focus, float range, float maxBlur) { dofFocus_ = focus, dofRange_ = range, dofMaxBlur_ = maxBlur; }
+    // The camera under water (LensPass.h): set every frame it is, Enabled false when it is not.
+    void SetUnderwater(const UnderwaterSettings& s) { underwater_ = s; }
+    const UnderwaterSettings& GetUnderwater() const { return underwater_; }
     // The camera's own movement smeared over the share of the frame its shutter is open (0:
     // none; a film camera 0.5).
     // `keepCentre` 1: only towards the picture's edges (behind a car, the car itself and the road
@@ -477,6 +492,7 @@ class SceneRenderer {
     uint32_t clusterBuffer_ = 0;
     Vector4  clusterInfo_{0.0f};
     float    dofFocus_ = 4.0f, dofRange_ = 1.0f, dofMaxBlur_ = 0.0f, motionShutter_ = 0.0f, motionKeepCentre_ = 0.0f;
+    UnderwaterSettings underwater_;
     Matrix4  lensPrevViewProj_{1.0f};
     bool     lensPrevValid_ = false;
     std::vector<Decal> decals_;
@@ -512,6 +528,12 @@ class SceneRenderer {
     void        DrawSubmission(const Submission& submission);
     void        RenderGlassPass();
     std::vector<const Submission*> glassQueue_;
+    // Open water (TextureMaterial::Shading water): drawn with the glass, then laid into the
+    // G-buffer's depth so that the air, the occlusion and the lens see its surface, not the floor.
+    static bool IsWater(const Submission& s);
+    void        WriteWaterDepth();
+    std::function<void(SceneRenderer&)> submitHook_;
+    float    shadingTime_ = 0.0f;
     uint32_t glassBehind_ = 0;
     CloudSettings             clouds_;
     CloudPass::Shade          cloudShade_;

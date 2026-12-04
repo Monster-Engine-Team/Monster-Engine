@@ -1,0 +1,320 @@
+// =============================================================================
+// Open ground and open water (TextureMaterial::Shading, set per draw by SceneRenderer).
+//
+// 1 terrain: the finish is worked out from where the point is, not from a texture: height over
+//   the water (sea floor, wet sand, dry sand, grass), slope (rock), noise at several scales so
+//   that nothing repeats. Under the water the sun's light comes down in moving caustics.
+//   uShadingParams:
+//     [0] rgb dry sand,      w  scale of the noise (1: as made)
+//     [1] rgb wet sand,      w  top of the wet band, m over the water
+//     [2] rgb grass,         w  height grass begins at, m
+//     [3] rgb rock / soil,   w  normal.y below which it is rock
+//     [4] rgb sea floor,     w  share of it under sea grass (0..1)
+//     [5] rgb sea grass,     w  caustics' strength (0: none)
+// 2 water: a surface at the mesh's height. Waves (a sum of travelling slopes, finer ones dropped
+//   as they get smaller than a pixel), what lies under it seen through it (the picture behind,
+//   bent by the waves, dimmed by the water's own colour over the path the light makes down and
+//   back up), light scattered back out of the water, the sky and the scene mirrored by Fresnel,
+//   the sun's glint, foam where the water is thin.
+//   uShadingParams:
+//     [0] rgb absorption, 1/m,              w  how much light the water scatters back, per m
+//     [1] rgb colour of what it scatters,   w  how far the waves bend what is under it
+//     [2] x slope of the waves, y longest wavelength (m), z speed, w foam
+//     [3] xy the wind's way (x, z), z choppiness (0..1), w roughness close by
+// 3 foliage: the plants' meshes carry no colour of their own; their uv says it. v: the whole part
+//   picks one of the six colours of uShadingParams (rgb; w its roughness), the fractional part is
+//   the plant's own shade (0..1). u: how far out from its root (0 a trunk's foot .. 1 a leaf's
+//   tip), what the wind moves (model.vert). Colours 1 and 5 are wood (bark), the rest leaves.
+// The caller defines: uGlassBehind / uGlassBehindOn (model.frag), the IBL maps, the sun's
+// uniforms, sun_shadow.glsl, scene_light.glsl, cloud_shade.glsl, decals.glsl (noise).
+// =============================================================================
+
+uniform int   uShading;          // 0 standard, 1 terrain, 2 water, 3 foliage
+uniform vec4  uShadingParams[6];
+uniform float uShadingTime;      // s
+
+float owNoise(vec2 p) { return decalNoise(p); }
+float owFbm(vec2 p, int octaves) {
+    float s = 0.0, a = 0.5, w = 0.0;
+    for (int i = 0; i < octaves; ++i) {
+        s += a * owNoise(p);
+        w += a;
+        p  = mat2(1.6, 1.2, -1.2, 1.6) * p + vec2(17.13, 9.71);
+        a *= 0.5;
+    }
+    return s / w;
+}
+// How many metres one pixel covers here: detail finer than that is averaged out, not aliased.
+float owFootprint(vec3 p) { return max(length(fwidth(p)), 1e-4); }
+
+// ---- Terrain ------------------------------------------------------------------------------------
+
+// The ground's own relief, as a height in metres (only its slope is used: the normal).
+float owTerrainBump(vec2 p, float h, float fade) {
+    float b = 0.0;
+    if (h < -0.15) {
+        // Ripples in the sand under the water, at right angles to the swell, broken up.
+        float warp = owNoise(p * 0.35) * 6.0;
+        b += 0.025 * sin(dot(p, vec2(0.83, 0.55)) * 5.2 + warp) * fade;
+    } else {
+        // Dunes and footprints on the beach, tufts and soil higher up.
+        b += 0.06 * owFbm(p * 0.9, 3) + 0.02 * owNoise(p * 6.0) * fade;
+    }
+    return b;
+}
+
+vec3 owTerrainNormal(vec3 p, vec3 n) {
+    float fp   = owFootprint(p);
+    float fade = 1.0 - smoothstep(0.08, 0.6, fp);
+    float s    = max(uShadingParams[0].w, 0.05);
+    vec2  q    = p.xz * s;
+    float e    = 0.07;
+    float h0   = owTerrainBump(q, p.y, fade);
+    float hx   = owTerrainBump(q + vec2(e, 0.0), p.y, fade);
+    float hz   = owTerrainBump(q + vec2(0.0, e), p.y, fade);
+    vec3  g    = vec3(-(hx - h0) / e, 0.0, -(hz - h0) / e) * (1.0 - smoothstep(0.3, 3.0, fp));
+    return normalize(n + g - n * dot(n, g));
+}
+
+// The finish at p: base colour and roughness (n: the mesh's own normal).
+void owTerrainSurface(vec3 p, vec3 n, out vec3 base, out float rough) {
+    float s   = max(uShadingParams[0].w, 0.05);
+    vec2  q   = p.xz * s;
+    float h   = p.y;
+    float big = owFbm(q * 0.012, 4);    // tens of metres: patches
+    float mid = owFbm(q * 0.11, 3);     // metres
+    float fp  = owFootprint(p);
+    float fine = mix(owNoise(q * 1.7), 0.5, smoothstep(0.2, 1.5, fp));
+    // Dry sand, a little darker and redder in patches (shell grit, weed washed up).
+    vec3 dry = uShadingParams[0].rgb * (0.86 + 0.22 * mid + 0.10 * (fine - 0.5));
+    dry      = mix(dry, dry * vec3(0.92, 0.88, 0.80), smoothstep(0.55, 0.75, big));
+    // Wet sand: darker, smooth, where the waves reach.
+    float wetTop = uShadingParams[1].w;
+    float wet    = 1.0 - smoothstep(0.0, wetTop, h + 0.25 * (mid - 0.5));
+    vec3  sand   = mix(dry, uShadingParams[1].rgb * (0.9 + 0.2 * mid), wet);
+    float sandR  = mix(0.93, 0.38, wet);
+    // Grass and low scrub, patchy, from its height up; soil shows through it.
+    float grassFrom = uShadingParams[2].w;
+    float grass     = smoothstep(grassFrom, grassFrom + 0.9, h + 1.4 * (big - 0.5) + 0.5 * (mid - 0.5));
+    grass          *= smoothstep(0.25, 0.55, big + 0.35 * mid);
+    vec3  green     = uShadingParams[2].rgb * (0.72 + 0.5 * mid + 0.15 * (fine - 0.5));
+    green           = mix(green, uShadingParams[3].rgb * 0.9, smoothstep(0.62, 0.8, mid) * 0.5);
+    vec3  land      = mix(sand, green, grass);
+    float landR     = mix(sandR, 0.86, grass);
+    // Rock and soil where it is steep.
+    float rock = 1.0 - smoothstep(uShadingParams[3].w - 0.12, uShadingParams[3].w, n.y);
+    land       = mix(land, uShadingParams[3].rgb * (0.8 + 0.4 * mid), rock * step(-0.3, h));
+    landR      = mix(landR, 0.8, rock);
+    // The sea floor: pale sand with dark beds of sea grass, the beds fewer in deep water.
+    vec3  bed   = uShadingParams[4].rgb * (0.85 + 0.25 * mid + 0.08 * (fine - 0.5));
+    float weed  = smoothstep(0.52, 0.60, big + 0.25 * (mid - 0.5)) * uShadingParams[4].w * 2.0;
+    weed       *= smoothstep(-0.6, -1.4, h);
+    bed         = mix(bed, uShadingParams[5].rgb * (0.7 + 0.6 * mid), clamp(weed, 0.0, 1.0));
+    float under = 1.0 - smoothstep(-0.55, -0.1, h + 0.2 * (mid - 0.5));
+    base  = mix(land, bed, under);
+    rough = mix(landR, 0.9, under);
+}
+
+// ---- Foliage ------------------------------------------------------------------------------------
+
+void owFoliageSurface(vec2 uv, vec3 p, out vec3 base, out float rough) {
+    int   k     = clamp(int(floor(uv.y)), 0, 5);
+    float shade = fract(uv.y);
+    vec4  c     = uShadingParams[k];
+    vec3  col   = c.rgb * (0.78 + 0.44 * shade);
+    if (k != 1 && k != 5) {
+        // Leaves: some plants yellower; within one, clumps of leaves lit and shaded.
+        col  = mix(col, col * vec3(1.18, 1.08, 0.62), 0.35 * shade);
+        col *= 0.70 + 0.55 * owFbm(p.xz * 0.9 + vec2(p.y * 0.7), 2);
+    } else {
+        // Bark: rings round a palm's trunk, streaks along the others'.
+        col *= 0.82 + 0.3 * owNoise(vec2(p.y * 3.0, (p.x + p.z) * 0.5));
+    }
+    base  = col;
+    rough = c.w;
+}
+
+// Bright lines of sunlight focused by the waves on the floor under them: 1 on average.
+float owCellEdge(vec2 p) {
+    vec2  i = floor(p), f = fract(p);
+    float d1 = 8.0, d2 = 8.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec2  g = vec2(float(x), float(y));
+            vec2  o = vec2(decalHash(i + g), decalHash(i + g + 19.7));
+            o       = 0.5 + 0.45 * sin(uShadingTime * 0.9 + 6.2831 * o);
+            float d = length(g + o - f);
+            if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+        }
+    }
+    return d2 - d1;
+}
+float owCaustics(vec3 p) {
+    float strength = uShadingParams[5].w;
+    if (strength <= 0.0 || p.y > -0.05) return 1.0;
+    float fp = owFootprint(p);
+    float sharp = 1.0 - smoothstep(0.15, 0.8, fp);  // too small to see from far: their mean
+    if (sharp <= 0.0) return 1.0;
+    vec2  q = p.xz * 0.55;
+    float a = owCellEdge(q + vec2(uShadingTime * 0.07, uShadingTime * 0.05));
+    float b = owCellEdge(q * 1.37 + vec2(-uShadingTime * 0.06, 0.4));
+    float c = pow(1.0 - smoothstep(0.0, 0.22, a), 2.0) + pow(1.0 - smoothstep(0.0, 0.18, b), 2.0);
+    float depth = -p.y;
+    float fade  = smoothstep(0.05, 0.6, depth) * (1.0 - smoothstep(6.0, 18.0, depth));
+    return 1.0 + strength * sharp * fade * (c * 2.4 - 0.55);
+}
+
+// ---- Water --------------------------------------------------------------------------------------
+
+// The slope of the water's surface at p (dh/dx, dh/dz), and how much of it was dropped as finer
+// than a pixel (it goes into the roughness instead).
+vec2 owWaveSlope(vec2 p, float t, float fp, out float lost) {
+    vec4  w     = uShadingParams[2];
+    vec2  wind  = length(uShadingParams[3].xy) > 0.0 ? normalize(uShadingParams[3].xy) : vec2(0.8, 0.6);
+    float chop  = uShadingParams[3].z;
+    vec2  slope = vec2(0.0);
+    lost        = 0.0;
+    float len   = max(w.y, 1.0);
+    float amp   = w.x;
+    // Eight trains of waves, each shorter and a little off the wind's way (alternately).
+    for (int i = 0; i < 8; ++i) {
+        float fi  = float(i);
+        float ang = (fi * 0.61 - 2.0) * (0.35 + 0.25 * chop) * (mod(fi, 2.0) * 2.0 - 1.0);
+        vec2  dir = mat2(cos(ang), sin(ang), -sin(ang), cos(ang)) * wind;
+        float k   = 6.2831 / len;
+        float c   = sqrt(9.81 / k) * w.z;  // deep water: longer waves run faster
+        float ph  = k * dot(dir, p) - k * c * t + fi * 1.7;
+        // Pointed crests, flat troughs (choppy water): the slope of a sharpened sine.
+        float s   = cos(ph) * (1.0 + chop * 0.6 * sin(ph));
+        float vis = 1.0 - smoothstep(0.25, 1.0, fp * 4.0 / len);  // shorter than a few pixels: gone
+        slope    += dir * (amp * s * vis);
+        lost     += amp * amp * (1.0 - vis);
+        len      *= 0.62;
+        amp      *= 0.92;
+    }
+    // Ripples on the waves: noise carried by the wind.
+    float vis = 1.0 - smoothstep(0.03, 0.2, fp);
+    vec2  q   = p * 1.9 + wind * t * 1.1;
+    float e   = 0.12;
+    float n0  = owFbm(q, 3), nx = owFbm(q + vec2(e, 0.0), 3), nz = owFbm(q + vec2(0.0, e), 3);
+    slope    += vec2(nx - n0, nz - n0) / e * (0.09 * w.x / 0.12) * vis;
+    lost     += (1.0 - vis) * 0.01;
+    return slope;
+}
+
+vec3 owSkyIrradiance(vec3 n) {
+    if (uHasIBLCubemaps == 1) return texture(uIrradianceMap, n).rgb * uIBLIntensity;
+    return uSkyColor * uIBLIntensity;
+}
+
+// The surface seen from under the water. Straight overhead, inside a window of about 48.6 deg
+// either side (Snell: n 1.333 to 1), the sky comes through, bent; past it, no light gets out and the
+// surface is a mirror of the water below (total internal reflection), dark with the deep's colour.
+// The sun is a bright spot in the window, rippling with the waves.
+vec4 owShadeWaterBelow(vec3 p, vec3 v, float dist, float fp) {
+    float lost;
+    vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost);
+    vec3  n     = normalize(vec3(-slope.x, 1.0, -slope.y));  // the wave's face, up
+    vec3  nd    = -n;                                         // ... from below
+    if (dot(nd, v) < 0.02) nd = normalize(nd + v * (0.02 - dot(nd, v)));
+    float rough = clamp(uShadingParams[3].w + sqrt(lost) * 1.6, 0.02, 0.35);
+    vec3  l        = normalize(uLightDirection);
+    float sunSeen  = uLightIntensity * cloudShade(p);
+    vec3  sunLight = uLightColor * sunSeen;
+    vec3  lit      = owSkyIrradiance(vec3(0.0, 1.0, 0.0)) / PI + sunLight * max(l.y, 0.0) / PI;
+    // The water under the surface as the mirror shows it: the light it scatters, from the deep.
+    vec3  deep = uShadingParams[1].rgb * lit * 0.3;
+    vec3  t    = refract(-v, nd, 1.333);
+    if (dot(t, t) < 1e-6) return vec4(safeRadiance(deep), 1.0);
+    // Out through the window: the sky along the bent ray, less what the surface turns back.
+    float cosT = clamp(dot(t, n), 0.0, 1.0);
+    float F    = 0.02 + 0.98 * pow(1.0 - cosT, 5.0);
+    vec3  sky  = uHasIBLCubemaps == 1 ? textureLod(uPrefilteredMap, t, sqrt(rough) * uMaxPrefilteredLod).rgb * uIBLIntensity : uSkyColor * uIBLIntensity;
+    vec3  sun  = sunLight * (pow(max(dot(t, l), 0.0), 600.0) * 30.0);
+    vec3  col  = (1.0 - F) * (sky + sun) + F * deep;
+    return vec4(safeRadiance(col), 1.0);
+}
+
+vec4 owShadeWater() {
+    vec3  p     = v_FragPos;
+    vec3  eye   = v_ViewPos;
+    vec3  toEye = eye - p;
+    float dist  = length(toEye);
+    vec3  v     = toEye / max(dist, 1e-4);
+    float fp    = owFootprint(p);
+    if (eye.y < p.y) return owShadeWaterBelow(p, v, dist, fp);
+    float lost;
+    vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost);
+    vec3  n     = normalize(vec3(-slope.x, 1.0, -slope.y));
+    if (dot(n, v) < 0.02) n = normalize(n + v * (0.02 - dot(n, v)));  // no face of a wave turned from the eye
+    float NoV   = clamp(dot(n, v), 1e-3, 1.0);
+    float rough = clamp(uShadingParams[3].w + sqrt(lost) * 1.6 + 0.08 * smoothstep(200.0, 3000.0, dist), 0.02, 0.35);
+
+    // What lies under the surface: the floor as drawn so far, seen through the water.
+    vec2  size  = vec2(textureSize(uGlassBehind, 0));
+    vec2  uv    = gl_FragCoord.xy / size;
+    float surfW = 1.0 / gl_FragCoord.w;
+    vec2  bent  = uv + n.xz * (uShadingParams[1].w / max(surfW, 1.0));
+    bent        = clamp(bent, vec2(0.001), vec2(0.999));
+    float behindW = ssrSceneAhead(bent);
+    if (!(behindW > surfW)) {  // what the bent ray finds is in front of the water: look straight
+        bent    = uv;
+        behindW = ssrSceneAhead(uv);
+    }
+    // Through the water from the surface to what is seen under it, along the ray (m), and how
+    // deep that is: the light went down that far and came back up the ray.
+    float path  = clamp((behindW - surfW) * dist / max(surfW, 1e-3), 0.0, 400.0);
+    if (!(path == path)) path = 400.0;
+    float depth = path * abs(v.y);
+    vec3  absorb = uShadingParams[0].rgb;
+    vec3  through = exp(-absorb * (path + depth));
+    vec3  floorSeen = uGlassBehindOn == 1 ? textureLod(uGlassBehind, bent, 0.0).rgb : vec3(0.0);
+    if (any(isnan(floorSeen)) || any(isinf(floorSeen))) floorSeen = vec3(0.0);
+
+    // The sun on the water: where it is in shade (a bridge, a cloud) it neither glints nor lights
+    // the water from inside.
+    vec3  l       = normalize(uLightDirection);
+    float sunSeen = uLightIntensity * cloudShade(p);
+    if (uShadowsEnabled > 0.5 && uUseCSM == 1 && sunSeen > 0.0) {
+        float viewDepth = abs((uView * vec4(p, 1.0)).z);
+        sunSeen *= 1.0 - CalculateCascadedShadow(p, viewDepth, vec3(0.0, 1.0, 0.0), l) * sunShadowStrength();
+    }
+    vec3 sunLight = uLightColor * sunSeen;
+
+    // Light scattered back up out of the water: the sky's and the sun's, in the water's colour,
+    // as much more as the path is longer (the deep sea's blue; nothing where it is shallow).
+    vec3  lit      = owSkyIrradiance(vec3(0.0, 1.0, 0.0)) / PI + sunLight * max(l.y, 0.0) / PI;
+    vec3  ext      = absorb + vec3(uShadingParams[0].w);
+    vec3  scatterIn = uShadingParams[1].rgb * lit * (uShadingParams[0].w / ext) * (1.0 - exp(-ext * path));
+
+    // The sky and the scene mirrored.
+    vec3  r = reflect(-v, n);
+    r.y     = max(r.y, 0.015);
+    r       = normalize(r);
+    vec3 mirrored = uHasIBLCubemaps == 1 ? textureLod(uPrefilteredMap, r, sqrt(rough) * uMaxPrefilteredLod).rgb * uIBLIntensity : uSkyColor * uIBLIntensity;
+    vec4 seen     = screenReflection(p, n, r, min(rough, 0.3));
+    if (seen.a > 0.0 && !any(isnan(seen.rgb))) mirrored = mix(mirrored, seen.rgb, seen.a);
+    float F = 0.02 + 0.98 * pow(1.0 - NoV, 5.0);
+
+    // The sun's glint.
+    vec3  h     = normalize(l + v);
+    float NoL   = max(dot(n, l), 0.0);
+    float a     = max(rough * rough, 0.0015);
+    float Fs    = 0.02 + 0.98 * pow(1.0 - max(dot(v, h), 0.0), 5.0);
+    vec3  glint = sunLight * (D_GGX(max(dot(n, h), 0.0), a) * V_SmithGGXCorrelated(NoV, NoL, a) * Fs * NoL);
+    glint       = min(glint, uLightColor * (uLightIntensity * 40.0));
+
+    // Foam where the water runs thin over sand and rock, moving with the waves; a few white caps.
+    float foamAmt = uShadingParams[2].w;
+    float shore   = 1.0 - smoothstep(0.0, 0.45, depth + 0.12 * (owNoise(p.xz * 0.7 + uShadingTime * 0.3) - 0.5));
+    float lace    = owFbm(p.xz * 1.3 + vec2(uShadingTime * 0.25, -uShadingTime * 0.18), 3);
+    float foam    = foamAmt * shore * smoothstep(0.35, 0.65, lace + 0.35 * shore) * step(0.001, path);
+    float crest   = smoothstep(0.88, 0.97, owFbm(p.xz * 0.06 + uShadingParams[3].xy * uShadingTime * 0.04, 4)) * smoothstep(0.82, 0.96, owNoise(p.xz * 0.9 + uShadingTime * 0.6));
+    foam          = clamp(foam + crest * foamAmt * 0.35 * (1.0 - smoothstep(300.0, 1200.0, dist)), 0.0, 1.0);
+    vec3 foamLit  = vec3(0.9) * lit;
+
+    vec3 col = (1.0 - F) * (floorSeen * through + scatterIn) + F * mirrored + glint;
+    col      = mix(col, foamLit, foam * 0.85);
+    col      = safeRadiance(col);
+    return vec4(col, 1.0);
+}

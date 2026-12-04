@@ -12,6 +12,8 @@ uniform mat4 uModel;
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform mat4 uLightSpaceMatrix;
+uniform int   uShading;      // 3: foliage (open_world.glsl), moved by the wind
+uniform float uShadingTime;  // s
 
 out vec3 v_FragPos;
 out vec3 v_Normal;
@@ -23,6 +25,15 @@ out vec2 v_LightUV;
 
 void main() {
     vec4 worldPosition = uModel * vec4(a_Position, 1.0);
+    if (uShading == 3) {
+        // Foliage sways, the more the further out from its root (uv.x), each plant in its own time
+        // (the fractional part of uv.y is its own shade, here its own phase).
+        float w  = a_TexCoord.x * a_TexCoord.x;
+        float ph = dot(worldPosition.xz, vec2(0.11, 0.07)) + fract(a_TexCoord.y) * 6.2831;
+        float s  = 0.65 + 0.35 * sin(uShadingTime * 1.3 + ph) + 0.15 * sin(uShadingTime * 3.1 + ph * 2.3);
+        worldPosition.xz += vec2(0.85, 0.35) * (0.22 * w * s);
+        worldPosition.y  -= 0.05 * w * s;
+    }
     v_FragPos = worldPosition.xyz;
     
     // Normal matrix for proper normal transformation

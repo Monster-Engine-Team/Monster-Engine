@@ -44,6 +44,15 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     float Glass = 0.0f;
     // The dirt on it: dust in patches and the streaks of a cloth, that catch the light (0: clean).
     float GlassDirt = 0.0f;
+    // How the surface is shaded (model.frag). 0: the standard model with the fields above.
+    // 1 (terrain): ground whose finish is worked out from where it is (height over the water,
+    // slope, noise): dry and wet sand, grass, rock, a sea floor with caustics.
+    // 2 (water): an open water surface: waves, what is under it seen through it by depth, the
+    // sky and the scene mirrored, the sun's glint, foam where it is shallow. Drawn after
+    // everything else, as glass is, and laid into the depth afterwards. Params: see model.frag.
+    int       Shading = 0;
+    glm::vec4 ShadingParams[6]{};
+    static constexpr int kShadingTerrain = 1, kShadingWater = 2, kShadingFoliage = 3;
 
     bool HasAlbedo() const { return Albedo != nullptr; }
     bool HasNormal() const { return Normal != nullptr; }

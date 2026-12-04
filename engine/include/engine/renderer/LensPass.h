@@ -6,6 +6,11 @@
  * DepthOfFieldPass: one distance in focus, the rest a blur.
  * Both are off (and free) until SceneRenderer::SetMotionBlur / SetDepthOfField turn them on: they
  * are for filmed scenes, not for play.
+ *
+ * UnderwaterPass: the camera under water (SceneRenderer::SetUnderwater). Every ray loses its light
+ * colour by colour as it goes through the water (red first, then green, blue last) and gains the
+ * water's own glow; what is deep down is lit only by what sunlight got that far; the sun throws
+ * moving shafts through it from the waves above.
  */
 
 #include "engine/renderer/PostProcessPass.h"
@@ -63,6 +68,34 @@ public:
 
 private:
     float focus_ = 4.0f, range_ = 1.0f, maxBlur_ = 0.012f;
+};
+
+// The water the camera is in (all per metre: what a ray loses going through a metre of it).
+struct UnderwaterSettings {
+    bool      Enabled    = false;
+    float     Surface    = 0.0f;                      // the surface's height over the camera
+    glm::vec3 Extinction = glm::vec3(0.50f, 0.13f, 0.11f);  // 1/m along a ray: absorbed and scattered
+    glm::vec3 Down       = glm::vec3(0.45f, 0.07f, 0.04f);  // 1/m: sunlight lost going down
+    glm::vec3 Glow       = glm::vec3(0.02f, 0.14f, 0.16f);  // the light it scatters toward the eye just under the surface (seen far off)
+    float     Shafts     = 1.0f;                      // the sun's shafts' strength (0: none)
+};
+
+class UnderwaterPass : public LensPassBase {
+public:
+    void Init(uint32_t width, uint32_t height) override { Load(width, height, "assets/shaders/postprocess/underwater.frag"); }
+    void Execute(GLuint inputTexture, GLuint outputFBO) override;
+    void RenderUI() override;
+    const char* GetName() const override { return "Underwater"; }
+    UnderwaterSettings& Settings() { return settings_; }
+    glm::vec3& CameraPos() { return cameraPos_; }
+    glm::vec3& ToSun() { return toSun_; }
+    glm::vec3& SunLight() { return sunLight_; }  // colour times intensity
+    float&     Time() { return time_; }
+
+private:
+    UnderwaterSettings settings_;
+    glm::vec3 cameraPos_{0.0f}, toSun_{0.0f, 1.0f, 0.0f}, sunLight_{1.0f};
+    float     time_ = 0.0f;
 };
 
 }  // namespace se

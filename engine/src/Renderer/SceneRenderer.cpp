@@ -295,6 +295,7 @@ void SceneRenderer::BeginFrame() {
             // a cloud drawn there first was wiped out by it (a bank cut in two where the ground
             // behind it gave way to the sky). The clouds fade into the distance by themselves.
             postProcessPipeline_->AddPass<CloudPass>();
+            postProcessPipeline_->AddPass<UnderwaterPass>();    // The camera under water (off until SetUnderwater)
             postProcessPipeline_->AddPass<DepthOfFieldPass>();  // A lens in focus at one distance (off until SetDepthOfField)
             postProcessPipeline_->AddPass<MotionBlurPass>();    // The camera's own movement, smeared (off until SetMotionBlur)
             postProcessPipeline_->AddPass<BloomPass>();  // HDR bloom effect
@@ -381,6 +382,7 @@ void SceneRenderer::BeginScene(const Camera& camera, const Matrix4& projection) 
 void SceneRenderer::RenderLightPasses() {
     if (lightPassesDone_) return;
     lightPassesDone_ = true;
+    if (submitHook_) submitHook_(*this);  // what the caller streams in itself, before anything is drawn
     GLint target = 0, viewport[4];
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
     glGetIntegerv(GL_VIEWPORT, viewport);
@@ -646,6 +648,7 @@ void SceneRenderer::RenderGlassPass() {
     for (const Submission* glass : order) DrawSubmission(*glass);
     glassBehindOn_ = false;
     glDepthMask(GL_TRUE);
+    WriteWaterDepth();
     if (!wasBlend) glDisable(GL_BLEND);
     if (!wasCull) glDisable(GL_CULL_FACE);
     glCullFace(cullMode);
@@ -756,6 +759,18 @@ void SceneRenderer::FinishFrame() {
         {
             const bool    depthThere = gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0;
             const Matrix4 viewProj   = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
+            if (auto* sea = postProcessPipeline_->GetPass<UnderwaterPass>()) {
+                sea->SetEnabled(depthThere && underwater_.Enabled);
+                if (sea->IsEnabled()) {
+                    sea->Depth()       = gbuffer_->GetDepthTexture();
+                    sea->InvViewProj() = glm::inverse(viewProj);
+                    sea->Settings()    = underwater_;
+                    sea->CameraPos()   = sceneData_.CameraPosition;
+                    sea->ToSun()       = -sceneData_.directional_light.Direction;
+                    sea->SunLight()    = sceneData_.directional_light.Color * (sceneData_.directional_light.Active ? sceneData_.directional_light.Intensity : 0.0f);
+                    sea->Time()        = shadingTime_;
+                }
+            }
             if (auto* focus = postProcessPipeline_->GetPass<DepthOfFieldPass>()) {
                 focus->SetEnabled(depthThere && dofMaxBlur_ > 0.0f);
                 if (focus->IsEnabled()) {
@@ -1852,7 +1867,39 @@ void SceneRenderer::RenderGBufferPass() {
     glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
 }
 
-bool SceneRenderer::IsGlass(const Submission& s) { return s.textureMaterial && s.textureMaterial->Glass > 0.0f; }
+bool SceneRenderer::IsGlass(const Submission& s) { return s.textureMaterial && (s.textureMaterial->Glass > 0.0f || s.textureMaterial->Shading == TextureMaterial::kShadingWater); }
+bool SceneRenderer::IsWater(const Submission& s) { return s.textureMaterial && s.textureMaterial->Shading == TextureMaterial::kShadingWater; }
+
+// The water's surface into the G-buffer's depth, once it is drawn: until now the depth held the
+// floor under it (what the water shows through itself, by how deep it is). The passes after this
+// (the air's scattering, the occlusion, the lens) are of the surface: seen over deep water, the
+// floor tens of metres down was fogged as if it were that far away.
+void SceneRenderer::WriteWaterDepth() {
+    if (!gbuffer_ || !gbuffer_->IsInitialized() || !gbufferShader_) return;
+    bool any = false;
+    for (const Submission* s : glassQueue_) any = any || IsWater(*s);
+    if (!any) return;
+    GLint previousFramebuffer, previousViewport[4];
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
+    glGetIntegerv(GL_VIEWPORT, previousViewport);
+    gbuffer_->Bind();
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    gbufferShader_->bind();
+    gbufferShader_->setMat4("uView", sceneData_.ViewMatrix);
+    gbufferShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
+    for (const Submission* s : glassQueue_) {
+        if (!IsWater(*s) || !s->vertex_array) continue;
+        gbufferShader_->setMat4("uModel", s->Transform);
+        RenderCommand::DrawIndexed(s->vertex_array.get());
+    }
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    gbuffer_->Unbind();
+    glBindFramebuffer(GL_FRAMEBUFFER, previousFramebuffer);
+    glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
+}
 
 // One object of the scene, drawn with its material (the scene pass, and the glass after it).
 void SceneRenderer::DrawSubmission(const Submission& submission) {
@@ -1864,6 +1911,18 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     shader->setFloat("uGlass", submission.textureMaterial ? submission.textureMaterial->Glass : 0.0f);
     shader->setFloat("uGlassDirt", submission.textureMaterial ? submission.textureMaterial->GlassDirt : 0.0f);
     shader->setInt("uGlassBehindOn", glassBehindOn_ ? 1 : 0);
+    {
+        const int shading = submission.textureMaterial ? submission.textureMaterial->Shading : 0;
+        shader->setInt("uShading", shading);
+        if (shading != 0) {
+            for (int i = 0; i < 6; ++i) {
+                char name[32];
+                std::snprintf(name, sizeof name, "uShadingParams[%d]", i);
+                shader->setVec4(name, submission.textureMaterial->ShadingParams[i]);
+            }
+            shader->setFloat("uShadingTime", shadingTime_);
+        }
+    }
 
     shader->setMat4("uView", sceneData_.ViewMatrix);
     shader->setMat4("uProj", sceneData_.ProjectionMatrix);

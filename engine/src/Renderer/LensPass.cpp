@@ -79,6 +79,26 @@ void DepthOfFieldPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     End();
 }
 
+void UnderwaterPass::Execute(GLuint inputTexture, GLuint outputFBO) {
+    if (!Begin(inputTexture, outputFBO)) return;
+    shader_->setMat4("uInvViewProj", invViewProj_);
+    shader_->setVec3("uCameraPos", cameraPos_);
+    shader_->setFloat("uSurface", settings_.Surface);
+    shader_->setVec3("uExtinction", settings_.Extinction);
+    shader_->setVec3("uDown", settings_.Down);
+    shader_->setVec3("uGlow", settings_.Glow);
+    shader_->setFloat("uShafts", settings_.Shafts);
+    shader_->setVec3("uToSun", toSun_);
+    shader_->setVec3("uSunLight", sunLight_);
+    shader_->setFloat("uTime", time_);
+    End();
+}
+
+void UnderwaterPass::RenderUI() {
+    ImGui::Text("Surface %.2f m, camera %.2f m under it", settings_.Surface, settings_.Surface - cameraPos_.y);
+    ImGui::SliderFloat("Shafts", &settings_.Shafts, 0.0f, 3.0f);
+}
+
 void DepthOfFieldPass::RenderUI() {
     ImGui::SliderFloat("Focus (m)", &focus_, 0.3f, 60.0f);
     ImGui::SliderFloat("Sharp either side (m)", &range_, 0.0f, 10.0f);
