@@ -12,8 +12,11 @@ uniform mat4 uModel;
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform mat4 uLightSpaceMatrix;
-uniform int   uShading;      // 3: foliage (open_world.glsl), moved by the wind
+uniform int   uShading;      // 2: water, moved by its swells; 3: foliage (open_world.glsl), moved by the wind
 uniform float uShadingTime;  // s
+
+#define OW_VERTEX
+#include "../include/ocean_waves.glsl"
 
 out vec3 v_FragPos;
 out vec3 v_Normal;
@@ -34,14 +37,25 @@ void main() {
         worldPosition.xz += vec2(0.85, 0.35) * (0.22 * w * s);
         worldPosition.y  -= 0.05 * w * s;
     }
+    // Water with swells (OceanSurface): each point goes where its water is now. The shading is
+    // handed where the water is at rest (its texture coordinate) and how much of the waves' height
+    // the depth there lets through (the light map's, which water has none of).
+    vec2 rest  = worldPosition.xz;
+    float shoal = 1.0;
+    bool swell = uShading == 2 && uWaveCount > 0;
+    if (swell) {
+        rest          = clamp(worldPosition.xz, uWaveBounds.xy, uWaveBounds.zw);
+        shoal         = owSwellShoal(rest);
+        worldPosition = vec4(owSwellPoint(rest, uShadingTime, shoal, a_TexCoord.x), 1.0);
+    }
     v_FragPos = worldPosition.xyz;
     
     // Normal matrix for proper normal transformation
     mat3 normalMatrix = mat3(transpose(inverse(uModel)));
     v_Normal = normalize(normalMatrix * a_Normal);
     
-    v_TexCoord = a_TexCoord;
-    v_LightUV  = a_LightUV;
+    v_TexCoord = swell ? rest : a_TexCoord;
+    v_LightUV  = swell ? vec2(shoal, 0.0) : a_LightUV;
     v_ViewPos = inverse(uView)[3].xyz;
     v_LightSpacePos = uLightSpaceMatrix * worldPosition;
     

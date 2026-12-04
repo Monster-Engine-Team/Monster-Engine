@@ -16,9 +16,18 @@ out vec3 v_Color;
 uniform mat4 uModel;
 uniform mat4 uView;
 uniform mat4 uProj;
+uniform float uShadingTime;  // s
+
+// The water's surface laid into the depth (SceneRenderer::WriteWaterDepth) as its swells moved it.
+#define OW_VERTEX
+#include "../include/ocean_waves.glsl"
 
 void main() {
     vec4 worldPos = uModel * vec4(a_Position, 1.0);
+    if (uWaveCount > 0) {
+        vec2 rest = clamp(worldPos.xz, uWaveBounds.xy, uWaveBounds.zw);
+        worldPos  = vec4(owSwellPoint(rest, uShadingTime, owSwellShoal(rest), a_TexCoord.x), 1.0);
+    }
     v_WorldPos = worldPos.xyz;
 
     mat3 normalMatrix = transpose(inverse(mat3(uModel)));

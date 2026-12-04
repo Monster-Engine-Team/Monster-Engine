@@ -185,6 +185,22 @@ float owCaustics(vec3 p) {
 
 // ---- Water --------------------------------------------------------------------------------------
 
+#include "ocean_waves.glsl"
+
+// The swells' part of the water's slope at the pixel (none without them, OceanSurface), from where
+// its water is at rest and how much of their height the depth lets through (both handed on by the
+// vertex shader); with the fold of the face there and the slope's variance dropped as sub-pixel.
+vec2 owSwellSlope(float fp, out vec2 rest, out float shoal, out float fold, out float lost) {
+    rest  = v_TexCoord;
+    shoal = v_LightUV.x;
+    fold  = 1.0;
+    lost  = 0.0;
+    if (uWaveCount <= 0) return vec2(0.0);
+    vec3 n;
+    owSwellSurface(rest, uShadingTime, shoal, fp, n, fold, lost);
+    return -n.xz / max(n.y, 0.2);
+}
+
 // The slope of the water's surface at p (dh/dx, dh/dz), and how much of it was dropped as finer
 // than a pixel (it goes into the roughness instead).
 vec2 owWaveSlope(vec2 p, float t, float fp, out float lost) {
@@ -268,8 +284,10 @@ vec3 owSkyIrradiance(vec3 n) {
 // surface is a mirror of the water below (total internal reflection), dark with the deep's colour.
 // The sun is a bright spot in the window, rippling with the waves.
 vec4 owShadeWaterBelow(vec3 p, vec3 v, float dist, float fp) {
-    float lost;
-    vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost);
+    float lost, swellLost, shoal, fold;
+    vec2  rest;
+    vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost) + owSwellSlope(fp, rest, shoal, fold, swellLost);
+    lost       += swellLost;
     vec4  wm    = owWaterMap(p.xz);
     slope      += wm.zw * kOwRippleSteep;
     vec3  n     = normalize(vec3(-slope.x, 1.0, -slope.y));  // the wave's face, up
@@ -304,8 +322,10 @@ vec4 owShadeWater() {
     vec3  v     = toEye / max(dist, 1e-4);
     float fp    = owFootprint(p);
     if (eye.y < p.y) return owShadeWaterBelow(p, v, dist, fp);
-    float lost;
-    vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost);
+    float lost, swellLost, shoal, fold;
+    vec2  rest;
+    vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost) + owSwellSlope(fp, rest, shoal, fold, swellLost);
+    lost       += swellLost;
     vec4  wm    = owWaterMap(p.xz);  // the ripples and foam of what goes on in it
     slope      += wm.zw * kOwRippleSteep;
     vec3  n     = normalize(vec3(-slope.x, 1.0, -slope.y));
@@ -383,7 +403,29 @@ vec4 owShadeWater() {
     float swash   = 0.5 + 0.5 * sin(uShadingTime * 0.9 + dot(p.xz, vec2(0.21, 0.13)));
     float shore   = 1.0 - smoothstep(0.0, 0.32 + 0.25 * swash, depth + 0.12 * (owNoise(p.xz * 0.7 + uShadingTime * 0.3) - 0.5));
     float crest   = smoothstep(0.88, 0.97, owFbm(p.xz * 0.06 + uShadingParams[3].xy * uShadingTime * 0.04, 4)) * smoothstep(0.82, 0.96, owNoise(p.xz * 0.9 + uShadingTime * 0.6));
-    float amount  = foamAmt * (shore * 1.1 * step(0.001, path) + crest * 0.45 * (1.0 - smoothstep(300.0, 1200.0, dist))) + wm.y;
+    float crestShare = 0.45;
+    if (uWaveCount > 0) {
+        // With swells, foam where they make it. Whitecaps: where a crest's face folds over it
+        // spills white, and the foam stays on the water it fell on, fading over a few seconds as
+        // the crest runs on (the same water, as it was a moment ago: its fold then); broken into
+        // patches along the crest by noise. Surf: where the depth has cut the waves down they are
+        // breaking, white on their crests and fronts.
+        crest = 0.0;
+        float f0 = uWaveShape.z;
+        if (f0 > -1e8) {
+            // (A spilling crest is a sheet of white: past full, so the lace fills in.)
+            float w = 1.4 * smoothstep(f0 + 0.04, f0 - 0.03, fold);
+            w = max(w, 0.9 * smoothstep(f0 + 0.04, f0 - 0.03, owSwellFold(rest, uShadingTime - 0.8, shoal)));
+            w = max(w, 0.6 * smoothstep(f0 + 0.04, f0 - 0.03, owSwellFold(rest, uShadingTime - 1.9, shoal)));
+            w = max(w, 0.35 * smoothstep(f0 + 0.04, f0 - 0.03, owSwellFold(rest, uShadingTime - 3.4, shoal)));
+            crest = w * smoothstep(0.1, 0.45, owNoise(rest * 0.31 + 4.7) + 0.3 * w);
+        }
+        float rise = (p.y - uWaveShape.x) / max(shoal * uWaveShape.w, 0.05);
+        float surf = (1.0 - smoothstep(0.5, 0.95, shoal)) * step(0.02, shoal) * smoothstep(-0.2, 0.5, rise);
+        crest      = max(crest, surf);
+        crestShare = 1.0;
+    }
+    float amount  = foamAmt * (shore * 1.1 * step(0.001, path) + crest * crestShare * (1.0 - smoothstep(300.0, 1200.0, dist))) + wm.y;
     float foam    = owFoamCover(p.xz, amount, fp);
     // Foam is white and rough: lit by the sky and the sun as it falls on the wave's face.
     vec3  foamLit = vec3(0.86) * (owSkyIrradiance(vec3(0.0, 1.0, 0.0)) / PI + sunLight * max(dot(n, l), 0.0) / PI);

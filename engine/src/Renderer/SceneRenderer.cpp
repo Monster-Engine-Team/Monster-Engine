@@ -16,6 +16,7 @@
 #include "engine/renderer/RenderCommand.h"
 #include "engine/renderer/TextureMaterial.h"
 #include "engine/renderer/LayeredMaterial.h"
+#include "engine/renderer/OceanSurface.h"
 #include "engine/renderer/Texture.h"
 #include "engine/renderer/SSGIPass.h"
 #include "engine/renderer/BouncePass.h"
@@ -1823,6 +1824,7 @@ void SceneRenderer::RenderGBufferPass() {
     gbufferShader_->bind();
     gbufferShader_->setMat4("uView", sceneData_.ViewMatrix);
     gbufferShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
+    OceanSurface::Off(*gbufferShader_);
     
     for (const auto& submission : sceneData_.Submissions) {
         if (!submission.vertex_array || IsGlass(submission)) continue;  // (glass is not in the depth: what is behind it is)
@@ -1916,11 +1918,16 @@ void SceneRenderer::WriteWaterDepth() {
     gbufferShader_->bind();
     gbufferShader_->setMat4("uView", sceneData_.ViewMatrix);
     gbufferShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
+    gbufferShader_->setFloat("uShadingTime", shadingTime_);
     for (const Submission* s : glassQueue_) {
         if (!IsWater(*s) || !s->vertex_array) continue;
+        // (The surface as its swells have moved it, as it was drawn.)
+        if (s->textureMaterial->Ocean) s->textureMaterial->Ocean->Apply(*gbufferShader_);
+        else OceanSurface::Off(*gbufferShader_);
         gbufferShader_->setMat4("uModel", s->Transform);
         RenderCommand::DrawIndexed(s->vertex_array.get());
     }
+    OceanSurface::Off(*gbufferShader_);  // (the scene's own draws into the G-buffer are not moved)
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     gbuffer_->Unbind();
     glBindFramebuffer(GL_FRAMEBUFFER, previousFramebuffer);
@@ -1957,6 +1964,9 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
             }
             shader->setFloat("uShadingTime", shadingTime_);
         }
+        // Water's swells (or none).
+        if (shading == TextureMaterial::kShadingWater && submission.textureMaterial->Ocean) submission.textureMaterial->Ocean->Apply(*shader);
+        else if (shading == TextureMaterial::kShadingWater) OceanSurface::Off(*shader);
         // The shading's own map over the ground plan (unit 21) and its tiling detail (unit 22).
         const uint32_t map    = shading != 0 ? submission.textureMaterial->ShadingMap : 0;
         const uint32_t detail = shading != 0 ? submission.textureMaterial->ShadingDetail : 0;
@@ -1991,6 +2001,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     shader->setFloat("uAmbientStrength", sceneData_.AmbientStrength);
     shader->setMat4("uLightSpaceMatrix", sceneData_.LightSpaceMatrix);
     shader->setInt("uShadowMap", 0);
+    shader->setInt("uWaveFloor", 32);  // (the swells' floor: read by the vertex shader, OceanSurface)
     // Every sampler keeps a unit of its own whether or not its feature is on. Samplers of
     // different types left on the same unit (they all start on 0) make the draw call
     // invalid, and the object is silently not drawn: with cascades off, or with no IBL

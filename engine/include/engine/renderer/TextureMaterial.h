@@ -7,6 +7,7 @@ namespace se {
 
 class Texture;
 class LayeredMaterial;
+class OceanSurface;
 
 // DEPRECATED: Use MaterialInstance with MaterialDefinition instead
 // This struct is kept for backward compatibility during migration
@@ -68,6 +69,9 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     // ShadingParams[5].w: caustics under the water, as for the terrain (0 none).
     std::shared_ptr<LayeredMaterial> Layers;
     int                              LayersDebug = 0;  // 1: each layer's share in a flat colour
+    // Water (2) with swells: the mesh is moved by them on the GPU and the shading takes its slope
+    // and its whitecaps from them (OceanSurface.h; draw its own mesh). None: a flat surface.
+    std::shared_ptr<OceanSurface> Ocean;
     static constexpr int kShadingTerrain = 1, kShadingWater = 2, kShadingFoliage = 3, kShadingLayered = 4;
 
     bool HasAlbedo() const { return Albedo != nullptr; }
