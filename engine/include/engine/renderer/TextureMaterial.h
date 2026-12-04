@@ -52,6 +52,16 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     // everything else, as glass is, and laid into the depth afterwards. Params: see model.frag.
     int       Shading = 0;
     glm::vec4 ShadingParams[6]{};
+    // A texture the shading reads over a rectangle of the ground plan, x from Rect.x over 1/Rect.z
+    // metres, z from Rect.y over 1/Rect.w (water: the ripples and the foam that what goes on in it
+    // leaves on it; RGBA: height m, foam 0..1, slope along x, slope along z). Made and rewritten
+    // by the caller (SceneRenderer::CreateShadingMap). 0: none. Unit 21.
+    uint32_t  ShadingMap = 0;
+    glm::vec4 ShadingMapRect{0.0f};
+    // A tiling picture of the finish's fine detail, repeated every ShadingDetailScale m (water:
+    // foam, its red how thick the bubbles lie). 0: none (made from noise). Unit 22.
+    uint32_t ShadingDetail = 0;
+    float    ShadingDetailScale = 4.0f;
     static constexpr int kShadingTerrain = 1, kShadingWater = 2, kShadingFoliage = 3;
 
     bool HasAlbedo() const { return Albedo != nullptr; }

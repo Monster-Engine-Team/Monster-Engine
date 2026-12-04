@@ -1616,6 +1616,31 @@ uint32_t SceneRenderer::CreateLightmapTexture(const float* rgb, int width, int h
     return texture;
 }
 
+uint32_t SceneRenderer::CreateShadingMap(int width, int height) {
+    if (width <= 0 || height <= 0) return 0;
+    uint32_t texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return texture;
+}
+
+void SceneRenderer::UpdateShadingMap(uint32_t texture, const float* rgba, int width, int height) {
+    if (texture == 0 || !rgba || width <= 0 || height <= 0) return;
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_FLOAT, rgba);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void SceneRenderer::DeleteTexture(uint32_t texture) {
+    if (texture != 0) glDeleteTextures(1, &texture);
+}
+
 void SceneRenderer::ClearLightProbes() { probeOn_ = false; }
 
 void SceneRenderer::InitializeShadowResources() {
@@ -1922,6 +1947,22 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
             }
             shader->setFloat("uShadingTime", shadingTime_);
         }
+        // The shading's own map over the ground plan (unit 21) and its tiling detail (unit 22).
+        const uint32_t map    = shading != 0 ? submission.textureMaterial->ShadingMap : 0;
+        const uint32_t detail = shading != 0 ? submission.textureMaterial->ShadingDetail : 0;
+        shader->setInt("uHasShadingMap", map != 0 ? 1 : 0);
+        shader->setInt("uHasShadingDetail", detail != 0 ? 1 : 0);
+        if (map != 0) {
+            shader->setVec4("uShadingMapRect", submission.textureMaterial->ShadingMapRect);
+            glActiveTexture(GL_TEXTURE21);
+            glBindTexture(GL_TEXTURE_2D, map);
+        }
+        if (detail != 0) {
+            shader->setFloat("uShadingDetailScale", submission.textureMaterial->ShadingDetailScale);
+            glActiveTexture(GL_TEXTURE22);
+            glBindTexture(GL_TEXTURE_2D, detail);
+        }
+        if (map != 0 || detail != 0) glActiveTexture(GL_TEXTURE0);
     }
 
     shader->setMat4("uView", sceneData_.ViewMatrix);

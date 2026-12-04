@@ -21,6 +21,9 @@
 //     [1] rgb colour of what it scatters,   w  how far the waves bend what is under it
 //     [2] x slope of the waves, y longest wavelength (m), z speed, w foam
 //     [3] xy the wind's way (x, z), z choppiness (0..1), w roughness close by
+//   The game's map over the ground plan (TextureMaterial::ShadingMap, RGBA: height, foam, slope x,
+//   slope z) adds the ripples and the foam of what goes on in the water (a wake, a splash); the
+//   detail picture (ShadingDetail) is the foam's lace of bubbles.
 // 3 foliage: the plants' meshes carry no colour of their own; their uv says it. v: the whole part
 //   picks one of the six colours of uShadingParams (rgb; w its roughness), the fractional part is
 //   the plant's own shade (0..1). u: how far out from its root (0 a trunk's foot .. 1 a leaf's
@@ -32,6 +35,12 @@
 uniform int   uShading;          // 0 standard, 1 terrain, 2 water, 3 foliage
 uniform vec4  uShadingParams[6];
 uniform float uShadingTime;      // s
+layout(binding = 21) uniform sampler2D uOwShadingMap;
+layout(binding = 22) uniform sampler2D uOwDetail;
+uniform int   uHasShadingMap;
+uniform vec4  uShadingMapRect;   // xy where it starts (x, z), zw 1 / its size (m)
+uniform int   uHasShadingDetail;
+uniform float uShadingDetailScale;  // m one picture of the detail covers
 
 float owNoise(vec2 p) { return decalNoise(p); }
 float owFbm(vec2 p, int octaves) {
@@ -153,15 +162,25 @@ float owCaustics(vec3 p) {
     float strength = uShadingParams[5].w;
     if (strength <= 0.0 || p.y > -0.05) return 1.0;
     float fp = owFootprint(p);
-    float sharp = 1.0 - smoothstep(0.15, 0.8, fp);  // too small to see from far: their mean
+    float sharp = 1.0 - smoothstep(0.06, 0.35, fp);  // too small to see from far: their mean
     if (sharp <= 0.0) return 1.0;
-    vec2  q = p.xz * 0.55;
+    // The waves focus the sun to thin bright lines over the floor, cells of them under a metre
+    // across (as on sand in the photos, C:/dev/_assets/reference/water): none at the surface,
+    // sharpest about a metre and a half under it, then wider and fainter the deeper (the lines
+    // overlap, the water spreads them): at 4 to 5 m still plain, at 11 m a faint flicker.
+    float depth = -p.y;
+    float focus = smoothstep(0.05, 1.2, depth) * exp(-max(depth - 1.5, 0.0) * 0.12);
+    float width = 1.0 + 0.2 * max(depth - 1.5, 0.0);
+    vec2  q = p.xz * 1.3;
+    // (Bent by a slow noise: the cells' straight edges become the curved lines of real caustics.)
+    q      += 0.45 * (vec2(owNoise(q * 0.6 + uShadingTime * 0.08), owNoise(q * 0.6 + vec2(17.3, 5.1) - uShadingTime * 0.07)) - 0.5);
     float a = owCellEdge(q + vec2(uShadingTime * 0.07, uShadingTime * 0.05));
     float b = owCellEdge(q * 1.37 + vec2(-uShadingTime * 0.06, 0.4));
-    float c = pow(1.0 - smoothstep(0.0, 0.22, a), 2.0) + pow(1.0 - smoothstep(0.0, 0.18, b), 2.0);
-    float depth = -p.y;
-    float fade  = smoothstep(0.05, 0.6, depth) * (1.0 - smoothstep(6.0, 18.0, depth));
-    return 1.0 + strength * sharp * fade * (c * 2.4 - 0.55);
+    float c = pow(1.0 - smoothstep(0.0, 0.12 * width, a), 2.0) + pow(1.0 - smoothstep(0.0, 0.10 * width, b), 2.0);
+    // Its mean stays one (the light is moved about, not made): c's own mean for lines that wide
+    // (measured: 0.19 at width 1, about as the width), the cells' middles at 0.7.
+    float mean = 0.19 * pow(width, 0.95);
+    return 1.0 + strength * sharp * focus * 0.3 * (c / mean - 1.0);
 }
 
 // ---- Water --------------------------------------------------------------------------------------
@@ -202,6 +221,43 @@ vec2 owWaveSlope(vec2 p, float t, float fp, out float lost) {
     return slope;
 }
 
+// The ripples and the foam the game's map lays on the water here (height, foam, slope x, slope z),
+// faded out towards the map's edges; nothing off it.
+// The ripples' grid holds only waves longer than about two of its cells; the short ones that ride
+// on them, and make a ring catch the light, are put back by steepening what is there.
+const float kOwRippleSteep = 2.6;
+
+vec4 owWaterMap(vec2 p) {
+    if (uHasShadingMap != 1) return vec4(0.0);
+    vec2 uv = (p - uShadingMapRect.xy) * uShadingMapRect.zw;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec4(0.0);
+    vec2  e    = min(uv, 1.0 - uv);
+    float edge = smoothstep(0.0, 0.12, min(e.x, e.y));
+    return textureLod(uOwShadingMap, uv, 0.0) * edge;
+}
+
+// How much of the water's face is white for an amount of foam (0 none, 1 a sheet of it): a little
+// foam is a lace of the thickest bubbles only, more fills in between. The lace drifts and turns
+// slowly, two scales of it over each other, so that nothing sits printed on the water.
+float owFoamCover(vec2 p, float amount, float fp) {
+    if (amount <= 0.002) return 0.0;
+    float s = max(uShadingDetailScale, 0.1);
+    float pat;
+    if (uHasShadingDetail == 1) {
+        vec2 q1 = p / s + vec2(uShadingTime * 0.011, -uShadingTime * 0.007);
+        vec2 q2 = mat2(0.8, 0.6, -0.6, 0.8) * p / (s * 0.43) + vec2(-uShadingTime * 0.017, uShadingTime * 0.013);
+        pat     = 0.62 * texture(uOwDetail, q1).r + 0.38 * texture(uOwDetail, q2).r;
+    } else {
+        pat = owFbm(p * 1.3 + vec2(uShadingTime * 0.25, -uShadingTime * 0.18), 3);
+    }
+    float a     = clamp(amount, 0.0, 1.5);
+    float lo    = 1.0 - 0.8 * min(a, 1.0);
+    float sharp = smoothstep(lo, lo + 0.18, pat + 0.3 * max(a - 1.0, 0.0));
+    // From far the lace is finer than a pixel: its mean share instead.
+    float far = smoothstep(0.02, 0.12, fp / s);
+    return mix(sharp, min(a, 1.0) * 0.6, far);
+}
+
 vec3 owSkyIrradiance(vec3 n) {
     if (uHasIBLCubemaps == 1) return texture(uIrradianceMap, n).rgb * uIBLIntensity;
     return uSkyColor * uIBLIntensity;
@@ -214,6 +270,8 @@ vec3 owSkyIrradiance(vec3 n) {
 vec4 owShadeWaterBelow(vec3 p, vec3 v, float dist, float fp) {
     float lost;
     vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost);
+    vec4  wm    = owWaterMap(p.xz);
+    slope      += wm.zw * kOwRippleSteep;
     vec3  n     = normalize(vec3(-slope.x, 1.0, -slope.y));  // the wave's face, up
     vec3  nd    = -n;                                         // ... from below
     if (dot(nd, v) < 0.02) nd = normalize(nd + v * (0.02 - dot(nd, v)));
@@ -232,6 +290,9 @@ vec4 owShadeWaterBelow(vec3 p, vec3 v, float dist, float fp) {
     vec3  sky  = uHasIBLCubemaps == 1 ? textureLod(uPrefilteredMap, t, sqrt(rough) * uMaxPrefilteredLod).rgb * uIBLIntensity : uSkyColor * uIBLIntensity;
     vec3  sun  = sunLight * (pow(max(dot(t, l), 0.0), 600.0) * 30.0);
     vec3  col  = (1.0 - F) * (sky + sun) + F * deep;
+    // Foam floating on it: from below, grey-white patches that hold back the light.
+    float cover = owFoamCover(p.xz, wm.y, fp);
+    col         = mix(col, lit * 0.55, cover * 0.85);
     return vec4(safeRadiance(col), 1.0);
 }
 
@@ -245,21 +306,28 @@ vec4 owShadeWater() {
     if (eye.y < p.y) return owShadeWaterBelow(p, v, dist, fp);
     float lost;
     vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost);
+    vec4  wm    = owWaterMap(p.xz);  // the ripples and foam of what goes on in it
+    slope      += wm.zw * kOwRippleSteep;
     vec3  n     = normalize(vec3(-slope.x, 1.0, -slope.y));
     if (dot(n, v) < 0.02) n = normalize(n + v * (0.02 - dot(n, v)));  // no face of a wave turned from the eye
     float NoV   = clamp(dot(n, v), 1e-3, 1.0);
     float rough = clamp(uShadingParams[3].w + sqrt(lost) * 1.6 + 0.08 * smoothstep(200.0, 3000.0, dist), 0.02, 0.35);
 
-    // What lies under the surface: the floor as drawn so far, seen through the water.
+    // What lies under the surface: the floor as drawn so far, seen through the water. The wave
+    // bends the ray more the more water it goes through (a floor 4 m down swims, one at the ankles
+    // hardly moves): how deep it is straight down first, then the bent look.
     vec2  size  = vec2(textureSize(uGlassBehind, 0));
     vec2  uv    = gl_FragCoord.xy / size;
     float surfW = 1.0 / gl_FragCoord.w;
-    vec2  bent  = uv + n.xz * (uShadingParams[1].w / max(surfW, 1.0));
+    float straightW = ssrSceneAhead(uv);
+    float thick = straightW > surfW ? clamp((straightW - surfW) * dist / max(surfW, 1e-3) * abs(v.y), 0.0, 4.0) : 0.0;
+    if (!(thick == thick)) thick = 4.0;
+    vec2  bent  = uv + n.xz * (uShadingParams[1].w * (0.25 + 0.5 * thick) / max(surfW, 1.0));
     bent        = clamp(bent, vec2(0.001), vec2(0.999));
     float behindW = ssrSceneAhead(bent);
     if (!(behindW > surfW)) {  // what the bent ray finds is in front of the water: look straight
         bent    = uv;
-        behindW = ssrSceneAhead(uv);
+        behindW = straightW;
     }
     // Through the water from the surface to what is seen under it, along the ray (m), and how
     // deep that is: the light went down that far and came back up the ray.
@@ -267,7 +335,11 @@ vec4 owShadeWater() {
     if (!(path == path)) path = 400.0;
     float depth = path * abs(v.y);
     vec3  absorb = uShadingParams[0].rgb;
-    vec3  through = exp(-absorb * (path + depth));
+    float scat   = uShadingParams[0].w;
+    // The floor comes through as much as the water did not absorb or turn aside its light (a + b),
+    // and most of what was turned aside goes on nearly the same way: clear water bends the floor
+    // (the waves above) but does not blur it; it is lost into the water's colour (scatterIn) instead.
+    vec3  through  = exp(-absorb * (path + depth)) * (exp(-scat * (path + depth)) + 0.85 * (1.0 - exp(-scat * (path + depth))));
     vec3  floorSeen = uGlassBehindOn == 1 ? textureLod(uGlassBehind, bent, 0.0).rgb : vec3(0.0);
     if (any(isnan(floorSeen)) || any(isinf(floorSeen))) floorSeen = vec3(0.0);
 
@@ -304,17 +376,22 @@ vec4 owShadeWater() {
     vec3  glint = sunLight * (D_GGX(max(dot(n, h), 0.0), a) * V_SmithGGXCorrelated(NoV, NoL, a) * Fs * NoL);
     glint       = min(glint, uLightColor * (uLightIntensity * 40.0));
 
-    // Foam where the water runs thin over sand and rock, moving with the waves; a few white caps.
+    // Foam: where the water runs thin over sand and rock and round anything standing in it (the
+    // swash coming and going with the swell), on a few crests, and what the game's map says goes on
+    // (a wake, a splash, someone wading). The lace of bubbles shows more of itself the more foam.
     float foamAmt = uShadingParams[2].w;
-    float shore   = 1.0 - smoothstep(0.0, 0.45, depth + 0.12 * (owNoise(p.xz * 0.7 + uShadingTime * 0.3) - 0.5));
-    float lace    = owFbm(p.xz * 1.3 + vec2(uShadingTime * 0.25, -uShadingTime * 0.18), 3);
-    float foam    = foamAmt * shore * smoothstep(0.35, 0.65, lace + 0.35 * shore) * step(0.001, path);
+    float swash   = 0.5 + 0.5 * sin(uShadingTime * 0.9 + dot(p.xz, vec2(0.21, 0.13)));
+    float shore   = 1.0 - smoothstep(0.0, 0.32 + 0.25 * swash, depth + 0.12 * (owNoise(p.xz * 0.7 + uShadingTime * 0.3) - 0.5));
     float crest   = smoothstep(0.88, 0.97, owFbm(p.xz * 0.06 + uShadingParams[3].xy * uShadingTime * 0.04, 4)) * smoothstep(0.82, 0.96, owNoise(p.xz * 0.9 + uShadingTime * 0.6));
-    foam          = clamp(foam + crest * foamAmt * 0.35 * (1.0 - smoothstep(300.0, 1200.0, dist)), 0.0, 1.0);
-    vec3 foamLit  = vec3(0.9) * lit;
+    float amount  = foamAmt * (shore * 1.1 * step(0.001, path) + crest * 0.45 * (1.0 - smoothstep(300.0, 1200.0, dist))) + wm.y;
+    float foam    = owFoamCover(p.xz, amount, fp);
+    // Foam is white and rough: lit by the sky and the sun as it falls on the wave's face.
+    vec3  foamLit = vec3(0.86) * (owSkyIrradiance(vec3(0.0, 1.0, 0.0)) / PI + sunLight * max(dot(n, l), 0.0) / PI);
 
-    vec3 col = (1.0 - F) * (floorSeen * through + scatterIn) + F * mirrored + glint;
-    col      = mix(col, foamLit, foam * 0.85);
+    vec3 col = (1.0 - F) * (floorSeen * through + scatterIn) + F * mirrored + glint * (1.0 - foam);
+    // Water stirred full of small bubbles under the foam: paler, milky, before it turns white.
+    col     += foamLit * 0.18 * clamp(amount, 0.0, 1.0) * (1.0 - foam);
+    col      = mix(col, foamLit, foam * 0.92);
     col      = safeRadiance(col);
     return vec4(col, 1.0);
 }

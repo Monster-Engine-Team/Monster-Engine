@@ -284,6 +284,11 @@ class SceneRenderer {
 
     // A texture of baked light for TextureMaterial::Lightmap: width * height RGB floats (irradiance).
     static uint32_t CreateLightmapTexture(const float* rgb, int width, int height);
+    // A texture the caller rewrites as often as it likes (TextureMaterial::ShadingMap): width *
+    // height RGBA floats, kept as half floats, read linear and clamped at its edges.
+    static uint32_t CreateShadingMap(int width, int height);
+    static void     UpdateShadingMap(uint32_t texture, const float* rgba, int width, int height);
+    static void     DeleteTexture(uint32_t texture);
 
     // Local reflections (scene_light.glsl): a room's own picture of itself, a prefiltered cubemap
     // (IBLProcessor) made at `Position`, shown on what is inside the box Min..Max with the
