@@ -43,10 +43,17 @@ struct RenderStats {
     uint32_t CascadeCasters  = 0;
     uint32_t CascadeCulled   = 0;
     uint32_t SunMapDrawn     = 0;
+    // SubmitBatch's copies drawn, over all passes (each pass counts those it kept).
+    uint32_t BatchCopies     = 0;
     // The time the GPU took over the sun's shadow maps, ms, as it was a couple of frames ago (it is
     // read back late so that nothing waits for it, and not reset with the rest). A frame's own time
     // is a poor measure of one pass: the GPU's clock drops when it is given less to do.
     float ShadowGpuMs = 0.0f;
+    // The same for the rest, in the order they are drawn: the G-buffer and what is worked out from
+    // it (the occlusion, the bounce: before the picture), the picture itself (the scene pass), and
+    // the glass, the particles and the lens after it.
+    float DepthGpuMs = 0.0f, SceneGpuMs = 0.0f, AfterGpuMs = 0.0f;
+    float PrepassGpuMs = 0.0f;  // (inside the scene's: what is cut out, laid into the depth first)
 
     void Reset() {
         DrawCalls        = 0;
@@ -60,6 +67,7 @@ struct RenderStats {
         CascadeCasters   = 0;
         CascadeCulled    = 0;
         SunMapDrawn      = 0;
+        BatchCopies      = 0;
     }
 };
 
@@ -86,6 +94,24 @@ class SceneRenderer {
                 bool castsShadows = true, bool receiveShadows = true, float boundingRadius = 1.0f,
                 const std::shared_ptr<TextureMaterial>& textureMaterial = nullptr,
                 const Vector3& emissiveColor = Vector3(0.0f), float emissiveFactor = 0.0f);
+
+    // One of two levels of detail drawn while the one hands over to the other (LodModel): each
+    // pixel of the object is drawn by one of them only, by a fixed pattern on the screen (and in
+    // the shadow maps). `fade` in (0, 1]: this level draws that share of the pixels (the one
+    // coming in); in [-1, 0): the rest of them, the share -fade being the other's (the one going).
+    void SubmitFaded(const std::shared_ptr<VertexArray>& vertexArray, const std::shared_ptr<Material>& material, const Matrix4& transform,
+                     const std::shared_ptr<TextureMaterial>& textureMaterial, float fade, bool castsShadows = true);
+
+    // One mesh drawn at many places in one call per pass (a forest's trees, its grass). `fades`
+    // (or none: all whole) is each copy's share of the pixels as SubmitFaded takes it. Each copy is
+    // left out of each view it cannot be seen in (the camera's, each shadow cascade's) by the
+    // sphere round the mesh's own box, so they need not be culled before. The material's shader
+    // reads the copy's transform where uInstanced is 1 (model.vert's a_Instance, location 10).
+    // `seen`: false for copies that only cast shadows (what stands in for a model's shadow while an
+    // impostor is drawn in its place).
+    void SubmitBatch(const std::shared_ptr<VertexArray>& vertexArray, const std::shared_ptr<Material>& material,
+                     const std::shared_ptr<TextureMaterial>& textureMaterial, const Matrix4* transforms, const float* fades,
+                     size_t count, bool castsShadows = true, bool seen = true);
 
     // Submit instanced geometry (multiple transforms in a single draw call)
     void SubmitInstanced(const std::shared_ptr<InstancedMesh>& instancedMesh,
@@ -203,6 +229,8 @@ class SceneRenderer {
     // The camera's position this frame (after BeginScene).
     const Vector3& GetCameraPosition() const { return sceneData_.CameraPosition; }
     const Matrix4& GetViewProjection() const { return sceneData_.view_projection_matrix; }
+    const Matrix4& GetProjection() const { return sceneData_.ProjectionMatrix; }
+    int            GetScreenHeight() const { return screenHeight_; }
     static constexpr int kMaxParticles = 16384;
     void SetParticles(std::vector<ParticleData> particles) { particles_ = std::move(particles); }
     void SetDecals(const std::vector<Decal>& decals) { decals_.assign(decals.begin(), decals.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(decals.size(), kMaxDecals))); }
@@ -379,6 +407,12 @@ class SceneRenderer {
     void SetScreenSize(int width, int height);
 
     // Culling settings
+    // What is cut out (leaves, grass, impostors' cards) laid into the depth first, with no colour,
+    // then shaded only where it is the nearest: each pixel of a crown shaded once, not once a layer
+    // of leaves. On by default.
+    void SetCutoutDepthPrepass(bool on) { cutoutPrepass_ = on; }
+    bool CutoutDepthPrepass() const { return cutoutPrepass_; }
+
     void SetFrustumCullingEnabled(bool enabled) {
         frustumCullingEnabled_ = enabled;
     }
@@ -451,6 +485,9 @@ class SceneRenderer {
         float                        Roughness = 0.5f;
         float                        Reflectance = 0.5f;
         float                        AO = 1.0f;
+        float                        LodFade = 0.0f;  // SubmitFaded's; 0: drawn whole
+        int                          Batch   = -1;    // SubmitBatch's: its copies are batches_[Batch]
+        bool                         Seen    = true;  // false: drawn into the shadow maps only
     };
 
     struct SceneData {
@@ -465,6 +502,7 @@ class SceneRenderer {
         std::shared_ptr<Shader> ShadowShader;
         std::shared_ptr<Shader> InstancedShadowShader;
         std::shared_ptr<Shader> SkinnedShadowShader;
+        std::shared_ptr<Shader> CutoutShadowShader;  // what is cut out or fading (IsCutout)
         float                   ShadowDistance  = 100.0f;
         float                   ShadowOrthoSize = 10.0f;
         float                   AmbientStrength = 0.2f;
@@ -537,6 +575,44 @@ class SceneRenderer {
     // G-buffer's depth so that the air, the occlusion and the lens see its surface, not the floor.
     static bool IsWater(const Submission& s);
     void        WriteWaterDepth();
+    // Cut out by its colour's alpha, two-sided, lit through, or fading between levels of detail
+    // (TextureMaterial::Cutout, SubmitFaded): drawn by the shaders' SE_CUTOUT variants.
+    static bool IsCutout(const Submission& s);
+    // An impostor's card (TextureMaterial::kShadingImpostor): placed by the vertex shader.
+    static bool IsImpostor(const Submission& s);
+    // Whether a submission is laid into the depth before the scene pass shades it (SetCutoutDepthPrepass):
+    // cut out, seen, not glass, not moved by the wind (model.vert sways foliage, the G-buffer's
+    // shader does not: the depths would not match).
+    static bool Prepassed(const Submission& s);
+    bool        cutoutPrepass_ = true, cutoutPrepassDone_ = false;
+    // The uniforms the cut-out shaders read, and its colour map on unit 1 (the shadows' and the
+    // G-buffer's; the scene pass binds its own maps).
+    static void BindCutout(Shader& shader, const Submission& s, bool colourMap);
+    // SubmitBatch's copies this frame: each one's transform (its share of the pixels in [0][3])
+    // and the sphere it lies in; each batch's run of them. What one view keeps of them (CullBatches)
+    // is copied, batch after batch, into a buffer of the view's own.
+    struct BatchRun {
+        uint32_t first = 0, count = 0;
+        bool     casts = true;  // (batches_' own: whether it casts shadows)
+    };
+    struct BatchView {
+        uint32_t               buffer = 0;
+        std::vector<BatchRun>  runs;  // by batch
+        std::vector<glm::mat4> kept;
+    };
+    std::vector<glm::mat4> batchTransforms_;
+    std::vector<glm::vec4> batchSpheres_;
+    std::vector<BatchRun>  batches_;
+    BatchView              batchAll_, batchCamera_, batchCascade_;
+    bool                   batchAllReady_ = false, batchCameraReady_ = false;
+    // Fills `view` with the copies whose sphere `keep` keeps (all of them: no `keep`), of the
+    // batches that cast shadows only if `castersOnly`.
+    void CullBatches(BatchView& view, const std::function<bool(const glm::vec4&)>& keep, bool castersOnly);
+    const BatchView& AllBatches();
+    const BatchView& CameraBatches();
+    // Draws a submission's mesh with `shader` (bound): at its transform, or, a batch, the copies
+    // `view` keeps of it (each pass's own; none: all of them).
+    void DrawGeometry(Shader& shader, const Submission& s, const BatchView* view = nullptr);
     std::function<void(SceneRenderer&)> submitHook_;
     float    shadingTime_ = 0.0f;
     uint32_t glassBehind_ = 0;
@@ -639,6 +715,16 @@ class SceneRenderer {
     bool sunMapAlways_ = false;
     bool cascadeCulling_ = true;
     uint32_t shadowTimer_[4] = {0, 0, 0, 0};  // GPU timestamps round the sun's shadow maps: two frames of a start and an end
+    // A span of the frame timed on the GPU (RenderStats' *GpuMs): its start and end each frame, read
+    // back two frames later, when the GPU is long done with them.
+    struct GpuSpan {
+        uint32_t queries[4] = {0, 0, 0, 0};
+        uint32_t frames     = 0;
+        void     Begin(float& ms);
+        void     End();
+        void     Release();
+    };
+    GpuSpan depthSpan_, sceneSpan_, afterSpan_, prepassSpan_;
     uint32_t shadowTimerFrames_ = 0;
     bool visualizeCascades_ = false;
     int debugMode_ = 0;  // 0=off, 1=AO, 2=Normals, 3=Roughness, 4=Metallic

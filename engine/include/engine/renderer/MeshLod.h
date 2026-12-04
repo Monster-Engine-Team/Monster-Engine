@@ -41,8 +41,27 @@ struct MeshLodOptions {
     float        NormalWeight = 0.5f;
 };
 
+// A level of a mesh made of many small pieces (MeshLod::Thin): fewer of them, each grown.
+struct MeshThinLevel {
+    std::vector<uint32_t> Vertices;   // the original vertex each of this level's vertices is (to copy what else it carries)
+    std::vector<float>    Positions;  // three floats a vertex, where each now is
+    std::vector<uint32_t> Indices;    // into this level's vertices
+    float                 Keep  = 1.0f;  // the share of the pieces kept
+    float                 Error = 0.0f;  // how far the edge of a piece of mean size moved out, in the mesh's units
+};
+
 class MeshLod {
    public:
+    // Levels of a mesh made of many small separate pieces (leaves, blades of grass): simplifying
+    // such a mesh only shrinks each piece to a few triangles and then loses it, so a level keeps
+    // `keeps[i]` of the pieces instead, each grown about its middle by 1/sqrt(keep) so that
+    // together they cover about as much. A piece is what its triangles join up through shared
+    // vertices (or vertices in the same place). Which pieces stay is fixed by each piece's own
+    // number, so each level's pieces are among the level before's: handing over from one to the
+    // next only takes pieces away (and grows the rest). `maxGrowth` caps the growth.
+    static std::vector<MeshThinLevel> Thin(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount,
+                                           const std::vector<float>& keeps, float maxGrowth = 2.5f);
+
     // The levels after the original, coarser and coarser. `positions`: three floats a vertex,
     // `stride` bytes apart.
     static std::vector<MeshLodLevel> Build(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount, const MeshLodOptions& options = {});

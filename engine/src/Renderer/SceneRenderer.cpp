@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <glad/glad.h>
 
 #include <gtc/matrix_transform.hpp>
@@ -11,6 +12,7 @@
 
 #include "engine/Log.h"
 #include "engine/debug/FrameProfiler.h"
+#include "engine/renderer/Frustum.h"
 #include "engine/renderer/GBufferPass.h"
 #include "engine/renderer/RadianceCascadesPass.h"
 #include "engine/renderer/RenderCommand.h"
@@ -31,13 +33,80 @@
 namespace {
 constexpr const char* kShadowVertexSource = R"(#version 330 core
 layout(location = 0) in vec3 a_Position;
+layout(location = 10) in mat4 a_Instance;  // SubmitBatch's copy (model.vert)
 
 uniform mat4 uLightSpaceMatrix;
 uniform mat4 uModel;
+uniform int  uInstanced;
 
 void main() {
-    vec4 new_pos = uLightSpaceMatrix * uModel * vec4(a_Position, 1.0);
-    gl_Position = new_pos;
+    mat4 model = uModel;
+    if (uInstanced == 1) {
+        model       = a_Instance;
+        model[0][3] = 0.0, model[1][3] = 0.0;
+    }
+    gl_Position = uLightSpaceMatrix * model * vec4(a_Position, 1.0);
+}
+)";
+
+// What is cut out by its colour's alpha or fading between levels of detail: its shadow has the
+// same holes (TextureMaterial::AlphaCutoff, SceneRenderer::SubmitFaded).
+constexpr const char* kCutoutShadowVertexSource = R"(#version 330 core
+layout(location = 0) in vec3 a_Position;
+layout(location = 2) in vec2 a_TexCoord;
+layout(location = 10) in mat4 a_Instance;  // SubmitBatch's copy (model.vert)
+
+uniform mat4  uLightSpaceMatrix;
+uniform mat4  uModel;
+uniform int   uInstanced;
+uniform float uLodFade;
+// An impostor's card (TextureMaterial::kShadingImpostor; as impostor.glsl places it for the eye):
+// turned to the sun, its picture the one taken from the sun's side.
+uniform int   uShading;
+uniform vec4  uShadingParams[2];
+uniform vec3  uToLight;
+out vec2 v_TexCoord;
+flat out float v_LodFade;
+
+void main() {
+    mat4 model = uModel;
+    v_LodFade  = uLodFade;
+    if (uInstanced == 1) {
+        model       = a_Instance;
+        v_LodFade   = model[0][3];
+        model[0][3] = 0.0, model[1][3] = 0.0;
+    }
+    v_TexCoord = a_TexCoord;
+    if (uShading == 5) {
+        vec4  P0    = uShadingParams[0], P1 = uShadingParams[1];
+        float s     = length(model[1].xyz);
+        vec3  foot  = (model * vec4(P0.x, P0.w, P0.y, 1.0)).xyz;
+        vec3  d     = vec3(uToLight.x, 0.0, uToLight.z);
+        vec3  toSun = length(d) > 1e-4 ? normalize(d) : vec3(0.0, 0.0, 1.0);
+        vec3  right = vec3(toSun.z, 0.0, -toSun.x);
+        vec3  local = transpose(mat3(model)) * toSun;  // (the turn undone; its scale does not change the angle)
+        float view  = mod(floor(atan(local.x, local.z) / 6.2831853 * P1.w + 0.5) + P1.w, P1.w);
+        vec3  world = foot + right * (a_Position.x * P0.z * s) + vec3(0.0, a_Position.y * (P1.x - P0.w) * s, 0.0);
+        v_TexCoord  = (vec2(mod(view, P1.y), floor(view / P1.y + 1e-3)) + a_TexCoord) / P1.yz;
+        gl_Position = uLightSpaceMatrix * vec4(world, 1.0);
+        return;
+    }
+    gl_Position = uLightSpaceMatrix * model * vec4(a_Position, 1.0);
+}
+)";
+
+constexpr const char* kCutoutShadowFragmentSource = R"(#version 330 core
+in vec2 v_TexCoord;
+flat in float v_LodFade;     // 0: whole; > 0: the share of the texels this level draws; < 0: the rest
+uniform sampler2D uAlbedoMap;
+uniform float uAlphaCutoff;  // 0: whole
+float seDither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+void main() {
+    if (v_LodFade != 0.0) {
+        float d = seDither(gl_FragCoord.xy);
+        if (v_LodFade > 0.0 ? d >= v_LodFade : d < -v_LodFade) discard;
+    }
+    if (uAlphaCutoff > 0.0 && texture(uAlbedoMap, v_TexCoord).a < uAlphaCutoff) discard;
 }
 )";
 
@@ -172,6 +241,9 @@ void SceneRenderer::Init() {
 }
 
 void SceneRenderer::Shutdown() {
+    for (BatchView* v : {&batchAll_, &batchCamera_, &batchCascade_})
+        if (v->buffer != 0) glDeleteBuffers(1, &v->buffer), v->buffer = 0;
+    depthSpan_.Release(), sceneSpan_.Release(), afterSpan_.Release(), prepassSpan_.Release();
     if (particleVbo_ != 0) glDeleteBuffers(1, &particleVbo_), particleVbo_ = 0;
     if (particleVao_ != 0) glDeleteVertexArrays(1, &particleVao_), particleVao_ = 0;
     particleCapacity_ = 0;
@@ -335,6 +407,8 @@ void SceneRenderer::BeginScene(const Camera& camera, const Matrix4& projection) 
     sceneData_.CameraPosition         = glm::inverse(sceneData_.ViewMatrix)[3];  // Extract camera world position
     sceneData_.CurrentCamera          = &camera;  // Store for CSM
     sceneData_.Submissions.clear();
+    batchTransforms_.clear(), batchSpheres_.clear(), batches_.clear();
+    batchAllReady_ = batchCameraReady_ = false;
     instancedSubmissions_.clear();
     skinnedSubmissions_.clear();
     lightPassesDone_ = false;
@@ -417,6 +491,7 @@ void SceneRenderer::RenderLightPasses() {
     }
     RenderSpotShadowPass();  // the lamps' own shadows (they need no sun)
     RenderOmniShadowPass();
+    depthSpan_.Begin(stats_.DepthGpuMs);
     BuildLightClusters();  // which lamps reach which part of the view
     
     // Step 1: Render scene to G-Buffer (for GI and SSAO)
@@ -561,6 +636,34 @@ void SceneRenderer::RenderLightPasses() {
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    depthSpan_.End();
+}
+
+void SceneRenderer::GpuSpan::Begin(float& ms) {
+    if (!queries[0]) glGenQueries(4, queries);
+    const uint32_t slot = (frames & 1u) * 2u;
+    if (frames >= 2) {
+        GLint ready = 0;
+        glGetQueryObjectiv(queries[slot + 1], GL_QUERY_RESULT_AVAILABLE, &ready);
+        if (ready) {
+            GLuint64 began = 0, ended = 0;
+            glGetQueryObjectui64v(queries[slot], GL_QUERY_RESULT, &began);
+            glGetQueryObjectui64v(queries[slot + 1], GL_QUERY_RESULT, &ended);
+            ms = ended > began ? static_cast<float>(ended - began) * 1e-6f : 0.0f;
+        }
+    }
+    glQueryCounter(queries[slot], GL_TIMESTAMP);
+}
+
+void SceneRenderer::GpuSpan::End() {
+    if (!queries[0]) return;
+    glQueryCounter(queries[(frames & 1u) * 2u + 1u], GL_TIMESTAMP);
+    ++frames;
+}
+
+void SceneRenderer::GpuSpan::Release() {
+    if (queries[0]) glDeleteQueries(4, queries);
+    *this = GpuSpan{};
 }
 
 void SceneRenderer::EndScene() {
@@ -571,7 +674,9 @@ void SceneRenderer::EndScene() {
     // Step 3: Render final scene with GI applied
     {
         SE_PROFILE_GPU_COLOR("ScenePass", ProfilerColors::Emerald);
+        sceneSpan_.Begin(stats_.SceneGpuMs);
         RenderScenePass();
+        sceneSpan_.End();
     }
     
     // Step 3.5: Render skybox (after scene, uses depth test LEQUAL trick)
@@ -735,6 +840,7 @@ void SceneRenderer::RenderParticlePass() {
 
 void SceneRenderer::FinishFrame() {
     SE_PROFILE_SCOPE("SceneRenderer::FinishFrame");
+    afterSpan_.Begin(stats_.AfterGpuMs);
     RenderGlassPass();
     RenderParticlePass();
     
@@ -917,6 +1023,7 @@ void SceneRenderer::FinishFrame() {
         }
         glActiveTexture(GL_TEXTURE0);
     }
+    afterSpan_.End();
 }
 
 
@@ -984,6 +1091,131 @@ void SceneRenderer::Submit(const std::shared_ptr<VertexArray>& vertexArray,
     BoundByMesh(submission);
 
     sceneData_.Submissions.emplace_back(std::move(submission));
+}
+
+void SceneRenderer::SubmitFaded(const std::shared_ptr<VertexArray>& vertexArray, const std::shared_ptr<Material>& material, const Matrix4& transform,
+                                const std::shared_ptr<TextureMaterial>& textureMaterial, float fade, bool castsShadows) {
+    // (All of the pixels: drawn whole. None of them: not drawn.)
+    if (fade >= 1.0f) fade = 0.0f;
+    if (fade <= -1.0f) return;
+    Submit(vertexArray, material, transform, castsShadows, true, 1.0f, textureMaterial);
+    sceneData_.Submissions.back().LodFade = fade;
+}
+
+void SceneRenderer::SubmitBatch(const std::shared_ptr<VertexArray>& vertexArray, const std::shared_ptr<Material>& material,
+                                const std::shared_ptr<TextureMaterial>& textureMaterial, const Matrix4* transforms, const float* fades,
+                                size_t count, bool castsShadows, bool seen) {
+    if (!vertexArray || !transforms || count == 0 || (!seen && !castsShadows)) return;
+    const bool      bounded = vertexArray->HasLocalBounds();
+    const glm::vec3 lo = bounded ? vertexArray->LocalBoundsMin() : glm::vec3(0.0f), hi = bounded ? vertexArray->LocalBoundsMax() : glm::vec3(0.0f);
+    const glm::vec3 middle = 0.5f * (lo + hi);
+    // (A quarter of a metre over the box: what sways in the wind, model.vert's foliage, strays as far.)
+    const float     reach  = 0.5f * glm::length(hi - lo);
+    BatchRun        run;
+    run.first = static_cast<uint32_t>(batchTransforms_.size());
+    run.count = 0;
+    glm::vec3 boxLo(1e30f), boxHi(-1e30f);
+    bool      fading = false;
+    for (size_t i = 0; i < count; ++i) {
+        float fade = fades ? fades[i] : 0.0f;
+        if (fade >= 1.0f) fade = 0.0f;  // (as SubmitFaded: all of the pixels is whole, none is not drawn)
+        if (fade <= -1.0f) continue;
+        glm::mat4 m = transforms[i];
+        m[0][3]     = fade;
+        fading      = fading || fade != 0.0f;
+        const glm::mat3 basis(transforms[i]);
+        const float     scale  = std::max({glm::length(basis[0]), glm::length(basis[1]), glm::length(basis[2])});
+        const glm::vec3 centre = glm::vec3(transforms[i] * glm::vec4(middle, 1.0f));
+        const float     radius = bounded ? reach * scale + 0.25f : 1e6f;
+        batchTransforms_.push_back(m);
+        batchSpheres_.emplace_back(centre, radius);
+        boxLo = glm::min(boxLo, centre - glm::vec3(radius)), boxHi = glm::max(boxHi, centre + glm::vec3(radius));
+        ++run.count;
+    }
+    if (run.count == 0) return;
+    run.casts = castsShadows;
+    Submission s;
+    s.vertex_array    = vertexArray;
+    s.material        = material;
+    s.textureMaterial = textureMaterial;
+    s.CastsShadows    = castsShadows;
+    s.Seen            = seen;
+    s.Batch           = static_cast<int>(batches_.size());
+    s.LodFade         = fading ? 1.0f : 0.0f;  // (any copy fading: drawn by the cut-out shaders, which read each copy's own)
+    s.Center          = 0.5f * (boxLo + boxHi);
+    s.BoundingRadius  = 0.5f * glm::length(boxHi - boxLo);
+    s.BoundsKnown     = bounded;
+    auto hashFloat    = [](float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; };
+    s.ObjectId        = (hashFloat(s.Center.x) ^ (hashFloat(s.Center.y) << 8) ^ (hashFloat(s.Center.z) << 16)) | 1u;
+    batches_.push_back(run);
+    batchAllReady_ = batchCameraReady_ = false;
+    sceneData_.Submissions.emplace_back(std::move(s));
+}
+
+void SceneRenderer::CullBatches(BatchView& view, const std::function<bool(const glm::vec4&)>& keep, bool castersOnly) {
+    view.runs.assign(batches_.size(), BatchRun{});
+    view.kept.clear();
+    for (size_t b = 0; b < batches_.size(); ++b) {
+        BatchRun& run = view.runs[b];
+        run.first     = static_cast<uint32_t>(view.kept.size());
+        if (castersOnly && !batches_[b].casts) continue;
+        const BatchRun& all = batches_[b];
+        for (uint32_t i = all.first; i < all.first + all.count; ++i)
+            if (!keep || keep(batchSpheres_[i])) view.kept.push_back(batchTransforms_[i]);
+        run.count = static_cast<uint32_t>(view.kept.size()) - run.first;
+    }
+    if (view.kept.empty()) return;
+    if (view.buffer == 0) glGenBuffers(1, &view.buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, view.buffer);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(view.kept.size() * sizeof(glm::mat4)), view.kept.data(), GL_STREAM_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+const SceneRenderer::BatchView& SceneRenderer::AllBatches() {
+    if (!batchAllReady_) CullBatches(batchAll_, nullptr, false), batchAllReady_ = true;
+    return batchAll_;
+}
+
+const SceneRenderer::BatchView& SceneRenderer::CameraBatches() {
+    if (!batchCameraReady_) {
+        Frustum view;
+        view.ExtractPlanes(sceneData_.view_projection_matrix);
+        CullBatches(batchCamera_, [&](const glm::vec4& s) { return view.IsSphereInside(glm::vec3(s), s.w); }, false);
+        batchCameraReady_ = true;
+    }
+    return batchCamera_;
+}
+
+void SceneRenderer::DrawGeometry(Shader& shader, const Submission& s, const BatchView* view) {
+    if (s.Batch < 0) {
+        shader.setMat4("uModel", s.Transform);
+        RenderCommand::DrawIndexed(s.vertex_array.get());
+        return;
+    }
+    const BatchView& v = view ? *view : AllBatches();
+    if (s.Batch >= static_cast<int>(v.runs.size()) || v.buffer == 0) return;
+    const BatchRun run = v.runs[static_cast<size_t>(s.Batch)];
+    if (run.count == 0) return;
+    // The copies' transforms on locations 10 to 13 (a mat4, one a copy), from this run's first.
+    constexpr GLuint kAt = 10;
+    s.vertex_array->Bind();
+    glBindBuffer(GL_ARRAY_BUFFER, v.buffer);
+    for (GLuint c = 0; c < 4; ++c) {
+        glEnableVertexAttribArray(kAt + c);
+        glVertexAttribPointer(kAt + c, 4, GL_FLOAT, GL_FALSE, sizeof(glm::mat4),
+                              reinterpret_cast<const void*>(static_cast<uintptr_t>(run.first) * sizeof(glm::mat4) + c * sizeof(glm::vec4)));
+        glVertexAttribDivisor(kAt + c, 1);
+    }
+    shader.setInt("uInstanced", 1);
+    glDrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(s.vertex_array->GetIndexBuffer()->GetCount()), GL_UNSIGNED_INT, nullptr,
+                            static_cast<GLsizei>(run.count));
+    shader.setInt("uInstanced", 0);  // (what is drawn next with it has a uModel of its own)
+    for (GLuint c = 0; c < 4; ++c) {
+        glVertexAttribDivisor(kAt + c, 0);
+        glDisableVertexAttribArray(kAt + c);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    stats_.BatchCopies += run.count;
 }
 
 void SceneRenderer::SubmitInstanced(const std::shared_ptr<InstancedMesh>& instancedMesh,
@@ -1654,6 +1886,13 @@ void SceneRenderer::InitializeShadowResources() {
         SE_LOG_ERROR("Failed to create shadow shader");
         return;
     }
+    try {
+        sceneData_.CutoutShadowShader = std::make_shared<Shader>(kCutoutShadowVertexSource, kCutoutShadowFragmentSource);
+        if (sceneData_.CutoutShadowShader->getID() == 0) sceneData_.CutoutShadowShader.reset();
+    } catch (const std::exception& e) {
+        SE_LOG_ERROR("Cut-out shadow shader: {}", e.what());
+        sceneData_.CutoutShadowShader.reset();
+    }
 
     // Create instanced shadow shader (uses same fragment, different vertex for instance buffer)
     sceneData_.InstancedShadowShader =
@@ -1767,9 +2006,23 @@ void SceneRenderer::RenderShadowPass() {
     for (const auto& submission : sceneData_.Submissions) {
         if (!submission.CastsShadows) continue;
         if (!submission.vertex_array) continue;
+        if (IsCutout(submission) && sceneData_.CutoutShadowShader) continue;  // (below)
 
-        sceneData_.ShadowShader->setMat4("uModel", submission.Transform);
-        RenderCommand::DrawIndexed(submission.vertex_array.get());
+        DrawGeometry(*sceneData_.ShadowShader, submission);
+    }
+    if (sceneData_.CutoutShadowShader) {
+        bool bound = false;
+        for (const auto& submission : sceneData_.Submissions) {
+            if (!submission.CastsShadows || !submission.vertex_array || !IsCutout(submission)) continue;
+            if (!bound) {
+                sceneData_.CutoutShadowShader->bind();
+                sceneData_.CutoutShadowShader->setMat4("uLightSpaceMatrix", sceneData_.LightSpaceMatrix);
+                sceneData_.CutoutShadowShader->setVec3("uToLight", -glm::normalize(sceneData_.directional_light.Direction));
+                bound = true;
+            }
+            BindCutout(*sceneData_.CutoutShadowShader, submission, true);
+            DrawGeometry(*sceneData_.CutoutShadowShader, submission);
+        }
     }
 
     // Render shadows for instanced submissions using instanced shadow shader
@@ -1820,17 +2073,19 @@ void SceneRenderer::RenderGBufferPass() {
     glDepthMask(GL_TRUE);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     
-    // Render regular submissions with per-object emissive values
-    gbufferShader_->bind();
-    gbufferShader_->setMat4("uView", sceneData_.ViewMatrix);
-    gbufferShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
-    OceanSurface::Off(*gbufferShader_);
-    
-    for (const auto& submission : sceneData_.Submissions) {
-        if (!submission.vertex_array || IsGlass(submission)) continue;  // (glass is not in the depth: what is behind it is)
-        gbufferShader_->setMat4("uModel", submission.Transform);
-        gbufferShader_->setVec3("uEmissiveColor", submission.EmissiveColor);
-        gbufferShader_->setFloat("uEmissiveFactor", submission.EmissiveFactor);
+    // Render regular submissions with per-object emissive values; what is cut out or fading
+    // after, with the shader's SE_CUTOUT variant (the plain one has no discard in it).
+    std::shared_ptr<Shader> cutoutShader = gbufferShader_->Variant("SE_CUTOUT");
+    auto drawInto = [&](Shader& shader, const Submission& submission) {
+        // An impostor's card is placed by the vertex shader (gbuffer.vert, as model.vert).
+        const bool impostor = submission.textureMaterial && submission.textureMaterial->Shading == TextureMaterial::kShadingImpostor;
+        shader.setInt("uShading", impostor ? TextureMaterial::kShadingImpostor : 0);
+        if (impostor) {
+            shader.setVec4("uShadingParams[0]", submission.textureMaterial->ShadingParams[0]);
+            shader.setVec4("uShadingParams[1]", submission.textureMaterial->ShadingParams[1]);
+        }
+        shader.setVec3("uEmissiveColor", submission.EmissiveColor);
+        shader.setFloat("uEmissiveFactor", submission.EmissiveFactor);
         // The surface's colour, and how much of a mirror it is, as the scene pass will take them
         // (the same order: the override for all, the object's own, its material's).
         Vector4 base(1.0f);
@@ -1842,14 +2097,42 @@ void SceneRenderer::RenderGBufferPass() {
         } else if (submission.textureMaterial) {
             const auto& m = *submission.textureMaterial;
             base          = m.HasAlbedo() ? Vector4(1.0f) : m.BaseColor;
-            metallic      = m.HasMetallic() ? 0.0f : m.MetallicFactor;  // a map's own values are not known here
-            roughness     = m.HasRoughness() ? 1.0f : m.RoughnessFactor;
+            metallic      = m.HasMetallic() || m.Packed ? 0.0f : m.MetallicFactor;  // a map's own values are not known here
+            roughness     = m.HasRoughness() || m.Packed ? 1.0f : m.RoughnessFactor;
         }
         const float smooth = 1.0f - glm::smoothstep(0.1f, 0.5f, roughness);
-        gbufferShader_->setVec3("uBaseColor", Vector3(base));
-        gbufferShader_->setFloat("uBaked", submission.textureMaterial && submission.textureMaterial->Lightmap != 0 ? 1.0f : 0.0f);
-        gbufferShader_->setFloat("uMirror", std::clamp(metallic, 0.0f, 1.0f) * smooth);
-        RenderCommand::DrawIndexed(submission.vertex_array.get());
+        shader.setVec3("uBaseColor", Vector3(base));
+        shader.setFloat("uBaked", submission.textureMaterial && submission.textureMaterial->Lightmap != 0 ? 1.0f : 0.0f);
+        shader.setFloat("uMirror", std::clamp(metallic, 0.0f, 1.0f) * smooth);
+        DrawGeometry(shader, submission, &CameraBatches());
+    };
+    gbufferShader_->bind();
+    gbufferShader_->setMat4("uView", sceneData_.ViewMatrix);
+    gbufferShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
+    OceanSurface::Off(*gbufferShader_);
+    bool anyCutout = false;
+    for (const auto& submission : sceneData_.Submissions) {
+        if (!submission.vertex_array || !submission.Seen || IsGlass(submission)) continue;  // (glass is not in the depth: what is behind it is)
+        if (IsCutout(submission) && cutoutShader) {
+            anyCutout = true;
+            continue;
+        }
+        drawInto(*gbufferShader_, submission);
+    }
+    if (anyCutout) {
+        cutoutShader->bind();
+        cutoutShader->setMat4("uView", sceneData_.ViewMatrix);
+        cutoutShader->setMat4("uProj", sceneData_.ProjectionMatrix);
+        OceanSurface::Off(*cutoutShader);
+        for (const auto& submission : sceneData_.Submissions) {
+            if (!submission.vertex_array || !submission.Seen || IsGlass(submission) || !IsCutout(submission)) continue;
+            BindCutout(*cutoutShader, submission, true);
+            const bool twoSided = submission.textureMaterial && submission.textureMaterial->TwoSided;
+            const GLboolean culled = glIsEnabled(GL_CULL_FACE);
+            if (twoSided && culled) glDisable(GL_CULL_FACE);
+            drawInto(*cutoutShader, submission);
+            if (twoSided && culled) glEnable(GL_CULL_FACE);
+        }
     }
     
     // Render instanced submissions with per-batch emissive
@@ -1897,6 +2180,30 @@ void SceneRenderer::RenderGBufferPass() {
 
 bool SceneRenderer::IsGlass(const Submission& s) { return s.textureMaterial && (s.textureMaterial->Glass > 0.0f || s.textureMaterial->Shading == TextureMaterial::kShadingWater); }
 bool SceneRenderer::IsWater(const Submission& s) { return s.textureMaterial && s.textureMaterial->Shading == TextureMaterial::kShadingWater; }
+bool SceneRenderer::IsCutout(const Submission& s) { return s.LodFade != 0.0f || (s.textureMaterial && s.textureMaterial->Cutout()); }
+bool SceneRenderer::IsImpostor(const Submission& s) { return s.textureMaterial && s.textureMaterial->Shading == TextureMaterial::kShadingImpostor; }
+bool SceneRenderer::Prepassed(const Submission& s) {
+    return s.vertex_array && s.material && s.Seen && !IsGlass(s) && IsCutout(s) && !(s.textureMaterial && s.textureMaterial->Shading == TextureMaterial::kShadingFoliage);
+}
+
+void SceneRenderer::BindCutout(Shader& shader, const Submission& s, bool colourMap) {
+    const TextureMaterial* m      = s.textureMaterial.get();
+    const float            cutoff = m && m->HasAlbedo() ? m->AlphaCutoff : 0.0f;
+    // (The shadows' and the G-buffer's shaders place an impostor's card themselves.)
+    if (colourMap) {
+        const bool impostor = IsImpostor(s);
+        shader.setInt("uShading", impostor ? TextureMaterial::kShadingImpostor : 0);
+        if (impostor) shader.setVec4("uShadingParams[0]", m->ShadingParams[0]), shader.setVec4("uShadingParams[1]", m->ShadingParams[1]);
+    }
+    shader.setFloat("uAlphaCutoff", cutoff);
+    shader.setFloat("uLodFade", s.LodFade);
+    shader.setInt("uTwoSided", m && m->TwoSided ? 1 : 0);
+    shader.setFloat("uTranslucency", m ? m->Translucency : 0.0f);
+    if (colourMap && cutoff > 0.0f) {
+        m->Albedo->Bind(1);
+        shader.setInt("uAlbedoMap", 1);
+    }
+}
 
 // The water's surface into the G-buffer's depth, once it is drawn: until now the depth held the
 // floor under it (what the water shows through itself, by how deep it is). The passes after this
@@ -1919,6 +2226,7 @@ void SceneRenderer::WriteWaterDepth() {
     gbufferShader_->setMat4("uView", sceneData_.ViewMatrix);
     gbufferShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
     gbufferShader_->setFloat("uShadingTime", shadingTime_);
+    gbufferShader_->setInt("uShading", 0);  // (not an impostor's card: RenderGBufferPass may have left it so)
     for (const Submission* s : glassQueue_) {
         if (!IsWater(*s) || !s->vertex_array) continue;
         // (The surface as its swells have moved it, as it was drawn.)
@@ -1944,12 +2252,19 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     std::shared_ptr<Shader> shader = submission.material->GetShader();
     if (!shader) return;
     std::shared_ptr<Shader> layeredShader = wantsLayers ? shader->Variant("SE_LAYERED") : nullptr;
+    // Cut out, two-sided, lit through or fading: the SE_CUTOUT variant (its discards would slow
+    // every other draw down).
+    std::shared_ptr<Shader> cutoutShader = !wantsLayers && IsCutout(submission) ? shader->Variant("SE_CUTOUT") : nullptr;
     if (layeredShader) {
         submission.material->BindOn(*layeredShader);
         shader = layeredShader;
+    } else if (cutoutShader) {
+        submission.material->BindOn(*cutoutShader);
+        shader = cutoutShader;
     } else {
         submission.material->Bind();
     }
+    if (cutoutShader) BindCutout(*shader, submission, false);
     shader->setFloat("uGlass", submission.textureMaterial ? submission.textureMaterial->Glass : 0.0f);
     shader->setFloat("uGlassDirt", submission.textureMaterial ? submission.textureMaterial->GlassDirt : 0.0f);
     shader->setInt("uGlassBehindOn", glassBehindOn_ ? 1 : 0);
@@ -2066,6 +2381,13 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
             texMat->Emissive->Bind(7);
             hasEmissive = 1;
         }
+        // glTF's packed map: occlusion red, roughness green, metalness blue.
+        if (texMat->Packed) {
+            texMat->Packed->Bind(6);
+            hasMetallicRoughness = 1, hasRoughness = 0, hasMetallic = 0;
+            if (!hasAO) texMat->Packed->Bind(4), hasAO = 1;
+        }
+        shader->setInt("uMetallicRoughnessMap", 6);
         
         // Texture sampler bindings
         shader->setInt("uAlbedoMap", 1);
@@ -2292,11 +2614,21 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     shader->setFloat("uExposure", sceneData_.Exposure);
 
     if (!submission.vertex_array) return;
-    RenderCommand::DrawIndexed(submission.vertex_array.get());
+    const bool      twoSided = cutoutShader && submission.textureMaterial && submission.textureMaterial->TwoSided;
+    const GLboolean culled   = twoSided && glIsEnabled(GL_CULL_FACE);
+    if (culled) glDisable(GL_CULL_FACE);
+    // Laid into the depth already: shaded where it is the nearest, the depth left as it is.
+    const bool prepassed = cutoutPrepassDone_ && Prepassed(submission);
+    GLint      depthFunc = GL_LESS;
+    if (prepassed) glGetIntegerv(GL_DEPTH_FUNC, &depthFunc), glDepthFunc(GL_LEQUAL), glDepthMask(GL_FALSE);
+    DrawGeometry(*shader, submission, &CameraBatches());
+    if (prepassed) glDepthFunc(static_cast<GLenum>(depthFunc)), glDepthMask(GL_TRUE);
+    if (culled) glEnable(GL_CULL_FACE);
 
-    stats_.VisibleObjects++;
+    const uint32_t copies = submission.Batch < 0 ? 1u : CameraBatches().runs[static_cast<size_t>(submission.Batch)].count;
+    stats_.VisibleObjects += copies;
     stats_.DrawCalls++;
-    stats_.TriangleCount += submission.vertex_array->GetIndexBuffer()->GetCount() / 3;
+    stats_.TriangleCount += submission.vertex_array->GetIndexBuffer()->GetCount() / 3 * copies;
 }
 
 void SceneRenderer::RenderScenePass() {
@@ -2319,7 +2651,7 @@ void SceneRenderer::RenderScenePass() {
 
     glassQueue_.clear();
     for (const auto& submission : sceneData_.Submissions) {
-        if (!submission.vertex_array || !submission.material) continue;
+        if (!submission.vertex_array || !submission.material || !submission.Seen) continue;
         if (IsGlass(submission)) {  // drawn last, over everything (RenderGlassPass)
             glassQueue_.push_back(&submission);
             continue;
@@ -2340,6 +2672,34 @@ void SceneRenderer::RenderScenePass() {
         } else {
             occludees.push_back(&submission);
         }
+    }
+
+    // What is cut out, into the depth alone first (the G-buffer's cut-out shader: the same place,
+    // the same holes, the same hand-overs), then shaded where it is the nearest (DrawSubmission).
+    cutoutPrepassDone_ = false;
+    std::shared_ptr<Shader> pre = cutoutPrepass_ && gbufferShader_ ? gbufferShader_->Variant("SE_CUTOUT") : nullptr;
+    if (pre && std::any_of(sceneData_.Submissions.begin(), sceneData_.Submissions.end(), [](const Submission& s) { return Prepassed(s); })) {
+        SE_PROFILE_GPU_COLOR("CutoutDepth", ProfilerColors::Carrot);
+        prepassSpan_.Begin(stats_.PrepassGpuMs);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        pre->bind();
+        pre->setMat4("uView", sceneData_.ViewMatrix);
+        pre->setMat4("uProj", sceneData_.ProjectionMatrix);
+        OceanSurface::Off(*pre);
+        const GLboolean culled = glIsEnabled(GL_CULL_FACE);
+        for (const auto& submission : sceneData_.Submissions) {
+            if (!Prepassed(submission)) continue;
+            BindCutout(*pre, submission, true);
+            const bool twoSided = submission.textureMaterial && submission.textureMaterial->TwoSided;
+            if (twoSided && culled) glDisable(GL_CULL_FACE);
+            DrawGeometry(*pre, submission, &CameraBatches());
+            if (twoSided && culled) glEnable(GL_CULL_FACE);
+        }
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        prepassSpan_.End();
+        cutoutPrepassDone_ = true;
     }
 
     // Lambda to render a single object
@@ -2836,12 +3196,17 @@ bool SceneRenderer::RenderCSMPass() {
         csm_->BeginCascade(cascade);
         
         glm::mat4 lightSpaceMatrix = csm_->GetCascadeMatrix(cascade);
+        // The batches' copies this cascade holds, each by its own sphere.
+        if (!batches_.empty())
+            CullBatches(batchCascade_, [&](const glm::vec4& c) { return !cascadeCulling_ || InLightView(lightSpaceMatrix, glm::vec3(c), c.w); }, true);
+        auto copies = [&](const Submission& s) { return s.Batch < 0 ? 1u : batchCascade_.runs[static_cast<size_t>(s.Batch)].count; };
         
         // Render regular submissions
         if (sceneData_.ShadowShader) {
             sceneData_.ShadowShader->bind();
             sceneData_.ShadowShader->setMat4("uLightSpaceMatrix", lightSpaceMatrix);
             
+            bool anyCutout = false;
             for (const auto& submission : sceneData_.Submissions) {
                 if (!submission.CastsShadows) continue;
                 if (!submission.vertex_array) continue;
@@ -2851,9 +3216,26 @@ bool SceneRenderer::RenderCSMPass() {
                     ++stats_.CascadeCulled;
                     continue;
                 }
-                ++stats_.CascadeCasters;
-                sceneData_.ShadowShader->setMat4("uModel", submission.Transform);
-                RenderCommand::DrawIndexed(submission.vertex_array.get());
+                if (IsCutout(submission) && sceneData_.CutoutShadowShader) {
+                    anyCutout = true;
+                    continue;
+                }
+                stats_.CascadeCasters += copies(submission);
+                DrawGeometry(*sceneData_.ShadowShader, submission, &batchCascade_);
+            }
+            // What is cut out or fading: its shadow with the same holes.
+            if (anyCutout) {
+                Shader& cut = *sceneData_.CutoutShadowShader;
+                cut.bind();
+                cut.setMat4("uLightSpaceMatrix", lightSpaceMatrix);
+                cut.setVec3("uToLight", -glm::normalize(sceneData_.directional_light.Direction));
+                for (const auto& submission : sceneData_.Submissions) {
+                    if (!submission.CastsShadows || !submission.vertex_array || !IsCutout(submission)) continue;
+                    if (cascadeCulling_ && submission.BoundsKnown && !InLightView(lightSpaceMatrix, submission.Center, submission.BoundingRadius)) continue;
+                    stats_.CascadeCasters += copies(submission);
+                    BindCutout(cut, submission, true);
+                    DrawGeometry(cut, submission, &batchCascade_);
+                }
             }
         }
         
@@ -3029,10 +3411,9 @@ void SceneRenderer::RenderOmniShadowPass() {
         sceneData_.ShadowShader->bind();
         sceneData_.ShadowShader->setMat4("uLightSpaceMatrix", lightSpace);
         for (const auto& submission : sceneData_.Submissions) {
-            if (!submission.CastsShadows || !submission.vertex_array || still(submission.Transform) == moves) continue;
+            if (!submission.CastsShadows || !submission.vertex_array || IsImpostor(submission) || still(submission.Transform) == moves) continue;
             if (moves && glm::length(Vector3(submission.Transform[3]) - l.Position) > l.Range + 2.0f) continue;
-            sceneData_.ShadowShader->setMat4("uModel", submission.Transform);
-            RenderCommand::DrawIndexed(submission.vertex_array.get());
+            DrawGeometry(*sceneData_.ShadowShader, submission);
         }
         if (!moves) return;
         if (!instancedSubmissions_.empty() && sceneData_.InstancedShadowShader) {
@@ -3207,10 +3588,9 @@ void SceneRenderer::RenderSpotShadowPass() {
             if (side == 0) glEnable(GL_POLYGON_OFFSET_FILL);
             else glDisable(GL_POLYGON_OFFSET_FILL);
             for (const auto& submission : sceneData_.Submissions) {
-                if (!submission.CastsShadows || !submission.vertex_array || still(submission.Transform) == moves) continue;
+                if (!submission.CastsShadows || !submission.vertex_array || IsImpostor(submission) || still(submission.Transform) == moves) continue;
                 if (moves && glm::length(Vector3(submission.Transform[3]) - l.Position) > l.Range + 2.0f) continue;
-                sceneData_.ShadowShader->setMat4("uModel", submission.Transform);
-                RenderCommand::DrawIndexed(submission.vertex_array.get());
+                DrawGeometry(*sceneData_.ShadowShader, submission);
             }
         }
         glDisable(GL_CULL_FACE);

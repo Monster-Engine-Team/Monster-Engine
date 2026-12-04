@@ -8,12 +8,17 @@
 layout(location = 0) in vec3 a_Position;
 layout(location = 1) in vec3 a_Normal;
 layout(location = 2) in vec2 a_TexCoord;
+layout(location = 10) in mat4 a_Instance;  // SceneRenderer::SubmitBatch's copy (model.vert)
 
 out vec3 v_WorldPos;
 out vec3 v_Normal;
 out vec3 v_Color;
+out vec2 v_TexCoord;
 
 uniform mat4 uModel;
+uniform int   uInstanced;
+uniform float uLodFade;
+flat out float v_LodFade;
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform float uShadingTime;  // s
@@ -21,19 +26,43 @@ uniform float uShadingTime;  // s
 // The water's surface laid into the depth (SceneRenderer::WriteWaterDepth) as its swells moved it.
 #define OW_VERTEX
 #include "../include/ocean_waves.glsl"
+#include "../include/impostor.glsl"
+uniform int uShading;  // 5: an impostor's card (model.vert)
+invariant gl_Position;  // (model.vert's: the scene pass shades what this laid into the depth)
 
 void main() {
-    vec4 worldPos = uModel * vec4(a_Position, 1.0);
+    mat4  model = uModel;
+    float view  = 0.0;
+    v_LodFade   = uLodFade;
+    if (uInstanced == 1) {
+        model       = a_Instance;
+        v_LodFade   = model[0][3];
+        view        = model[1][3];
+        model[0][3] = 0.0, model[1][3] = 0.0;
+    }
+    if (uShading == 5) {
+        vec3 world, right, toEye;
+        vec2 atlas;
+        seImpostorCard(model, view, a_Position.xy, a_TexCoord, inverse(uView)[3].xyz, world, atlas, right, toEye);
+        v_WorldPos  = world;
+        v_Normal    = toEye;  // (the card's: its picture's normals are the scene pass's)
+        v_Color     = vec3(1.0);
+        v_TexCoord  = atlas;
+        gl_Position = uProj * uView * vec4(world, 1.0);
+        return;
+    }
+    vec4 worldPos = model * vec4(a_Position, 1.0);
     if (uWaveCount > 0) {
         vec2 rest = clamp(worldPos.xz, uWaveBounds.xy, uWaveBounds.zw);
         worldPos  = vec4(owSwellPoint(rest, uShadingTime, owSwellShoal(rest), a_TexCoord.x), 1.0);
     }
     v_WorldPos = worldPos.xyz;
 
-    mat3 normalMatrix = transpose(inverse(mat3(uModel)));
+    mat3 normalMatrix = transpose(inverse(mat3(model)));
     v_Normal = normalize(normalMatrix * a_Normal);
 
     v_Color = vec3(1.0);
+    v_TexCoord = a_TexCoord;
 
     gl_Position = uProj * uView * worldPos;
 }

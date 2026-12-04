@@ -109,6 +109,20 @@ layout(binding = 31) uniform sampler2D uGlassBehind;
 // Across a pane: its two coordinates in its own plane, from the world's.
 vec2 glassPlane(vec3 p, vec3 n) { return abs(n.y) > 0.7 ? p.xz : (abs(n.x) > abs(n.z) ? p.zy : p.xy); }
 
+#ifdef SE_CUTOUT
+// What is cut out by its colour's alpha, seen from both sides, lit through, or handing over from
+// one level of detail to another (TextureMaterial::Cutout, SceneRenderer::SubmitFaded).
+uniform float uAlphaCutoff;   // 0: drawn whole
+uniform int   uTwoSided;      // 1: the back face lit from its own side
+uniform float uTranslucency;  // the share of the sun on its back that comes out of its front
+// 0: whole; > 0: the share of the pixels this level draws; < 0: the rest (uLodFade, or a batch's
+// copy's own: model.vert).
+flat in float v_LodFade;
+// A fixed pattern over the screen, 0..1 (interleaved gradient noise): the two levels of a hand-over
+// draw complementary halves of it.
+float seDither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+#endif
+
 // Legacy fallback
 uniform float uShininess;
 
@@ -269,6 +283,13 @@ void main() {
         FragColor = owShadeWater();
         return;
     }
+#ifdef SE_CUTOUT
+    if (v_LodFade != 0.0) {
+        float d = seDither(gl_FragCoord.xy);
+        if (v_LodFade > 0.0 ? d >= v_LodFade : d < -v_LodFade) discard;
+    }
+    if (uAlphaCutoff > 0.0 && uHasAlbedo == 1 && texture(uAlbedoMap, v_TexCoord).a < uAlphaCutoff) discard;
+#endif
     // 1. Sample/compute normal
     vec3 normal;
     vec3 tangentW = vec3(0.0), bitangentW = vec3(0.0);  // the tangent frame, where there is one
@@ -318,7 +339,10 @@ void main() {
     } else {
         normal = normalize(v_Normal);
     }
-    
+#ifdef SE_CUTOUT
+    if (uTwoSided == 1 && !gl_FrontFacing) normal = -normal;
+#endif
+
     // 2. Build MaterialInputs from uniforms/textures
     MaterialInputs material = getMaterialInputs(normal);
     if (uShading == 1) owTerrainSurface(v_FragPos, normalize(v_Normal), material.baseColor.rgb, material.roughness);
@@ -429,6 +453,15 @@ void main() {
     // (No pixel is lit by the sun to more than a few times what falls on it: its glint in a small
     // smooth thing is a spark that the bloom spreads.)
     vec3 directLight = min(surfaceShading(pixel, shading, light, visibility), uLightColor * (uLightIntensity * 4.0));
+#ifdef SE_CUTOUT
+    // The sun on its back face, through it: spread out as it goes (Lambert on the far side),
+    // coloured by the leaf on the way, stopped by what shades the back.
+    if (uTranslucency > 0.0) {
+        float back = saturate(dot(-normal, light.l));
+        directLight += pixel.diffuseColor * sqrt(max(material.baseColor.rgb, vec3(0.0))) * light.colorIntensity.rgb *
+                       (light.colorIntensity.w * back * (1.0 - shadow * sunShadowStrength()) * uTranslucency * (1.0 / 3.14159265));
+    }
+#endif
     vec3 lampLight   = evaluatePointLights(pixel, shading, v_FragPos, normal);
     // Debug views of the direct light's parts: 11 the sun's, 12 the lamps'.
     if (uDebugMode == 11) { FragColor = vec4(directLight, 1.0); return; }

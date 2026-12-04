@@ -7,8 +7,12 @@ layout(location = 2) in vec2 a_TexCoord;
 layout(location = 3) in vec3 a_Tangent;
 layout(location = 4) in vec3 a_Bitangent;
 layout(location = 5) in vec2 a_LightUV;   // where the mesh has baked light: its place in the lightmap (negative: none)
+// SceneRenderer::SubmitBatch: this copy's transform, its share of the pixels (SubmitFaded's) in [0][3].
+layout(location = 10) in mat4 a_Instance;
 
 uniform mat4 uModel;
+uniform int   uInstanced;  // 1: drawn as a batch's copies (a_Instance in place of uModel)
+uniform float uLodFade;    // (model.frag's SE_CUTOUT: handed on as v_LodFade, a copy's own in a batch)
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform mat4 uLightSpaceMatrix;
@@ -17,6 +21,7 @@ uniform float uShadingTime;  // s
 
 #define OW_VERTEX
 #include "../include/ocean_waves.glsl"
+#include "../include/impostor.glsl"
 
 out vec3 v_FragPos;
 out vec3 v_Normal;
@@ -25,9 +30,38 @@ out vec3 v_ViewPos;
 out vec4 v_LightSpacePos;
 out mat3 v_TBN;
 out vec2 v_LightUV;
+flat out float v_LodFade;
+// (The same depth as the G-buffer's shader works out: what is cut out is laid into the depth by it
+// first and shaded here where it is the nearest, SceneRenderer::SetCutoutDepthPrepass.)
+invariant gl_Position;
 
 void main() {
-    vec4 worldPosition = uModel * vec4(a_Position, 1.0);
+    mat4  model = uModel;
+    float view  = 0.0;  // an impostor's picture (a copy's own: its transform's [1][3])
+    v_LodFade   = uLodFade;
+    if (uInstanced == 1) {
+        model       = a_Instance;
+        v_LodFade   = model[0][3];
+        view        = model[1][3];
+        model[0][3] = 0.0, model[1][3] = 0.0;
+    }
+    v_ViewPos = inverse(uView)[3].xyz;
+    // An impostor: its card turned to the eye, lit by its picture's normals (the card's frame:
+    // across, up, towards the eye).
+    if (uShading == 5) {
+        vec3 world, right, toEye;
+        vec2 atlas;
+        seImpostorCard(model, view, a_Position.xy, a_TexCoord, v_ViewPos, world, atlas, right, toEye);
+        v_FragPos       = world;
+        v_Normal        = toEye;
+        v_TexCoord      = atlas;
+        v_LightUV       = vec2(-1.0);
+        v_LightSpacePos = uLightSpaceMatrix * vec4(world, 1.0);
+        v_TBN           = mat3(right, vec3(0.0, 1.0, 0.0), toEye);
+        gl_Position     = uProj * uView * vec4(world, 1.0);
+        return;
+    }
+    vec4 worldPosition = model * vec4(a_Position, 1.0);
     if (uShading == 3) {
         // Foliage sways, the more the further out from its root (uv.x), each plant in its own time
         // (the fractional part of uv.y is its own shade, here its own phase).
@@ -51,12 +85,11 @@ void main() {
     v_FragPos = worldPosition.xyz;
     
     // Normal matrix for proper normal transformation
-    mat3 normalMatrix = mat3(transpose(inverse(uModel)));
+    mat3 normalMatrix = transpose(inverse(mat3(model)));
     v_Normal = normalize(normalMatrix * a_Normal);
     
     v_TexCoord = swell ? rest : a_TexCoord;
     v_LightUV  = swell ? vec2(shoal, 0.0) : a_LightUV;
-    v_ViewPos = inverse(uView)[3].xyz;
     v_LightSpacePos = uLightSpaceMatrix * worldPosition;
     
     // TBN matrix for normal mapping

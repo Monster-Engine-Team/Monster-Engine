@@ -8,6 +8,7 @@ layout(location = 3) out vec4 gEmissive;
 in vec3 v_WorldPos;
 in vec3 v_Normal;
 in vec3 v_Color;
+in vec2 v_TexCoord;
 
 uniform vec3 uEmissiveColor;
 uniform float uEmissiveFactor;
@@ -15,11 +16,29 @@ uniform vec3  uBaseColor;  // the surface's own colour (linear; white where a te
 uniform float uBaked;      // 1: its bounced light is baked (a lightmap): not taken again from the screen (bounce.frag)
 uniform float uMirror;     // how much of a mirror it is (a smooth metal: 1): what it shows depends on where it is seen from
 
+#ifdef SE_CUTOUT
+// The same holes as the scene pass cuts (model.frag's SE_CUTOUT), and the back face's own normal.
+uniform sampler2D uAlbedoMap;
+uniform float uAlphaCutoff;
+flat in float v_LodFade;  // uLodFade, or a batch's copy's own (gbuffer.vert)
+uniform int   uTwoSided;
+float seDither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+#endif
+
 void main() {
+    vec3 n = normalize(v_Normal);
+#ifdef SE_CUTOUT
+    if (v_LodFade != 0.0) {
+        float d = seDither(gl_FragCoord.xy);
+        if (v_LodFade > 0.0 ? d >= v_LodFade : d < -v_LodFade) discard;
+    }
+    if (uAlphaCutoff > 0.0 && texture(uAlbedoMap, v_TexCoord).a < uAlphaCutoff) discard;
+    if (uTwoSided == 1 && !gl_FrontFacing) n = -n;
+#endif
     gPosition = vec4(v_WorldPos, 1.0);
     // w: 1, and over 1 by how much of a mirror the surface is (scene_light.glsl's reflections of
     // the screen do not take a mirror's colour on the screen for what it shows another way).
-    gNormal = vec4(normalize(v_Normal), 1.0 + uMirror);
+    gNormal = vec4(n, 1.0 + uMirror);
     // A surface that gives light of its own (a lamp's tube, a screen) counts as baked too: its
     // light is in the bake or comes from the lamp it stands for. Taken from the screen as well,
     // it would be counted twice, and a few rays finding so small and bright a thing leave specks.

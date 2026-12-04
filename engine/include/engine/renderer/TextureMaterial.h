@@ -68,11 +68,26 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     // each coming up through the one under it by its relief (LayeredMaterial.h). Unit 14.
     // ShadingParams[5].w: caustics under the water, as for the terrain (0 none).
     std::shared_ptr<LayeredMaterial> Layers;
-    int                              LayersDebug = 0;  // 1: each layer's share in a flat colour
+    int                              LayersDebug = 0;  // 1: each layer's share in a flat colour; 2 + k: white where layer k shows, black elsewhere
     // Water (2) with swells: the mesh is moved by them on the GPU and the shading takes its slope
     // and its whitecaps from them (OceanSurface.h; draw its own mesh). None: a flat surface.
     std::shared_ptr<OceanSurface> Ocean;
-    static constexpr int kShadingTerrain = 1, kShadingWater = 2, kShadingFoliage = 3, kShadingLayered = 4;
+    // 5 (impostor): a flat card turned to the eye, its picture one of an atlas's views (Impostor.h);
+    // ShadingParams[0]: the upright axis's x, z, the card's half width, its foot's y; [1]: its top's
+    // y, the atlas's columns and rows, the views.
+    static constexpr int kShadingTerrain = 1, kShadingWater = 2, kShadingFoliage = 3, kShadingLayered = 4, kShadingImpostor = 5;
+
+    // Cut out where the colour map's alpha is under this (leaves, blades of grass, a wire fence):
+    // not drawn there, in the picture, the G-buffer or the sun's shadow. 0: drawn whole.
+    float AlphaCutoff = 0.0f;
+    // Both faces drawn, each lit from its own side (a leaf, a sheet). false: the back face culled.
+    bool TwoSided = false;
+    // Sunlight through it from behind (a leaf, paper): the share of what falls on its back that
+    // comes out of its front, coloured by its own colour. 0: none.
+    float Translucency = 0.0f;
+    // One map of occlusion (red), roughness (green) and metalness (blue), as glTF packs them.
+    // Where set, it stands for the separate AO, roughness and metallic maps.
+    std::shared_ptr<Texture> Packed;
 
     bool HasAlbedo() const { return Albedo != nullptr; }
     bool HasNormal() const { return Normal != nullptr; }
@@ -84,8 +99,10 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     
     bool HasAnyTexture() const {
         return HasAlbedo() || HasNormal() || HasSpecular() || HasAO() ||
-               HasEmissive() || HasRoughness() || HasMetallic();
+               HasEmissive() || HasRoughness() || HasMetallic() || Packed != nullptr;
     }
+    // Drawn with the cut-out variant of its shader (SE_CUTOUT): discards, both faces, light through.
+    bool Cutout() const { return AlphaCutoff > 0.0f || TwoSided || Translucency > 0.0f; }
 };
 
 }  // namespace se
