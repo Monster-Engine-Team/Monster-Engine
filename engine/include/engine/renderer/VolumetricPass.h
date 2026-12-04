@@ -75,6 +75,9 @@ public:
     // Specks of dust that catch the light, drawn at full resolution over the picture (0: none; a
     // lived-in room 1). They run without haze or fog: the air pass is then skipped.
     float&   Dust() { return dust_; }
+    // The share of the air kept from the frames before (volumetric_resolve.frag): a frame's air
+    // alone is grainy and its grain crawls; 0.9 averages some ten frames. 0: each frame alone.
+    float&   Keep() { return keep_; }
 
 private:
     void RenderQuad();
@@ -96,6 +99,14 @@ private:
     uint32_t airWidth_ = 0, airHeight_ = 0;
     float   time_ = 0.0f;
     void    EnsureTarget();
+    // The air kept over the frames: two targets in turn (one read as last frame's, one written),
+    // and last frame's view to find each point in it again.
+    std::shared_ptr<Shader> resolveShader_;
+    GLuint    keptFBO_[2] = {0, 0}, keptTexture_[2] = {0, 0};
+    int       kept_       = 0;      // the one written last frame
+    bool      keptValid_  = false;  // false: nothing kept yet (first frame, new size, air off)
+    glm::mat4 prevViewProj_{1.0f};
+    float     keep_ = 0.9f;
     std::shared_ptr<Shader> dustShader_;
     float   dust_ = 0.0f;
 };

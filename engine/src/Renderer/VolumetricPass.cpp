@@ -31,6 +31,14 @@ void VolumetricPass::Init(uint32_t width, uint32_t height) {
         SE_LOG_ERROR("[VolumetricPass] Failed to load the dust shader: no dust");
         dustShader_.reset();
     }
+    resolveShader_ = Shader::CreateFromFiles(
+        "assets/shaders/postprocess/fullscreen_quad.vert",
+        "assets/shaders/postprocess/volumetric_resolve.frag"
+    );
+    if (!resolveShader_ || resolveShader_->getID() == 0) {
+        SE_LOG_ERROR("[VolumetricPass] Failed to load the resolve shader: each frame's air alone");
+        resolveShader_.reset();
+    }
 
     float quadVertices[] = {
         -1.0f,  1.0f, 0.0f, 1.0f,
@@ -66,9 +74,16 @@ void VolumetricPass::Shutdown() {
     if (airFBO_ != 0) glDeleteFramebuffers(1, &airFBO_);
     if (airTexture_ != 0) glDeleteTextures(1, &airTexture_);
     airFBO_ = airTexture_ = 0;
+    for (int i = 0; i < 2; ++i) {
+        if (keptFBO_[i] != 0) glDeleteFramebuffers(1, &keptFBO_[i]);
+        if (keptTexture_[i] != 0) glDeleteTextures(1, &keptTexture_[i]);
+        keptFBO_[i] = keptTexture_[i] = 0;
+    }
+    keptValid_ = false;
     shader_.reset();
     compositeShader_.reset();
     dustShader_.reset();
+    resolveShader_.reset();
 }
 
 void VolumetricPass::Resize(uint32_t width, uint32_t height) {
@@ -76,21 +91,28 @@ void VolumetricPass::Resize(uint32_t width, uint32_t height) {
     height_ = height;
 }
 
-// The half-resolution target, made (again) when the picture's size changes.
+// The half-resolution targets (this frame's air, and the two kept in turn), made (again) when
+// the picture's size changes.
 void VolumetricPass::EnsureTarget() {
     const uint32_t w = width_ / 2 > 0 ? width_ / 2 : 1, h = height_ / 2 > 0 ? height_ / 2 : 1;
     if (airFBO_ != 0 && w == airWidth_ && h == airHeight_) return;
-    if (airFBO_ == 0) glGenFramebuffers(1, &airFBO_);
-    if (airTexture_ != 0) glDeleteTextures(1, &airTexture_);
-    glGenTextures(1, &airTexture_);
-    glBindTexture(GL_TEXTURE_2D, airTexture_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, GL_RGBA, GL_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glBindFramebuffer(GL_FRAMEBUFFER, airFBO_);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, airTexture_, 0);
+    auto make = [&](GLuint& fbo, GLuint& texture) {
+        if (fbo == 0) glGenFramebuffers(1, &fbo);
+        if (texture != 0) glDeleteTextures(1, &texture);
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    };
+    make(airFBO_, airTexture_);
+    make(keptFBO_[0], keptTexture_[0]);
+    make(keptFBO_[1], keptTexture_[1]);
+    keptValid_ = false;
     airWidth_  = w;
     airHeight_ = h;
 }
@@ -168,6 +190,34 @@ void VolumetricPass::Execute(GLuint inputTexture, GLuint outputFBO) {
         glClear(GL_COLOR_BUFFER_BIT);
     }
 
+    // 1b. Laid over the air kept from the frames before (volumetric_resolve.frag): this frame's
+    // grain averaged out. The first frame, or after a frame without air, keeps nothing.
+    GLuint airSeen = airTexture_;
+    if (air && resolveShader_) {
+        const int next = 1 - kept_;
+        glBindFramebuffer(GL_FRAMEBUFFER, keptFBO_[next]);
+        resolveShader_->bind();
+        resolveShader_->setInt("uAirTexture", 0);
+        resolveShader_->setInt("uHistory", 2);
+        resolveShader_->setInt("uDepthTexture", 1);
+        resolveShader_->setMat4("uInvViewProj", frame_.InvViewProj);
+        resolveShader_->setMat4("uPrevViewProj", prevViewProj_);
+        resolveShader_->setVec2("uAirTexel", glm::vec2(1.0f / static_cast<float>(airWidth_), 1.0f / static_cast<float>(airHeight_)));
+        resolveShader_->setFloat("uKeep", keptValid_ ? keep_ : 0.0f);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        glBindTexture(GL_TEXTURE_2D, keptTexture_[kept_]);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, airTexture_);
+        RenderQuad();
+        kept_         = next;
+        keptValid_    = true;
+        prevViewProj_ = glm::inverse(frame_.InvViewProj);
+        airSeen       = keptTexture_[next];
+    } else {
+        keptValid_ = false;
+    }
+
     // 2. Over the picture.
     glBindFramebuffer(GL_FRAMEBUFFER, outputFBO);
     glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
@@ -179,7 +229,7 @@ void VolumetricPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     compositeShader_->setVec2("uAirTexel", glm::vec2(1.0f / static_cast<float>(airWidth_), 1.0f / static_cast<float>(airHeight_)));
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-    glBindTexture(GL_TEXTURE_2D, airTexture_);
+    glBindTexture(GL_TEXTURE_2D, airSeen);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, inputTexture);
     RenderQuad();
@@ -224,6 +274,7 @@ void VolumetricPass::RenderUI() {
     ImGui::SliderFloat("Stepped distance", &maxDistance_, 10.0f, 200.0f);
     ImGui::SliderInt("Steps", &steps_, 4, 48);
     ImGui::SliderFloat("Dust", &dust_, 0.0f, 3.0f);
+    ImGui::SliderFloat("Kept from frames before", &keep_, 0.0f, 0.97f);
 }
 
 void VolumetricPass::RenderQuad() {

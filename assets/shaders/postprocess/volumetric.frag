@@ -30,7 +30,10 @@ void main() {
 
     int   steps   = clamp(uSteps, 4, 48);
     float stepLen = dist / float(steps);
-    float jitter  = noise(gl_FragCoord.xy + 37.0 * fract(uTime * 7.31));
+    // Where the steps start: spread over the pixels, and moved on by the golden ratio each frame
+    // (uTime goes on a 60th a frame), so that the frames volumetric_resolve.frag keeps cover the
+    // step between them evenly.
+    float jitter  = fract(noise(gl_FragCoord.xy) + 0.61803399 * floor(uTime * 60.0 + 0.5));
     float sunPhase = phase(dot(dir, uToSun), uAnisotropy);
     vec3  sun      = uSunColor * uSunIntensity * sunPhase;
 
