@@ -14,6 +14,8 @@ out vec3 v_WorldPos;
 out vec3 v_Normal;
 out vec3 v_Color;
 out vec2 v_TexCoord;
+out vec2 v_Atlas2;        // an impostor: the next picture's place
+flat out float v_Share2;  // ... and its share (model.vert)
 
 uniform mat4 uModel;
 uniform int   uInstanced;
@@ -33,13 +35,17 @@ invariant gl_Position;  // (model.vert's: the scene pass shades what this laid i
 void main() {
     mat4  model = uModel;
     float view  = 0.0;
+    float share = 0.0;  // an impostor's next picture's share (model.vert)
     v_LodFade   = uLodFade;
     if (uInstanced == 1) {
         model       = a_Instance;
         v_LodFade   = model[0][3];
         view        = model[1][3];
-        model[0][3] = 0.0, model[1][3] = 0.0;
+        share       = model[2][3];
+        model[0][3] = 0.0, model[1][3] = 0.0, model[2][3] = 0.0;
     }
+    v_Atlas2 = vec2(0.0);
+    v_Share2 = 0.0;
     if (uShading == 5) {
         vec3 world, right, toEye;
         vec2 atlas;
@@ -48,6 +54,8 @@ void main() {
         v_Normal    = toEye;  // (the card's: its picture's normals are the scene pass's)
         v_Color     = vec3(1.0);
         v_TexCoord  = atlas;
+        v_Atlas2    = seImpostorNext(view, a_TexCoord);
+        v_Share2    = share;
         gl_Position = uProj * uView * vec4(world, 1.0);
         return;
     }

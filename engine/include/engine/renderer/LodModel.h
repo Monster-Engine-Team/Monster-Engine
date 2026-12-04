@@ -12,7 +12,8 @@
  * Changing level is a hand-over, not a jump: over a band of distance past each change (`fadeBand`
  * of it) both levels are drawn, each over its own share of the pixels by a fixed pattern
  * (SceneRenderer::SubmitFaded), the coarser one's share growing from none to all. The level drawn
- * depends on the distance alone (no state kept), so the same view always draws the same.
+ * depends on the distance alone (no state kept), so the same view always draws the same. A
+ * LodBatch copy added with an id hands over in time instead (LodBatch::Add).
  *
  * The vertex layout is the scene's plain one: 8 floats a vertex (position, normal, texture
  * coordinate); the shading works the tangents out where it has none.
@@ -23,6 +24,7 @@
 #include <memory>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 #include <glm.hpp>
@@ -101,8 +103,10 @@ class LodModel {
     uint32_t                 Triangles(int level) const;  // all parts at that level (or their coarsest)
 
     // A picture of it drawn in its place from far off (LodBatch), from where a texel of the picture
-    // covers no more than `pixels` pixels; the hand-over to it as between levels.
-    void            SetImpostor(std::shared_ptr<Impostor> impostor, float pixels = 1.5f);
+    // covers no more than `pixels` pixels, and no nearer than `depth` times the card's half width:
+    // the card is flat, and a crown as deep as it is wide, nearer, shows it (its near boughs drawn
+    // as far as its trunk, the picture's light flat over it). The hand-over to it as between levels.
+    void            SetImpostor(std::shared_ptr<Impostor> impostor, float pixels = 1.5f, float depth = 4.0f);
     const Impostor* GetImpostor() const { return impostor_.get(); }
     float           ImpostorFrom(float fovY, float viewportHeight) const;  // the distance at scale 1 (0: none)
 
@@ -112,6 +116,7 @@ class LodModel {
     LodModelOptions           options_;
     std::shared_ptr<Impostor> impostor_;
     float                     impostorPixels_ = 1.5f;
+    float                     impostorDepth_  = 4.0f;
 };
 
 // Many copies of LodModels drawn a batch a mesh (SceneRenderer::SubmitBatch): a wood of a few kinds
@@ -120,11 +125,20 @@ class LodModel {
 // it is not in. Begin, Add each copy, Submit, every frame.
 class LodBatch {
    public:
-    // A frame seen from the renderer's eye (its field of view and picture height).
-    void Begin(const SceneRenderer& r);
+    // A frame seen from the renderer's eye (its field of view and picture height); `dt`: the
+    // seconds since the last frame (the timed hand-overs of the copies added with an id).
+    void Begin(const SceneRenderer& r, float dt = 0.0f);
     // A copy of `model` at `transform`; `shadows`: whether it casts any (each part's own as well).
     // Past its impostor's distance the impostor is drawn, and its parts cast its shadow unseen.
     void Add(const LodModel& model, const glm::mat4& transform, bool shadows = true);
+    // The same, for a copy that keeps its `id` from frame to frame: it changes level, or to its
+    // impostor, over `HandOver` seconds rather than over a band of distance, and in the band it
+    // keeps the level it has (no back and forth on its edge). Without a dithered screen the band's
+    // pattern of pixels shows on every copy standing in it (a lattice over the trunks); in time it
+    // shows only while a hand-over runs. A copy not added the frame before starts whole.
+    void Add(const LodModel& model, const glm::mat4& transform, bool shadows, uint32_t id);
+    float& HandOver() { return handOver_; }
+    size_t HandingOver() const { return handing_; }  // copies with an id handing over this frame
     size_t Impostors() const { return impostors_; }  // copies drawn as their impostor (this frame)
     // The shadow's levels: each part's shadow cast by the level it would be drawn at `scale` times
     // as far (a shadow map's texel is wider than the picture's pixel, and the shadow is blurred:
@@ -154,6 +168,20 @@ class LodBatch {
     float     shadowLod_ = 4.0f;
     void      Put(const std::shared_ptr<VertexArray>& mesh, const std::shared_ptr<TextureMaterial>& look, uint32_t triangles, const glm::mat4& transform,
                   float fade, bool cast, bool seen = true);
+    // A copy with an id, as it was last frame.
+    struct Held {
+        const LodModel*     model    = nullptr;
+        uint64_t            frame    = 0;      // the last frame it was added in
+        bool                impostor = false;  // where it is going: to its impostor
+        float               imp      = 0.0f;   // its impostor's share of the pixels now
+        std::vector<int8_t> level, from;       // each part's level, and the one it hands over from (-1: none)
+        std::vector<float>  t;                 // that level's share of the pixels so far
+    };
+    std::unordered_map<uint32_t, Held> held_;
+    uint64_t frame_    = 0;
+    float    dt_       = 0.0f;
+    float    handOver_ = 0.3f;
+    size_t   handing_  = 0;
 };
 
 }  // namespace se

@@ -23,6 +23,12 @@ uniform float uAlphaCutoff;
 flat in float v_LodFade;  // uLodFade, or a batch's copy's own (gbuffer.vert)
 uniform int   uTwoSided;
 float seDither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+in vec2 v_Atlas2;        // an impostor's two pictures blended (model.frag's seMap)
+flat in float v_Share2;
+float seAlpha() {
+    float a = texture(uAlbedoMap, v_TexCoord).a;
+    return v_Share2 > 0.0 ? mix(a, texture(uAlbedoMap, v_Atlas2).a, v_Share2) : a;
+}
 #endif
 
 void main() {
@@ -32,7 +38,7 @@ void main() {
         float d = seDither(gl_FragCoord.xy);
         if (v_LodFade > 0.0 ? d >= v_LodFade : d < -v_LodFade) discard;
     }
-    if (uAlphaCutoff > 0.0 && texture(uAlbedoMap, v_TexCoord).a < uAlphaCutoff) discard;
+    if (uAlphaCutoff > 0.0 && seAlpha() < uAlphaCutoff) discard;
     if (uTwoSided == 1 && !gl_FrontFacing) n = -n;
 #endif
     gPosition = vec4(v_WorldPos, 1.0);

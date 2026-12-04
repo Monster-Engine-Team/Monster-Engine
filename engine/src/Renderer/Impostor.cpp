@@ -82,6 +82,7 @@ std::shared_ptr<Impostor> Impostor::Bake(const LodModel& model, const ImpostorOp
     const int       W = cols * cellW, H = rows * cellH;
     imp->views_ = views;
     imp->texel_ = 2.0f * half / static_cast<float>(cellW);
+    imp->half_  = half;
     imp->axis_  = axis;
 
     // ---- The pictures ----

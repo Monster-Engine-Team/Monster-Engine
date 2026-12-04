@@ -31,6 +31,8 @@ out vec4 v_LightSpacePos;
 out mat3 v_TBN;
 out vec2 v_LightUV;
 flat out float v_LodFade;
+out vec2 v_Atlas2;         // an impostor: the next picture's place, blended in by
+flat out float v_Share2;   // its share (0: the one picture alone; impostor.glsl)
 // (The same depth as the G-buffer's shader works out: what is cut out is laid into the depth by it
 // first and shaded here where it is the nearest, SceneRenderer::SetCutoutDepthPrepass.)
 invariant gl_Position;
@@ -38,13 +40,17 @@ invariant gl_Position;
 void main() {
     mat4  model = uModel;
     float view  = 0.0;  // an impostor's picture (a copy's own: its transform's [1][3])
+    float share = 0.0;  // ... and the next one's share ([2][3])
     v_LodFade   = uLodFade;
     if (uInstanced == 1) {
         model       = a_Instance;
         v_LodFade   = model[0][3];
         view        = model[1][3];
-        model[0][3] = 0.0, model[1][3] = 0.0;
+        share       = model[2][3];
+        model[0][3] = 0.0, model[1][3] = 0.0, model[2][3] = 0.0;
     }
+    v_Atlas2  = vec2(0.0);
+    v_Share2  = 0.0;
     v_ViewPos = inverse(uView)[3].xyz;
     // An impostor: its card turned to the eye, lit by its picture's normals (the card's frame:
     // across, up, towards the eye).
@@ -55,6 +61,8 @@ void main() {
         v_FragPos       = world;
         v_Normal        = toEye;
         v_TexCoord      = atlas;
+        v_Atlas2        = seImpostorNext(view, a_TexCoord);
+        v_Share2        = share;
         v_LightUV       = vec2(-1.0);
         v_LightSpacePos = uLightSpaceMatrix * vec4(world, 1.0);
         v_TBN           = mat3(right, vec3(0.0, 1.0, 0.0), toEye);

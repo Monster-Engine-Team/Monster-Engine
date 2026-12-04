@@ -34,6 +34,13 @@ in vec3 v_ViewPos;
 in vec4 v_LightSpacePos;
 in mat3 v_TBN;
 in vec2 v_LightUV;   // the mesh's place in the lightmap (negative: none)
+in vec2 v_Atlas2;        // an impostor seen between two pictures: the next one's place,
+flat in float v_Share2;  // and its share (impostor.glsl; 0: the one picture alone)
+// A map at the surface's coordinate; an impostor's two pictures blended, cut-out and all.
+vec4 seMap(sampler2D map) {
+    vec4 a = texture(map, v_TexCoord);
+    return v_Share2 > 0.0 ? mix(a, texture(map, v_Atlas2), v_Share2) : a;
+}
 
 out vec4 FragColor;
 
@@ -213,7 +220,7 @@ MaterialInputs getMaterialInputs(vec3 normal) {
     
     // Base Color
     if (uHasAlbedo == 1) {
-        m.baseColor = texture(uAlbedoMap, v_TexCoord);
+        m.baseColor = seMap(uAlbedoMap);
         m.baseColor.rgb = pow(m.baseColor.rgb, vec3(2.2)); // sRGB to linear
     } else {
         m.baseColor = uBaseColor;
@@ -288,7 +295,7 @@ void main() {
         float d = seDither(gl_FragCoord.xy);
         if (v_LodFade > 0.0 ? d >= v_LodFade : d < -v_LodFade) discard;
     }
-    if (uAlphaCutoff > 0.0 && uHasAlbedo == 1 && texture(uAlbedoMap, v_TexCoord).a < uAlphaCutoff) discard;
+    if (uAlphaCutoff > 0.0 && uHasAlbedo == 1 && seMap(uAlbedoMap).a < uAlphaCutoff) discard;
 #endif
     // 1. Sample/compute normal
     vec3 normal;
@@ -307,7 +314,7 @@ void main() {
         // Check if TBN is valid (primitives without tangent data will have zero vectors)
         bool hasTangent = length(v_TBN[0]) > 0.1 && length(v_TBN[1]) > 0.1;
         
-        vec3 normalMapValue = texture(uNormalMap, v_TexCoord).rgb * 2.0 - 1.0;
+        vec3 normalMapValue = seMap(uNormalMap).rgb * 2.0 - 1.0;
         normalMapValue.xy *= uNormalScale;
         
         if (hasTangent) {

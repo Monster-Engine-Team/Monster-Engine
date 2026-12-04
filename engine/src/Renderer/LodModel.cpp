@@ -164,16 +164,18 @@ void LodModel::Submit(SceneRenderer& r, const std::shared_ptr<Material>& materia
     }
 }
 
-void LodModel::SetImpostor(std::shared_ptr<Impostor> impostor, float pixels) {
+void LodModel::SetImpostor(std::shared_ptr<Impostor> impostor, float pixels, float depth) {
     impostor_       = std::move(impostor);
     impostorPixels_ = std::max(pixels, 0.1f);
+    impostorDepth_  = std::max(depth, 0.0f);
 }
 
 float LodModel::ImpostorFrom(float fovY, float viewportHeight) const {
-    return impostor_ ? MeshLod::Distance(impostor_->Texel(), fovY, viewportHeight, impostorPixels_) : 0.0f;
+    if (!impostor_) return 0.0f;
+    return std::max(MeshLod::Distance(impostor_->Texel(), fovY, viewportHeight, impostorPixels_), impostorDepth_ * impostor_->HalfWidth());
 }
 
-void LodBatch::Begin(const SceneRenderer& r) {
+void LodBatch::Begin(const SceneRenderer& r, float dt) {
     const glm::mat4& proj = r.GetProjection();
     fovY_                 = 2.0f * std::atan(1.0f / std::max(proj[1][1], 1e-4f));
     height_               = static_cast<float>(std::max(r.GetScreenHeight(), 1));
@@ -181,6 +183,79 @@ void LodBatch::Begin(const SceneRenderer& r) {
     triangles_            = 0;
     shadowTriangles_      = 0;
     impostors_            = 0;
+    handing_              = 0;
+    dt_                   = std::max(dt, 0.0f);
+    ++frame_;
+    // Copies not added for a while are forgotten (seen again, they start whole).
+    if (frame_ % 120 == 0)
+        for (auto it = held_.begin(); it != held_.end();) it = it->second.frame + 2 < frame_ ? held_.erase(it) : std::next(it);
+}
+
+void LodBatch::Add(const LodModel& model, const glm::mat4& transform, bool shadows, uint32_t id) {
+    const float     scale    = std::max({glm::length(glm::vec3(transform[0])), glm::length(glm::vec3(transform[1])), glm::length(glm::vec3(transform[2]))});
+    const glm::vec3 centre   = glm::vec3(transform * glm::vec4(model.Centre(), 1.0f));
+    const float     distance = std::max(glm::length(centre - eye_) - 0.5f * model.Radius() * scale, 0.1f);  // (as LodModel::Submit)
+    const auto&     parts    = model.Parts();
+    const Impostor* imp      = model.GetImpostor();
+    const float     from     = imp ? model.ImpostorFrom(fovY_, height_) * scale : 0.0f;
+    const float     band     = from * model.Options().fadeBand;
+    Held&           h        = held_[id];
+    const bool      fresh    = h.model != &model || h.frame + 1 != frame_;  // (not added last frame: nothing to hand over from)
+    const float     step     = handOver_ > 0.0f ? dt_ / handOver_ : 1.0f;
+    h.model = &model, h.frame = frame_;
+    // Its impostor: past the band, and not nearer than its distance; in the band, as it was.
+    if (!imp) h.impostor = false;
+    else if (distance >= from + band) h.impostor = true;
+    else if (distance < from) h.impostor = false;
+    else if (fresh) h.impostor = distance >= from + 0.5f * band;
+    if (fresh) h.imp = h.impostor ? 1.0f : 0.0f;
+    else h.imp = h.impostor ? std::min(h.imp + step, 1.0f) : std::max(h.imp - step, 0.0f);
+    if (fresh || h.level.size() != parts.size()) h.level.assign(parts.size(), -1), h.from.assign(parts.size(), -1), h.t.assign(parts.size(), 1.0f);
+    bool handing = h.imp > 0.0f && h.imp < 1.0f;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const LodModel::Part& part = parts[i];
+        // The level its distance wants; in a band between two, the one of them it has.
+        const LodModel::Pick p    = model.Choose(part, distance, scale, fovY_, height_);
+        int                  want = p.level;
+        if (p.next >= 0 && p.share > 1e-3f) want = h.level[i] == p.level || h.level[i] == p.next ? h.level[i] : (p.share < 0.5f ? p.level : p.next);
+        if (h.level[i] < 0) h.level[i] = static_cast<int8_t>(want), h.from[i] = -1, h.t[i] = 1.0f;
+        else if (want != h.level[i]) {
+            if (h.from[i] == want) std::swap(h.level[i], h.from[i]), h.t[i] = 1.0f - h.t[i];  // (back to where it came from)
+            else h.from[i] = h.level[i], h.level[i] = static_cast<int8_t>(want), h.t[i] = 0.0f;
+        }
+        if (h.from[i] >= 0 && (h.t[i] = std::min(h.t[i] + step, 1.0f)) >= 1.0f) h.from[i] = -1;
+        if (h.imp >= 1.0f) continue;  // gone into its impostor
+        const LodModel::Level& a    = part.levels[static_cast<size_t>(h.level[i])];
+        const bool             cast = shadows && part.shadows;
+        // Its shadow cast by a coarser level (SetShadowLod), whole.
+        int shadow = h.level[i];
+        if (cast && shadowLod_ > 1.0f) shadow = std::max(shadow, model.Choose(part, distance * shadowLod_, scale, fovY_, height_).level);
+        const LodModel::Level& s = part.levels[static_cast<size_t>(shadow)];
+        if (h.imp > 0.0f || h.from[i] < 0) {
+            // Whole (under its impostor's hand-over: over what the impostor leaves of the pixels).
+            const float fade     = h.imp > 0.0f ? -h.imp : 0.0f;
+            const bool  together = cast && shadow == h.level[i];
+            Put(a.mesh, part.look, a.triangles, transform, fade, together, true);
+            if (cast && !together) Put(s.mesh, part.look, s.triangles, transform, fade, true, false);
+            continue;
+        }
+        const LodModel::Level& b = part.levels[static_cast<size_t>(h.from[i])];
+        Put(b.mesh, part.look, b.triangles, transform, -h.t[i], false, true);
+        Put(a.mesh, part.look, a.triangles, transform, h.t[i], false, true);
+        if (cast) Put(s.mesh, part.look, s.triangles, transform, 0.0f, true, false);
+        handing = true;
+    }
+    if (handing) ++handing_;
+    if (h.imp <= 0.0f) return;
+    // The impostor (as in Add without an id).
+    int   va = 0, vb = 0;
+    float t  = 0.0f;
+    imp->Choose(transform, eye_, va, vb, t);
+    ++impostors_;
+    glm::mat4 m = transform;
+    m[1][3]     = static_cast<float>(va);
+    m[2][3]     = t < 0.01f ? 0.0f : std::min(t, 1.0f);
+    Put(imp->Card(), imp->Look(), 2, m, h.imp < 1.0f ? h.imp : 0.0f, shadows);
 }
 
 void LodBatch::Put(const std::shared_ptr<VertexArray>& mesh, const std::shared_ptr<TextureMaterial>& look, uint32_t triangles, const glm::mat4& transform,
@@ -242,30 +317,18 @@ void LodBatch::Add(const LodModel& model, const glm::mat4& transform, bool shado
         put(part, s, share, true, false);  // casting, not seen
     }
     if (share <= 0.0f) return;
-    // The impostor: the two pictures nearest the way it is seen, each over its share of what is
-    // the impostor's (handing over from the model: the nearer picture alone). The picture's number
-    // goes to the shader in the transform's [1][3] (model.vert).
+    // The impostor: the picture nearest before the way it is seen, and the next one's share,
+    // blended by the shader (model.vert: the picture's number in the transform's [1][3], the
+    // share in [2][3]), over the impostor's share of the pixels.
     int   va = 0, vb = 0;
     float t  = 0.0f;
     imp->Choose(transform, eye_, va, vb, t);
     ++impostors_;
-    auto with = [&](int view) {
-        glm::mat4 m = transform;
-        m[1][3]     = static_cast<float>(view);
-        return m;
-    };
+    glm::mat4 m = transform;
+    m[1][3]     = static_cast<float>(va);
+    m[2][3]     = t < 0.01f ? 0.0f : std::min(t, 1.0f);
     // (Its shadow: the card turned to the sun, the picture from the sun's side, the shader's.)
-    const bool cast = shadows;
-    if (share < 1.0f) {
-        Put(imp->Card(), imp->Look(), 2, with(t < 0.5f ? va : vb), share, cast);
-        return;
-    }
-    if (t < 0.02f) Put(imp->Card(), imp->Look(), 2, with(va), 0.0f, cast);
-    else if (t > 0.98f) Put(imp->Card(), imp->Look(), 2, with(vb), 0.0f, cast);
-    else {
-        Put(imp->Card(), imp->Look(), 2, with(va), -t, cast);
-        Put(imp->Card(), imp->Look(), 2, with(vb), t, cast);
-    }
+    Put(imp->Card(), imp->Look(), 2, m, share < 1.0f ? share : 0.0f, shadows);
 }
 
 void LodBatch::Submit(SceneRenderer& r, const std::shared_ptr<Material>& material) {

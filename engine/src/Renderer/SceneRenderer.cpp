@@ -43,7 +43,7 @@ void main() {
     mat4 model = uModel;
     if (uInstanced == 1) {
         model       = a_Instance;
-        model[0][3] = 0.0, model[1][3] = 0.0;
+        model[0][3] = 0.0, model[1][3] = 0.0, model[2][3] = 0.0;
     }
     gl_Position = uLightSpaceMatrix * model * vec4(a_Position, 1.0);
 }
@@ -74,7 +74,7 @@ void main() {
     if (uInstanced == 1) {
         model       = a_Instance;
         v_LodFade   = model[0][3];
-        model[0][3] = 0.0, model[1][3] = 0.0;
+        model[0][3] = 0.0, model[1][3] = 0.0, model[2][3] = 0.0;
     }
     v_TexCoord = a_TexCoord;
     if (uShading == 5) {

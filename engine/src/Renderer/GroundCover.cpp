@@ -202,21 +202,17 @@ void GroundCover::Submit(SceneRenderer& r, const std::shared_ptr<Material>& mate
                 b.transforms.push_back(m), b.fades.push_back(share), last_.triangles += b.triangles;
             }
             if (over > 0.0f) {
-                // The two pictures nearest the way it is seen, each over its share (handing over
-                // from the model: the nearer alone). The picture's number in [1][3] (model.vert).
+                // The picture nearest before the way it is seen and the next one's share, blended
+                // by the shader (model.vert: the number in [1][3], the share in [2][3]).
                 int   va = 0, vb = 0;
                 float t  = 0.0f;
                 kind.model->GetImpostor()->Choose(m, eye, va, vb, t);
-                auto put = [&](int view, float fade) {
-                    Batch&    b = batches_[kind.impBase + (fade != 0.0f ? 2u : 0u) + static_cast<uint32_t>(cast)];
-                    glm::mat4 v = m;
-                    v[1][3]     = static_cast<float>(view);
-                    b.transforms.push_back(v), b.fades.push_back(fade), last_.triangles += 2;
-                };
-                if (over < 1.0f) put(t < 0.5f ? va : vb, over);
-                else if (t < 0.02f) put(va, 0.0f);
-                else if (t > 0.98f) put(vb, 0.0f);
-                else put(va, -t), put(vb, t);
+                const float fade = over < 1.0f ? over : 0.0f;
+                Batch&      b    = batches_[kind.impBase + (fade != 0.0f ? 2u : 0u) + static_cast<uint32_t>(cast)];
+                glm::mat4   v    = m;
+                v[1][3]          = static_cast<float>(va);
+                v[2][3]          = t < 0.01f ? 0.0f : std::min(t, 1.0f);
+                b.transforms.push_back(v), b.fades.push_back(fade), last_.triangles += 2;
                 ++last_.impostors;
             }
             ++last_.drawn;
