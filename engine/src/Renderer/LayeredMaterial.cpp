@@ -186,13 +186,18 @@ std::shared_ptr<LayeredMaterial> LayeredMaterial::Create(const LayeredMaterialDe
     }
 
     slices.push_back(noise.get());
+    // The paint, after the noise (only when given, and of the right size).
+    const bool painted = desc.paint.size() == texels * 4u && desc.paintRect.z > 0.0f && desc.paintRect.w > 0.0f;
+    if (!desc.paint.empty() && !painted) m->warnings_.push_back("paint: not size x size RGBA, or no rectangle: left out");
+    if (painted) slices.push_back(desc.paint);
+    m->painted_ = painted;
 
     int levels = 1;
     while ((size >> levels) > 0) ++levels;
     glGenTextures(1, &m->array_);
     glBindTexture(GL_TEXTURE_2D_ARRAY, m->array_);
-    glTexStorage3D(GL_TEXTURE_2D_ARRAY, levels, GL_RGBA8, size, size, L * 3 + 1);
-    for (int s = 0; s < L * 3 + 1; ++s) glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, s, size, size, 1, GL_RGBA, GL_UNSIGNED_BYTE, slices[s].data());
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, levels, GL_RGBA8, size, size, static_cast<GLsizei>(slices.size()));
+    for (int s = 0; s < static_cast<int>(slices.size()); ++s) glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, s, size, size, 1, GL_RGBA, GL_UNSIGNED_BYTE, slices[s].data());
     glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
@@ -215,7 +220,7 @@ LayeredMaterial::~LayeredMaterial() {
 void LayeredMaterial::Apply(Shader& shader, int unit, int debug) const {
     glActiveTexture(GL_TEXTURE0 + unit);
     glBindTexture(GL_TEXTURE_2D_ARRAY, array_);
-    glm::vec4 where[kMax], slope[kMax], look[kMax], tint[kMax];
+    glm::vec4 where[kMax], slope[kMax], look[kMax], tint[kMax], paint[kMax];
     const int L = std::min(Count(), kMax);
     for (int k = 0; k < L; ++k) {
         const MaterialLayerDesc& l = desc_.layers[k];
@@ -223,12 +228,16 @@ void LayeredMaterial::Apply(Shader& shader, int unit, int debug) const {
         slope[k] = {l.slopeLo, l.slopeHi, std::max(l.slopeSoft, 1e-3f), l.noise};
         look[k]  = {1.0f / std::max(l.tile, 0.01f), l.noiseScale, l.roughness, (l.fillsHollows ? 1.0f : 0.0f) + (l.triplanar ? 2.0f : 0.0f)};
         tint[k]  = {l.tint, std::clamp(l.patches, 0.0f, 1.0f)};
+        paint[k] = {painted_ && l.paint >= 0 && l.paint < 4 ? static_cast<float>(l.paint) : -1.0f, std::max(l.paintSoft, 1e-3f), l.paintInverse ? 1.0f : 0.0f, l.paintLevel};
     }
     shader.setInt("uLayerCount", L);
     shader.setVec4Array("uLayerWhere", where, L);
     shader.setVec4Array("uLayerSlope", slope, L);
     shader.setVec4Array("uLayerLook", look, L);
     shader.setVec4Array("uLayerTint", tint, L);
+    shader.setVec4Array("uLayerPaint", paint, L);
+    const glm::vec4& r = desc_.paintRect;
+    shader.setVec4("uLayersPaint", painted_ ? glm::vec4(r.x, r.y, 1.0f / r.z, 1.0f / r.w) : glm::vec4(0.0f));
     shader.setVec4("uLayersAll", glm::vec4(std::max(desc_.blendDepth, 0.01f), static_cast<float>(debug), 0.0f, 0.0f));
     shader.setVec4("uLayersWet", glm::vec4(desc_.wetTop, std::max(desc_.wetSoft, 1e-3f), desc_.wetBottom, desc_.wetGlossTop));
 }

@@ -23,6 +23,7 @@
  * in one texture array (three slices each, and a last one of the noise the rules read), so a
  * surface with any number of them (up to kMax) binds one texture. `Debug` shows each layer's share in its own flat colour, to see the rules.
  */
+#include <cstdint>
 #include <glm.hpp>
 #include <memory>
 #include <string>
@@ -54,6 +55,17 @@ struct MaterialLayerDesc {
     float patches = 1.0f;
     bool  fillsHollows = false;   // laid first in the low places of what is under it (else on its own highs)
     bool  triplanar    = false;   // on steep faces, projected along x and z too
+    // Painted: its share by rule times the paint's channel `paint` (0..3, LayeredMaterialDesc::paint)
+    // there, the paint's edge (at `paintLevel` of it) going over `paintSoft` of the paint's range and
+    // moved by the same noise as the rules' edges. -1: not painted (the rules alone).
+    int   paint      = -1;
+    float paintSoft  = 0.15f;
+    // Lower: the layer reaches further out where the paint thins (a path whole under the leaves
+    // that come onto its edge, so the ground under both does not show between them).
+    float paintLevel = 0.5f;
+    // Painted the other way: where the channel is not (leaves over all but a path painted in it;
+    // at the path's edge they come onto it by their relief, as the layers over one another do).
+    bool  paintInverse = false;
 };
 
 struct LayeredMaterialDesc {
@@ -67,6 +79,11 @@ struct LayeredMaterialDesc {
     // wetGlossTop a film of water on it too, glossy enough to mirror (the swash's reach; keep it
     // narrow: each mirroring pixel traces a reflection).
     float wetTop = -1e6f, wetSoft = 0.3f, wetBottom = -1e6f, wetGlossTop = -1e6f;
+    // Where the painted layers lie (a path, a clearing): RGBA, `size` x `size` texels, row by row
+    // from the corner (x, z) of `paintRect` along x, over paintRect.z by paintRect.w metres. Off it:
+    // no paint. Empty: none.
+    std::vector<uint8_t> paint;
+    glm::vec4            paintRect{0.0f};
 };
 
 class LayeredMaterial {
@@ -97,6 +114,7 @@ class LayeredMaterial {
     LayeredMaterialDesc      desc_;
     uint32_t                 array_ = 0;
     std::vector<std::string> warnings_;
+    bool                     painted_ = false;  // the paint is the array's last slice
 };
 
 }  // namespace se
