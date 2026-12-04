@@ -375,7 +375,24 @@ vec4 owShadeWater() {
 
     // Light scattered back up out of the water: the sky's and the sun's, in the water's colour,
     // as much more as the path is longer (the deep sea's blue; nothing where it is shallow).
-    vec3  lit      = owSkyIrradiance(vec3(0.0, 1.0, 0.0)) / PI + sunLight * max(l.y, 0.0) / PI;
+    // Under cover (a wood's crowns, a roof) the baked light says how much of the sky is seen from
+    // here: the water is lit by that, and mirrors the sky only as much (the rest: what stands round,
+    // as bright as the light there). Out in the open, the sky as it is.
+    vec3  skyUp  = owSkyIrradiance(vec3(0.0, 1.0, 0.0));
+    float skySeen = 1.0;
+    vec3  roundAbout = vec3(0.0);
+    {
+        vec4  cr, cg, cb;
+        float wP = probeCoefficients(p, vec3(0.0, 1.0, 0.0), cr, cg, cb);
+        if (wP > 0.0 && uProbeSkyRef > 0.0) {
+            vec3 amb   = vec3(cr.x, cg.x, cb.x);
+            vec3 up    = max(amb + vec3(cr.z, cg.z, cb.z), amb * 0.1);  // (facing up: the y term of dot(c.yzw, n))
+            skySeen    = mix(1.0, clamp(probeLuma(amb) / uProbeSkyRef, 0.0, 1.0), wP);
+            skyUp      = mix(skyUp, up, wP);
+            roundAbout = amb * (wP / PI);
+        }
+    }
+    vec3  lit      = skyUp / PI + sunLight * max(l.y, 0.0) / PI;
     vec3  ext      = absorb + vec3(uShadingParams[0].w);
     vec3  scatterIn = uShadingParams[1].rgb * lit * (uShadingParams[0].w / ext) * (1.0 - exp(-ext * path));
 
@@ -384,6 +401,7 @@ vec4 owShadeWater() {
     r.y     = max(r.y, 0.015);
     r       = normalize(r);
     vec3 mirrored = uHasIBLCubemaps == 1 ? textureLod(uPrefilteredMap, r, sqrt(rough) * uMaxPrefilteredLod).rgb * uIBLIntensity : uSkyColor * uIBLIntensity;
+    mirrored      = mirrored * skySeen + roundAbout * (1.0 - skySeen);
     vec4 seen     = screenReflection(p, n, r, min(rough, 0.3));
     if (seen.a > 0.0 && !any(isnan(seen.rgb))) mirrored = mix(mirrored, seen.rgb, seen.a);
     float F = 0.02 + 0.98 * pow(1.0 - NoV, 5.0);
