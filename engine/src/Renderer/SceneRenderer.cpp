@@ -15,6 +15,7 @@
 #include "engine/renderer/RadianceCascadesPass.h"
 #include "engine/renderer/RenderCommand.h"
 #include "engine/renderer/TextureMaterial.h"
+#include "engine/renderer/LayeredMaterial.h"
 #include "engine/renderer/Texture.h"
 #include "engine/renderer/SSGIPass.h"
 #include "engine/renderer/BouncePass.h"
@@ -1930,9 +1931,18 @@ void SceneRenderer::WriteWaterDepth() {
 void SceneRenderer::DrawSubmission(const Submission& submission) {
     if (!submission.material) return;
     
-    submission.material->Bind();
-    auto shader = submission.material->GetShader();
+    // A layered material is drawn with its shader's SE_LAYERED variant (layered.glsl): the
+    // layers' code in the shader every other draw uses made every pixel of the scene slower.
+    const bool wantsLayers = submission.textureMaterial && submission.textureMaterial->Shading == TextureMaterial::kShadingLayered && submission.textureMaterial->Layers;
+    std::shared_ptr<Shader> shader = submission.material->GetShader();
     if (!shader) return;
+    std::shared_ptr<Shader> layeredShader = wantsLayers ? shader->Variant("SE_LAYERED") : nullptr;
+    if (layeredShader) {
+        submission.material->BindOn(*layeredShader);
+        shader = layeredShader;
+    } else {
+        submission.material->Bind();
+    }
     shader->setFloat("uGlass", submission.textureMaterial ? submission.textureMaterial->Glass : 0.0f);
     shader->setFloat("uGlassDirt", submission.textureMaterial ? submission.textureMaterial->GlassDirt : 0.0f);
     shader->setInt("uGlassBehindOn", glassBehindOn_ ? 1 : 0);
@@ -1962,7 +1972,11 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
             glActiveTexture(GL_TEXTURE22);
             glBindTexture(GL_TEXTURE_2D, detail);
         }
-        if (map != 0 || detail != 0) glActiveTexture(GL_TEXTURE0);
+        // A layered material's textures, all in one array (unit 14), and its rules.
+        const bool layered = layeredShader != nullptr;
+        shader->setInt("uHasLayers", layered ? 1 : 0);
+        if (layered) submission.textureMaterial->Layers->Apply(*shader, 14, submission.textureMaterial->LayersDebug);
+        if (map != 0 || detail != 0 || layered) glActiveTexture(GL_TEXTURE0);
     }
 
     shader->setMat4("uView", sceneData_.ViewMatrix);

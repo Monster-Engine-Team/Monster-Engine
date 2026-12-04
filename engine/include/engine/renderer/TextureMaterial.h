@@ -6,6 +6,7 @@
 namespace se {
 
 class Texture;
+class LayeredMaterial;
 
 // DEPRECATED: Use MaterialInstance with MaterialDefinition instead
 // This struct is kept for backward compatibility during migration
@@ -62,7 +63,12 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     // foam, its red how thick the bubbles lie). 0: none (made from noise). Unit 22.
     uint32_t ShadingDetail = 0;
     float    ShadingDetailScale = 4.0f;
-    static constexpr int kShadingTerrain = 1, kShadingWater = 2, kShadingFoliage = 3;
+    // 4 (layered): several textured materials laid over one another by height, slope and noise,
+    // each coming up through the one under it by its relief (LayeredMaterial.h). Unit 14.
+    // ShadingParams[5].w: caustics under the water, as for the terrain (0 none).
+    std::shared_ptr<LayeredMaterial> Layers;
+    int                              LayersDebug = 0;  // 1: each layer's share in a flat colour
+    static constexpr int kShadingTerrain = 1, kShadingWater = 2, kShadingFoliage = 3, kShadingLayered = 4;
 
     bool HasAlbedo() const { return Albedo != nullptr; }
     bool HasNormal() const { return Normal != nullptr; }

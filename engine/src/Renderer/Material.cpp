@@ -18,6 +18,15 @@ void Material::Bind() const {
     for (const auto& [name, value] : mat4Uniforms_) { shader_->setMat4(name.c_str(), value); }
 }
 
+void Material::BindOn(const Shader& on) const {
+    on.bind();
+    for (const auto& [name, value] : intUniforms_) { on.setInt(name.c_str(), value); }
+    for (const auto& [name, value] : floatUniforms_) { on.setFloat(name.c_str(), value); }
+    for (const auto& [name, value] : vec3Uniforms_) { on.setVec3(name.c_str(), value); }
+    for (const auto& [name, value] : vec4Uniforms_) { on.setVec4(name.c_str(), value); }
+    for (const auto& [name, value] : mat4Uniforms_) { on.setMat4(name.c_str(), value); }
+}
+
 void Material::Unbind() const {
     shader_->unbind();
 }

@@ -44,6 +44,7 @@ static std::string numberedSource(const char* src) {
 Shader::Shader(const std::string& vertSrc, const std::string& fragSrc) {
     if (vertSrc.empty()) throw std::invalid_argument("Vertex shader source is null");
     if (fragSrc.empty()) throw std::invalid_argument("Fragment shader source is null");
+    vertSrc_ = vertSrc, fragSrc_ = fragSrc;
 
     unsigned int vs = 0;
     unsigned int fs = 0;
@@ -177,6 +178,28 @@ unsigned int Shader::compileStage(unsigned int type, const char* src) {
     }
 
     return id;
+}
+
+std::shared_ptr<Shader> Shader::Variant(const std::string& define) const {
+    auto it = variants_.find(define);
+    if (it != variants_.end()) return it->second;
+    auto withDefine = [&](const std::string& src) -> std::string {
+        const std::string line = "#define " + define + " 1\n";
+        const size_t      v    = src.find("#version");
+        if (v == std::string::npos) return line + src;
+        const size_t eol = src.find('\n', v);
+        return eol == std::string::npos ? src + "\n" + line : src.substr(0, eol + 1) + line + src.substr(eol + 1);
+    };
+    std::shared_ptr<Shader> made;
+    try {
+        made = std::make_shared<Shader>(withDefine(vertSrc_), withDefine(fragSrc_));
+        if (made->getID() == 0) made.reset();
+    } catch (const std::exception& e) {
+        std::cerr << "Shader variant " << define << ": " << e.what() << '\n';
+        made.reset();
+    }
+    variants_[define] = made;  // (a failure too: not tried again every draw)
+    return made;
 }
 
 std::shared_ptr<Shader> Shader::CreateFromFiles(const std::filesystem::path& vertPath,

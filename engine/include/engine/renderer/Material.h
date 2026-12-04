@@ -14,6 +14,8 @@ class Material {
     Material(const std::shared_ptr<Shader>& shader);
 
     void Bind() const;
+    // Binds `on` (a variant of its shader) instead, with the same uniforms set on it.
+    void BindOn(const Shader& on) const;
     void Unbind() const;
 
     void SetFloat(const std::string& name, float value);

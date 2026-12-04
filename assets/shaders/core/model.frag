@@ -187,6 +187,9 @@ float CalculateShadow(vec4 lightSpacePos, vec3 normal, vec3 lightDir) {
 // (The sun's shadow from the cascades: include/sun_shadow.glsl.)
 
 #include "../include/open_world.glsl"
+#ifdef SE_LAYERED
+#include "../include/layered.glsl"
+#endif
 
 // -----------------------------------------------------------------------------
 // Build MaterialInputs from uniforms and textures
@@ -269,6 +272,14 @@ void main() {
     // 1. Sample/compute normal
     vec3 normal;
     vec3 tangentW = vec3(0.0), bitangentW = vec3(0.0);  // the tangent frame, where there is one
+    // A layered material: its normal, colour, roughness and occlusion all from its layers.
+    vec3  layBase = vec3(0.0);
+    float layRough = 1.0, layAO = 1.0;
+#ifdef SE_LAYERED
+    if (uShading == 4 && uHasLayers == 1) {
+        layeredSurface(v_FragPos, normalize(v_Normal), normal, layBase, layRough, layAO);
+    } else
+#endif
     if (uShading == 1) {
         normal = owTerrainNormal(v_FragPos, normalize(v_Normal));
     } else if (uHasNormal == 1) {
@@ -312,6 +323,14 @@ void main() {
     MaterialInputs material = getMaterialInputs(normal);
     if (uShading == 1) owTerrainSurface(v_FragPos, normalize(v_Normal), material.baseColor.rgb, material.roughness);
     if (uShading == 3) owFoliageSurface(v_TexCoord, v_FragPos, material.baseColor.rgb, material.roughness);
+#ifdef SE_LAYERED
+    if (uShading == 4 && uHasLayers == 1) {
+        material.baseColor.rgb    = layBase;
+        material.roughness        = layRough;
+        material.metallic         = 0.0;
+        material.ambientOcclusion = mix(1.0, layAO, uAOStrength);
+    }
+#endif
     // Marks on the surface (a hole, a stain, a skid): its own colour and roughness there.
     if (uDecalCount > 0 && uGlass <= 0.0) applyDecals(v_FragPos, normalize(v_Normal), material.baseColor.rgb, material.roughness);
     material.roughness = specularAntiAliasing(material.roughness, normal);
@@ -349,7 +368,7 @@ void main() {
     }
 
     // 5. Create directional light
-    Light light = createDirectionalLight(uLightDirection, uLightColor, uLightIntensity * cloudShade(v_FragPos) * (uShading == 1 ? owCaustics(v_FragPos) : 1.0));
+    Light light = createDirectionalLight(uLightDirection, uLightColor, uLightIntensity * cloudShade(v_FragPos) * (uShading == 1 || uShading == 4 ? owCaustics(v_FragPos) : 1.0));
     light.NoL = saturate(dot(normal, light.l));
     
     // 6. Calculate shadow

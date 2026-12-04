@@ -47,6 +47,12 @@ class Shader {
     unsigned int getID() const {
         return program_;
     }
+
+    // The same program compiled again with `#define <name> 1` after its #version line, made the
+    // first time it is asked for and kept. A feature too heavy to carry in every draw of a shader
+    // (its registers slow every pixel, used or not) goes in a variant instead. Null when it does
+    // not compile.
+    std::shared_ptr<Shader> Variant(const std::string& define) const;
     unsigned int release() {
         unsigned int id = program_;
         program_        = 0;
@@ -55,6 +61,8 @@ class Shader {
 
    private:
     unsigned int program_ = 0;
+    std::string  vertSrc_, fragSrc_;  // (kept for its variants)
+    mutable std::unordered_map<std::string, std::shared_ptr<Shader>> variants_;
     
     // Cached uniform locations to avoid repeated glGetUniformLocation calls
     mutable std::unordered_map<std::string, int> uniformLocationCache_;

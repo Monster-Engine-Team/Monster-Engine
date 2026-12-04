@@ -1,0 +1,200 @@
+// =============================================================================
+// Layered materials (TextureMaterial::Layers, uShading 4; engine/renderer/LayeredMaterial.h).
+// Several textured materials laid in order, each over those before it as much as its rule says
+// (height band, slope band, edges moved by noise), and where it is partly there, coming up through
+// the one under it by its relief: the tops of its own bumps first, or (a layer that fills hollows)
+// the low places of what is under it first. Never a smear of two pictures, never a line.
+// =============================================================================
+#ifndef LAYERED_GLSL
+#define LAYERED_GLSL
+
+layout(binding = 14) uniform sampler2DArray uLayers;  // 3 slices a layer: colour + relief, normal, ARM; then the noise
+uniform int  uHasLayers;
+uniform int  uLayerCount;
+uniform vec4 uLayerWhere[8];  // height from, to, soft; base share
+uniform vec4 uLayerSlope[8];  // slope (normal.y) from, to, soft; noise
+uniform vec4 uLayerLook[8];   // 1 / tile m, noise scale, roughness x, flags (1 fills hollows, 2 three-way)
+uniform vec4 uLayerTint[8];  // tint; w: the share of its bands it covers, in patches (1 all)
+uniform vec4 uLayersAll;     // blend depth, debug view
+uniform vec4 uLayersWet;     // wet below, wet soft, dry again below, a film of water below
+
+// One layer read at a point: colour (alpha: relief 0..1), the world normal its map gives, and ARM.
+struct LayerRead {
+    vec4 colour;
+    vec3 normal;
+    vec3 arm;
+};
+
+// The rules' noise, read from the array's last slice (LayeredMaterial.cpp, NoisePicture): at q
+// cells of its slowest noise, rgb three unrelated sums of three octaves (as owFbm), a one octave
+// alone (as owNoise). One read in place of a dozen hashes.
+vec4 lyNoise(vec2 q) { return textureLod(uLayers, vec3(q * (1.0 / 32.0), float(uLayerCount * 3)), 0.0); }
+
+// A texture's normal (OpenGL convention) laid on a plane whose axes are t (u) and b (v), the
+// surface's normal n: whiteout blend, so the map's relief adds to the surface's own slope.
+vec3 lyNormalOn(vec3 tn, vec3 n, vec3 t, vec3 b) {
+    return normalize(t * tn.x + b * tn.y + n * tn.z);
+}
+
+// The three slices at uv for layer k, twice: at uv and turned and moved, the two mixed by noise
+// where each is higher (so neither repeat nor a ghost of both shows). gx, gy: uv's change across a
+// pixel (read with them, the mip and the filtering are right inside branches too). The normal and
+// ARM are read only from the read that shows (both only where the two are mixed); the normal not
+// at all with `normals` off (far off, where it would be finer than a pixel).
+const mat2 kLyTurn = mat2(0.7986, 0.6018, -0.6018, 0.7986);  // 37 degrees
+void lyFetch(int k, vec2 uv, vec2 gx, vec2 gy, vec2 world, bool normals, out vec4 colour, out vec3 tn, out vec3 arm) {
+    float base = float(k * 3);
+    vec2  uvB  = kLyTurn * uv + vec2(0.317, 0.671);
+    vec2  gxB  = kLyTurn * gx, gyB = kLyTurn * gy;
+    vec4  cA   = textureGrad(uLayers, vec3(uv, base), gx, gy);
+    vec4  cB   = textureGrad(uLayers, vec3(uvB, base), gxB, gyB);
+    float w    = smoothstep(0.3, 0.7, lyNoise(world * 0.11 + float(k) * 7.31).a);
+    // The higher of the two wins, softly: a + (1 - w) against b + w.
+    float a = cA.a + (1.0 - w), b = cB.a + w;
+    float m = max(a, b) - 0.2;
+    float wa = max(a - m, 0.0), wb = max(b - m, 0.0);
+    float sA = wa / max(wa + wb, 1e-4);
+    colour = mix(cB, cA, sA);
+    vec3 nA = vec3(0.0, 0.0, 1.0), nB = nA, armA = vec3(0.0), armB = vec3(0.0);
+    if (sA > 0.001) {
+        armA = textureGrad(uLayers, vec3(uv, base + 2.0), gx, gy).rgb;
+        if (normals) nA = textureGrad(uLayers, vec3(uv, base + 1.0), gx, gy).rgb * 2.0 - 1.0;
+    }
+    if (sA < 0.999) {
+        armB = textureGrad(uLayers, vec3(uvB, base + 2.0), gxB, gyB).rgb;
+        if (normals) {
+            nB    = textureGrad(uLayers, vec3(uvB, base + 1.0), gxB, gyB).rgb * 2.0 - 1.0;
+            nB.xy = transpose(kLyTurn) * nB.xy;  // (B's map was read turned: its slopes turned back)
+        }
+    }
+    tn  = normalize(mix(nB, nA, sA));
+    arm = mix(armB, armA, sA);
+}
+
+// Layer k at p: its colour (alpha: relief 0..1), the world normal its map gives, its ARM. gx, gy:
+// p's change across a pixel.
+LayerRead lyRead(int k, vec3 p, vec3 n, vec3 gx, vec3 gy, bool normals) {
+    LayerRead r;
+    float s     = uLayerLook[k].x;
+    bool  three = mod(floor(uLayerLook[k].w / 2.0), 2.0) > 0.5;
+    vec4  c;
+    vec3  tn, arm;
+    if (!three) {
+        // Seen from above: u along x, v along z.
+        lyFetch(k, p.xz * s, gx.xz * s, gy.xz * s, p.xz, normals, c, tn, arm);
+        r.colour = c;
+        r.normal = lyNormalOn(tn, n, vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0));
+        r.arm    = arm;
+        return r;
+    }
+    // Three ways: from above, along x and along z, as much as the surface faces each.
+    vec3 w = pow(abs(n), vec3(4.0));
+    w     /= max(w.x + w.y + w.z, 1e-4);
+    r.colour = vec4(0.0), r.normal = vec3(0.0), r.arm = vec3(0.0);
+    if (w.y > 0.02) {
+        lyFetch(k, p.xz * s, gx.xz * s, gy.xz * s, p.xz, normals, c, tn, arm);
+        r.colour += c * w.y, r.arm += arm * w.y;
+        r.normal += lyNormalOn(tn, n, vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, sign(n.y))) * w.y;
+    }
+    if (w.x > 0.02) {
+        lyFetch(k, p.zy * s, gx.zy * s, gy.zy * s, p.zy, normals, c, tn, arm);
+        r.colour += c * w.x, r.arm += arm * w.x;
+        r.normal += lyNormalOn(tn, n, vec3(0.0, 0.0, -sign(n.x)), vec3(0.0, 1.0, 0.0)) * w.x;
+    }
+    if (w.z > 0.02) {
+        lyFetch(k, p.xy * s, gx.xy * s, gy.xy * s, p.xy, normals, c, tn, arm);
+        r.colour += c * w.z, r.arm += arm * w.z;
+        r.normal += lyNormalOn(tn, n, vec3(sign(n.z), 0.0, 0.0), vec3(0.0, 1.0, 0.0)) * w.z;
+    }
+    r.normal = normalize(r.normal);
+    return r;
+}
+
+// Its share by rule at p (0..1): inside its bands, the edges going over `soft`, moved by noise up
+// to `noise` x 3 of their width (so they wander, and stay put inside the band). Far from an edge
+// (further than the noise can move it) no noise is worked out.
+float lyShare(int k, vec3 p, vec3 n) {
+    vec4  wh    = uLayerWhere[k], sl = uLayerSlope[k];
+    float m     = min(min((p.y - wh.x) / wh.z, (wh.y - p.y) / wh.z), min((n.y - sl.x) / sl.z, (sl.y - n.y) / sl.z));
+    float reach = sl.w * 3.0;
+    float s;
+    if (m <= -0.5 - reach) s = 0.0;
+    else if (m >= 0.5 + reach) s = 1.0;
+    else s = smoothstep(-0.5, 0.5, m + reach * (lyNoise(p.xz * uLayerLook[k].y + float(k) * 13.7)[k % 3] * 2.0 - 1.0));
+    // Only in patches: where a slower noise is under the share it covers.
+    float pa = uLayerTint[k].w;
+    if (pa < 0.999 && s > 0.0) s *= smoothstep(-0.07, 0.07, pa - lyNoise(p.xz * uLayerLook[k].y * 0.5 + float(k) * 5.13 + 41.0)[(k + 1) % 3]);
+    return max(s, wh.w);
+}
+
+const vec3 kLayerDebug[8] = vec3[8](vec3(0.85, 0.75, 0.45), vec3(0.35, 0.30, 0.22), vec3(0.20, 0.55, 0.20), vec3(0.55, 0.55, 0.58),
+                                    vec3(0.80, 0.30, 0.25), vec3(0.25, 0.45, 0.85), vec3(0.85, 0.55, 0.85), vec3(0.95, 0.95, 0.35));
+
+// The surface at p (n: the mesh's own normal): its normal, base colour, roughness, occlusion.
+// (Called where the whole draw takes the same path: its derivatives are taken here, once.)
+void layeredSurface(vec3 p, vec3 n, out vec3 normal, out vec3 base, out float rough, out float ao) {
+    int   L       = clamp(uLayerCount, 0, 8);
+    float d       = max(uLayersAll.x, 0.01);
+    vec3  gx      = dFdx(p), gy = dFdy(p);
+    // Far off a normal map's relief is finer than a pixel: the mesh's normal, not a sparkle.
+    float far     = smoothstep(0.15, 1.2, max(length(abs(gx) + abs(gy)), 1e-4));
+    bool  normals = far < 0.99;
+    // The topmost layer that is all there: nothing under it is seen.
+    int first = 0;
+    for (int k = L - 1; k > 0; --k)
+        if (lyShare(k, p, n) >= 0.999) {
+            first = k;
+            break;
+        }
+    // Laid in order from there: each over what is there by its share, its relief deciding which
+    // parts of it come first.
+    vec4 col = vec4(0.5);
+    vec3 nrm = n, arm = vec3(1.0, 0.9, 0.0), dbg = vec3(0.0);
+    for (int k = first; k < L; ++k) {
+        float share = k == first ? 1.0 : lyShare(k, p, n);
+        if (share <= 0.001) continue;
+        LayerRead r  = lyRead(k, p, n, gx, gy, normals);
+        bool  hollow = mod(uLayerLook[k].w, 2.0) > 0.5;
+        float relief = hollow ? 1.0 - col.a : r.colour.a;
+        float t      = mix(-d, 1.0 + d, 1.0 - share);
+        float c      = k == first ? 1.0 : smoothstep(t - d, t + d, relief);
+        col = mix(col, vec4(r.colour.rgb * uLayerTint[k].rgb, r.colour.a), c);
+        nrm = normalize(mix(nrm, r.normal, c));
+        arm = mix(arm, vec3(r.arm.r, r.arm.g * uLayerLook[k].z, r.arm.b), c);
+        dbg = mix(dbg, kLayerDebug[k], c);
+    }
+    base = pow(max(col.rgb, vec3(0.0)), vec3(2.2));  // sRGB to linear
+    // Colour that wanders over tens of metres (no two stretches of ground the same).
+    base *= mix(0.86, 1.14, lyNoise(p.xz * 0.021 + 3.7).r);
+    rough = clamp(arm.g, 0.04, 1.0);
+    ao    = arm.r;
+    // Wet below the waves' reach: damp, darker and a little smoother; under the water, below the
+    // third value, not wet any more but in water (which does its own darkening). Below the gloss
+    // line a film of water on it as well: a sheen that mirrors (only there: everywhere damp, it
+    // was a strip of mirror metres wide, and the reflections it traced cost more than the rest).
+    if (uLayersWet.x > -1e5) {
+        float soft = uLayersWet.y;
+        float y    = p.y + 0.4 * soft * (lyNoise(p.xz * 0.6 + 5.1).a * 2.0 - 1.0);
+        float wet  = (1.0 - smoothstep(uLayersWet.x - soft, uLayersWet.x + soft, y)) * smoothstep(uLayersWet.z - soft, uLayersWet.z + soft, y);
+        float under = 1.0 - smoothstep(uLayersWet.z - soft, uLayersWet.z + soft, y);
+        float film  = wet * (1.0 - under) * (1.0 - smoothstep(uLayersWet.w - 0.5 * soft, uLayersWet.w + 0.5 * soft, y));
+        base *= mix(1.0, mix(0.8, 0.55, rough), wet);
+        // Damp is smoother but not a mirror (above 0.45 no reflection is traced), and in the water
+        // the ground mirrors nothing (sand against water turns back almost no light): only the
+        // film does.
+        rough = mix(rough, max(0.65 * rough, 0.5), wet);
+        rough = mix(rough, max(rough, 0.7), under);
+        rough = mix(rough, 0.3, film);
+        // The water lies in its hollows: the relief shallower when damp, all but gone under the film.
+        far = max(far, max(0.35 * wet, 0.85 * film));
+    }
+    normal = normalize(mix(nrm, n, far));
+    if (uLayersAll.y > 0.5) {
+        base   = dbg;
+        rough  = 0.9;
+        ao     = 1.0;
+        normal = n;
+    }
+}
+
+#endif
