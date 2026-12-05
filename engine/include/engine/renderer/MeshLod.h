@@ -13,6 +13,10 @@
  *
  * tools/lod_tool builds the levels of a model file and prints, for each, its triangles, its
  * error and the distance from which it can stand in for the original.
+ *
+ * Build and Thin keep what they make in the DiskCache, keyed by all of their input: the same mesh
+ * and options a second time (the next load) are read back, not worked out again. BuildUncached and
+ * ThinUncached always work them out.
  */
 
 #include <cstddef>
@@ -65,6 +69,11 @@ class MeshLod {
     // The levels after the original, coarser and coarser. `positions`: three floats a vertex,
     // `stride` bytes apart.
     static std::vector<MeshLodLevel> Build(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount, const MeshLodOptions& options = {});
+
+    static std::vector<MeshLodLevel>  BuildUncached(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount,
+                                                    const MeshLodOptions& options = {});
+    static std::vector<MeshThinLevel> ThinUncached(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount,
+                                                   const std::vector<float>& keeps, float maxGrowth = 2.5f);
 
     // How many pixels `error` covers seen from `distance` (a view `fovY` radians tall drawn `viewportHeight` pixels tall).
     static float Pixels(float error, float distance, float fovY, float viewportHeight);

@@ -1,6 +1,7 @@
 #include <engine/Shader.h>
 
 #include <engine/ShaderPreprocessor.h>
+#include <engine/core/LoadProfile.h>
 
 #include <iostream>
 #include <sstream>
@@ -45,6 +46,7 @@ Shader::Shader(const std::string& vertSrc, const std::string& fragSrc) {
     if (vertSrc.empty()) throw std::invalid_argument("Vertex shader source is null");
     if (fragSrc.empty()) throw std::invalid_argument("Fragment shader source is null");
     vertSrc_ = vertSrc, fragSrc_ = fragSrc;
+    SE_LOAD_SCOPE("shader: compile and link");
 
     unsigned int vs = 0;
     unsigned int fs = 0;
@@ -205,8 +207,12 @@ std::shared_ptr<Shader> Shader::Variant(const std::string& define) const {
 std::shared_ptr<Shader> Shader::CreateFromFiles(const std::filesystem::path& vertPath,
                                                 const std::filesystem::path& fragPath) {
     // Use ShaderPreprocessor to handle #include directives
-    std::string vertexSource = ShaderPreprocessor::ProcessFile(vertPath);
-    std::string fragmentSource = ShaderPreprocessor::ProcessFile(fragPath);
+    std::string vertexSource, fragmentSource;
+    {
+        SE_LOAD_SCOPE("shader: read and preprocess");
+        vertexSource   = ShaderPreprocessor::ProcessFile(vertPath);
+        fragmentSource = ShaderPreprocessor::ProcessFile(fragPath);
+    }
 
     if (vertexSource.empty()) {
         throw std::runtime_error("Failed to load/process vertex shader: " + vertPath.string());

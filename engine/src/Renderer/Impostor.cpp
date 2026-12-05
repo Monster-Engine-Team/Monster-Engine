@@ -8,6 +8,7 @@
 
 #include "engine/Log.h"
 #include "engine/Shader.h"
+#include "engine/core/LoadProfile.h"
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/LodModel.h"
 #include "engine/renderer/RenderCommand.h"
@@ -68,6 +69,7 @@ glm::vec3 ViewDirection(int view, int views) {
 }  // namespace
 
 std::shared_ptr<Impostor> Impostor::Bake(const LodModel& model, const ImpostorOptions& o) {
+    SE_LOAD_SCOPE("Impostor::Bake");
     const glm::vec3 lo = model.Min(), hi = model.Max();
     if (model.Parts().empty() || !(hi.y > lo.y)) return nullptr;
     auto            imp    = std::shared_ptr<Impostor>(new Impostor());
@@ -110,6 +112,7 @@ std::shared_ptr<Impostor> Impostor::Bake(const LodModel& model, const ImpostorOp
     const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     std::vector<uint8_t> colour, normal;
     if (complete) {
+        SE_LOAD_SCOPE("Impostor: pictures drawn and read back");
         glViewport(0, 0, W, H);
         const float clearColour[4] = {0.0f, 0.0f, 0.0f, 0.0f}, clearNormal[4] = {0.5f, 0.5f, 1.0f, 0.0f}, clearDepth = 1.0f;
         glClearBufferfv(GL_COLOR, 0, clearColour);

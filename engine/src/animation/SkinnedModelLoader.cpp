@@ -1,3 +1,4 @@
+#include "engine/core/LoadProfile.h"
 #include "engine/animation/SkinnedModelLoader.h"
 
 #include <assimp/Importer.hpp>
@@ -49,7 +50,11 @@ std::unique_ptr<SkinnedModelData> SkinnedModelLoader::Load(const std::string& pa
                          aiProcess_LimitBoneWeights |
                          aiProcess_SortByPType;
     
-    const aiScene* scene = importer.ReadFile(path, flags);
+    const aiScene* scene = nullptr;
+    {
+        SE_LOAD_SCOPE("assimp: skinned model file parse");
+        scene = importer.ReadFile(path, flags);
+    }
     
     if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) {
         SE_LOG_ERROR("SkinnedModelLoader: Failed to load '{}': {}", path, importer.GetErrorString());

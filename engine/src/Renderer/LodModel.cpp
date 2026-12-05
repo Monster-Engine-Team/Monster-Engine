@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "engine/core/LoadProfile.h"
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/Impostor.h"
 #include "engine/renderer/MeshLod.h"
@@ -27,6 +28,7 @@ void Bounds(const std::vector<float>& v, glm::vec3& lo, glm::vec3& hi) {
 }
 
 std::shared_ptr<VertexArray> Mesh(const std::shared_ptr<VertexBuffer>& vb, std::vector<uint32_t>& indices, const glm::vec3& lo, const glm::vec3& hi) {
+    SE_LOAD_SCOPE("LodModel: gpu buffers");
     auto ib = std::make_shared<IndexBuffer>(indices.data(), static_cast<uint32_t>(indices.size()));
     auto va = std::make_shared<VertexArray>();
     va->AddVertexBuffer(vb);
@@ -36,6 +38,7 @@ std::shared_ptr<VertexArray> Mesh(const std::shared_ptr<VertexBuffer>& vb, std::
 }
 
 std::shared_ptr<VertexBuffer> Vertices(std::vector<float>& v) {
+    SE_LOAD_SCOPE("LodModel: gpu buffers");
     auto vb = std::make_shared<VertexBuffer>(v.data(), static_cast<uint32_t>(v.size() * sizeof(float)));
     vb->SetLayout(Layout());
     return vb;
@@ -44,6 +47,7 @@ std::shared_ptr<VertexBuffer> Vertices(std::vector<float>& v) {
 }  // namespace
 
 std::shared_ptr<LodModel> LodModel::Build(std::vector<LodPartDesc> parts, const LodModelOptions& options) {
+    SE_LOAD_SCOPE("LodModel::Build");
     std::shared_ptr<LodModel> m(new LodModel());
     m->options_ = options;
     bool any    = false;

@@ -1,5 +1,8 @@
 #include "engine/renderer/IBLProcessor.h"
 #include <algorithm>
+#include <map>
+#include <string>
+#include <utility>
 #include <cmath>
 #include <vector>
 
@@ -9,6 +12,8 @@
 #include <gtc/matrix_transform.hpp>
 
 #include "engine/Log.h"
+#include "engine/core/Jobs.h"
+#include "engine/core/LoadProfile.h"
 
 namespace se {
 
@@ -261,7 +266,13 @@ void IBLProcessor::InitCubeGeometry() {
     initialized_ = true;
 }
 
+// Each program compiled once and kept, like the cube above: every sky and room cubemap of a load
+// compiled and linked its three again (48 of them at the test level, half a second).
 uint32_t IBLProcessor::CreateCubemapShader(const std::string& vertSrc, const std::string& fragSrc) {
+    static std::map<std::pair<std::string, std::string>, uint32_t> kept;
+    const auto source = std::make_pair(vertSrc, fragSrc);
+    if (const auto it = kept.find(source); it != kept.end()) return it->second;
+    SE_LOAD_SCOPE("sky: cubemap programs");
     uint32_t vertShader = glCreateShader(GL_VERTEX_SHADER);
     const char* vSrc = vertSrc.c_str();
     glShaderSource(vertShader, 1, &vSrc, nullptr);
@@ -294,14 +305,19 @@ uint32_t IBLProcessor::CreateCubemapShader(const std::string& vertSrc, const std
     
     glDeleteShader(vertShader);
     glDeleteShader(fragShader);
-    
+    kept[source] = program;
     return program;
 }
 
 uint32_t IBLProcessor::LoadHDRTexture(const std::filesystem::path& path) {
+    SE_LOAD_SCOPE("sky: HDR read and upload");
     stbi_set_flip_vertically_on_load(true);
     int width, height, nrComponents;
-    float* data = stbi_loadf(path.string().c_str(), &width, &height, &nrComponents, 0);
+    float* data = nullptr;
+    {
+        SE_LOAD_SCOPE("sky: HDR decode");
+        data = stbi_loadf(path.string().c_str(), &width, &height, &nrComponents, 0);
+    }
     
     if (!data) {
         SE_LOG_ERROR("[IBL] Failed to load HDR: {}", path.string());
@@ -379,7 +395,6 @@ uint32_t IBLProcessor::EquirectToCubemap(uint32_t equirectTex, int size) {
     glBindTexture(GL_TEXTURE_CUBE_MAP, cubemap);
     glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
     
-    glDeleteProgram(shader);
     glDeleteFramebuffers(1, &fbo);
     glDeleteRenderbuffers(1, &rbo);
     
@@ -439,7 +454,6 @@ uint32_t IBLProcessor::GenerateIrradianceCubemap(uint32_t envCubemap, int size) 
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     
-    glDeleteProgram(shader);
     glDeleteFramebuffers(1, &fbo);
     glDeleteRenderbuffers(1, &rbo);
     
@@ -509,7 +523,6 @@ uint32_t IBLProcessor::GeneratePrefilteredCubemap(uint32_t envCubemap, int baseS
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     
-    glDeleteProgram(shader);
     glDeleteFramebuffers(1, &fbo);
     glDeleteRenderbuffers(1, &rbo);
     
@@ -526,7 +539,10 @@ void IBLProcessor::ComputeDfg(int size, std::vector<float>& out) {
     out.assign(static_cast<size_t>(size) * size * 2, 0.0f);
     const int   samples = 512;
     const float pi      = 3.14159265358979f;
-    for (int y = 0; y < size; ++y) {
+    // Each row on a worker of its own (a row only writes its own numbers): a fifth of a second on
+    // one thread.
+    LoadJobs().ParallelFor(0, static_cast<size_t>(size), [&](size_t row) {
+        const int   y          = static_cast<int>(row);
         const float perceptual = (static_cast<float>(y) + 0.5f) / static_cast<float>(size);
         const float a          = std::max(perceptual * perceptual, 1e-3f), a2 = a * a;
         for (int x = 0; x < size; ++x) {
@@ -558,7 +574,7 @@ void IBLProcessor::ComputeDfg(int size, std::vector<float>& out) {
             out[(static_cast<size_t>(y) * size + x) * 2]     = static_cast<float>(scale / samples);
             out[(static_cast<size_t>(y) * size + x) * 2 + 1] = static_cast<float>(bias / samples);
         }
-    }
+    });
 }
 
 uint32_t IBLProcessor::GenerateDfgLut(int size) {
@@ -591,10 +607,16 @@ IBLResult IBLProcessor::ProcessHDR(const std::filesystem::path& hdrPath, int cub
         return result;
     }
     
-    result.EnvironmentCubemap = EquirectToCubemap(hdrTexture, cubemapSize);
-    result.IrradianceCubemap = GenerateIrradianceCubemap(result.EnvironmentCubemap, 32);
-    result.PrefilteredCubemap = GeneratePrefilteredCubemap(result.EnvironmentCubemap, 128, result.PrefilteredMipLevels);
-    result.DfgLut = GenerateDfgLut(128);
+    {
+        SE_LOAD_SCOPE("sky: cubemaps (gpu)");
+        result.EnvironmentCubemap = EquirectToCubemap(hdrTexture, cubemapSize);
+        result.IrradianceCubemap = GenerateIrradianceCubemap(result.EnvironmentCubemap, 32);
+        result.PrefilteredCubemap = GeneratePrefilteredCubemap(result.EnvironmentCubemap, 128, result.PrefilteredMipLevels);
+    }
+    {
+        SE_LOAD_SCOPE("sky: DFG table");
+        result.DfgLut = GenerateDfgLut(128);
+    }
     result.CubemapSize = cubemapSize;
     result.Valid = true;
     
@@ -615,10 +637,16 @@ IBLResult IBLProcessor::ProcessEquirect(const float* rgb, int width, int height,
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    result.EnvironmentCubemap = EquirectToCubemap(texture, cubemapSize);
-    result.IrradianceCubemap  = GenerateIrradianceCubemap(result.EnvironmentCubemap, 32);
-    result.PrefilteredCubemap = GeneratePrefilteredCubemap(result.EnvironmentCubemap, 128, result.PrefilteredMipLevels);
-    result.DfgLut             = GenerateDfgLut(128);
+    {
+        SE_LOAD_SCOPE("sky: panorama cubemaps (gpu)");
+        result.EnvironmentCubemap = EquirectToCubemap(texture, cubemapSize);
+        result.IrradianceCubemap  = GenerateIrradianceCubemap(result.EnvironmentCubemap, 32);
+        result.PrefilteredCubemap = GeneratePrefilteredCubemap(result.EnvironmentCubemap, 128, result.PrefilteredMipLevels);
+    }
+    {
+        SE_LOAD_SCOPE("sky: DFG table");
+        result.DfgLut = GenerateDfgLut(128);
+    }
     result.CubemapSize        = cubemapSize;
     result.Valid              = true;
     glDeleteTextures(1, &texture);

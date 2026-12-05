@@ -18,6 +18,11 @@ enum class TextureType {
     Unknown
 };
 
+// Textures read from files are decoded on the engine's worker threads (LoadJobs): Create returns
+// at once (the file's header read: its size known, a file that is not a picture refused), and the
+// picture goes to the GPU the first time the texture is used (Bind, GetId) or at FinishLoads,
+// whichever comes first. A loader calls FinishLoads at the end of its step so that nothing is left
+// for the first frame. SE_TEXTURE_ASYNC=0: each file read and sent when it is created, as before.
 class Texture {
    public:
     Texture() = default;
@@ -53,22 +58,35 @@ class Texture {
     void Bind(uint32_t slot = 0) const;
     void Unbind() const;
 
-    uint32_t GetId() const { return id_; }
+    uint32_t GetId() const {
+        if (pending_) Complete();
+        return id_;
+    }
     const std::string& GetPath() const { return path_; }
     int GetWidth() const { return width_; }
     int GetHeight() const { return height_; }
     int GetChannels() const { return channels_; }
-    bool IsValid() const { return id_ != 0; }
+    bool IsValid() const { return id_ != 0 || pending_; }
+    bool IsPending() const { return pending_ != nullptr; }
+
+    // Sends every texture still being decoded to the GPU (waiting for those not decoded yet).
+    // From the thread that owns the GL context. Returns how many it sent.
+    static int FinishLoads();
+    // How many are still waiting to be sent.
+    static int PendingLoads();
 
    public:
     void SetFromGLHandle(uint32_t glHandle, int width, int height, int channels, const std::string& debugName);
     
    private:
+    struct Pending;
     bool LoadFromFile(const std::string& path);
     bool LoadFromMemory(const uint8_t* data, uint32_t width, uint32_t height, uint8_t channels);
     void Release();
+    void Complete() const;  // the pending picture to the GPU
 
-    uint32_t id_ = 0;
+    mutable std::shared_ptr<Pending> pending_;
+    mutable uint32_t id_ = 0;
     std::string path_;
     int width_ = 0;
     int height_ = 0;

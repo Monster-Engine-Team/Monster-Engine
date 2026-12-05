@@ -6,13 +6,102 @@
 #include <numeric>
 #include <unordered_map>
 
+#include "engine/core/DiskCache.h"
+#include "engine/core/LoadProfile.h"
 #include "meshoptimizer.h"
 
 #include <glm.hpp>
 
 namespace se {
 
+namespace {
+
+// The levels are kept in the DiskCache, keyed by everything they are made from. Raise this when
+// what Build or Thin makes changes for the same input: an edit of BuildUncached or ThinUncached
+// below. The meshoptimizer version is in the key on its own.
+constexpr uint32_t kCacheVersion = 1;
+constexpr int      kMeshopt      = MESHOPTIMIZER_VERSION;
+
+// The bytes of `count` elements of `size` bytes, `stride` bytes apart.
+void AddStrided(Hasher& h, const void* first, size_t count, size_t stride, size_t size) {
+    if (!first || count == 0) return;
+    h.Add(first, (count - 1) * stride + size);
+}
+
+}  // namespace
+
 std::vector<MeshLodLevel> MeshLod::Build(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount, const MeshLodOptions& options) {
+    SE_LOAD_SCOPE("MeshLod::Build");
+    if (!positions || !indices || vertexCount < 3 || indexCount < 3) return {};
+    Hasher key;
+    key.Pod(kMeshopt).Pod(vertexCount).Pod(stride).Pod(indexCount).Vec(options.Ratios).Pod(options.MaxError).Pod(options.LockBorder);
+    AddStrided(key, positions, vertexCount, stride, 3 * sizeof(float));
+    key.Add(indices, indexCount * sizeof(uint32_t));
+    if (options.Normals && options.NormalStride > 0) {
+        key.Pod(options.NormalStride).Pod(options.NormalWeight);
+        AddStrided(key, options.Normals, vertexCount, options.NormalStride, 3 * sizeof(float));
+    }
+    if (CacheBlob blob = DiskCache::Open("meshlod", kCacheVersion, key.Value())) {
+        SE_LOAD_SCOPE("MeshLod::Build cache read");
+        BlobReader                in(blob.Data(), blob.Size());
+        std::vector<MeshLodLevel> levels;
+        uint32_t                  n = 0;
+        in.Pod(n);
+        for (uint32_t i = 0; i < n && in.Ok(); ++i) {
+            MeshLodLevel l;
+            in.Pod(l.Error), in.Vec(l.Indices);
+            levels.push_back(std::move(l));
+        }
+        if (in.AtEnd()) {
+            DiskCache::Tally(blob.Data(), blob.Size());
+            return levels;
+        }
+    }
+    std::vector<MeshLodLevel> levels = BuildUncached(positions, vertexCount, stride, indices, indexCount, options);
+    BlobWriter out;
+    out.Pod(static_cast<uint32_t>(levels.size()));
+    for (const MeshLodLevel& l : levels) out.Pod(l.Error), out.Vec(l.Indices);
+    DiskCache::Tally(out.bytes.data(), out.bytes.size());
+    DiskCache::Write("meshlod", kCacheVersion, key.Value(), out.bytes.data(), out.bytes.size());
+    return levels;
+}
+
+std::vector<MeshThinLevel> MeshLod::Thin(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount,
+                                         const std::vector<float>& keeps, float maxGrowth) {
+    SE_LOAD_SCOPE("MeshLod::Thin");
+    if (!positions || !indices || vertexCount < 3 || indexCount < 3) return {};
+    Hasher key;
+    key.Pod(kMeshopt).Pod(vertexCount).Pod(stride).Pod(indexCount).Vec(keeps).Pod(maxGrowth);
+    AddStrided(key, positions, vertexCount, stride, 3 * sizeof(float));
+    key.Add(indices, indexCount * sizeof(uint32_t));
+    if (CacheBlob blob = DiskCache::Open("meshthin", kCacheVersion, key.Value())) {
+        SE_LOAD_SCOPE("MeshLod::Thin cache read");
+        BlobReader                 in(blob.Data(), blob.Size());
+        std::vector<MeshThinLevel> levels;
+        uint32_t                   n = 0;
+        in.Pod(n);
+        for (uint32_t i = 0; i < n && in.Ok(); ++i) {
+            MeshThinLevel l;
+            in.Pod(l.Keep), in.Pod(l.Error), in.Vec(l.Vertices), in.Vec(l.Positions), in.Vec(l.Indices);
+            levels.push_back(std::move(l));
+        }
+        if (in.AtEnd()) {
+            DiskCache::Tally(blob.Data(), blob.Size());
+            return levels;
+        }
+    }
+    std::vector<MeshThinLevel> levels = ThinUncached(positions, vertexCount, stride, indices, indexCount, keeps, maxGrowth);
+    BlobWriter out;
+    out.Pod(static_cast<uint32_t>(levels.size()));
+    for (const MeshThinLevel& l : levels) out.Pod(l.Keep), out.Pod(l.Error), out.Vec(l.Vertices), out.Vec(l.Positions), out.Vec(l.Indices);
+    DiskCache::Tally(out.bytes.data(), out.bytes.size());
+    DiskCache::Write("meshthin", kCacheVersion, key.Value(), out.bytes.data(), out.bytes.size());
+    return levels;
+}
+
+std::vector<MeshLodLevel> MeshLod::BuildUncached(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount,
+                                                 const MeshLodOptions& options) {
+    SE_LOAD_SCOPE("MeshLod::Build (simplify)");
     std::vector<MeshLodLevel> levels;
     if (!positions || !indices || vertexCount < 3 || indexCount < 3) return levels;
     const float           scale = meshopt_simplifyScale(positions, vertexCount, stride);
@@ -46,8 +135,9 @@ std::vector<MeshLodLevel> MeshLod::Build(const float* positions, size_t vertexCo
     return levels;
 }
 
-std::vector<MeshThinLevel> MeshLod::Thin(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount,
-                                         const std::vector<float>& keeps, float maxGrowth) {
+std::vector<MeshThinLevel> MeshLod::ThinUncached(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount,
+                                                 const std::vector<float>& keeps, float maxGrowth) {
+    SE_LOAD_SCOPE("MeshLod::Thin (pieces)");
     std::vector<MeshThinLevel> levels;
     if (!positions || !indices || vertexCount < 3 || indexCount < 3) return levels;
     auto P = [&](size_t v) {

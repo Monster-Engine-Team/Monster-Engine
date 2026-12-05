@@ -10,6 +10,7 @@
 
 #include "engine/Log.h"
 #include "engine/Shader.h"
+#include "engine/core/LoadProfile.h"
 
 namespace se {
 
@@ -49,6 +50,7 @@ Picture Read(const std::string& path, int size) {
         p.why = "not there: " + path;
         return p;
     }
+    SE_LOAD_SCOPE("layered material: one image (threads)");
     int      w = 0, h = 0, n = 0;
     uint8_t* data = stbi_load(path.c_str(), &w, &h, &n, 4);
     if (!data) {
@@ -131,6 +133,7 @@ std::shared_ptr<LayeredMaterial> LayeredMaterial::Create(const LayeredMaterialDe
         if (error) *error = "a layered material needs 1 to " + std::to_string(kMax) + " layers, not " + std::to_string(desc.layers.size());
         return nullptr;
     }
+    SE_LOAD_SCOPE("layered material: all");
     std::shared_ptr<LayeredMaterial> m(new LayeredMaterial());
     m->desc_       = desc;
     const int size = std::clamp(desc.size, 16, 4096);
@@ -145,7 +148,10 @@ std::shared_ptr<LayeredMaterial> LayeredMaterial::Create(const LayeredMaterialDe
         for (const std::string* f : {&l.colour, &l.height, &l.normal, &l.arm}) jobs.push_back(std::async(std::launch::async, Read, *f, size));
     auto noise = std::async(std::launch::async, NoisePicture, size);
     std::vector<Picture> pics;
-    for (auto& j : jobs) pics.push_back(j.get());
+    {
+        SE_LOAD_SCOPE("layered material: wait for images");
+        for (auto& j : jobs) pics.push_back(j.get());
+    }
 
     const size_t texels = static_cast<size_t>(size) * size;
     // 3 slices a layer, and the rules' noise last.
@@ -192,6 +198,7 @@ std::shared_ptr<LayeredMaterial> LayeredMaterial::Create(const LayeredMaterialDe
     if (painted) slices.push_back(desc.paint);
     m->painted_ = painted;
 
+    SE_LOAD_SCOPE("layered material: gpu upload and mips");
     int levels = 1;
     while ((size >> levels) > 0) ++levels;
     glGenTextures(1, &m->array_);
