@@ -183,6 +183,8 @@ class SceneRenderer {
     static constexpr int   kClusterX = 16, kClusterY = 9, kClusterZ = 16;
     static constexpr float kClusterNear = 0.1f, kClusterFar = 100.0f;
     static bool ClusterLights(const Matrix4& view, const Matrix4& projection, const std::vector<PointLightData>& lights, std::vector<uint32_t>& data);
+    // The same sorting for any spheres (xyz: the middle, w: the radius): the decals use it.
+    static bool ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data);
     // The shadow maps, the picture's depth and the rest that what is drawn in colour reads: done by
     // EndScene, or here, earlier, by whoever draws something of its own before EndScene (after
     // everything that casts a shadow has been submitted).
@@ -190,7 +192,9 @@ class SceneRenderer {
     void SetPointLights(const std::vector<PointLightData>& lights);
     // Marks laid over what stands still (include/decals.glsl): each a flat box, its z the way
     // it faces. The scenery inside it takes the mark's colour and roughness in the mark's
-    // shape. The first kMaxDecals are drawn: send the ones nearest the eye.
+    // shape. The first kMaxDecals are drawn: send the ones in view. They are kept in a buffer
+    // (include/decals.glsl) and sorted into the lamps' cells, so that a pixel works out only the
+    // marks whose box reaches its cell, however many there are in the picture.
     struct Decal {
         Vector3   Position{0.0f};
         glm::quat Rotation{1.0f, 0.0f, 0.0f, 0.0f};
@@ -199,11 +203,14 @@ class SceneRenderer {
         int       Kind      = 0;  // 0 a bullet's hole, 1 a stain, 2 a tyre's skid, 3 blood, 4 soot
         float     Roughness = 0.9f;
     };
-    static constexpr int kMaxDecals = 64;
+    static constexpr int kMaxDecals = 1024;
     // Particles: smoke, fire, sparks, chips, drops, glass, a muzzle's flash (effects/particle.frag
     // draws each kind from noise and lights it as the scene is lit). Drawn after the glass,
     // blended, the farthest first; soft where they meet what is behind them. Given each frame.
-    enum ParticleKind : int { kParticleSmoke = 0, kParticleFire, kParticleSpark, kParticleChip, kParticleDrop, kParticleGlint, kParticleFlash, kParticleTracer };
+    // kParticleTrail: a piece of the thread of smoke a round leaves behind it (lit as smoke, torn
+    // by noise fixed in the world, its ends soft so that pieces laid end to end make one thread);
+    // kParticleTracer: the round itself.
+    enum ParticleKind : int { kParticleSmoke = 0, kParticleFire, kParticleSpark, kParticleChip, kParticleDrop, kParticleGlint, kParticleFlash, kParticleTracer, kParticleTrail };
     struct ParticleData {
         Vector3 Position{0.0f};
         float   Size = 0.1f;            // m, half the quad's side
@@ -529,6 +536,9 @@ class SceneRenderer {
     float    contactShadow_ = 0.0f, bounceReach_ = 0.0f;
     Vector3  groundBounce_{0.0f};
     void     BuildLightClusters();
+    void     BuildDecalBuffers();  // the marks and their cells, once a frame
+    uint32_t decalBuffer_ = 0, decalCellBuffer_ = 0;
+    bool     decalCells_ = false;
     bool     lightClusters_ = true, clusterReady_ = false, reflectionBlur_ = true;
     bool     lightPassesDone_ = false;
     int      clusterFrom_ = 24;

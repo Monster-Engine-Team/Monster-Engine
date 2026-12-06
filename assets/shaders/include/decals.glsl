@@ -9,12 +9,17 @@
 // uDecalCount is 0 unless the renderer sets it.
 // =============================================================================
 
-#define MAX_DECALS 64
+#define MAX_DECALS 1024
 uniform int  uDecalCount;
-uniform vec4 uDecalPosKind[MAX_DECALS];  // xyz: centre; w: 0 a hole, 1 a stain, 2 a skid, 3 blood, 4 soot
-uniform vec4 uDecalRotation[MAX_DECALS]; // the box's own axes to the world's (a quaternion, xyz w); its z is the way it faces
-uniform vec4 uDecalHalf[MAX_DECALS];     // xyz: half its size; w: the mark's roughness
-uniform vec4 uDecalColor[MAX_DECALS];    // rgb: its colour; a: how much of it at most
+uniform int  uDecalCells;   // 1: the marks are sorted into the view's cells (binding 9)
+uniform vec2 uDecalScreen;  // the picture's size in pixels
+// Four vec4 a mark: xyz its centre, w its kind (0 a hole, 1 a stain, 2 a skid, 3 blood, 4 soot);
+// the box's own axes to the world's (a quaternion, xyz w; its z the way it faces); xyz half its
+// size, w its roughness; rgb its colour, a how much of it at most.
+layout(std430, binding = 8) readonly buffer DecalData { vec4 uDecal[]; };
+// For each of the view's 16 x 9 x 16 cells (SceneRenderer::ClusterSpheres, as the lamps'): where
+// its list of marks starts and how long it is; then the lists.
+layout(std430, binding = 9) readonly buffer DecalCells { uint uDecalCell[]; };
 
 float decalHash(vec2 p) {
     vec3 q = fract(vec3(p.xyx) * 0.1031);
@@ -28,11 +33,24 @@ float decalNoise(vec2 p) {
 }
 
 void applyDecals(vec3 worldPos, vec3 n, inout vec3 baseColor, inout float roughness) {
-    for (int i = 0; i < uDecalCount && i < MAX_DECALS; ++i) {
-        vec3 d    = worldPos - uDecalPosKind[i].xyz;
-        vec3 half3 = uDecalHalf[i].xyz;
+    int count = min(uDecalCount, MAX_DECALS), first = -1;
+    if (uDecalCells == 1) {
+        // The cell this pixel is in (the slices from 0.1 m to 100 m, each as much deeper as the last).
+        float ahead = 1.0 / gl_FragCoord.w;
+        ivec3 cell  = ivec3(clamp(gl_FragCoord.xy / uDecalScreen * vec2(16.0, 9.0), vec2(0.0), vec2(15.0, 8.0)),
+                            clamp(log(max(ahead, 1e-3) / 0.1) * (16.0 / log(1000.0)), 0.0, 15.0));
+        int   at    = 2 * (cell.x + 16 * (cell.y + 9 * cell.z));
+        first = int(uDecalCell[at]);
+        count = min(int(uDecalCell[at + 1]), MAX_DECALS);
+    }
+    for (int k = 0; k < count; ++k) {
+        int  i     = 4 * (first < 0 ? k : int(uDecalCell[first + k]));
+        vec4 posKind = uDecal[i];
+        vec4 halfR   = uDecal[i + 2];
+        vec3 d     = worldPos - posKind.xyz;
+        vec3 half3 = halfR.xyz;
         if (dot(d, d) > dot(half3, half3)) continue;
-        vec4 q = uDecalRotation[i];
+        vec4 q = uDecal[i + 1];
         // Into the box's own axes (the quaternion's inverse).
         vec3 l = d + 2.0 * cross(-q.xyz, cross(-q.xyz, d) + q.w * d);
         vec3 u = l / half3;
@@ -41,11 +59,12 @@ void applyDecals(vec3 worldPos, vec3 n, inout vec3 baseColor, inout float roughn
         vec3  facing = vec3(0.0, 0.0, 1.0) + 2.0 * cross(q.xyz, cross(q.xyz, vec3(0.0, 0.0, 1.0)) + q.w * vec3(0.0, 0.0, 1.0));
         float lies   = smoothstep(0.35, 0.7, abs(dot(n, facing)));
         if (lies <= 0.0) continue;
-        int   kind = int(uDecalPosKind[i].w + 0.5);
-        float seed = decalHash(uDecalPosKind[i].xz * 7.31 + uDecalPosKind[i].y);
+        int   kind = int(posKind.w + 0.5);
+        float seed = decalHash(posKind.xz * 7.31 + posKind.y);
         float r    = length(u.xy);
         float a;
-        vec3  c = uDecalColor[i].rgb;
+        vec4  colour = uDecal[i + 3];
+        vec3  c = colour.rgb;
         if (kind == 0) {
             // A hole: a dark pit, a ragged scorched ring round it, chips of the paint gone lighter.
             float ragged = decalNoise(u.xy * 5.0 + seed * 40.0);
@@ -90,9 +109,9 @@ void applyDecals(vec3 worldPos, vec3 n, inout vec3 baseColor, inout float roughn
             float skip  = 0.55 + 0.45 * decalNoise(vec2(u.x * 3.0, u.y * 6.0) + seed * 23.0);
             a = (1.0 - smoothstep(0.75, 1.0, abs(u.x))) * (1.0 - smoothstep(0.7, 1.0, abs(u.y))) * tread * skip;
         }
-        a *= uDecalColor[i].a * lies * (1.0 - smoothstep(0.6, 1.0, abs(u.z)));
+        a *= colour.a * lies * (1.0 - smoothstep(0.6, 1.0, abs(u.z)));
         baseColor = mix(baseColor, c, a);
-        roughness = mix(roughness, uDecalHalf[i].w, a);
+        roughness = mix(roughness, halfR.w, a);
     }
 }
 

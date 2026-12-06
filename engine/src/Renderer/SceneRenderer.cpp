@@ -493,6 +493,7 @@ void SceneRenderer::RenderLightPasses() {
     RenderOmniShadowPass();
     depthSpan_.Begin(stats_.DepthGpuMs);
     BuildLightClusters();  // which lamps reach which part of the view
+    BuildDecalBuffers();   // ... and which marks
     
     // Step 1: Render scene to G-Buffer (for GI and SSAO)
     bool needGBuffer = (radianceCascades_ && radianceCascades_->IsEnabled()) ||
@@ -1390,7 +1391,14 @@ void SceneRenderer::SetPointLights(const std::vector<PointLightData>& lights) {
 // range touches (the cell taken as the box round it, in the eye's own axes: a few cells too many,
 // never one too few).
 bool SceneRenderer::ClusterLights(const Matrix4& view, const Matrix4& projection, const std::vector<PointLightData>& lights, std::vector<uint32_t>& data) {
-    const int count = static_cast<int>(lights.size());
+    static thread_local std::vector<Vector4> spheres;
+    spheres.clear();
+    for (const PointLightData& l : lights) spheres.push_back(Vector4(l.Position, l.Range));
+    return ClusterSpheres(view, projection, spheres, data);
+}
+
+bool SceneRenderer::ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data) {
+    const int count = static_cast<int>(spheres.size());
     constexpr int   kX = kClusterX, kY = kClusterY, kZ = kClusterZ;
     constexpr float kNear = kClusterNear, kFar = kClusterFar;
     const float     px = projection[0][0], py = projection[1][1];
@@ -1400,9 +1408,9 @@ bool SceneRenderer::ClusterLights(const Matrix4& view, const Matrix4& projection
     cells.resize(static_cast<size_t>(kX) * kY * kZ);
     for (auto& c : cells) c.clear();
     for (int i = 0; i < count; ++i) {
-        const PointLightData& l = lights[static_cast<size_t>(i)];
-        const Vector3         c = Vector3(view * Vector4(l.Position, 1.0f));
-        const float           ahead = -c.z, r = l.Range;
+        const Vector4& l = spheres[static_cast<size_t>(i)];
+        const Vector3  c = Vector3(view * Vector4(Vector3(l), 1.0f));
+        const float    ahead = -c.z, r = l.w;
         if (ahead + r <= kNear) continue;  // all of it behind the eye
         const int z0 = std::clamp(static_cast<int>(std::floor(std::log(std::max(ahead - r, kNear) / kNear) / step)), 0, kZ - 1);
         const int z1 = std::clamp(static_cast<int>(std::floor(std::log(std::max(ahead + r, kNear) / kNear) / step)), 0, kZ - 1);
@@ -1444,6 +1452,34 @@ void SceneRenderer::BuildLightClusters() {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     clusterInfo_  = Vector4(1.0f, kClusterNear, 1.0f / std::log(kClusterFar / kClusterNear), 0.0f);
     clusterReady_ = true;
+}
+
+// The marks (include/decals.glsl): four vec4 each in one buffer (binding 8), and for each of the
+// lamps' cells the marks whose box reaches it (binding 9; the same layout as the lamps' lists).
+// Without cells (no perspective), every pixel goes through all of them.
+void SceneRenderer::BuildDecalBuffers() {
+    decalCells_ = false;
+    if (decals_.empty()) return;
+    static thread_local std::vector<Vector4> packed, spheres;
+    static thread_local std::vector<uint32_t> cells;
+    packed.clear(), spheres.clear();
+    for (const Decal& d : decals_) {
+        packed.push_back(Vector4(d.Position, static_cast<float>(d.Kind)));
+        packed.push_back(Vector4(d.Rotation.x, d.Rotation.y, d.Rotation.z, d.Rotation.w));
+        packed.push_back(Vector4(d.Half, d.Roughness));
+        packed.push_back(d.Color);
+        spheres.push_back(Vector4(d.Position, glm::length(d.Half)));
+    }
+    if (!decalBuffer_) glGenBuffers(1, &decalBuffer_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, decalBuffer_);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(packed.size() * sizeof(Vector4)), packed.data(), GL_STREAM_DRAW);
+    if (ClusterSpheres(sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, spheres, cells)) {
+        if (!decalCellBuffer_) glGenBuffers(1, &decalCellBuffer_);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, decalCellBuffer_);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(cells.size() * sizeof(uint32_t)), cells.data(), GL_STREAM_DRAW);
+        decalCells_ = true;
+    }
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 
 void SceneRenderer::BindLightingExtras(const Shader& shader) const {
@@ -1504,21 +1540,13 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
         CloudPass::BindShade(cloudShade_, shader, on);
     }
     // Marks on the scenery.
-    const int marks = static_cast<int>(decals_.size());
+    const int marks = decalBuffer_ ? static_cast<int>(decals_.size()) : 0;
     shader.setInt("uDecalCount", marks);
+    shader.setInt("uDecalCells", marks > 0 && decalCells_ ? 1 : 0);
+    shader.setVec2("uDecalScreen", glm::vec2(static_cast<float>(screenWidth_), static_cast<float>(screenHeight_)));
     if (marks > 0) {
-        Vector4 at[kMaxDecals], turn[kMaxDecals], half[kMaxDecals], colour[kMaxDecals];
-        for (int i = 0; i < marks; ++i) {
-            const Decal& d = decals_[static_cast<size_t>(i)];
-            at[i]     = Vector4(d.Position, static_cast<float>(d.Kind));
-            turn[i]   = Vector4(d.Rotation.x, d.Rotation.y, d.Rotation.z, d.Rotation.w);
-            half[i]   = Vector4(d.Half, d.Roughness);
-            colour[i] = d.Color;
-        }
-        shader.setVec4Array("uDecalPosKind", at, marks);
-        shader.setVec4Array("uDecalRotation", turn, marks);
-        shader.setVec4Array("uDecalHalf", half, marks);
-        shader.setVec4Array("uDecalColor", colour, marks);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, decalBuffer_);
+        if (decalCells_) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, decalCellBuffer_);
     }
     shader.setVec3("uGroundBounce", debugMode_ == 0 ? groundBounce_ : Vector3(0.0f));
     // Light bounced off what is not baked (unit 30).

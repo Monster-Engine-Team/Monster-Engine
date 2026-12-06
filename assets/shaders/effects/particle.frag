@@ -19,6 +19,9 @@
 //   6 flash   a muzzle's flash: a star of short tongues round a bright middle
 //   7 tracer  a bullet's trace: the path it covers while the shutter is open, a
 //             hair of light with a white-hot middle, brightest at its head
+//   8 trail   a piece of the thread of smoke a round leaves along its way: torn
+//             by noise fixed in the world, its ends soft (pieces laid end to end
+//             make one thread), lit as smoke is
 // =============================================================================
 
 #include "../include/pbr_types.glsl"
@@ -245,6 +248,28 @@ void main() {
         vec3  hot    = mix(vColor.rgb, vec3(1.0, 0.96, 0.86), core * core * 0.8 * along);
         col          = hot * vLightEm.a * shape * vColor.a;
         alpha        = 0.0;
+    } else if (kind == 8) {
+        // ---- a round's trail: one piece of its thread of smoke. Its ends fade over the round cap
+        // the quad has past each end, so that two pieces laid end to end make one thread where
+        // they meet; its width and thickness torn by noise fixed in the world (the same on both
+        // pieces where they meet), drifting as it ages. Lit as smoke: the sky round it, the sun
+        // through its shadows, the lamps near it.
+        float across = abs(uv.x);
+        float along  = uv.y * 0.5 + 0.5;
+        float cap    = 0.5 / max(vLong, 1.0);  // the share of the quad's length each cap takes
+        float ends   = saturate(along / (2.0 * cap)) * saturate((1.0 - along) / (2.0 * cap));
+        float n      = fbm(vWorld.xz * 2.5 + vec2(vWorld.y * 3.0, -vWorld.y * 2.0) + vec2(age * 1.3, -age * 0.9));
+        float n2     = fbm(vWorld.zx * 7.0 + age * 0.5);
+        float width  = 0.45 + 0.55 * n;  // the share of the quad's half width the thread fills here
+        float body   = exp(-across * across / (width * width) * 2.5) * (0.7 + 0.6 * n) * (0.8 + 0.4 * n2);
+        alpha        = saturate(body * ends * vColor.a);
+        if (alpha < 0.002) discard;
+        float sun   = sunSeen(vWorld);
+        float lit   = mix(0.45, 1.0, saturate(dot(toEye, uLightDirection) * -0.5 + 0.5));
+        float through = pow(saturate(dot(-toEye, uLightDirection)), 6.0) * 1.2;
+        vec3  amb   = mix(ambientAt(vWorld, vec3(0, -1, 0)), ambientAt(vWorld, vec3(0, 1, 0)), 0.65);
+        vec3  light = amb + uLightColor * uLightIntensity * sun * (lit + through) * (1.0 / 3.14159265) + lampsAt(vWorld, toEye, 0.6) + vLightEm.rgb;
+        col         = vColor.rgb * light * alpha;
     } else {
         // ---- flash ----
         float a     = atan(uv.y, uv.x);
