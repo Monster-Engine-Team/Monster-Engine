@@ -83,17 +83,32 @@ std::shared_ptr<OceanSurface> OceanSurface::Create(const OceanWaves& waves, floa
     }
     s->points_ = (cells + 1) * (cells + 1);
     s->UploadFloor();
+    s->UploadShore();
     return s;
 }
 
 OceanSurface::~OceanSurface() {
     if (floorTex_) glDeleteTextures(1, &floorTex_);
+    if (shoreBuf_) glDeleteBuffers(1, &shoreBuf_);
 }
 
 void OceanSurface::SetWaves(const OceanWaves& waves) {
     const bool floorChanged = waves.floor.heights != waves_.floor.heights;
     waves_ = waves;
     if (floorChanged) UploadFloor();
+    if (waves_.shore.get() != shoreUp_) UploadShore();
+}
+
+void OceanSurface::UploadShore() {
+    shoreUp_ = waves_.shore.get();
+    if (!shoreUp_ || shoreUp_->texels.empty()) {
+        if (shoreBuf_) glDeleteBuffers(1, &shoreBuf_), shoreBuf_ = 0;
+        return;
+    }
+    if (!shoreBuf_) glGenBuffers(1, &shoreBuf_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, shoreBuf_);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(shoreUp_->texels.size() * sizeof(glm::vec4)), shoreUp_->texels.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 
 void OceanSurface::UploadFloor() {
@@ -135,6 +150,14 @@ void OceanSurface::Apply(Shader& shader) const {
     shader.setVec4("uWaveBounds", glm::vec4(waves_.min.x, waves_.min.y, waves_.max.x, waves_.max.y));
     shader.setInt("uWaveFloor", kFloorUnit);
     shader.setInt("uWaveFloorOn", floorTex_ ? 1 : 0);
+    const OceanShore* sh = waves_.shore.get();
+    const bool shoreOn = shoreBuf_ && sh && sh->waves == n;
+    shader.setInt("uWaveShoreOn", shoreOn ? 1 : 0);
+    if (shoreOn) {
+        shader.setVec4("uWaveShoreRect", glm::vec4(sh->corner, 1.0f / sh->spacing, static_cast<float>(sh->waves)));
+        shader.setVec4("uWaveShoreSize", glm::vec4(static_cast<float>(sh->columns), static_cast<float>(sh->rows), 0.0f, 0.0f));
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kShoreBinding, shoreBuf_);
+    }
     if (floorTex_) {
         shader.setVec4("uWaveFloorRect", glm::vec4(waves_.floor.corner, waves_.floor.spacing, 0.0f));
         glActiveTexture(GL_TEXTURE0 + kFloorUnit);
@@ -146,6 +169,7 @@ void OceanSurface::Apply(Shader& shader) const {
 void OceanSurface::Off(Shader& shader) {
     shader.setInt("uWaveCount", 0);
     shader.setInt("uWaveFloorOn", 0);
+    shader.setInt("uWaveShoreOn", 0);
     shader.setInt("uWaveFloor", kFloorUnit);
 }
 
