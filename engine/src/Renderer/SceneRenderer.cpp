@@ -503,9 +503,11 @@ void SceneRenderer::RenderLightPasses() {
     if (gbuffer_ && gbuffer_->IsInitialized() && needGBuffer) {
         SE_PROFILE_GPU_COLOR("GBufferPass", ProfilerColors::Carrot);
         RenderGBufferPass();
-        // Light bounced off what is not baked, from the last frame's picture (BouncePass).
+        // Light bounced off what is not baked, from the last frame's picture (BouncePass; SSGI
+        // does the same further out, and takes its place when on).
         bounceReady_ = false;
-        if (bounceReach_ > 0.0f && historyValid_ && historyTexture_ != 0 && debugMode_ == 0) {
+        const bool ssgiOn = ssgiPass_ && ssgiPass_->IsReady();
+        if (bounceReach_ > 0.0f && !ssgiOn && historyValid_ && historyTexture_ != 0 && debugMode_ == 0) {
             if (!bouncePass_) bouncePass_ = std::make_unique<BouncePass>();
             bounceReady_ = bouncePass_->Execute(static_cast<uint32_t>(screenWidth_), static_cast<uint32_t>(screenHeight_), gbuffer_->GetDepthTexture(), gbuffer_->GetNormalTexture(),
                                                 gbuffer_->GetAlbedoTexture(), historyTexture_, sceneData_.ProjectionMatrix * sceneData_.ViewMatrix, historyViewProj_,
@@ -523,37 +525,14 @@ void SceneRenderer::RenderLightPasses() {
                 screenWidth_, screenHeight_);
         }
         
-        // Execute SSGI if enabled
-        if (ssgiPass_ && ssgiPass_->IsReady()) {
+        // Screen-space bounce, out to the SSGI reach (needs last frame's picture).
+        ssgiReady_ = false;
+        if (ssgiOn && historyValid_ && historyTexture_ != 0 && debugMode_ == 0) {
             SE_PROFILE_GPU_COLOR("SSGI", ProfilerColors::PeterRiver);
-            
-            // Ensure G-Buffer textures are fully written before compute shader reads them
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
-            
-            // Ensure proper resolution for SSGI (in case resolution scale changed)
             ssgiPass_->Resize(screenWidth_, screenHeight_);
-            
-            // Update light data for sun contribution
-            if (sceneData_.directional_light.Active) {
-                ssgiPass_->SetLightData(
-                    -sceneData_.directional_light.Direction,
-                    sceneData_.directional_light.Color,
-                    sceneData_.directional_light.Intensity
-                );
-            }
-            
-            ssgiPass_->Execute(
-                gbuffer_->GetPositionTexture(),
-                gbuffer_->GetNormalTexture(),
-                gbuffer_->GetAlbedoTexture(),
-                gbuffer_->GetEmissiveTexture(),
-                gbuffer_->GetDepthTexture(),
-                sceneData_.ProjectionMatrix,
-                sceneData_.ViewMatrix,
-                glm::inverse(sceneData_.ProjectionMatrix),
-                glm::inverse(sceneData_.ViewMatrix),
-                sceneData_.CameraPosition
-            );
+            ssgiReady_ = ssgiPass_->Execute(gbuffer_->GetDepthTexture(), gbuffer_->GetNormalTexture(), gbuffer_->GetAlbedoTexture(), historyTexture_,
+                                            sceneData_.ProjectionMatrix, sceneData_.ViewMatrix, historyViewProj_, glm::dot(groundBounce_, groundBounce_) > 0.0f);
         }
         
         // Execute standalone SSAO pass (generates AO texture for scene shaders)
@@ -968,7 +947,7 @@ void SceneRenderer::FinishFrame() {
 
         // The picture as it is now, before the lens, kept for the next frame's reflections of
         // what is on the screen (a copy: the post-process passes write over their input's chain).
-        if (screenReflections_ && hdrColorTexture_ != 0) {
+        if ((screenReflections_ || (ssgiPass_ && ssgiPass_->IsReady())) && hdrColorTexture_ != 0) {
             GLint w = 0, h = 0, format = 0;
             glBindTexture(GL_TEXTURE_2D, hdrColorTexture_);
             glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
@@ -2575,14 +2554,14 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
             hasGI = 1;
             giIntensity = sparseRC_->GetConfig().GIIntensity;
         }
-    } else if (ssgiPass_ && ssgiPass_->IsReady()) {
+    } else if (ssgiReady_ && ssgiPass_) {
         uint32_t giTex = ssgiPass_->GetRadianceTexture();
         if (giTex != 0) {
             glActiveTexture(GL_TEXTURE8);
             glBindTexture(GL_TEXTURE_2D, giTex);
             shader->setInt("uGIMap", 8);
             hasGI = 1;
-            giIntensity = ssgiPass_->GetConfig().Intensity;
+            giIntensity = 1.0f;  // (the pass's Intensity is in the texture already)
         }
     }
     shader->setInt("uHasGI", hasGI);
@@ -2874,14 +2853,14 @@ void SceneRenderer::RenderScenePass() {
                 hasGI = 1;
                 giIntensity = sparseRC_->GetConfig().GIIntensity;
             }
-        } else if (ssgiPass_ && ssgiPass_->IsReady()) {
+        } else if (ssgiReady_ && ssgiPass_) {
             uint32_t giTex = ssgiPass_->GetRadianceTexture();
             if (giTex != 0) {
                 glActiveTexture(GL_TEXTURE8);
                 glBindTexture(GL_TEXTURE_2D, giTex);
                 shader->setInt("uGIMap", 8);
                 hasGI = 1;
-                giIntensity = ssgiPass_->GetConfig().Intensity;
+                giIntensity = 1.0f;  // (the pass's Intensity is in the texture already)
             }
         }
         shader->setInt("uHasGI", hasGI);

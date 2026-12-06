@@ -540,6 +540,7 @@ class SceneRenderer {
     bool     lensPrevValid_ = false;
     std::vector<Decal> decals_;
     bool     bounceReady_ = false;
+    bool     ssgiReady_   = false;  // SSGI traced this frame (it needs last frame's picture)
     std::unique_ptr<class BouncePass> bouncePass_;
     uint32_t historyTexture_ = 0;
     int      historyWidth_ = 0, historyHeight_ = 0, historyFormat_ = 0;

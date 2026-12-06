@@ -1,661 +1,293 @@
 #include "engine/renderer/SSGIPass.h"
-#include "engine/renderer/ComputeShader.h"
-#include "engine/Log.h"
 
-#include <cstdio>
 #include <glad/glad.h>
-#include <glm.hpp>
-#include <gtc/type_ptr.hpp>
+
+#include <algorithm>
+
+#include "engine/Log.h"
+#include "engine/renderer/ComputeShader.h"
 
 namespace se {
 
-// Raymarch compute shader source
-static const char* kRaymarchShaderSource = R"(
+// The rays, at the work size. Each point sends RayCount rays over its half-sphere, turned by a
+// per-pixel angle so that neighbours look in other directions (the blur then mixes them). Along
+// a ray the depth buffer is tested at points that grow apart with the distance. A point that has
+// gone behind what the screen shows, by less than that surface could be thick, has met it; one
+// further behind is passing behind something nearer the eye and goes on. What it met, if its own
+// bounce is not baked and it faces the ray, gives back the light it had in the last frame.
+//
+// SH: uniform over the half-sphere, each ray weighs 2 pi / N; c_lm = sum L Y_lm(d) 2 pi / N.
+static const char* kTraceSource = R"(
 #version 430 core
+layout(local_size_x = 8, local_size_y = 8) in;
 
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-
-// SH coefficient outputs (L1 = 4 coefficients)
 layout(rgba16f, binding = 0) uniform writeonly image2D uSH0;
 layout(rgba16f, binding = 1) uniform writeonly image2D uSH1;
 layout(rgba16f, binding = 2) uniform writeonly image2D uSH2;
 layout(rgba16f, binding = 3) uniform writeonly image2D uSH3;
 
-// Input textures
-layout(binding = 0) uniform sampler2D uPositionTex;
-layout(binding = 1) uniform sampler2D uNormalTex;
-layout(binding = 2) uniform sampler2D uAlbedoTex;
-layout(binding = 3) uniform sampler2D uEmissiveTex;
-layout(binding = 4) uniform sampler2D uDepthTex;
+uniform sampler2D uDepth;    // this frame's depth
+uniform sampler2D uNormal;   // its normals (world), w 2 on mirrors
+uniform sampler2D uAlbedo;   // a: 1 where the surface's own bounce is not baked
+uniform sampler2D uHistory;  // the last frame's picture, before the lens
 
-// Uniforms
-uniform mat4 uProjection;
-uniform mat4 uView;
-uniform mat4 uInvProjection;
-uniform mat4 uInvView;
-uniform vec3 uCameraPos;
-uniform vec2 uResolution;
-uniform int uRayCount;
-uniform int uStepsPerRay;
-uniform float uMaxDistance;
-uniform float uFalloffExponent;
-uniform float uIntensity;
+uniform mat4  uViewProj, uInvViewProj, uPrevViewProj;
+uniform vec2  uProj;        // the projection's [2][2] and [3][2]
+uniform vec2  uResolution;  // the work size
+uniform int   uRays, uSteps;
+uniform float uReach, uIntensity;
+uniform float uSkipGround;  // 1: what faces up is left out (the ground's bounce is given whole)
 
-// Light uniforms for proper sun contribution
-uniform vec3 uLightDirection;
-uniform vec3 uLightColor;
-uniform float uLightIntensity;
+const float kPi = 3.14159265;
 
-const float PI = 3.14159265359;
-const float TWO_PI = 6.28318530718;
-
-// SH basis functions (L1)
-vec4 shBasis(vec3 dir) {
-    return vec4(
-        0.282095,              // L0
-        0.488603 * dir.y,      // L1-1
-        0.488603 * dir.z,      // L1+0
-        0.488603 * dir.x       // L1+1
-    );
-}
-
-// Project world position to screen UV
-vec2 projectToScreen(vec3 worldPos) {
-    vec4 clipPos = uProjection * uView * vec4(worldPos, 1.0);
-    clipPos.xyz /= clipPos.w;
-    return clipPos.xy * 0.5 + 0.5;
-}
-
-// Sample scene radiance at screen UV with LOD
-// Includes direct lighting contribution for proper indirect illumination
-vec3 sampleRadiance(vec2 uv, float lod) {
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-        return vec3(0.0);
-    }
-    
-    // Sample surface data
-    vec3 albedo = textureLod(uAlbedoTex, uv, lod).rgb;
-    vec3 emissive = textureLod(uEmissiveTex, uv, lod).rgb;
-    vec3 sampleNormal = textureLod(uNormalTex, uv, lod).xyz;
-    
-    // Skip invalid samples
-    if (length(sampleNormal) < 0.01) {
-        return vec3(0.0);
-    }
-    sampleNormal = normalize(sampleNormal);
-    
-    // Use actual scene light direction and color
-    vec3 lightDir = normalize(uLightDirection);
-    float NdotL = max(dot(sampleNormal, lightDir), 0.0);
-    vec3 directLight = albedo * uLightColor * NdotL * uLightIntensity * 0.3;
-    
-    // Combine: emissive + direct light + ambient from albedo
-    return emissive + directLight + albedo * 0.1;
-}
-
+float ahead(vec2 uv) { return uProj.y / (textureLod(uDepth, uv, 0.0).r * 2.0 - 1.0 + uProj.x); }
+vec4  basis(vec3 d) { return vec4(0.282095, 0.488603 * d.y, 0.488603 * d.z, 0.488603 * d.x); }
 
 void main() {
-    ivec2 pixelCoord = ivec2(gl_GlobalInvocationID.xy);
-    if (float(pixelCoord.x) >= uResolution.x || float(pixelCoord.y) >= uResolution.y) {
-        return;
-    }
-    
-    vec2 uv = (vec2(pixelCoord) + 0.5) / uResolution;
-    
-    // Get surface data from G-Buffer
-    vec3 worldPos = texture(uPositionTex, uv).xyz;
-    vec4 normalData = texture(uNormalTex, uv);
-    vec3 albedo = texture(uAlbedoTex, uv).rgb;
-    
-    vec3 normal = normalize(normalData.xyz);
-
-    // Use position to detect sky instead of depth (depth texture has issues)
-    // If position is at origin or normal is invalid, this is sky/empty
-    bool isSky = length(worldPos) < 0.01 || length(normalData.xyz) < 0.01;
-    
-    if (isSky) {
-        imageStore(uSH0, pixelCoord, vec4(0.0));
-        imageStore(uSH1, pixelCoord, vec4(0.0));
-        imageStore(uSH2, pixelCoord, vec4(0.0));
-        imageStore(uSH3, pixelCoord, vec4(0.0));
-        return;
-    }
-    
-    vec3 sh0 = vec3(0.0);
-    vec3 sh1 = vec3(0.0);
-    vec3 sh2 = vec3(0.0);
-    vec3 sh3 = vec3(0.0);
-    
-    float totalWeight = 0.0;
-    
-    // Generate rays in hemisphere around normal
-    for (int i = 0; i < uRayCount; i++) {
-        // Golden angle spiral for uniform distribution
-        float t = float(i) / float(uRayCount);
-        float phi = TWO_PI * t * 6.180339887;  // Golden ratio
-        float cosTheta = 1.0 - t;
-        float sinTheta = sqrt(1.0 - cosTheta * cosTheta);
-        
-        // Direction in tangent space
-        vec3 tangentDir = vec3(
-            sinTheta * cos(phi),
-            sinTheta * sin(phi),
-            cosTheta
-        );
-        
-        // Build TBN matrix
-        vec3 up = abs(normal.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-        vec3 tangent = normalize(cross(up, normal));
-        vec3 bitangent = cross(normal, tangent);
-        mat3 TBN = mat3(tangent, bitangent, normal);
-        
-        // World-space ray direction
-        vec3 rayDir = normalize(TBN * tangentDir);
-        
-        // Skip rays going away from hemisphere
-        if (dot(rayDir, normal) <= 0.0) continue;
-        
-        // Raymarch
-        vec3 accumulatedRadiance = vec3(0.0);
-        float rayWeight = 0.0;
-        
-        for (int step = 1; step <= uStepsPerRay; step++) {
-            float stepT = float(step) / float(uStepsPerRay);
-            float dist = stepT * uMaxDistance;
-            
-            // Offset along normal to avoid self-intersection at origin
-            vec3 samplePos = worldPos + rayDir * dist + normal * 0.05;
-            vec2 sampleUV = projectToScreen(samplePos);
-            
-            // Check valid screen bounds
-            if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0) {
-                continue;
-            }
-            
-            // Get scene data at sample position
-            vec3 scenePosAtSample = texture(uPositionTex, sampleUV).xyz;
-            
-            // Skip invalid surface (sky/cleared buffer)
-            if (length(scenePosAtSample) < 0.01) continue;
-
-            vec3 sceneNormal = normalize(texture(uNormalTex, sampleUV).xyz);
-            
-            // Depth/Distance test
-            float rayDist = length(samplePos - uCameraPos);
-            float surfDist = length(scenePosAtSample - uCameraPos);
-            
-            // Adaptive thickness based on step size to prevent stepping over thin objects
-            float stepSize = uMaxDistance / float(uStepsPerRay);
-            float thickness = max(0.5, stepSize * 1.5);
-            
-            // Front face check: Ray should hit front of surface (opposing normal)
-            float rayDotNormal = dot(rayDir, sceneNormal);
-            bool isFrontFace = rayDotNormal < 0.1;
-            
-            // Hit condition: Ray is behind visible surface, within thickness, and hitting front face
-            if (rayDist > surfDist && rayDist < surfDist + thickness && isFrontFace) {
-                float distFalloff = pow(1.0 - stepT, uFalloffExponent);
-                float lod = stepT * 4.0;
-                vec3 radiance = sampleRadiance(sampleUV, lod);
-                
-                // Clamp radiance to prevent SH ringing/rainbow artifacts from strong highlights
-                radiance = clamp(radiance, vec3(0.0), vec3(10.0));
-                
-                accumulatedRadiance += radiance * distFalloff;
-                rayWeight += distFalloff;
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(uResolution.x) || px.y >= int(uResolution.y)) return;
+    vec2  uv    = (vec2(px) + 0.5) / uResolution;
+    float depth = textureLod(uDepth, uv, 0.0).r;
+    vec3  n     = textureLod(uNormal, uv, 0.0).xyz;
+    vec3  c0 = vec3(0.0), c1 = vec3(0.0), c2 = vec3(0.0), c3 = vec3(0.0);
+    if (depth < 0.99999 && dot(n, n) > 1e-4 && !any(isnan(n))) {
+        n          = normalize(n);
+        vec4 wp    = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+        vec3 p     = wp.xyz / wp.w;
+        float here = (uViewProj * vec4(p, 1.0)).w;
+        vec3 t     = normalize(abs(n.y) < 0.95 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0)));
+        vec3 b     = cross(n, t);
+        float grain = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))));
+        vec3 from  = p + n * (0.012 + 0.004 * here);
+        for (int k = 0; k < uRays; ++k) {
+            float cosT = 1.0 - (float(k) + 0.5) / float(uRays);
+            float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+            float phi  = 2.0 * kPi * (float(k) * 0.618034 + grain);
+            vec3  d    = t * (sinT * cos(phi)) + b * (sinT * sin(phi)) + n * cosT;
+            vec3  light = vec3(0.0);
+            for (int i = 0; i < uSteps; ++i) {
+                float f    = (float(i) + 0.5 + 0.5 * grain) / float(uSteps);
+                vec3  q    = from + d * (uReach * f * f);
+                vec4  clip = uViewProj * vec4(q, 1.0);
+                if (clip.w <= 0.05) break;
+                vec2 at = clip.xy / clip.w * 0.5 + 0.5;
+                if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) break;
+                float behind = clip.w - ahead(at);
+                if (behind < 0.01 + 0.004 * here) continue;
+                if (behind > 0.30 + 0.02 * clip.w) continue;
+                vec4 nm  = textureLod(uNormal, at, 0.0);
+                vec3 met = normalize(nm.xyz);
+                if (textureLod(uAlbedo, at, 0.0).a > 0.5 && nm.w < 1.5 && dot(met, d) < 0.15 && (uSkipGround < 0.5 || met.y < 0.85)) {
+                    vec4 was = uPrevViewProj * vec4(q, 1.0);
+                    vec2 old = was.xy / max(was.w, 1e-4) * 0.5 + 0.5;
+                    if (was.w > 0.05 && all(greaterThan(old, vec2(0.0))) && all(lessThan(old, vec2(1.0)))) {
+                        vec3 l = textureLod(uHistory, old, 0.0).rgb;
+                        if (!any(isnan(l)) && !any(isinf(l))) light = min(l, vec3(6.0));
+                    }
+                }
                 break;
             }
+            vec4 y = basis(d);
+            c0 += light * y.x;
+            c1 += light * y.y;
+            c2 += light * y.z;
+            c3 += light * y.w;
         }
-
-        
-        if (rayWeight > 0.0) {
-            accumulatedRadiance /= rayWeight;
-            
-            // Project onto SH basis
-            vec4 basis = shBasis(rayDir);
-            float NoL = max(dot(normal, rayDir), 0.0);
-            vec3 contribution = accumulatedRadiance * NoL;
-            
-            sh0 += contribution * basis.x;
-            sh1 += contribution * basis.y;
-            sh2 += contribution * basis.z;
-            sh3 += contribution * basis.w;
-            totalWeight += 1.0;
-        }
+        float w = 2.0 * kPi / float(uRays) * uIntensity;
+        c0 *= w, c1 *= w, c2 *= w, c3 *= w;
     }
-    
-    // Normalize
-    if (totalWeight > 0.0) {
-        float invWeight = uIntensity / totalWeight;
-        sh0 *= invWeight;
-        sh1 *= invWeight;
-        sh2 *= invWeight;
-        sh3 *= invWeight;
-    }
-    
-    // Store SH coefficients
-    imageStore(uSH0, pixelCoord, vec4(sh0, 1.0));
-    imageStore(uSH1, pixelCoord, vec4(sh1, 0.0));
-    imageStore(uSH2, pixelCoord, vec4(sh2, 0.0));
-    imageStore(uSH3, pixelCoord, vec4(sh3, 0.0));
+    imageStore(uSH0, px, vec4(c0, 1.0));
+    imageStore(uSH1, px, vec4(c1, 0.0));
+    imageStore(uSH2, px, vec4(c2, 0.0));
+    imageStore(uSH3, px, vec4(c3, 0.0));
 }
 )";
 
-// Resolve compute shader source (bilateral upscale + SH decode)
-static const char* kResolveShaderSource = R"(
+// To the screen size: each pixel mixes the traced points around it that lie on its own surface
+// (near in depth, facing the same way) and reads the light with its own normal. Irradiance from
+// L1 SH: E(n) = pi c0 Y0 + 2 pi / 3 sum c1m Y1m(n); written as E / pi.
+static const char* kResolveSource = R"(
 #version 430 core
+layout(local_size_x = 8, local_size_y = 8) in;
 
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
 
-layout(rgba16f, binding = 0) uniform writeonly image2D uOutputTex;
+uniform sampler2D uSH0, uSH1, uSH2, uSH3;  // at the work size
+uniform sampler2D uNormal, uDepth;         // at the screen size
 
-// SH coefficient inputs (at work resolution)
-layout(binding = 0) uniform sampler2D uSH0;
-layout(binding = 1) uniform sampler2D uSH1;
-layout(binding = 2) uniform sampler2D uSH2;
-layout(binding = 3) uniform sampler2D uSH3;
+uniform vec2 uOutputResolution, uWorkResolution;
+uniform vec2 uProj;
+uniform int  uRadius, uDebugMode;
 
-// Full-res G-Buffer for bilateral weighting and debug
-layout(binding = 4) uniform sampler2D uNormalTex;
-layout(binding = 5) uniform sampler2D uDepthTex;
-layout(binding = 6) uniform sampler2D uPositionTex;
-
-uniform vec2 uOutputResolution;
-uniform vec2 uWorkResolution;
-uniform int uBlurRadius;
-uniform float uDepthThreshold;
-uniform float uNormalThreshold;
-uniform int uDebugMode;
-uniform vec3 uCameraPos;
-
-
-// SH basis functions (L1)
-vec4 shBasis(vec3 dir) {
-    return vec4(
-        0.282095,              // L0
-        0.488603 * dir.y,      // L1-1
-        0.488603 * dir.z,      // L1+0
-        0.488603 * dir.x       // L1+1
-    );
-}
-
-// Decode SH to irradiance for a given direction
-vec3 decodeSH(vec3 sh0, vec3 sh1, vec3 sh2, vec3 sh3, vec3 dir) {
-    vec4 basis = shBasis(dir);
-    return max(vec3(0.0), 
-        sh0 * basis.x +
-        sh1 * basis.y +
-        sh2 * basis.z +
-        sh3 * basis.w
-    );
-}
+float ahead(float d) { return uProj.y / (d * 2.0 - 1.0 + uProj.x); }
 
 void main() {
-    ivec2 pixelCoord = ivec2(gl_GlobalInvocationID.xy);
-    if (float(pixelCoord.x) >= uOutputResolution.x || float(pixelCoord.y) >= uOutputResolution.y) {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(uOutputResolution.x) || px.y >= int(uOutputResolution.y)) return;
+    vec2  uv    = (vec2(px) + 0.5) / uOutputResolution;
+    float depth = textureLod(uDepth, uv, 0.0).r;
+    vec3  n     = textureLod(uNormal, uv, 0.0).xyz;
+    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) {
+        imageStore(uOut, px, vec4(0.0, 0.0, 0.0, 1.0));
         return;
     }
-    
-    vec2 uv = (vec2(pixelCoord) + 0.5) / uOutputResolution;
-    
-    // Get full-res surface data
-    vec4 normalData = texture(uNormalTex, uv);
-    vec3 normal = normalize(normalData.xyz);
-    
-    // Use normal to detect sky instead of depth (depth texture has issues)
-    bool isSky = length(normalData.xyz) < 0.01;
-    
-    // Debug modes
-    if (uDebugMode == 3) {
-        // Raw normal texture (without normalize, just abs to see)
-        imageStore(uOutputTex, pixelCoord, vec4(abs(normalData.xyz), 1.0));
-        return;
-    }
-    
-    if (uDebugMode == 4) {
-        // Depth visualization using position distance from camera
-        vec3 worldPos = texture(uPositionTex, uv).xyz;
-        float depth = length(worldPos - uCameraPos);
-        float normalizedDepth = clamp(depth / 50.0, 0.0, 1.0);  // Normalize to 0-50 units
-        imageStore(uOutputTex, pixelCoord, vec4(vec3(normalizedDepth), 1.0));
-        return;
-    }
-    
-    // Skip sky
-    if (isSky) {
-        imageStore(uOutputTex, pixelCoord, vec4(0.0, 0.0, 0.0, 1.0));
-        return;
-    }
-
-    
-    // Bilateral upscale
-    vec3 totalSH0 = vec3(0.0);
-    vec3 totalSH1 = vec3(0.0);
-    vec3 totalSH2 = vec3(0.0);
-    vec3 totalSH3 = vec3(0.0);
-    float totalWeight = 0.0;
-    
-    vec2 workUV = (vec2(pixelCoord) + 0.5) / uOutputResolution;
-    
-    for (int dy = -uBlurRadius; dy <= uBlurRadius; dy++) {
-        for (int dx = -uBlurRadius; dx <= uBlurRadius; dx++) {
-            vec2 offset = vec2(float(dx), float(dy)) / uWorkResolution;
-            vec2 sampleUV = workUV + offset;
-            
-            if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0) {
-                continue;
-            }
-            
-            // Sample neighbor normal (at full res for accuracy)
-            vec2 fullResSampleUV = sampleUV;
-            vec4 sampleNormalData = texture(uNormalTex, fullResSampleUV);
-            vec3 sampleNormal = normalize(sampleNormalData.xyz);
-            
-            // Bilateral weights (normal-based only since depth texture has issues)
-            float normalWeight = pow(max(0.0, dot(normal, sampleNormal)), 32.0);
-            float spatialWeight = exp(-float(dx*dx + dy*dy) / float(uBlurRadius * uBlurRadius + 1));
-            
-            float weight = normalWeight * spatialWeight;
-            
-            if (weight < 0.001) continue;
-            
-            // Sample SH coefficients
-            totalSH0 += texture(uSH0, sampleUV).rgb * weight;
-            totalSH1 += texture(uSH1, sampleUV).rgb * weight;
-            totalSH2 += texture(uSH2, sampleUV).rgb * weight;
-            totalSH3 += texture(uSH3, sampleUV).rgb * weight;
-            totalWeight += weight;
+    n       = normalize(n);
+    float z = ahead(depth);
+    ivec2 work = ivec2(uWorkResolution);
+    ivec2 base = ivec2(floor(uv * uWorkResolution - 0.5));
+    vec3  s0 = vec3(0.0), s1 = vec3(0.0), s2 = vec3(0.0), s3 = vec3(0.0);
+    float total = 0.0;
+    for (int dy = -uRadius; dy <= uRadius + 1; ++dy) {
+        for (int dx = -uRadius; dx <= uRadius + 1; ++dx) {
+            ivec2 q = clamp(base + ivec2(dx, dy), ivec2(0), work - 1);
+            vec2  at = (vec2(q) + 0.5) / uWorkResolution;
+            float dq = textureLod(uDepth, at, 0.0).r;
+            vec3  nq = textureLod(uNormal, at, 0.0).xyz;
+            if (dq >= 0.99999 || dot(nq, nq) < 1e-4) continue;
+            float r2 = float(dx * dx + dy * dy);
+            float w  = exp(-r2 / float(uRadius * uRadius + 1)) * pow(max(dot(n, normalize(nq)), 0.0), 16.0) *
+                      exp(-abs(ahead(dq) - z) / (0.02 + 0.03 * z));
+            if (w < 1e-4) continue;
+            s0 += texelFetch(uSH0, q, 0).rgb * w;
+            s1 += texelFetch(uSH1, q, 0).rgb * w;
+            s2 += texelFetch(uSH2, q, 0).rgb * w;
+            s3 += texelFetch(uSH3, q, 0).rgb * w;
+            total += w;
         }
     }
-    
-    if (totalWeight > 0.0) {
-        totalSH0 /= totalWeight;
-        totalSH1 /= totalWeight;
-        totalSH2 /= totalWeight;
-        totalSH3 /= totalWeight;
-    }
-    
-    // Debug mode: show SH coefficients
+    if (total > 0.0) s0 /= total, s1 /= total, s2 /= total, s3 /= total;
     if (uDebugMode == 1) {
-        vec3 shViz = abs(totalSH0) + abs(totalSH1) + abs(totalSH2) + abs(totalSH3);
-        imageStore(uOutputTex, pixelCoord, vec4(shViz, 1.0));
+        imageStore(uOut, px, vec4(abs(s0) + abs(s1) + abs(s2) + abs(s3), 1.0));
         return;
     }
-    
-    // Decode SH using surface normal
-    vec3 irradiance = decodeSH(totalSH0, totalSH1, totalSH2, totalSH3, normal);
-    
-    // Debug mode: raw radiance
-    if (uDebugMode == 2) {
-        imageStore(uOutputTex, pixelCoord, vec4(irradiance * 2.0, 1.0));
-        return;
-    }
-    
-    imageStore(uOutputTex, pixelCoord, vec4(irradiance, 1.0));
+    vec3 e = max(vec3(0.0), s0 * 0.282095 + (2.0 / 3.0) * 0.488603 * (s1 * n.y + s2 * n.z + s3 * n.x));
+    imageStore(uOut, px, vec4(uDebugMode == 2 ? e * 2.0 : e, 1.0));
 }
 )";
 
 SSGIPass::SSGIPass() = default;
 
-SSGIPass::~SSGIPass() {
-    Shutdown();
-}
+SSGIPass::~SSGIPass() { Shutdown(); }
 
 bool SSGIPass::Init(int width, int height) {
-    if (initialized_) {
-        SE_LOG_WARN("[SSGI] Already initialized, call Shutdown first");
+    if (initialized_) return true;
+    traceShader_ = std::make_shared<ComputeShader>();
+    if (!traceShader_->LoadFromSource(kTraceSource)) {
+        SE_LOG_ERROR("[SSGI] The trace shader did not compile: no screen-space bounce");
+        traceShader_.reset();
         return false;
     }
-    
-    screenWidth_ = width;
-    screenHeight_ = height;
-    workWidth_ = static_cast<int>(width * config_.ResolutionScale);
-    workHeight_ = static_cast<int>(height * config_.ResolutionScale);
-    
-    SE_LOG_INFO("[SSGI] Initializing SSGI pass ({}x{} -> {}x{} work resolution)",
-                width, height, workWidth_, workHeight_);
-    
-    // Create compute shaders
-    raymarchShader_ = std::make_shared<ComputeShader>();
-    if (!raymarchShader_->LoadFromSource(kRaymarchShaderSource)) {
-        printf("[SSGI] ERROR: Failed to compile raymarch shader!\n");
-        SE_LOG_ERROR("[SSGI] Failed to compile raymarch shader");
-        return false;
-    }
-    printf("[SSGI] Raymarch shader compiled successfully, valid=%d\n", raymarchShader_->IsValid());
-    
     resolveShader_ = std::make_shared<ComputeShader>();
-    if (!resolveShader_->LoadFromSource(kResolveShaderSource)) {
-        printf("[SSGI] ERROR: Failed to compile resolve shader!\n");
-        SE_LOG_ERROR("[SSGI] Failed to compile resolve shader");
+    if (!resolveShader_->LoadFromSource(kResolveSource)) {
+        SE_LOG_ERROR("[SSGI] The resolve shader did not compile: no screen-space bounce");
+        traceShader_.reset();
+        resolveShader_.reset();
         return false;
     }
-    printf("[SSGI] Resolve shader compiled successfully, valid=%d\n", resolveShader_->IsValid());
-    
+    screenWidth_  = width;
+    screenHeight_ = height;
+    workWidth_    = std::max(1, static_cast<int>(static_cast<float>(width) * config_.ResolutionScale));
+    workHeight_   = std::max(1, static_cast<int>(static_cast<float>(height) * config_.ResolutionScale));
     CreateTextures();
-    
     initialized_ = true;
-    SE_LOG_INFO("[SSGI] SSGI pass initialized successfully");
     return true;
 }
 
 void SSGIPass::Shutdown() {
     if (!initialized_) return;
-    
-    SE_LOG_INFO("[SSGI] Shutting down SSGI pass");
-    
     DestroyTextures();
-    
-    raymarchShader_.reset();
+    traceShader_.reset();
     resolveShader_.reset();
-    
     initialized_ = false;
 }
 
 void SSGIPass::Resize(int width, int height) {
-    int newWorkW = static_cast<int>(width * config_.ResolutionScale);
-    int newWorkH = static_cast<int>(height * config_.ResolutionScale);
-    
-    if (screenWidth_ == width && screenHeight_ == height && 
-        workWidth_ == newWorkW && workHeight_ == newWorkH && finalRadianceTex_ != 0) return;
-    
-    screenWidth_ = width;
+    const int w = std::max(1, static_cast<int>(static_cast<float>(width) * config_.ResolutionScale));
+    const int h = std::max(1, static_cast<int>(static_cast<float>(height) * config_.ResolutionScale));
+    if (screenWidth_ == width && screenHeight_ == height && workWidth_ == w && workHeight_ == h && finalRadianceTex_ != 0) return;
+    screenWidth_  = width;
     screenHeight_ = height;
-    workWidth_ = newWorkW;
-    workHeight_ = newWorkH;
-    
-    SE_LOG_INFO("[SSGI] Resizing to {}x{} (work: {}x{})", 
-                width, height, workWidth_, workHeight_);
-    
+    workWidth_    = w;
+    workHeight_   = h;
     DestroyTextures();
     CreateTextures();
 }
 
 void SSGIPass::CreateTextures() {
-    // SH coefficient textures at work resolution
-    for (int i = 0; i < 4; i++) {
-        glGenTextures(1, &shCoeffTex_[i]);
-        glBindTexture(GL_TEXTURE_2D, shCoeffTex_[i]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, workWidth_, workHeight_, 0, GL_RGBA, GL_FLOAT, nullptr);
+    auto make = [](uint32_t& tex, int w, int h) {
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_FLOAT, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        printf("[SSGI] Created SH%d texture: ID=%u, size=%dx%d\n", i, shCoeffTex_[i], workWidth_, workHeight_);
-    }
-    
-    // Final radiance texture at full resolution
-    glGenTextures(1, &finalRadianceTex_);
-    glBindTexture(GL_TEXTURE_2D, finalRadianceTex_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, screenWidth_, screenHeight_, 0, GL_RGBA, GL_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    printf("[SSGI] Created final radiance texture: ID=%u, size=%dx%d\n", finalRadianceTex_, screenWidth_, screenHeight_);
-    
+    };
+    for (uint32_t& tex : shCoeffTex_) make(tex, workWidth_, workHeight_);
+    make(finalRadianceTex_, screenWidth_, screenHeight_);
     glBindTexture(GL_TEXTURE_2D, 0);
-    
-    SE_LOG_DEBUG("[SSGI] Created textures: SH[4] at {}x{}, Final at {}x{}",
-                 workWidth_, workHeight_, screenWidth_, screenHeight_);
 }
 
 void SSGIPass::DestroyTextures() {
-    for (int i = 0; i < 4; i++) {
-        if (shCoeffTex_[i]) {
-            glDeleteTextures(1, &shCoeffTex_[i]);
-            shCoeffTex_[i] = 0;
-        }
+    for (uint32_t& tex : shCoeffTex_) {
+        if (tex) glDeleteTextures(1, &tex);
+        tex = 0;
     }
-    
-    if (finalRadianceTex_) {
-        glDeleteTextures(1, &finalRadianceTex_);
-        finalRadianceTex_ = 0;
-    }
+    if (finalRadianceTex_) glDeleteTextures(1, &finalRadianceTex_);
+    finalRadianceTex_ = 0;
 }
 
-void SSGIPass::Execute(
-    uint32_t positionTex,
-    uint32_t normalTex,
-    uint32_t albedoTex,
-    uint32_t emissiveTex,
-    uint32_t depthTex,
-    const glm::mat4& projection,
-    const glm::mat4& view,
-    const glm::mat4& invProjection,
-    const glm::mat4& invView,
-    const glm::vec3& cameraPos
-) {
-    if (!initialized_ || !config_.Enabled) return;
-    
-    // Debug log first few frames
-    static int execCount = 0;
-    if (execCount++ < 5) {
-        printf("[SSGI] Execute: initialized=%d, pos=%u, norm=%u, albedo=%u, emiss=%u, depth=%u, radiance=%u\n",
-            initialized_, positionTex, normalTex, albedoTex, emissiveTex, depthTex, finalRadianceTex_);
-    }
-    
-    // Cache inputs
-    lastPositionTex_ = positionTex;
-    lastNormalTex_ = normalTex;
-    lastAlbedoTex_ = albedoTex;
-    lastEmissiveTex_ = emissiveTex;
-    lastDepthTex_ = depthTex;
-    projection_ = projection;
-    view_ = view;
-    invProjection_ = invProjection;
-    invView_ = invView;
-    cameraPos_ = cameraPos;
-    
-    // Step 1: Raymarch and encode to SH
-    RaymarchAndEncode();
-    
-    // Step 2: Bilateral upscale and resolve
-    BilateralResolve();
-}
+bool SSGIPass::Execute(uint32_t depthTex, uint32_t normalTex, uint32_t albedoTex, uint32_t historyTex, const glm::mat4& projection, const glm::mat4& view,
+                       const glm::mat4& prevViewProj, bool skipGround) {
+    if (!initialized_ || !config_.Enabled || historyTex == 0 || !traceShader_ || !resolveShader_) return false;
+    const glm::mat4 viewProj = projection * view;
+    const glm::vec2 proj(projection[2][2], projection[3][2]);
+    auto bind = [](int unit, uint32_t tex) {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(GL_TEXTURE_2D, tex);
+    };
 
-void SSGIPass::RaymarchAndEncode() {
-    if (!raymarchShader_ || !raymarchShader_->IsValid()) return;
-    
-    raymarchShader_->Bind();
-    
-    // Bind output SH textures
-    glBindImageTexture(0, shCoeffTex_[0], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-    glBindImageTexture(1, shCoeffTex_[1], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-    glBindImageTexture(2, shCoeffTex_[2], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-    glBindImageTexture(3, shCoeffTex_[3], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-    
-    // Bind input textures
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, lastPositionTex_);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, lastNormalTex_);
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, lastAlbedoTex_);
-    glActiveTexture(GL_TEXTURE3);
-    glBindTexture(GL_TEXTURE_2D, lastEmissiveTex_);
-    glActiveTexture(GL_TEXTURE4);
-    glBindTexture(GL_TEXTURE_2D, lastDepthTex_);
-    
-    // Explicitly bind samplers (some drivers ignore layout(binding=X) in compute shaders)
-    raymarchShader_->SetInt("uPositionTex", 0);
-    raymarchShader_->SetInt("uNormalTex", 1);
-    raymarchShader_->SetInt("uAlbedoTex", 2);
-    raymarchShader_->SetInt("uEmissiveTex", 3);
-    raymarchShader_->SetInt("uDepthTex", 4);
-    
-    // Set uniforms
-    raymarchShader_->SetMat4("uProjection", projection_);
-    raymarchShader_->SetMat4("uView", view_);
-    raymarchShader_->SetMat4("uInvProjection", invProjection_);
-    raymarchShader_->SetMat4("uInvView", invView_);
-    raymarchShader_->SetVec3("uCameraPos", cameraPos_);
-    raymarchShader_->SetVec2("uResolution", glm::vec2(workWidth_, workHeight_));
-    raymarchShader_->SetInt("uRayCount", config_.RayCount);
-    raymarchShader_->SetInt("uStepsPerRay", config_.StepsPerRay);
-    raymarchShader_->SetFloat("uMaxDistance", config_.MaxDistance);
-    raymarchShader_->SetFloat("uFalloffExponent", config_.FalloffExponent);
-    raymarchShader_->SetFloat("uIntensity", config_.Intensity);
-    
-    // Light uniforms for direct light contribution in GI
-    raymarchShader_->SetVec3("uLightDirection", lightDirection_);
-    raymarchShader_->SetVec3("uLightColor", lightColor_);
-    raymarchShader_->SetFloat("uLightIntensity", lightIntensity_);
+    traceShader_->Bind();
+    for (int i = 0; i < 4; ++i) glBindImageTexture(i, shCoeffTex_[i], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    bind(0, depthTex);
+    bind(1, normalTex);
+    bind(2, albedoTex);
+    bind(3, historyTex);
+    traceShader_->SetInt("uDepth", 0);
+    traceShader_->SetInt("uNormal", 1);
+    traceShader_->SetInt("uAlbedo", 2);
+    traceShader_->SetInt("uHistory", 3);
+    traceShader_->SetMat4("uViewProj", viewProj);
+    traceShader_->SetMat4("uInvViewProj", glm::inverse(viewProj));
+    traceShader_->SetMat4("uPrevViewProj", prevViewProj);
+    traceShader_->SetVec2("uProj", proj);
+    traceShader_->SetVec2("uResolution", glm::vec2(workWidth_, workHeight_));
+    traceShader_->SetInt("uRays", std::max(1, config_.RayCount));
+    traceShader_->SetInt("uSteps", std::max(1, config_.StepsPerRay));
+    traceShader_->SetFloat("uReach", config_.MaxDistance);
+    traceShader_->SetFloat("uIntensity", config_.Intensity);
+    traceShader_->SetFloat("uSkipGround", skipGround ? 1.0f : 0.0f);
+    traceShader_->DispatchAndWait((workWidth_ + 7) / 8, (workHeight_ + 7) / 8, 1);
 
-    
-    uint32_t groupsX = (workWidth_ + 7) / 8;
-    uint32_t groupsY = (workHeight_ + 7) / 8;
-    raymarchShader_->DispatchAndWait(groupsX, groupsY, 1);
-}
-
-void SSGIPass::BilateralResolve() {
-    if (!resolveShader_ || !resolveShader_->IsValid()) return;
-    
     resolveShader_->Bind();
-    
-    // Bind output
     glBindImageTexture(0, finalRadianceTex_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-    
-    // Bind SH inputs
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, shCoeffTex_[0]);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, shCoeffTex_[1]);
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, shCoeffTex_[2]);
-    glActiveTexture(GL_TEXTURE3);
-    glBindTexture(GL_TEXTURE_2D, shCoeffTex_[3]);
-    
-    // Full-res normal and depth
-    glActiveTexture(GL_TEXTURE4);
-    glBindTexture(GL_TEXTURE_2D, lastNormalTex_);
-    glActiveTexture(GL_TEXTURE5);
-    glBindTexture(GL_TEXTURE_2D, lastDepthTex_);
-    glActiveTexture(GL_TEXTURE6);
-    glBindTexture(GL_TEXTURE_2D, lastPositionTex_);
-    
-    // Explicitly bind samplers
+    for (int i = 0; i < 4; ++i) bind(i, shCoeffTex_[i]);
+    bind(4, normalTex);
+    bind(5, depthTex);
     resolveShader_->SetInt("uSH0", 0);
     resolveShader_->SetInt("uSH1", 1);
     resolveShader_->SetInt("uSH2", 2);
     resolveShader_->SetInt("uSH3", 3);
-    resolveShader_->SetInt("uNormalTex", 4);
-    resolveShader_->SetInt("uDepthTex", 5);
-    resolveShader_->SetInt("uPositionTex", 6);
-    
-    // Set uniforms
+    resolveShader_->SetInt("uNormal", 4);
+    resolveShader_->SetInt("uDepth", 5);
     resolveShader_->SetVec2("uOutputResolution", glm::vec2(screenWidth_, screenHeight_));
     resolveShader_->SetVec2("uWorkResolution", glm::vec2(workWidth_, workHeight_));
-    resolveShader_->SetInt("uBlurRadius", config_.BlurRadius);
-    resolveShader_->SetFloat("uDepthThreshold", config_.DepthThreshold);
-    resolveShader_->SetFloat("uNormalThreshold", config_.NormalThreshold);
+    resolveShader_->SetVec2("uProj", proj);
+    resolveShader_->SetInt("uRadius", std::max(0, config_.BlurRadius));
     resolveShader_->SetInt("uDebugMode", config_.DebugMode);
-    resolveShader_->SetVec3("uCameraPos", cameraPos_);
-
-    
-    uint32_t groupsX = (screenWidth_ + 7) / 8;
-    uint32_t groupsY = (screenHeight_ + 7) / 8;
-    resolveShader_->DispatchAndWait(groupsX, groupsY, 1);
+    resolveShader_->DispatchAndWait((screenWidth_ + 7) / 8, (screenHeight_ + 7) / 8, 1);
+    glActiveTexture(GL_TEXTURE0);
+    return true;
 }
 
-} // namespace se
+}  // namespace se
