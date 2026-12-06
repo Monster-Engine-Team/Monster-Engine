@@ -190,14 +190,17 @@ float owCaustics(vec3 p) {
 // The swells' part of the water's slope at the pixel (none without them, OceanSurface), from where
 // its water is at rest and how much of their height the depth lets through (both handed on by the
 // vertex shader); with the fold of the face there and the slope's variance dropped as sub-pixel.
-vec2 owSwellSlope(float fp, out vec2 rest, out float shoal, out float fold, out float lost) {
-    rest  = v_TexCoord;
-    shoal = v_LightUV.x;
-    fold  = 1.0;
-    lost  = 0.0;
+// (Also the fold a moment before, and the shore's numbers: set-up, breaking, depth, significant height.)
+vec2 owSwellSlope(float fp, out vec2 rest, out float shoal, out float fold, out vec3 before, out float lost, out vec4 all) {
+    rest   = v_TexCoord;
+    shoal  = v_LightUV.x;
+    fold   = 1.0;
+    before = vec3(1.0);
+    lost   = 0.0;
+    all    = vec4(0.0, 0.0, 1e3, 0.0);
     if (uWaveCount <= 0) return vec2(0.0);
     vec3 n;
-    owSwellSurface(rest, uShadingTime, shoal, fp, n, fold, lost);
+    owSwellSurface(rest, uShadingTime, shoal, fp, n, fold, before, lost, all);
     return -n.xz / max(n.y, 0.2);
 }
 
@@ -286,7 +289,9 @@ vec3 owSkyIrradiance(vec3 n) {
 vec4 owShadeWaterBelow(vec3 p, vec3 v, float dist, float fp) {
     float lost, swellLost, shoal, fold;
     vec2  rest;
-    vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost) + owSwellSlope(fp, rest, shoal, fold, swellLost);
+    vec3  before;
+    vec4  all;
+    vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost) + owSwellSlope(fp, rest, shoal, fold, before, swellLost, all);
     lost       += swellLost;
     vec4  wm    = owWaterMap(p.xz);
     slope      += wm.zw * kOwRippleSteep;
@@ -324,7 +329,9 @@ vec4 owShadeWater() {
     if (eye.y < p.y) return owShadeWaterBelow(p, v, dist, fp);
     float lost, swellLost, shoal, fold;
     vec2  rest;
-    vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost) + owSwellSlope(fp, rest, shoal, fold, swellLost);
+    vec3  before;
+    vec4  all;
+    vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost) + owSwellSlope(fp, rest, shoal, fold, before, swellLost, all);
     lost       += swellLost;
     vec4  wm    = owWaterMap(p.xz);  // the ripples and foam of what goes on in it
     slope      += wm.zw * kOwRippleSteep;
@@ -433,13 +440,27 @@ vec4 owShadeWater() {
         if (f0 > -1e8) {
             // (A spilling crest is a sheet of white: past full, so the lace fills in.)
             float w = 1.4 * smoothstep(f0 + 0.04, f0 - 0.03, fold);
-            w = max(w, 0.9 * smoothstep(f0 + 0.04, f0 - 0.03, owSwellFold(rest, uShadingTime - 0.8, shoal)));
-            w = max(w, 0.6 * smoothstep(f0 + 0.04, f0 - 0.03, owSwellFold(rest, uShadingTime - 1.9, shoal)));
-            w = max(w, 0.35 * smoothstep(f0 + 0.04, f0 - 0.03, owSwellFold(rest, uShadingTime - 3.4, shoal)));
+            w = max(w, 0.9 * smoothstep(f0 + 0.04, f0 - 0.03, before.x));
+            w = max(w, 0.6 * smoothstep(f0 + 0.04, f0 - 0.03, before.y));
+            w = max(w, 0.35 * smoothstep(f0 + 0.04, f0 - 0.03, before.z));
             crest = w * smoothstep(0.1, 0.45, owNoise(rest * 0.31 + 4.7) + 0.3 * w);
         }
-        float rise = (p.y - uWaveShape.x) / max(shoal * uWaveShape.w, 0.05);
-        float surf = (1.0 - smoothstep(0.5, 0.95, shoal)) * step(0.02, shoal) * smoothstep(-0.2, 0.5, rise);
+        // Surf, where the shore's numbers say the depth breaks the waves (all.y): the white water
+        // of each broken crest rides on its front (where the face is squeezed: its fold low) and is
+        // left behind it as a lace fading over the next seconds; over the inner surf a scum of old
+        // foam stays on the water between the waves.
+        float surf;
+        if (uWaveShoreOn == 1) {
+            float brk  = smoothstep(0.08, 0.45, all.y);
+            float bore = smoothstep(0.72, 0.38, fold);
+            bore = max(bore, 0.75 * smoothstep(0.72, 0.38, before.x));
+            bore = max(bore, 0.5 * smoothstep(0.72, 0.38, before.y));
+            bore = max(bore, 0.3 * smoothstep(0.72, 0.38, before.z));
+            surf = brk * (1.5 * bore + 0.3 * smoothstep(0.3, 0.75, all.y));
+        } else {  // (the old cap: white where it cut the waves down)
+            float rise = (p.y - uWaveShape.x) / max(shoal * uWaveShape.w, 0.05);
+            surf = (1.0 - smoothstep(0.5, 0.95, shoal)) * step(0.02, shoal) * smoothstep(-0.2, 0.5, rise);
+        }
         crest      = max(crest, surf);
         crestShare = 1.0;
     }

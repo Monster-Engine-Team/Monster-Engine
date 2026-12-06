@@ -1,186 +1,65 @@
 # SSGI Pass
 
-Screen-Space Global Illumination (SSGI) approximates indirect lighting bounced from visible surfaces, adding realistic color bleeding and ambient light.
+Light bounced off what is on the screen, out to `MaxDistance` (8 m). It is the same idea as the
+2 m `BouncePass` (`SceneRenderer::SetScreenBounce`), further out, and takes its place while on.
 
 ---
 
-## Overview
+## What it does
 
-SSGI traces rays in screen space to gather indirect lighting from nearby surfaces. The implementation uses:
-- Horizon-based ray marching
-- Spherical harmonics for light encoding
-- Bilateral denoising
+1. **Trace** (compute, at `ResolutionScale` of the screen). From each point `RayCount` rays go
+   over its half-sphere, turned by a per-pixel angle so that neighbours look in other directions.
+   Along a ray the depth buffer is tested at `StepsPerRay` points that grow apart with the
+   distance. A point that has gone behind what the screen shows, by less than a surface there
+   could be thick (0.3 m + 2 cm per metre away), has met it; one further behind is passing behind
+   something nearer the eye and goes on.
+2. **What comes back.** A surface met gives the light it sent out in the **last frame** (the
+   picture before the lens, reprojected): shadowed parts dark, lit parts lit, lamps and emissive
+   surfaces as drawn. It counts only if it faces the ray, is not a mirror, and its own bounce is
+   **not baked** (G-buffer albedo alpha over 0.5): a baked surface's bounce is in the lightmap and
+   the probes already. With the ground's bounce given whole (`SetGroundBounce`), what faces up is
+   left out too.
+3. **Kept as L1 spherical harmonics**: each ray weighs 2 pi / N (uniform over the half-sphere);
+   rays that meet nothing add nothing.
+4. **Resolve** (compute, at the screen size). Each pixel mixes the traced points around it that lie
+   on its own surface (near in depth, facing the same way) and reads the light back with its own
+   normal: E(n) = pi c0 Y0 + 2 pi / 3 sum c1m Y1m(n).
+
+Output: irradiance / pi (`GetRadianceTexture`). The scene shaders add `diffuse colour x it` to the
+indirect light (`uGIMap`, with `uGIIntensity` 1: `Intensity` is applied in the pass).
+
+It needs last frame's picture: the renderer keeps one whenever SSGI or screen reflections are on.
+Without it (the first frame) `Execute` returns false and nothing is added.
 
 ---
 
-## Enabling SSGI
+## Enabling
 
 ```cpp
-// Access through SceneRenderer
-auto* ssgi = sceneRenderer.GetSSGIPass();
-
-ssgi->SetEnabled(true);
+sceneRenderer.SetSSGIEnabled(true);
+se::SSGIConfig& config = sceneRenderer.GetSSGIConfig();
 ```
+
+| Property          | Default | What it is                                                     |
+|-------------------|---------|----------------------------------------------------------------|
+| `Enabled`         | `false` | on / off                                                       |
+| `ResolutionScale` | `0.5`   | the rays are traced at this fraction of the screen             |
+| `RayCount`        | `8`     | rays from each traced point                                    |
+| `StepsPerRay`     | `12`    | depth tests along each, closer together near the start         |
+| `MaxDistance`     | `8.0`   | metres a ray goes                                              |
+| `Intensity`       | `1.0`   | 1: as much light as the surfaces met sent out                  |
+| `BlurRadius`      | `2`     | traced points (each way) mixed into a screen pixel             |
+| `DebugMode`       | `0`     | 1: the SH coefficients; 2: the light it adds, x2               |
 
 ---
 
-## Configuration
+## What went wrong before (2026-12-05)
 
-```cpp
-se::SSGIConfig& config = ssgi->GetConfig();
-
-config.Enabled = true;
-config.ResolutionScale = 0.5f;   // Half resolution for performance
-config.RayCount = 8;              // Rays per pixel
-config.StepsPerRay = 16;          // March steps per ray
-config.MaxDistance = 20.0f;       // World units
-config.Intensity = 1.0f;          // Output multiplier
-```
-
-### Properties
-
-| Property | Type | Default | Description |
-|----------|------|---------|-------------|
-| `Enabled` | `bool` | `false` | Enable SSGI |
-| `ResolutionScale` | `float` | `0.5` | Render at fraction of screen |
-| `RayCount` | `int` | `8` | Rays traced per pixel |
-| `StepsPerRay` | `int` | `16` | March steps per ray |
-| `MaxDistance` | `float` | `20.0` | Maximum ray distance |
-| `Intensity` | `float` | `1.0` | Output multiplier |
-| `FalloffExponent` | `float` | `2.0` | Distance falloff |
-| `BlurRadius` | `int` | `2` | Bilateral blur radius |
-| `DepthThreshold` | `float` | `0.1` | Blur depth threshold |
-| `NormalThreshold` | `float` | `0.9` | Blur normal threshold |
-| `DebugMode` | `int` | `0` | Debug visualization |
-
----
-
-## Algorithm
-
-```mermaid
-graph TB
-    subgraph Input
-        POS[Position Buffer]
-        NORM[Normal Buffer]
-        ALB[Albedo Buffer]
-        EMIT[Emissive Buffer]
-    end
-    
-    subgraph Raymarch Pass
-        RM[Ray March in Screen Space]
-        SH[Encode to Spherical Harmonics]
-    end
-    
-    subgraph Resolve Pass
-        RES[Decode SH]
-        BLUR[Bilateral Denoise]
-        OUT[Final Radiance]
-    end
-    
-    POS --> RM
-    NORM --> RM
-    ALB --> RM
-    EMIT --> RM
-    RM --> SH
-    SH --> RES
-    RES --> BLUR
-    BLUR --> OUT
-```
-
----
-
-## Debug Modes
-
-```cpp
-config.DebugMode = 0;  // Off - normal rendering
-config.DebugMode = 1;  // Show SH coefficients
-config.DebugMode = 2;  // Show raw radiance
-config.DebugMode = 3;  // Show normals
-```
-
----
-
-## Light Data
-
-Provide sun information for better GI:
-
-```cpp
-ssgi->SetLightData(
-    glm::vec3(0.3f, 1.0f, 0.2f),  // direction
-    glm::vec3(1.0f, 0.95f, 0.9f), // color
-    2.0f                           // intensity
-);
-```
-
----
-
-## Output
-
-Access the GI texture:
-
-```cpp
-uint32_t giTex = ssgi->GetRadianceTexture();
-```
-
-Debug SH textures:
-
-```cpp
-uint32_t sh0 = ssgi->GetSHTexture(0);
-uint32_t sh1 = ssgi->GetSHTexture(1);
-// etc.
-```
-
----
-
-## Example Settings
-
-```cpp
-// Quality preset
-config.RayCount = 16;
-config.StepsPerRay = 32;
-config.ResolutionScale = 0.75f;
-config.BlurRadius = 3;
-
-// Performance preset
-config.RayCount = 4;
-config.StepsPerRay = 8;
-config.ResolutionScale = 0.5f;
-config.BlurRadius = 2;
-
-// Subtle GI
-config.Intensity = 0.5f;
-config.MaxDistance = 10.0f;
-
-// Strong GI (stylized)
-config.Intensity = 2.0f;
-config.MaxDistance = 30.0f;
-```
-
----
-
-## Performance Considerations
-
-| Setting | Impact |
-|---------|--------|
-| `ResolutionScale` | **High** - use 0.5 for 4x fewer pixels |
-| `RayCount` | **Medium** - more rays = more accuracy |
-| `StepsPerRay` | **Medium** - more steps = longer rays |
-| `BlurRadius` | **Low** - bilateral blur is efficient |
-
-Recommended for 60 FPS:
-- Desktop: `ResolutionScale = 0.5`, `RayCount = 8`
-- Laptop: `ResolutionScale = 0.5`, `RayCount = 4`
-
----
-
-## Integration
-
-SSGI output is automatically applied to the scene lighting if enabled. The GI contribution is multiplied with albedo and added to the final color:
-
-```glsl
-vec3 gi = texture(uGIMap, uv).rgb * albedo;
-finalColor += gi;
-```
+The pass this replaced lit every surface it met with the sun's colour times its albedo, shadowed
+or not, plus a tenth of the albedo; divided by the rays that met something rather than by all of
+them; took 0.5 m as the least thickness; and sent the same rays from every pixel. On a baked level
+that came out as washed, blotched stairs and smears on the floor around a character, on top of the
+baked bounce.
 
 ---
 

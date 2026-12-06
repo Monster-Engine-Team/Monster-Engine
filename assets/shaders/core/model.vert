@@ -1,4 +1,4 @@
-#version 330 core
+#version 430 core
 
 // Vertex layout for loaded models (Position, Normal, TexCoord, Tangent, Bitangent)
 layout(location = 0) in vec3 a_Position;
