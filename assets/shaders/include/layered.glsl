@@ -15,10 +15,10 @@ uniform vec4 uLayerWhere[8];  // height from, to, soft; base share
 uniform vec4 uLayerSlope[8];  // slope (normal.y) from, to, soft; noise
 uniform vec4 uLayerLook[8];   // 1 / tile m, noise scale, roughness x, flags (1 fills hollows, 2 three-way)
 uniform vec4 uLayerTint[8];  // tint; w: the share of its bands it covers, in patches (1 all)
-uniform vec4 uLayersAll;     // blend depth, debug view (1 the layers in colours, 2 + k how much of layer k shows)
+uniform vec4 uLayersAll;     // blend depth, debug view (1 the layers in colours, 2 + k how much of layer k shows), 1: paint channels 4..7 too
 uniform vec4 uLayersWet;     // wet below, wet soft, dry again below, a film of water below
 uniform vec4 uLayerPaint[8];  // x the paint's channel it is painted by (-1 none), y the paint's edge soft, z 1: where the channel is not, w the edge's level
-uniform vec4 uLayersPaint;    // xy the paint's corner (x, z), zw 1 / its size (m); 0: no paint (else the array's last slice)
+uniform vec4 uLayersPaint;    // xy the paint's corner (x, z), zw 1 / its size (m); 0: no paint (else the slice after the noise, channels 4..7 the next)
 
 // One layer read at a point: colour (alpha: relief 0..1), the world normal its map gives, and ARM.
 struct LayerRead {
@@ -115,7 +115,7 @@ LayerRead lyRead(int k, vec3 p, vec3 n, vec3 gx, vec3 gy, bool normals) {
 // Its share by rule at p (0..1): inside its bands, the edges going over `soft`, moved by noise up
 // to `noise` x 3 of their width (so they wander, and stay put inside the band). Far from an edge
 // (further than the noise can move it) no noise is worked out.
-float lyShare(int k, vec3 p, vec3 n, vec4 paint) {
+float lyShare(int k, vec3 p, vec3 n, vec4 paint, vec4 paint2) {
     vec4  wh    = uLayerWhere[k], sl = uLayerSlope[k];
     float m     = min(min((p.y - wh.x) / wh.z, (wh.y - p.y) / wh.z), min((n.y - sl.x) / sl.z, (sl.y - n.y) / sl.z));
     float reach = sl.w * 3.0;
@@ -129,7 +129,8 @@ float lyShare(int k, vec3 p, vec3 n, vec4 paint) {
     // Painted: only where the paint has it, its edge wandering as the rules' do.
     int pc = int(uLayerPaint[k].x);
     if (pc >= 0 && s > 0.0) {
-        float v      = uLayerPaint[k].z > 0.5 ? 1.0 - paint[pc] : paint[pc];
+        float ch     = pc < 4 ? paint[pc] : paint2[pc - 4];
+        float v      = uLayerPaint[k].z > 0.5 ? 1.0 - ch : ch;
         float wander = reach * (lyNoise(p.xz * uLayerLook[k].y + float(k) * 13.7)[k % 3] * 2.0 - 1.0);
         s *= smoothstep(-0.5, 0.5, (v - uLayerPaint[k].w) / uLayerPaint[k].y + wander);
     }
@@ -149,17 +150,20 @@ void layeredSurface(vec3 p, vec3 n, out vec3 normal, out vec3 base, out float ro
     float far     = smoothstep(0.15, 1.2, max(length(abs(gx) + abs(gy)), 1e-4));
     bool  normals = far < 0.99;
     // The paint at p, read once for all the layers it paints.
-    vec4 paint = vec4(0.0);
+    vec4 paint = vec4(0.0), paint2 = vec4(0.0);
     {
         vec2 uv = (p.xz - uLayersPaint.xy) * uLayersPaint.zw;
-        if (uLayersPaint.z > 0.0 && uv.x >= 0.0 && uv.y >= 0.0 && uv.x <= 1.0 && uv.y <= 1.0) paint = textureLod(uLayers, vec3(uv, float(uLayerCount * 3 + 1)), 0.0);
+        if (uLayersPaint.z > 0.0 && uv.x >= 0.0 && uv.y >= 0.0 && uv.x <= 1.0 && uv.y <= 1.0) {
+            paint = textureLod(uLayers, vec3(uv, float(uLayerCount * 3 + 1)), 0.0);
+            if (uLayersAll.z > 0.5) paint2 = textureLod(uLayers, vec3(uv, float(uLayerCount * 3 + 2)), 0.0);
+        }
     }
     // The topmost layer that is all there: nothing under it is seen. (The shares worked out on
     // the way down are kept for the way up.)
     float shares[8];
     int   first = 0;
     for (int k = L - 1; k > 0; --k) {
-        shares[k] = lyShare(k, p, n, paint);
+        shares[k] = lyShare(k, p, n, paint, paint2);
         if (shares[k] >= 0.999) {
             first = k;
             break;

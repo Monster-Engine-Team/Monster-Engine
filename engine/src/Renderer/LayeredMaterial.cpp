@@ -197,6 +197,10 @@ std::shared_ptr<LayeredMaterial> LayeredMaterial::Create(const LayeredMaterialDe
     if (!desc.paint.empty() && !painted) m->warnings_.push_back("paint: not size x size RGBA, or no rectangle: left out");
     if (painted) slices.push_back(desc.paint);
     m->painted_ = painted;
+    const bool painted2 = painted && desc.paint2.size() == texels * 4u;
+    if (!desc.paint2.empty() && !painted2) m->warnings_.push_back("paint2: not size x size RGBA, or no paint: left out");
+    if (painted2) slices.push_back(desc.paint2);
+    m->painted2_ = painted2;
 
     SE_LOAD_SCOPE("layered material: gpu upload and mips");
     int levels = 1;
@@ -216,7 +220,7 @@ std::shared_ptr<LayeredMaterial> LayeredMaterial::Create(const LayeredMaterialDe
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 
     for (const std::string& w : m->warnings_) SE_LOG_WARN("LayeredMaterial: {}", w);
-    SE_LOG_INFO("LayeredMaterial: {} layers, {} px, {} slices", L, size, L * 3 + 1);
+    SE_LOG_INFO("LayeredMaterial: {} layers, {} px, {} slices", L, size, slices.size());
     return m;
 }
 
@@ -235,7 +239,8 @@ void LayeredMaterial::Apply(Shader& shader, int unit, int debug) const {
         slope[k] = {l.slopeLo, l.slopeHi, std::max(l.slopeSoft, 1e-3f), l.noise};
         look[k]  = {1.0f / std::max(l.tile, 0.01f), l.noiseScale, l.roughness, (l.fillsHollows ? 1.0f : 0.0f) + (l.triplanar ? 2.0f : 0.0f)};
         tint[k]  = {l.tint, std::clamp(l.patches, 0.0f, 1.0f)};
-        paint[k] = {painted_ && l.paint >= 0 && l.paint < 4 ? static_cast<float>(l.paint) : -1.0f, std::max(l.paintSoft, 1e-3f), l.paintInverse ? 1.0f : 0.0f, l.paintLevel};
+        const bool read = (painted_ && l.paint >= 0 && l.paint < 4) || (painted2_ && l.paint >= 4 && l.paint < 8);
+        paint[k]        = {read ? static_cast<float>(l.paint) : -1.0f, std::max(l.paintSoft, 1e-3f), l.paintInverse ? 1.0f : 0.0f, l.paintLevel};
     }
     shader.setInt("uLayerCount", L);
     shader.setVec4Array("uLayerWhere", where, L);
@@ -245,7 +250,7 @@ void LayeredMaterial::Apply(Shader& shader, int unit, int debug) const {
     shader.setVec4Array("uLayerPaint", paint, L);
     const glm::vec4& r = desc_.paintRect;
     shader.setVec4("uLayersPaint", painted_ ? glm::vec4(r.x, r.y, 1.0f / r.z, 1.0f / r.w) : glm::vec4(0.0f));
-    shader.setVec4("uLayersAll", glm::vec4(std::max(desc_.blendDepth, 0.01f), static_cast<float>(debug), 0.0f, 0.0f));
+    shader.setVec4("uLayersAll", glm::vec4(std::max(desc_.blendDepth, 0.01f), static_cast<float>(debug), painted2_ ? 1.0f : 0.0f, 0.0f));
     shader.setVec4("uLayersWet", glm::vec4(desc_.wetTop, std::max(desc_.wetSoft, 1e-3f), desc_.wetBottom, desc_.wetGlossTop));
 }
 

@@ -55,7 +55,8 @@ struct MaterialLayerDesc {
     float patches = 1.0f;
     bool  fillsHollows = false;   // laid first in the low places of what is under it (else on its own highs)
     bool  triplanar    = false;   // on steep faces, projected along x and z too
-    // Painted: its share by rule times the paint's channel `paint` (0..3, LayeredMaterialDesc::paint)
+    // Painted: its share by rule times the paint's channel `paint` (0..3 LayeredMaterialDesc::paint,
+    // 4..7 paint2's)
     // there, the paint's edge (at `paintLevel` of it) going over `paintSoft` of the paint's range and
     // moved by the same noise as the rules' edges. -1: not painted (the rules alone).
     int   paint      = -1;
@@ -84,6 +85,8 @@ struct LayeredMaterialDesc {
     // no paint. Empty: none.
     std::vector<uint8_t> paint;
     glm::vec4            paintRect{0.0f};
+    // Four more channels (4..7), the same size over the same rectangle; read only with `paint`.
+    std::vector<uint8_t> paint2;
 };
 
 class LayeredMaterial {
@@ -114,7 +117,8 @@ class LayeredMaterial {
     LayeredMaterialDesc      desc_;
     uint32_t                 array_ = 0;
     std::vector<std::string> warnings_;
-    bool                     painted_ = false;  // the paint is the array's last slice
+    bool                     painted_ = false;   // the paint is the slice after the noise
+    bool                     painted2_ = false;  // and paint2 the one after it
 };
 
 }  // namespace se
