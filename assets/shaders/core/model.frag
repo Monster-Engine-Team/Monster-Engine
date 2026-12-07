@@ -10,7 +10,6 @@
 #include "../include/shading_standard.glsl"
 #include "../include/pbr_ibl.glsl"
 #include "../include/pbr_fog.glsl"
-#include "../include/pbr_contact_shadows.glsl"
 #include "../include/point_lights.glsl"
 #include "../include/scene_light.glsl"
 #include "../include/sun_shadow.glsl"
@@ -162,11 +161,6 @@ uniform mat4 uProjection;
 // Debug modes: 0=off, 1=AO only, 2=Normals, 3=Roughness, 4=Metallic
 uniform int uDebugMode;
 
-// Contact Shadows
-uniform sampler2D uDepthBuffer;
-uniform int uContactShadowsEnabled;
-uniform int uContactShadowSteps;
-uniform float uContactShadowMaxDistance;
 uniform vec2 uScreenSize;
 
 // -----------------------------------------------------------------------------
@@ -415,17 +409,6 @@ void main() {
     float visibility = 1.0 - shadow * sunShadowStrength();
     // The last centimetres of the sun's shadow, where things touch (contact_shadow.glsl).
     if (visibility > 0.0 && light.NoL > 0.0) visibility *= mix(1.0, contactLit(v_FragPos, normal, light.l, 1e6, 10), sunShadowStrength() * smoothstep(0.08, 0.35, light.NoL));
-
-    // Apply contact shadows (screen-space detail shadows)
-    if (uContactShadowsEnabled == 1 && visibility > 0.0 && light.NoL > 0.0) {
-        int steps = uContactShadowSteps > 0 ? uContactShadowSteps : 16;
-        float maxDist = uContactShadowMaxDistance > 0.0 ? uContactShadowMaxDistance : 0.5;
-        float contactShadow = contactShadowDirectional(
-            uDepthBuffer, v_FragPos, light.l, uView, uProjection,
-            uScreenSize, steps, maxDist
-        );
-        visibility *= (1.0 - contactShadow * 0.5);
-    }
 
     // Screen-space ambient occlusion, where the renderer made it (the corners of a room, under
     // furniture): the darker of it and the material's own.
