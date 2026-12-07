@@ -20,10 +20,12 @@ against it from its own worktree `C:\dev\gta-vulkan`, build dir `C:\dev\_build\g
 
 Porting 2266 call sites to a new API first would have left the renderer half GL, half new for a
 long time. Instead `engine/src/gfx/vkgl/` implements the GL functions the engine, the game and
-ImGui call, on Vulkan 1.4. With `SE_GFX=vulkan`, `GraphicsContext::Init` creates the Vulkan device
-and loads glad with vkgl's function table (`gladLoadGLLoader(vkgl::GetProc)`), so every `gl*` call
-in the tree runs on Vulkan with no change at the call site. Without `SE_GFX` the engine opens a
-GL 4.3 context as before.
+ImGui call, on Vulkan 1.4. `GraphicsContext::Init` creates the Vulkan device and loads glad with
+vkgl's function table (`gladLoadGLLoader(vkgl::GetProc)`), so every `gl*` call in the tree runs on
+Vulkan with no change at the call site. Vulkan is the default since 2026-12-07. `SE_GFX=gl` opens
+a GL 4.3 context as before, and so does a PC with no device that has Vulkan 1.4, shader objects,
+depth clip control, dynamic rendering and synchronization2 (probed with a throwaway instance before
+the window opens). `vulkan-1.dll` is delay-loaded, so a PC without a Vulkan driver starts on GL.
 
 - `VkGlDevice.cpp`: instance, device, swapchain, frames in flight, present, diagnostics switches.
 - `VkGlResources.cpp`: textures, samplers, buffers, uploads, read-backs, copies, mipmaps.
@@ -67,7 +69,13 @@ indirect draws, recording on several threads, async compute), measured one by on
   framebuffer bind, ended by a bind change, a dispatch or a transfer; the next scope loads.
 - **Buffers.** A buffer updated after creation is renamed: each update takes a fresh slice of a
   per-frame ring (draws already recorded keep the old slice), so `glBufferData` per frame works.
-  Static buffers are device-local, filled through staging.
+  Static buffers are device-local, filled through staging. A dynamic buffer nobody writes for 3
+  frames moves to device memory at the next frame start (the engine creates many buffers as
+  `GL_DYNAMIC_DRAW` and fills them once: 371 of them were copied into the ring every frame, 30 MB a
+  frame); its next write sends it back to the ring.
+- **Vertex input.** Each VAO keeps the vertex input descriptions it built for its last 4 programs
+  (a mesh goes through shadow, depth and colour programs in a frame), rebuilt only when the VAO,
+  a buffer or a program changes.
 - **Read-backs and `glFinish`.** Submit what is recorded, wait, read, go on with a new command
   buffer.
 - **Frames in flight:** 2.
@@ -79,11 +87,13 @@ indirect draws, recording on several threads, async compute), measured one by on
 
 The SDK's glslang and SPIRV-Tools libraries need MSVC 14.44's STL (`__std_search_1` and other
 `__std_*` symbols). Visual Studio's v143 default may be pinned to an older toolset, so configure
-the Vulkan build folder with `-T v143,version=14.44` (game: `scripts\build.ps1 -Toolset 14.44`).
+the build folder with `-T v143,version=14.44`. Below MSVC 19.44 the engine's CMake turns Vulkan
+off (GL-only build). The game's `scripts\build.ps1` picks the newest 14.44+ toolset of VS 2022 by
+itself and configures a folder made with another toolset again (one full rebuild).
 
 ## Switches
 
-- `SE_GFX=vulkan`: run on Vulkan.
+- `SE_GFX=gl` (or `opengl`): run on OpenGL.
 - `SE_VK_VALIDATION=1`: validation layer; its messages are logged as `[vk] ...` warnings.
 - `SE_VK_TRACE=<frame>` or `SE_VK_TRACE=read`: print every scope, draw, dispatch, clear and copy
   of one frame as `## vk ...` lines (`read`: the frame after the first `GL_FRONT` read, i.e. the
@@ -109,6 +119,15 @@ the Vulkan build folder with `-T v143,version=14.44` (game: `scripts\build.ps1 -
   timers read higher because a GL pass includes the GPU waiting for the driver to feed it.)
 - Per draw after that work (`SE_VK_PROFILE=1`): descriptors 0.47 us, vertex input 0.68 us, state
   0.08 us; about 2300 draws and 66 000 `glUniform*` calls a frame.
+- Then (same level, now about 3000 draws a frame with the night yard's bags): vertex input baked per
+  VAO and program (rebuilds went from 0.55 to 0.002 a draw) and unwritten dynamic buffers moved to
+  device memory (their ring copies went from 30.7 to 0.08 MB a frame; all ring copies together
+  are 0.5 MB a frame now): vertex input 0.79 to 0.30 us a draw,
+  Vulkan frame 14.5 to 12.9 ms (78 fps) with another build running on the same CPU. Vulkan is the
+  default from here. `Shader::getUniformLocation` looks a name up by its address first (the engine
+  passes literals), then by its text.
+- `SE_VK_PROFILE=1` also prints, per draw, vertex input rebuilds and their causes, and the ring
+  copies a frame by cause (`## vk ring copies ...`).
 - SPIR-V cache: glslang's output is kept in the engine's DiskCache (kinds `vkspirv`, `vkglsl`). Cold,
   glslang takes about 460 ms for the 49 programs of a run; warm, 0. The driver's
   `vkCreateShadersEXT` stays at about 150 ms. A run prints `## vk shaders: ...` at exit. (The 5 s first

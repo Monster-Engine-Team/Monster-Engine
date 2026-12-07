@@ -580,7 +580,9 @@ void APIENTRY X_glBindVertexArray(GLuint name) {
 }
 VertexAttrib* Attrib(GLuint index) {
     VertexArray* va = Vao(g->st.vao);
-    return va && index < kMaxAttribs ? &va->attribs[index] : nullptr;
+    if (!va || index >= kMaxAttribs) return nullptr;
+    ++va->version;  // (reads too: rare)
+    return &va->attribs[index];
 }
 void APIENTRY X_glEnableVertexAttribArray(GLuint i) { if (VertexAttrib* a = Attrib(i)) a->enabled = true; }
 void APIENTRY X_glDisableVertexAttribArray(GLuint i) { if (VertexAttrib* a = Attrib(i)) a->enabled = false; }

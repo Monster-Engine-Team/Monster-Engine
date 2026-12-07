@@ -897,9 +897,11 @@ void CopyIntoOwn(Buffer& b, VkDeviceSize offset, VkDeviceSize size, const void* 
 }
 
 // Ring-backed contents in a new slice of this frame.
-void Rename(Buffer& b) {
+void Rename(Buffer& b, int cause) {
     Slice s = RingAlloc(std::max<VkDeviceSize>(b.size, 16), 256);
     if (!b.shadow.empty()) std::memcpy(s.ptr, b.shadow.data(), b.shadow.size());
+    ++g->statRenames[cause];
+    g->statRenameBytes[cause] += b.shadow.size();
     b.cur            = s;
     b.ringFrame      = g->frameSerial;
     b.usedSinceWrite = false;
@@ -907,7 +909,9 @@ void Rename(Buffer& b) {
 }  // namespace
 
 void BufferData(Buffer& b, GLsizeiptr size, const void* data, GLenum usage) {
-    b.size = static_cast<VkDeviceSize>(std::max<GLsizeiptr>(size, 0));
+    b.size       = static_cast<VkDeviceSize>(std::max<GLsizeiptr>(size, 0));
+    b.writeFrame = g->frameSerial;
+    b.promoted   = false;
     const bool dynamic = usage == GL_STREAM_DRAW || usage == GL_DYNAMIC_DRAW || usage == GL_STREAM_READ ||
                          usage == GL_DYNAMIC_READ || usage == GL_STREAM_COPY || usage == GL_DYNAMIC_COPY;
     if (dynamic && !b.gpuWritten && b.size <= (16ull << 20)) {
@@ -915,7 +919,7 @@ void BufferData(Buffer& b, GLsizeiptr size, const void* data, GLenum usage) {
         b.inRing = true;
         b.shadow.assign(b.size, 0);
         if (data) std::memcpy(b.shadow.data(), data, b.size);
-        Rename(b);
+        Rename(b, 0);
         return;
     }
     b.inRing = false;
@@ -930,23 +934,60 @@ void BufferData(Buffer& b, GLsizeiptr size, const void* data, GLenum usage) {
 
 void BufferSubData(Buffer& b, GLintptr offset, GLsizeiptr size, const void* data) {
     if (!data || size <= 0 || static_cast<VkDeviceSize>(offset + size) > b.size) return;
+    b.writeFrame = g->frameSerial;
+    if (b.promoted) {  // written again: back to the ring; the device copy goes once the GPU is done with it
+        std::memcpy(b.shadow.data() + offset, data, size);
+        ReleaseOwn(b);
+        b.promoted = false;
+        b.inRing   = true;
+        ++g->statDemoted;
+        Rename(b, 1);
+        return;
+    }
     if (b.inRing) {
         std::memcpy(b.shadow.data() + offset, data, size);
         if (b.ringFrame == g->frameSerial && !b.usedSinceWrite) std::memcpy(b.cur.ptr + offset, data, size);
-        else Rename(b);
+        else Rename(b, 1);
         return;
     }
     if (b.own) CopyIntoOwn(b, offset, size, data);
 }
 
 void UseBuffer(Buffer& b) {
-    if (b.inRing && b.ringFrame != g->frameSerial) Rename(b);  // last frame's slice goes back to the ring
+    if (b.inRing && b.ringFrame != g->frameSerial) {
+        Rename(b, 2);  // last frame's slice goes back to the ring
+        if (!b.promoteQueued && g->frameSerial - b.writeFrame >= 3) {
+            b.promoteQueued = true;
+            g->promoteQueue.push_back(&b);
+        }
+    }
     b.usedSinceWrite = true;
+}
+
+void PromoteStableBuffers() {
+    for (Buffer* b : g->promoteQueue) {
+        b->promoteQueued = false;
+        if (!b->inRing || b->gpuWritten || g->frameSerial - b->writeFrame < 3) continue;
+        if (!MakeOwn(*b, b->size)) continue;
+        CopyIntoOwn(*b, 0, b->shadow.size(), b->shadow.data());
+        b->inRing         = false;
+        b->promoted       = true;
+        b->cur            = {b->own, 0, nullptr};
+        b->usedSinceWrite = false;
+        ++g->statPromoted;
+    }
+    g->promoteQueue.clear();
 }
 
 // A ring-backed buffer a shader may write: moved into device-local memory first (outside a scope).
 void PinForWrite(Buffer& b) {
     b.gpuWritten = true;
+    if (b.promoted) {  // already in device memory; the GPU's writes make the CPU copy stale
+        b.promoted = false;
+        b.shadow.clear();
+        b.shadow.shrink_to_fit();
+        return;
+    }
     if (!b.inRing) return;
     b.inRing = false;
     if (!MakeOwn(b, b.size)) return;
@@ -959,8 +1000,10 @@ void PinForWrite(Buffer& b) {
 void DestroyBuffer(GLuint name) {
     auto it = g->buffers.find(name);
     if (it == g->buffers.end()) return;
+    if (it->second->promoteQueued) std::erase(g->promoteQueue, it->second.get());
     ReleaseOwn(*it->second);
     g->buffers.erase(it);
+    ++g->bufferEpoch;
 }
 
 Framebuffer* Fb(GLuint name) {

@@ -202,6 +202,11 @@ elseif (SE_VULKAN_SDK AND EXISTS "${SE_VULKAN_SDK}/Include/vulkan/vulkan.h")
             "$<IF:$<CONFIG:Debug>,${_vk}/glslang-default-resource-limitsd.lib,${_vk}/glslang-default-resource-limits.lib>"
             "$<IF:$<CONFIG:Debug>,${_vk}/SPIRV-Tools-optd.lib,${_vk}/SPIRV-Tools-opt.lib>"
             "$<IF:$<CONFIG:Debug>,${_vk}/SPIRV-Toolsd.lib,${_vk}/SPIRV-Tools.lib>")
+    # Loaded at the first Vulkan call, so a PC without a Vulkan driver still starts (on OpenGL).
+    # 4199: a program that never draws (loco_tests) has no Vulkan import to delay.
+    if (MSVC)
+        target_link_options(simple_engine INTERFACE "/DELAYLOAD:vulkan-1.dll" "/IGNORE:4199")
+    endif ()
 else ()
     message(STATUS "Vulkan backend: off (no Vulkan SDK)")
 endif ()

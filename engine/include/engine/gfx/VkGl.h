@@ -1,5 +1,5 @@
 #pragma once
-// The GL calls the engine makes, carried out on Vulkan (SE_GFX=vulkan). The engine, the game and
+// The GL calls the engine makes, carried out on Vulkan (the default; SE_GFX=gl for OpenGL). The engine, the game and
 // ImGui keep calling GL through glad; Install() points glad's function pointers at this backend
 // instead of a GL driver. Only the part of GL the engine uses is there: a call outside it is
 // logged once by name and does nothing. docs/renderer/vulkan_port.md has the mapping.
@@ -8,7 +8,8 @@ struct GLFWwindow;
 
 namespace se::vkgl {
 
-// SE_GFX=vulkan in the environment (and the engine built with the Vulkan SDK).
+// Run on Vulkan: the engine was built with the Vulkan SDK, SE_GFX is not "gl" and a Vulkan 1.4
+// device with what the backend needs is there. Decided at the first call (after glfwInit).
 bool Requested();
 // Window hints for a window without a GL context. Call before glfwCreateWindow.
 void SetWindowHints();

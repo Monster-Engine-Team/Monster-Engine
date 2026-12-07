@@ -485,42 +485,97 @@ void ApplyState(GLenum mode) {
     }
 }
 
+// SE_VK_PROFILE: where a draw's time goes, part by part. The "vi ..." parts sit inside "vertex input".
+const char* const kDrawSections[] = {"prepare", "scope", "state", "shaders", "vertex input", "descriptors", "draw command",
+                                     "vi buffers", "vi set input", "vi bind"};
+constexpr int     kDrawSectionCount = 10;
+double            g_drawSectionMs[kDrawSectionCount] = {};
+uint64_t          g_drawCount = 0;
+uint64_t          g_viCount[3] = {};  // rebakes, vkCmdSetVertexInputEXT, vkCmdBindVertexBuffers2
+uint64_t          g_rebakeWhy[4] = {};  // program, VAO version, buffer deleted, program linked
+
+struct SectionTimer {
+    int                                   i;
+    std::chrono::steady_clock::time_point t0;
+    explicit SectionTimer(int section) : i(section) {
+        if (g->profile) t0 = std::chrono::steady_clock::now();
+    }
+    ~SectionTimer() {
+        if (g->profile) g_drawSectionMs[i] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+};
+
 bool BindVertexInput(Program& p) {
     VertexArray* va = Vao(g->st.vao);
     if (!va) va = Vao(0);
-    VkVertexInputBindingDescription2EXT   binds[kMaxAttribs];
-    VkVertexInputAttributeDescription2EXT attrs[kMaxAttribs];
-    VkBuffer                              bufs[kMaxAttribs];
-    VkDeviceSize                          offs[kMaxAttribs];
-    uint32_t                              n = 0;
-    for (const VertexInput& in : p.inputs) {
-        for (uint32_t k = 0; k < in.locations && n < kMaxAttribs; ++k) {
-            const uint32_t loc = in.location + k;
-            if (loc >= kMaxAttribs) continue;
-            const VertexAttrib& a = va->attribs[loc];
-            Buffer*             b = a.enabled && a.buffer ? Buf(a.buffer) : nullptr;
-            binds[n] = {VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT};
-            attrs[n] = {VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT};
-            binds[n].binding = n;
-            attrs[n].location = loc;
-            attrs[n].binding  = n;
-            if (b && b->cur.buf) {
-                UseBuffer(*b);
-                binds[n].stride    = a.stride ? a.stride : AttribBytes(a);
-                binds[n].inputRate = a.divisor ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX;
-                binds[n].divisor   = a.divisor ? a.divisor : 1;
-                attrs[n].format    = AttribFormat(a);
-                bufs[n] = b->cur.buf;
-                offs[n] = b->cur.offset + a.offset;
-            } else {
-                binds[n].stride    = 0;
-                binds[n].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-                binds[n].divisor   = 1;
-                attrs[n].format    = in.format;
-                bufs[n] = g->zeroBuf;
-                offs[n] = in.integer ? 16 : 0;
+    VertexArray::Baked* hit = nullptr;
+    for (VertexArray::Baked& e : va->baked)
+        if (e.program == &p) { hit = &e; break; }
+    if (!hit) {
+        hit = &va->baked[va->bakedNext];
+        va->bakedNext = (va->bakedNext + 1) % 4;
+    }
+    VertexArray::Baked& k = *hit;
+    bool rebake = k.program != &p || k.version != va->version || k.bufferEpoch != g->bufferEpoch || k.programEpoch != g->programEpoch;
+    for (uint32_t i = 0; i < k.n && !rebake; ++i)
+        if (k.buffers[i] && (k.buffers[i]->cur.buf != VK_NULL_HANDLE) != k.hadStorage[i]) rebake = true;  // storage came or went
+    if (rebake) {
+        ++g_viCount[0];
+        if (k.program != &p) ++g_rebakeWhy[0];
+        else if (k.version != va->version) ++g_rebakeWhy[1];
+        else if (k.bufferEpoch != g->bufferEpoch) ++g_rebakeWhy[2];
+        else if (k.programEpoch != g->programEpoch) ++g_rebakeWhy[3];
+        uint32_t n = 0;
+        for (const VertexInput& in : p.inputs) {
+            for (uint32_t j = 0; j < in.locations && n < kMaxAttribs; ++j) {
+                const uint32_t loc = in.location + j;
+                if (loc >= kMaxAttribs) continue;
+                const VertexAttrib& a = va->attribs[loc];
+                Buffer*             b = a.enabled && a.buffer ? Buf(a.buffer) : nullptr;
+                k.binds[n]          = {VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT};
+                k.attrs[n]          = {VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT};
+                k.binds[n].binding  = n;
+                k.attrs[n].location = loc;
+                k.attrs[n].binding  = n;
+                k.buffers[n]        = b;
+                k.hadStorage[n]     = b && b->cur.buf;
+                if (k.hadStorage[n]) {
+                    k.binds[n].stride    = a.stride ? a.stride : AttribBytes(a);
+                    k.binds[n].inputRate = a.divisor ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX;
+                    k.binds[n].divisor   = a.divisor ? a.divisor : 1;
+                    k.attrs[n].format    = AttribFormat(a);
+                    k.offsets[n]         = a.offset;
+                } else {
+                    k.binds[n].stride    = 0;
+                    k.binds[n].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+                    k.binds[n].divisor   = 1;
+                    k.attrs[n].format    = in.format;
+                    k.offsets[n]         = in.integer ? 16 : 0;
+                }
+                ++n;
             }
-            ++n;
+        }
+        k.n            = n;
+        k.program      = &p;
+        k.version      = va->version;
+        k.bufferEpoch  = g->bufferEpoch;
+        k.programEpoch = g->programEpoch;
+    }
+    const uint32_t n = k.n;
+    VkBuffer       bufs[kMaxAttribs];
+    VkDeviceSize   offs[kMaxAttribs];
+    {
+        SectionTimer tb(7);
+        for (uint32_t i = 0; i < n; ++i) {
+            if (k.hadStorage[i]) {
+                Buffer& b = *k.buffers[i];
+                UseBuffer(b);  // may move it to a new ring slice
+                bufs[i] = b.cur.buf;
+                offs[i] = b.cur.offset + k.offsets[i];
+            } else {
+                bufs[i] = g->zeroBuf;
+                offs[i] = k.offsets[i];
+            }
         }
     }
     // Skipped when the same as the last one set in this command buffer.
@@ -534,12 +589,16 @@ bool BindVertexInput(Program& p) {
     };
     static Last last;
     const bool  fresh = last.submit != g->submitSerial || last.n != n;
-    if (fresh || std::memcmp(last.binds, binds, n * sizeof(binds[0])) != 0 || std::memcmp(last.attrs, attrs, n * sizeof(attrs[0])) != 0) {
-        g->CmdSetVertexInputEXT(Cmd(), n, binds, n, attrs);
-        std::memcpy(last.binds, binds, n * sizeof(binds[0]));
-        std::memcpy(last.attrs, attrs, n * sizeof(attrs[0]));
+    if (fresh || std::memcmp(last.binds, k.binds, n * sizeof(k.binds[0])) != 0 || std::memcmp(last.attrs, k.attrs, n * sizeof(k.attrs[0])) != 0) {
+        SectionTimer ts(8);
+        ++g_viCount[1];
+        g->CmdSetVertexInputEXT(Cmd(), n, k.binds, n, k.attrs);
+        std::memcpy(last.binds, k.binds, n * sizeof(k.binds[0]));
+        std::memcpy(last.attrs, k.attrs, n * sizeof(k.attrs[0]));
     }
     if (n && (fresh || std::memcmp(last.bufs, bufs, n * sizeof(bufs[0])) != 0 || std::memcmp(last.offs, offs, n * sizeof(offs[0])) != 0)) {
+        SectionTimer tv(9);
+        ++g_viCount[2];
         vkCmdBindVertexBuffers2(Cmd(), 0, n, bufs, offs, nullptr, nullptr);
         std::memcpy(last.bufs, bufs, n * sizeof(bufs[0]));
         std::memcpy(last.offs, offs, n * sizeof(offs[0]));
@@ -700,28 +759,22 @@ bool EnsureScope() {
 
 // --- commands ------------------------------------------------------------------------------------
 
-// SE_VK_PROFILE: where a draw's time goes, part by part.
-const char* const kDrawSections[] = {"prepare", "scope", "state", "shaders", "vertex input", "descriptors", "draw command"};
-constexpr int     kDrawSectionCount = 7;
-double            g_drawSectionMs[kDrawSectionCount] = {};
-uint64_t          g_drawCount = 0;
-
-struct SectionTimer {
-    int                                   i;
-    std::chrono::steady_clock::time_point t0;
-    explicit SectionTimer(int section) : i(section) {
-        if (g->profile) t0 = std::chrono::steady_clock::now();
-    }
-    ~SectionTimer() {
-        if (g->profile) g_drawSectionMs[i] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    }
-};
 
 void PrintDrawSections() {
     if (!g->profile || !g_drawCount) return;
     for (int i = 0; i < kDrawSectionCount; ++i)
         std::printf("## vk draw %-14s %6.2f us a draw (%llu draws)%c", kDrawSections[i], 1000.0 * g_drawSectionMs[i] / static_cast<double>(g_drawCount),
                     static_cast<unsigned long long>(g_drawCount), 10);
+    std::printf("## vk vertex input per draw: rebakes %.3f, set input %.3f, bind buffers %.3f%c", g_viCount[0] / static_cast<double>(g_drawCount),
+                g_viCount[1] / static_cast<double>(g_drawCount), g_viCount[2] / static_cast<double>(g_drawCount), 10);
+    std::printf("## vk rebake why: program %llu, vao changed %llu, buffer deleted %llu, program linked %llu%c", (unsigned long long)g_rebakeWhy[0],
+                (unsigned long long)g_rebakeWhy[1], (unsigned long long)g_rebakeWhy[2], (unsigned long long)g_rebakeWhy[3], 10);
+    const char* const cause[] = {"data", "sub data after a draw", "new frame"};
+    for (int i = 0; i < 3; ++i)
+        std::printf("## vk ring copies (%s): %.1f a frame, %.2f MB a frame%c", cause[i], g->statRenames[i] / static_cast<double>(g->frameSerial),
+                    g->statRenameBytes[i] / 1048576.0 / static_cast<double>(g->frameSerial), 10);
+    std::printf("## vk buffers moved to device memory %llu, back to the ring %llu%c", (unsigned long long)g->statPromoted,
+                (unsigned long long)g->statDemoted, 10);
     std::fflush(stdout);
 }
 

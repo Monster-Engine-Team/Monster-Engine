@@ -101,6 +101,11 @@ struct Buffer {
     bool                 usedSinceWrite  = false;  // a recorded command reads `cur`
     bool                 gpuWritten      = false;  // bound as SSBO: kept in place
     std::vector<uint8_t> shadow;                   // CPU copy of ring-backed contents
+    uint64_t             writeFrame      = 0;      // frame of the last glBufferData / glBufferSubData
+    // A dynamic buffer nobody wrote for a few frames: `own` holds `shadow`'s bytes, so it is not
+    // copied into the ring every frame. The next write sends it back to the ring.
+    bool                 promoted        = false;
+    bool                 promoteQueued   = false;
 };
 
 struct Attachment {
@@ -133,6 +138,21 @@ struct VertexAttrib {
 struct VertexArray {
     VertexAttrib attribs[kMaxAttribs];
     GLuint       elementBuffer = 0;
+    uint64_t     version       = 0;  // grows with every attribute change
+    // BindVertexInput's work for the last programs drawn with it (a mesh goes through the shadow,
+    // depth and colour programs every frame), kept while nothing it came from changed: the
+    // descriptions, and per binding the buffer (nullptr: the zero buffer).
+    struct Baked {
+        const void*                           program      = nullptr;
+        uint64_t                              version      = ~0ull, bufferEpoch = ~0ull, programEpoch = ~0ull;
+        uint32_t                              n            = 0;
+        VkVertexInputBindingDescription2EXT   binds[kMaxAttribs];
+        VkVertexInputAttributeDescription2EXT attrs[kMaxAttribs];
+        Buffer*                               buffers[kMaxAttribs];
+        bool                                  hadStorage[kMaxAttribs];
+        VkDeviceSize                          offsets[kMaxAttribs];  // in the buffer (or the zero buffer)
+    } baked[4];
+    uint32_t bakedNext = 0;  // the entry a new program replaces
 };
 
 enum class ResKind : uint8_t { Sampler, Image, Ubo, Ssbo, DefaultBlock };
@@ -302,6 +322,10 @@ struct Ctx {
     std::unordered_map<GLuint, std::unique_ptr<Program>>     programs;
     std::unordered_map<GLuint, std::unique_ptr<ShaderObj>>   shaderObjs;
     std::unordered_map<GLuint, std::unique_ptr<Query>>       queries;
+    uint64_t bufferEpoch = 0, programEpoch = 0;  // grow when a buffer is deleted / a program linked or deleted
+    uint64_t statRenames[3] = {}, statRenameBytes[3] = {};  // ring copies by cause: data, sub data after a draw, new frame
+    uint64_t statPromoted = 0, statDemoted = 0;
+    std::vector<Buffer*> promoteQueue;  // moved to device memory at the next frame start
     GLuint nextTexture = 1, nextBuffer = 1, nextFb = 1, nextRb = 1, nextVao = 1, nextProgram = 1, nextQuery = 1;
     GLuint nextInternal = kInternalNames;
     Framebuffer defaultFb;  // color = backColor, depth = backDepth
@@ -386,6 +410,7 @@ void        BufferData(Buffer& b, GLsizeiptr size, const void* data, GLenum usag
 void        BufferSubData(Buffer& b, GLintptr offset, GLsizeiptr size, const void* data);
 void        UseBuffer(Buffer& b);           // a recorded command reads it from now on
 void        PinForWrite(Buffer& b);         // shaders write it: keep it in device memory, in place
+void        PromoteStableBuffers();         // frame start: queued ring buffers still unwritten go to device memory
 void        DestroyBuffer(GLuint name);
 Framebuffer* Fb(GLuint name);              // 0: the default framebuffer
 VertexArray* Vao(GLuint name);

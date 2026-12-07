@@ -508,6 +508,7 @@ void CompileShader(ShaderObj& s) {
 }
 
 void DestroyProgram(Program& p) {
+    ++g->programEpoch;
     VkShaderEXT           shaders[3] = {p.vs, p.fs, p.cs};
     VkDescriptorSetLayout sl         = p.setLayout;
     VkPipelineLayout      pl         = p.layout;
@@ -524,6 +525,7 @@ void DestroyProgram(Program& p) {
 }
 
 void LinkProgram(Program& p) {
+    ++g->programEpoch;
     if (!g_glslangReady) g_glslangReady = glslang::InitializeProcess();
     if (p.linked || p.vs || p.cs) DestroyProgram(p);
     p.log.clear();

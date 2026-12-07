@@ -18,8 +18,9 @@ GraphicsContext::~GraphicsContext() { vkgl::Shutdown(); }
 
 void GraphicsContext::Init() {
     if (vkgl::Requested()) {
-        // The window was made without a GL context (Window::Init), so there is no GL to fall back to.
-        if (!vkgl::Install(windowHandle_)) throw std::runtime_error("SE_GFX=vulkan: the Vulkan backend did not start");
+        // The window was made without a GL context (Window::Init), so there is no GL to fall back to
+        // here; Requested() already checked that a device can run the backend.
+        if (!vkgl::Install(windowHandle_)) throw std::runtime_error("the Vulkan backend did not start (SE_GFX=gl runs on OpenGL)");
     } else {
         glfwMakeContextCurrent(windowHandle_);
         if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)) throw std::runtime_error("Failed to initialize GLAD");

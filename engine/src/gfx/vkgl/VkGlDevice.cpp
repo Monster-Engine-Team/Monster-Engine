@@ -22,16 +22,8 @@ extern "C" VkResult glfwCreateWindowSurface(VkInstance, GLFWwindow*, const VkAll
 
 namespace se::vkgl {
 
-bool Requested() {
-#if SE_HAS_VULKAN
-    const char* v = std::getenv("SE_GFX");
-    return v && (std::strcmp(v, "vulkan") == 0 || std::strcmp(v, "vk") == 0);
-#else
-    return false;
-#endif
-}
-
 #if !SE_HAS_VULKAN
+bool Requested() { return false; }
 void SetWindowHints() {}
 bool Install(GLFWwindow*) { return false; }
 bool Active() { return false; }
@@ -129,6 +121,53 @@ const char* kDeviceExts[] = {
     VK_EXT_SHADER_OBJECT_EXTENSION_NAME,
     VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME,
 };
+
+// A device with what the backend needs, looked for before the window exists: without one the
+// window gets a GL context instead. (Presenting to the window is checked later, at Install.)
+bool DeviceUsable() {
+    if (!glfwVulkanSupported()) {  // no Vulkan loader (vulkan-1.dll is delay-loaded)
+        SE_LOG_WARN("[vkgl] no Vulkan loader");
+        return false;
+    }
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.apiVersion = VK_API_VERSION_1_4;
+    VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ci.pApplicationInfo = &app;
+    VkInstance inst     = VK_NULL_HANDLE;
+    if (vkCreateInstance(&ci, nullptr, &inst) != VK_SUCCESS) {
+        SE_LOG_WARN("[vkgl] no Vulkan 1.4 instance");
+        return false;
+    }
+    uint32_t n = 0;
+    vkEnumeratePhysicalDevices(inst, &n, nullptr);
+    std::vector<VkPhysicalDevice> list(n);
+    vkEnumeratePhysicalDevices(inst, &n, list.data());
+    bool usable = false;
+    for (VkPhysicalDevice d : list) {
+        VkPhysicalDeviceProperties p;
+        vkGetPhysicalDeviceProperties(d, &p);
+        if (p.apiVersion < VK_API_VERSION_1_4) continue;
+        uint32_t en = 0;
+        vkEnumerateDeviceExtensionProperties(d, nullptr, &en, nullptr);
+        std::vector<VkExtensionProperties> exts(en);
+        vkEnumerateDeviceExtensionProperties(d, nullptr, &en, exts.data());
+        bool ok = true;
+        for (const char* e : kDeviceExts) ok = ok && HasExt(exts, e);
+        if (!ok) continue;
+        VkPhysicalDeviceDepthClipControlFeaturesEXT clip{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT};
+        VkPhysicalDeviceShaderObjectFeaturesEXT     so{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT};
+        VkPhysicalDeviceVulkan13Features            f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceFeatures2                   f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        f2.pNext  = &f13;
+        f13.pNext = &so;
+        so.pNext  = &clip;
+        vkGetPhysicalDeviceFeatures2(d, &f2);
+        if (so.shaderObject && clip.depthClipControl && f13.dynamicRendering && f13.synchronization2) usable = true;
+    }
+    vkDestroyInstance(inst, nullptr);
+    if (!usable) SE_LOG_WARN("[vkgl] no Vulkan 1.4 device with shader objects, depth clip control, dynamic rendering and sync2");
+    return usable;
+}
 
 bool PickDevice() {
     uint32_t n = 0;
@@ -590,6 +629,18 @@ void BackbufferResize(uint32_t w, uint32_t h) {
     g->defaultFb.generation++;
 }
 
+// Vulkan unless SE_GFX=gl (or opengl), or no device can run the backend. Decided once.
+bool Requested() {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_GFX");
+        if (v && (std::strcmp(v, "gl") == 0 || std::strcmp(v, "opengl") == 0)) return false;
+        if (DeviceUsable()) return true;
+        SE_LOG_WARN("[vkgl] running on OpenGL instead");
+        return false;
+    }();
+    return on;
+}
+
 bool Install(GLFWwindow* window) {
     if (g) return true;
     g         = new Ctx();
@@ -622,7 +673,7 @@ bool Install(GLFWwindow* window) {
         Shutdown();
         return false;
     }
-    SE_LOG_WARN("[vkgl] GL calls run on Vulkan (SE_GFX=vulkan){}", validation ? ", validation on" : "");
+    SE_LOG_WARN("[vkgl] GL calls run on Vulkan (SE_GFX=gl for OpenGL){}", validation ? ", validation on" : "");
     return true;
 }
 
@@ -733,6 +784,7 @@ void Present() {
     n.sets.clear();
     if (w > 0 && h > 0) BackbufferResize(static_cast<uint32_t>(w), static_cast<uint32_t>(h));
     FrameTimestamp(false);
+    PromoteStableBuffers();
     AddPresentTime(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStart).count());
 }
 

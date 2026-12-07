@@ -66,6 +66,12 @@ class Shader {
     
     // Cached uniform locations to avoid repeated glGetUniformLocation calls
     mutable std::unordered_map<std::string, int> uniformLocationCache_;
+    // The same names by address (most are string literals: no string built, no text hashed).
+    struct LocationAt {
+        std::string name;
+        int         location;
+    };
+    mutable std::unordered_map<const char*, LocationAt> uniformLocationByAddress_;
 
     static unsigned int compileStage(unsigned int type, const char* src);
     static void         checkCompile(unsigned int id, bool isProgram);

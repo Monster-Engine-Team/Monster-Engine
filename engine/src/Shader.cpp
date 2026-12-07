@@ -147,15 +147,22 @@ void Shader::setMat4ByLocation(int location, const Matrix4& value) const {
 }
 
 int Shader::getUniformLocation(const char* name) const {
-    if (!program_) return -1;
-    
-    auto it = uniformLocationCache_.find(name);
+    if (!program_ || !name) return -1;
+    // By address first, checked against the text: a temporary string can come back at the same
+    // address holding another name.
+    auto at = uniformLocationByAddress_.find(name);
+    if (at != uniformLocationByAddress_.end() && at->second.name == name) return at->second.location;
+
+    int  loc = -1;
+    auto it  = uniformLocationCache_.find(name);
     if (it != uniformLocationCache_.end()) {
-        return it->second;
+        loc = it->second;
+    } else {
+        loc = glGetUniformLocation(program_, name);
+        uniformLocationCache_[name] = loc;
     }
-    
-    int loc = glGetUniformLocation(program_, name);
-    uniformLocationCache_[name] = loc;
+    if (uniformLocationByAddress_.size() > 4096) uniformLocationByAddress_.clear();  // names built at run time
+    uniformLocationByAddress_.insert_or_assign(name, LocationAt{name, loc});
     return loc;
 }
 
