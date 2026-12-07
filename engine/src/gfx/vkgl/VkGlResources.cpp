@@ -321,6 +321,7 @@ void ReleaseImage(Texture& t) {
     VmaAllocation alloc = t.alloc;
     auto          views = std::move(t.views);
     t.views.clear();
+    t.viewCache.view = VK_NULL_HANDLE;
     t.image = VK_NULL_HANDLE;
     t.alloc = nullptr;
     DeferDelete([img, alloc, views]() {
@@ -649,6 +650,11 @@ VkImageView View(Texture& t, VkImageViewType type, uint32_t baseLevel, uint32_t 
 }
 
 VkImageView SampleView(Texture& t, VkImageViewType type) {
+    Texture::ViewCache& c = t.viewCache;
+    if (c.view && c.type == type && c.target == t.target && c.base == t.baseLevel && c.max == t.maxLevel && c.levels == t.levels &&
+        c.layers == t.layers)
+        return c.view;
+    const VkImageViewType asked = type;
     const uint32_t base  = std::min(static_cast<uint32_t>(std::max(t.baseLevel, 0)), t.levels - 1);
     const uint32_t top   = std::min(static_cast<uint32_t>(std::max(t.maxLevel, 0)), t.levels - 1);
     const uint32_t count = top >= base ? top - base + 1 : 1;
@@ -657,11 +663,13 @@ VkImageView SampleView(Texture& t, VkImageViewType type) {
     if (type == VK_IMAGE_VIEW_TYPE_CUBE) layers = 6;
     if (type == VK_IMAGE_VIEW_TYPE_3D && t.target != GL_TEXTURE_3D) type = VK_IMAGE_VIEW_TYPE_2D;
     if (t.target == GL_TEXTURE_3D) type = VK_IMAGE_VIEW_TYPE_3D;
-    return View(t, type, base, count, 0, layers);
+    const VkImageView v = View(t, type, base, count, 0, layers);
+    if (v) c = {asked, t.target, t.baseLevel, t.maxLevel, t.levels, t.layers, v};
+    return v;
 }
 
-VkSampler SamplerFor(const Texture& t, bool shadow, GLuint samplerObject) {
-    if (samplerObject) LogOnce("sampler objects are not supported; the texture's own settings are used");
+namespace {
+VkSampler MakeSampler(const Texture& t, bool shadow) {
     const SamplerState& s       = t.sampler;
     const bool          intFmt  = t.fmt.kind != 0;
     const bool          mipped  = s.minFilter == GL_NEAREST_MIPMAP_NEAREST || s.minFilter == GL_LINEAR_MIPMAP_NEAREST ||
@@ -724,6 +732,17 @@ VkSampler SamplerFor(const Texture& t, bool shadow, GLuint samplerObject) {
     vkCreateSampler(g->dev, &ci, nullptr, &smp);
     g->samplers[h] = smp;
     return smp;
+}
+}  // namespace
+
+VkSampler SamplerFor(const Texture& t, bool shadow, GLuint samplerObject) {
+    if (samplerObject) LogOnce("sampler objects are not supported; the texture's own settings are used");
+    Texture::SamplerCache& c = t.smpCache[shadow ? 1 : 0];
+    if (c.sampler && c.kind == t.fmt.kind && std::memcmp(&c.from, &t.sampler, sizeof(SamplerState)) == 0) return c.sampler;
+    c.sampler = MakeSampler(t, shadow);
+    c.from    = t.sampler;
+    c.kind    = t.fmt.kind;
+    return c.sampler;
 }
 
 GLuint Dummy(VkImageViewType type, bool shadow) {

@@ -67,6 +67,21 @@ struct Texture {
     bool               storage = false;    // created with STORAGE usage
     std::unordered_map<uint64_t, VkImageView> views;
     std::string        name;
+    // The last answers of SamplerFor and SampleView, reused while what they came from is unchanged
+    // (both ran for every texture of every draw).
+    struct SamplerCache {
+        SamplerState from;
+        uint32_t     kind    = 0;
+        VkSampler    sampler = VK_NULL_HANDLE;
+    };
+    mutable SamplerCache smpCache[2];  // [shadow]
+    struct ViewCache {
+        VkImageViewType type = VK_IMAGE_VIEW_TYPE_2D;
+        GLenum          target = 0;
+        int             base = 0, max = 0;
+        uint32_t        levels = 0, layers = 0;
+        VkImageView     view = VK_NULL_HANDLE;  // cleared with the image
+    } viewCache;
 };
 
 // A place in a buffer the GPU reads: an object's own allocation or a slice of a per-frame ring.
@@ -232,6 +247,7 @@ struct FrameRes {
     std::vector<std::function<void()>> deletes;
     uint32_t                           querySlotsUsed[2] = {0, 0};  // timestamp, occlusion
     bool                               submitted = false;  // fence will signal
+    uint32_t                           gpuStart = ~0u, gpuEnd = ~0u;  // timestamp slots of the frame's first and last command
 };
 
 struct Scope {
@@ -305,10 +321,13 @@ struct Ctx {
     const Program*  boundCompute  = nullptr;
     uint64_t        boundVertexInputHash = 0;
     // diagnostics: SE_VK_TRACE=<frame> prints that frame's commands, SE_VK_SKIP=<program> skips a program
+    double          statGpuMs = 0.0, statWaitMs = 0.0;  // "## vk frame" at exit
+    uint64_t        statGpuFrames = 0, statWaitFrames = 0;
     uint64_t        traceFrame  = 0;
     bool            traceOnRead = false;  // SE_VK_TRACE=read: the frame after the first GL_FRONT read
     bool            tracing     = false;
     GLuint          skipProgram = 0;
+    bool            profile     = false;  // SE_VK_PROFILE=1
     // extension functions
     PFN_vkCreateShadersEXT                  CreateShadersEXT = nullptr;
     PFN_vkDestroyShaderEXT                  DestroyShaderEXT = nullptr;
@@ -374,7 +393,13 @@ VertexArray* Vao(GLuint name);
 // --- VkGlProgram.cpp --------------------------------------------------------------------------
 void        CompileShader(ShaderObj& s);
 void        LinkProgram(Program& p);
-void        PrintShaderStats();  // "## vk shaders: ..." (programs, cache hits, glslang and driver time)
+void        PrintShaderStats();
+void        FrameTimestamp(bool end);      // the frame's first (end=false) or last command
+void        FrameTimeCollect(FrameRes& f);  // after its fence: the frame's GPU time into the totals
+void        PrintFrameStats();
+void        AddPresentTime(double ms);    // SE_VK_PROFILE
+void        PrintCallStats();             // "## vk call ..." when SE_VK_PROFILE=1
+void        PrintDrawSections();          // "## vk draw ..." when SE_VK_PROFILE=1             // "## vk frame: ..."  // "## vk shaders: ..." (programs, cache hits, glslang and driver time)
 void        DestroyProgram(Program& p);
 void        SetUniform(Program& p, GLint location, int components, int count, const float* f, const GLint* i,
                        bool matrix);

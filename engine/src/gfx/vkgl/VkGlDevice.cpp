@@ -3,6 +3,7 @@
 #include "engine/gfx/VkGl.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <set>
@@ -615,6 +616,7 @@ bool Install(GLFWwindow* window) {
         g->traceFrame  = std::strtoull(t, nullptr, 10);
     }
     if (const char* s = std::getenv("SE_VK_SKIP")) g->skipProgram = static_cast<GLuint>(std::strtoul(s, nullptr, 10));
+    if (const char* s = std::getenv("SE_VK_PROFILE")) g->profile = s[0] == '1';
     if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(&GetProc))) {
         SE_LOG_ERROR("[vkgl] glad refused the Vulkan backend's GL entry points");
         Shutdown();
@@ -634,6 +636,7 @@ void SetSwapInterval(int interval) {
 
 void Present() {
     if (!g) return;
+    const auto presentStart = std::chrono::steady_clock::now();
     EndScope();
     int w = 0, h = 0;
     glfwGetFramebufferSize(g->window, &w, &h);
@@ -682,6 +685,7 @@ void Present() {
         vkCmdPipelineBarrier2(c, &di);
         MarkWritten();
     }
+    FrameTimestamp(true);
     Submit(f.fence, have ? f.acquired : VK_NULL_HANDLE, have ? g->swapDone[idx] : VK_NULL_HANDLE);
     f.submitted = true;
     // Double buffering as GL has it: the picture just shown is GL_FRONT, the other one is drawn next.
@@ -709,9 +713,13 @@ void Present() {
     if (g->tracing) Trace("frame %llu (backbuffer t%u, front t%u)", static_cast<unsigned long long>(g->frameSerial), g->backColor, g->frontColor);
     FrameRes& n = Frame();
     if (n.submitted) {
+        const auto t0 = std::chrono::steady_clock::now();
         vkWaitForFences(g->dev, 1, &n.fence, VK_TRUE, UINT64_MAX);
+        g->statWaitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        ++g->statWaitFrames;
         vkResetFences(g->dev, 1, &n.fence);
         n.submitted = false;
+        FrameTimeCollect(n);
     }
     FrameBegin();
     for (auto& fn : n.deletes) fn();
@@ -724,6 +732,8 @@ void Present() {
     n.descPoolCur = 0;
     n.sets.clear();
     if (w > 0 && h > 0) BackbufferResize(static_cast<uint32_t>(w), static_cast<uint32_t>(h));
+    FrameTimestamp(false);
+    AddPresentTime(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStart).count());
 }
 
 namespace {
@@ -738,6 +748,9 @@ void*                   DeadProc(const char* name) {
 void Shutdown() {
     if (!g) return;
     PrintShaderStats();
+    PrintFrameStats();
+    PrintCallStats();
+    PrintDrawSections();
     if (g->dev) {
         if (g->cmd) Flush(true);
         vkDeviceWaitIdle(g->dev);

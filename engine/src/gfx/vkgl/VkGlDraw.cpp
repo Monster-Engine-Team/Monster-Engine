@@ -2,9 +2,11 @@
 // into dynamic state, descriptor sets and render scopes at the moment a command needs them.
 #if SE_HAS_VULKAN
 #include <algorithm>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <set>
 
 #include "VkGlCore.h"
@@ -236,11 +238,12 @@ VkDescriptorSet AllocSet(VkDescriptorSetLayout layout) {
 
 bool BindDescriptors(Program& p, VkPipelineBindPoint point) {
     if (p.resources.empty()) return true;
-    std::vector<VkDescriptorImageInfo>  images;
-    std::vector<VkDescriptorBufferInfo> buffers;
-    std::vector<uint32_t>               dynOffsets;
-    images.reserve(64);
-    buffers.reserve(16);
+    static std::vector<VkDescriptorImageInfo>  images;
+    static std::vector<VkDescriptorBufferInfo> buffers;
+    static std::vector<uint32_t>               dynOffsets;
+    images.clear();
+    buffers.clear();
+    dynOffsets.clear();
     uint64_t h = 1469598103934665603ull;
     auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
     mix(reinterpret_cast<uint64_t>(p.setLayout));
@@ -346,16 +349,73 @@ bool BindDescriptors(Program& p, VkPipelineBindPoint point) {
         vkUpdateDescriptorSets(g->dev, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
         f.sets[h] = set;
     }
+    // The same set with the same offsets, already bound in this command buffer: nothing to do.
+    struct Bound {
+        uint64_t              submit = 0;
+        VkPipelineLayout      layout = VK_NULL_HANDLE;
+        VkDescriptorSet       set    = VK_NULL_HANDLE;
+        std::vector<uint32_t> offsets;
+    };
+    static Bound bound[2];
+    Bound&       b = bound[point == VK_PIPELINE_BIND_POINT_COMPUTE ? 1 : 0];
+    if (b.submit == g->submitSerial && b.layout == p.layout && b.set == set && b.offsets == dynOffsets) return true;
     vkCmdBindDescriptorSets(Cmd(), point, p.layout, 0, 1, &set, static_cast<uint32_t>(dynOffsets.size()), dynOffsets.data());
+    b.submit  = g->submitSerial;
+    b.layout  = p.layout;
+    b.set     = set;
+    b.offsets = dynOffsets;
+    return true;
+}
+
+// Dynamic state lives as long as the command buffer (render scopes, barriers and shader binds keep
+// it), so a draw sets only what differs from the last one recorded there.
+struct DynamicState {
+    uint64_t                submit = 0;  // the command buffer it was set in (submitSerial)
+    VkViewport              viewport{};
+    VkRect2D                scissor{};
+    VkCullModeFlags         cull       = 0;
+    VkFrontFace             frontFace  = VK_FRONT_FACE_CLOCKWISE;
+    VkBool32                depthTest  = VK_FALSE, depthWrite = VK_FALSE, biasEnable = VK_FALSE;
+    VkCompareOp             depthOp    = VK_COMPARE_OP_LESS;
+    float                   bias[2]    = {0.0f, 0.0f};
+    VkPrimitiveTopology     topology   = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    float                   lineWidth  = 1.0f;
+    VkPolygonMode           polygon    = VK_POLYGON_MODE_FILL;
+    int                     colorCount = 0;
+    VkBool32                blend[kMaxDrawBuffers]{};
+    VkColorBlendEquationEXT equation[kMaxDrawBuffers]{};
+    VkColorComponentFlags   writeMask[kMaxDrawBuffers]{};
+} g_dyn;
+
+template <class T>
+bool Differs(T& last, const T& now, bool all) {
+    if (!all && std::memcmp(&last, &now, sizeof(T)) == 0) return false;
+    last = now;
     return true;
 }
 
 void ApplyState(GLenum mode) {
-    VkCommandBuffer c  = Cmd();
-    const State&    st = g->st;
-    VkViewport      vp{static_cast<float>(st.viewport[0]), static_cast<float>(st.viewport[1]),
-                       static_cast<float>(std::max(st.viewport[2], 1)), static_cast<float>(std::max(st.viewport[3], 1)), 0.0f, 1.0f};
-    vkCmdSetViewportWithCount(c, 1, &vp);
+    VkCommandBuffer c   = Cmd();
+    const State&    st  = g->st;
+    DynamicState&   d   = g_dyn;
+    const bool      all = d.submit != g->submitSerial;
+    if (all) {  // fixed for the whole backend
+        d.submit     = g->submitSerial;
+        d.bias[0]    = std::numeric_limits<float>::quiet_NaN();  // never equal: set at the first use
+        d.colorCount = 0;
+        vkCmdSetRasterizerDiscardEnable(c, VK_FALSE);
+        vkCmdSetDepthBoundsTestEnable(c, VK_FALSE);
+        vkCmdSetStencilTestEnable(c, VK_FALSE);
+        vkCmdSetPrimitiveRestartEnable(c, VK_FALSE);
+        g->CmdSetRasterizationSamplesEXT(c, VK_SAMPLE_COUNT_1_BIT);
+        const VkSampleMask mask = ~0u;
+        g->CmdSetSampleMaskEXT(c, VK_SAMPLE_COUNT_1_BIT, &mask);
+        g->CmdSetAlphaToCoverageEnableEXT(c, VK_FALSE);
+        g->CmdSetDepthClipNegativeOneToOneEXT(c, VK_TRUE);
+    }
+    const VkViewport vp{static_cast<float>(st.viewport[0]), static_cast<float>(st.viewport[1]),
+                        static_cast<float>(std::max(st.viewport[2], 1)), static_cast<float>(std::max(st.viewport[3], 1)), 0.0f, 1.0f};
+    if (Differs(d.viewport, vp, all)) vkCmdSetViewportWithCount(c, 1, &vp);
     VkRect2D sc{{0, 0}, {g->scope.width, g->scope.height}};
     if (st.scissorTest) {
         int x = st.scissor[0], y = st.scissor[1], w = st.scissor[2], h = st.scissor[3];
@@ -363,31 +423,34 @@ void ApplyState(GLenum mode) {
         if (y < 0) { h += y; y = 0; }
         sc = {{x, y}, {static_cast<uint32_t>(std::max(w, 0)), static_cast<uint32_t>(std::max(h, 0))}};
     }
-    vkCmdSetScissorWithCount(c, 1, &sc);
-    vkCmdSetRasterizerDiscardEnable(c, VK_FALSE);
-    vkCmdSetCullMode(c, !st.cull ? VK_CULL_MODE_NONE
-                        : st.cullFace == GL_FRONT ? VK_CULL_MODE_FRONT_BIT
-                        : st.cullFace == GL_FRONT_AND_BACK ? VK_CULL_MODE_FRONT_AND_BACK : VK_CULL_MODE_BACK_BIT);
+    if (Differs(d.scissor, sc, all)) vkCmdSetScissorWithCount(c, 1, &sc);
+    const VkCullModeFlags cull = !st.cull ? VK_CULL_MODE_NONE
+                               : st.cullFace == GL_FRONT ? VK_CULL_MODE_FRONT_BIT
+                               : st.cullFace == GL_FRONT_AND_BACK ? VK_CULL_MODE_FRONT_AND_BACK : VK_CULL_MODE_BACK_BIT;
+    if (Differs(d.cull, cull, all)) vkCmdSetCullMode(c, cull);
     // Same rows in memory as GL, so the sign of a triangle's area flips: GL's CCW is Vulkan's CW.
-    vkCmdSetFrontFace(c, st.frontFace == GL_CCW ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
-    const bool depth = st.depthTest && g->scope.hasDepth;
-    vkCmdSetDepthTestEnable(c, depth);
-    vkCmdSetDepthWriteEnable(c, depth && st.depthWrite);
-    vkCmdSetDepthCompareOp(c, CompareOp(st.depthFunc));
-    vkCmdSetDepthBoundsTestEnable(c, VK_FALSE);
-    vkCmdSetStencilTestEnable(c, VK_FALSE);
-    vkCmdSetDepthBiasEnable(c, st.polyOffsetFill);
-    if (st.polyOffsetFill) vkCmdSetDepthBias(c, st.polyUnits, 0.0f, st.polyFactor);
-    vkCmdSetPrimitiveTopology(c, Topology(mode));
-    vkCmdSetPrimitiveRestartEnable(c, VK_FALSE);
-    vkCmdSetLineWidth(c, std::clamp(st.lineWidth, g->props.limits.lineWidthRange[0], g->props.limits.lineWidthRange[1]));
-    g->CmdSetPolygonModeEXT(c, st.polygonMode == GL_LINE ? VK_POLYGON_MODE_LINE
-                               : st.polygonMode == GL_POINT ? VK_POLYGON_MODE_POINT : VK_POLYGON_MODE_FILL);
-    g->CmdSetRasterizationSamplesEXT(c, VK_SAMPLE_COUNT_1_BIT);
-    const VkSampleMask mask = ~0u;
-    g->CmdSetSampleMaskEXT(c, VK_SAMPLE_COUNT_1_BIT, &mask);
-    g->CmdSetAlphaToCoverageEnableEXT(c, VK_FALSE);
-    g->CmdSetDepthClipNegativeOneToOneEXT(c, VK_TRUE);
+    const VkFrontFace ff = st.frontFace == GL_CCW ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    if (Differs(d.frontFace, ff, all)) vkCmdSetFrontFace(c, ff);
+    const VkBool32 depth = st.depthTest && g->scope.hasDepth;
+    if (Differs(d.depthTest, depth, all)) vkCmdSetDepthTestEnable(c, depth);
+    const VkBool32 dw = depth && st.depthWrite;
+    if (Differs(d.depthWrite, dw, all)) vkCmdSetDepthWriteEnable(c, dw);
+    const VkCompareOp op = CompareOp(st.depthFunc);
+    if (Differs(d.depthOp, op, all)) vkCmdSetDepthCompareOp(c, op);
+    const VkBool32 biasOn = st.polyOffsetFill;
+    if (Differs(d.biasEnable, biasOn, all)) vkCmdSetDepthBiasEnable(c, biasOn);
+    if (biasOn && (d.bias[0] != st.polyUnits || d.bias[1] != st.polyFactor)) {
+        d.bias[0] = st.polyUnits;
+        d.bias[1] = st.polyFactor;
+        vkCmdSetDepthBias(c, st.polyUnits, 0.0f, st.polyFactor);
+    }
+    const VkPrimitiveTopology topo = Topology(mode);
+    if (Differs(d.topology, topo, all)) vkCmdSetPrimitiveTopology(c, topo);
+    const float lw = std::clamp(st.lineWidth, g->props.limits.lineWidthRange[0], g->props.limits.lineWidthRange[1]);
+    if (Differs(d.lineWidth, lw, all)) vkCmdSetLineWidth(c, lw);
+    const VkPolygonMode pm = st.polygonMode == GL_LINE ? VK_POLYGON_MODE_LINE
+                           : st.polygonMode == GL_POINT ? VK_POLYGON_MODE_POINT : VK_POLYGON_MODE_FILL;
+    if (Differs(d.polygon, pm, all)) g->CmdSetPolygonModeEXT(c, pm);
     const int n = g->scope.colorCount;
     if (n > 0) {
         VkBool32                 en[kMaxDrawBuffers];
@@ -404,9 +467,21 @@ void ApplyState(GLenum mode) {
                      Factor(st.blendSrcA), Factor(st.blendDstA), BlendOp(st.blendEqA)};
             wm[i] = m;
         }
-        g->CmdSetColorBlendEnableEXT(c, 0, n, en);
-        g->CmdSetColorBlendEquationEXT(c, 0, n, eq);
-        g->CmdSetColorWriteMaskEXT(c, 0, n, wm);
+        // Attachments past the last count were never set in this command buffer: all of them again.
+        const bool every = all || n > d.colorCount;
+        if (n > d.colorCount) d.colorCount = n;
+        if (every || std::memcmp(d.blend, en, n * sizeof(VkBool32)) != 0) {
+            std::memcpy(d.blend, en, n * sizeof(VkBool32));
+            g->CmdSetColorBlendEnableEXT(c, 0, n, en);
+        }
+        if (every || std::memcmp(d.equation, eq, n * sizeof(VkColorBlendEquationEXT)) != 0) {
+            std::memcpy(d.equation, eq, n * sizeof(VkColorBlendEquationEXT));
+            g->CmdSetColorBlendEquationEXT(c, 0, n, eq);
+        }
+        if (every || std::memcmp(d.writeMask, wm, n * sizeof(VkColorComponentFlags)) != 0) {
+            std::memcpy(d.writeMask, wm, n * sizeof(VkColorComponentFlags));
+            g->CmdSetColorWriteMaskEXT(c, 0, n, wm);
+        }
     }
 }
 
@@ -448,8 +523,29 @@ bool BindVertexInput(Program& p) {
             ++n;
         }
     }
-    g->CmdSetVertexInputEXT(Cmd(), n, binds, n, attrs);
-    if (n) vkCmdBindVertexBuffers2(Cmd(), 0, n, bufs, offs, nullptr, nullptr);
+    // Skipped when the same as the last one set in this command buffer.
+    struct Last {
+        uint64_t                              submit = 0;
+        uint32_t                              n      = ~0u;
+        VkVertexInputBindingDescription2EXT   binds[kMaxAttribs];
+        VkVertexInputAttributeDescription2EXT attrs[kMaxAttribs];
+        VkBuffer                              bufs[kMaxAttribs];
+        VkDeviceSize                          offs[kMaxAttribs];
+    };
+    static Last last;
+    const bool  fresh = last.submit != g->submitSerial || last.n != n;
+    if (fresh || std::memcmp(last.binds, binds, n * sizeof(binds[0])) != 0 || std::memcmp(last.attrs, attrs, n * sizeof(attrs[0])) != 0) {
+        g->CmdSetVertexInputEXT(Cmd(), n, binds, n, attrs);
+        std::memcpy(last.binds, binds, n * sizeof(binds[0]));
+        std::memcpy(last.attrs, attrs, n * sizeof(attrs[0]));
+    }
+    if (n && (fresh || std::memcmp(last.bufs, bufs, n * sizeof(bufs[0])) != 0 || std::memcmp(last.offs, offs, n * sizeof(offs[0])) != 0)) {
+        vkCmdBindVertexBuffers2(Cmd(), 0, n, bufs, offs, nullptr, nullptr);
+        std::memcpy(last.bufs, bufs, n * sizeof(bufs[0]));
+        std::memcpy(last.offs, offs, n * sizeof(offs[0]));
+    }
+    last.submit = g->submitSerial;
+    last.n      = n;
     return true;
 }
 
@@ -604,6 +700,31 @@ bool EnsureScope() {
 
 // --- commands ------------------------------------------------------------------------------------
 
+// SE_VK_PROFILE: where a draw's time goes, part by part.
+const char* const kDrawSections[] = {"prepare", "scope", "state", "shaders", "vertex input", "descriptors", "draw command"};
+constexpr int     kDrawSectionCount = 7;
+double            g_drawSectionMs[kDrawSectionCount] = {};
+uint64_t          g_drawCount = 0;
+
+struct SectionTimer {
+    int                                   i;
+    std::chrono::steady_clock::time_point t0;
+    explicit SectionTimer(int section) : i(section) {
+        if (g->profile) t0 = std::chrono::steady_clock::now();
+    }
+    ~SectionTimer() {
+        if (g->profile) g_drawSectionMs[i] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+};
+
+void PrintDrawSections() {
+    if (!g->profile || !g_drawCount) return;
+    for (int i = 0; i < kDrawSectionCount; ++i)
+        std::printf("## vk draw %-14s %6.2f us a draw (%llu draws)%c", kDrawSections[i], 1000.0 * g_drawSectionMs[i] / static_cast<double>(g_drawCount),
+                    static_cast<unsigned long long>(g_drawCount), 10);
+    std::fflush(stdout);
+}
+
 void Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, const void* indices, GLsizei instances,
           GLint baseVertex, bool indexed) {
     if (count <= 0 || instances <= 0) return;
@@ -611,7 +732,8 @@ void Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, const void*
     if (pit == g->programs.end() || !pit->second->linked || pit->second->compute) return;
     Program& p = *pit->second;
     if (g->skipProgram == g->st.program) return;
-    Prepare(p);
+    ++g_drawCount;
+    { SectionTimer t(0); Prepare(p); }
     Buffer* ib = nullptr;
     if (indexed) {
         VertexArray* va = Vao(g->st.vao);
@@ -622,13 +744,20 @@ void Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, const void*
         }
         UseBuffer(*ib);
     }
-    if (!EnsureScope()) return;
+    {
+        SectionTimer t(1);
+        if (!EnsureScope()) return;
+    }
     if (g->tracing) TraceDraw(g->st.program, p);
     VkCommandBuffer c = Cmd();
-    ApplyState(mode);
-    BindGraphicsShaders(p);
-    BindVertexInput(p);
-    if (!BindDescriptors(p, VK_PIPELINE_BIND_POINT_GRAPHICS)) return;
+    { SectionTimer t(2); ApplyState(mode); }
+    { SectionTimer t(3); BindGraphicsShaders(p); }
+    { SectionTimer t(4); BindVertexInput(p); }
+    {
+        SectionTimer t(5);
+        if (!BindDescriptors(p, VK_PIPELINE_BIND_POINT_GRAPHICS)) return;
+    }
+    SectionTimer t(6);
     if (indexed) {
         const VkIndexType it = indexType == GL_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16
                              : indexType == GL_UNSIGNED_BYTE ? VK_INDEX_TYPE_UINT8 : VK_INDEX_TYPE_UINT32;
@@ -808,6 +937,37 @@ bool QueryResult(Query& q, bool wait) {
     q.result = (!timestamp && q.target == GL_ANY_SAMPLES_PASSED) ? (acc ? 1 : 0) : acc;
     q.ready  = true;
     return true;
+}
+
+// --- frame timing ------------------------------------------------------------------------------
+// The GPU time of a frame: from a timestamp written before its first command to one after its
+// last (both in the frame's slot range). Includes gaps when a read-back submitted mid-frame.
+
+void FrameTimestamp(bool end) {
+    FrameRes& f    = Frame();
+    uint32_t& slot = end ? f.gpuEnd : f.gpuStart;
+    slot           = AllocQuerySlot(0);
+    if (slot == ~0u) return;
+    vkCmdWriteTimestamp2(Cmd(), end ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, g->queryPools[0], slot);
+}
+
+void FrameTimeCollect(FrameRes& f) {
+    const uint32_t a = f.gpuStart, b = f.gpuEnd;
+    f.gpuStart = f.gpuEnd = ~0u;
+    if (a == ~0u || b == ~0u) return;
+    uint64_t t[2] = {0, 0};
+    if (vkGetQueryPoolResults(g->dev, g->queryPools[0], a, 1, 8, &t[0], 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS ||
+        vkGetQueryPoolResults(g->dev, g->queryPools[0], b, 1, 8, &t[1], 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || t[1] <= t[0])
+        return;
+    g->statGpuMs += static_cast<double>(t[1] - t[0]) * g->props.limits.timestampPeriod * 1e-6;
+    ++g->statGpuFrames;
+}
+
+void PrintFrameStats() {
+    if (!g->statGpuFrames) return;
+    std::printf("## vk frame: gpu avg %.2f ms (%llu frames), cpu waited for the gpu avg %.2f ms%c", g->statGpuMs / g->statGpuFrames,
+                static_cast<unsigned long long>(g->statGpuFrames), g->statWaitFrames ? g->statWaitMs / g->statWaitFrames : 0.0, 10);
+    std::fflush(stdout);
 }
 
 void FrameBegin() {

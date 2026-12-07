@@ -89,6 +89,9 @@ the Vulkan build folder with `-T v143,version=14.44` (game: `scripts\build.ps1 -
   of one frame as `## vk ...` lines (`read`: the frame after the first `GL_FRONT` read, i.e. the
   first gameplay frame). Program ids are stable across runs.
 - `SE_VK_SKIP=<program id>`: skip that program's draws and dispatches, to bisect a wrong picture.
+- `SE_VK_PROFILE=1`: every GL call timed by name, and each draw part by part; printed at exit as
+  `## vk call ...` and `## vk draw ...` (the timers add about 6 ms to a frame). Every run prints
+  `## vk frame` (GPU time of a frame, CPU wait for the GPU) and `## vk shaders` at exit.
 
 ## Checks
 
@@ -99,8 +102,13 @@ the Vulkan build folder with `-T v143,version=14.44` (game: `scripts\build.ps1 -
   floor except where the animation phase differs (the crate walk, a step apart). No validation
   errors; two warnings left (a fragment input at location 5 no vertex stage writes, a `gNormal`
   write with no attachment 1).
-- Frame time (test level, 25 s, no vsync, no validation): Vulkan 18.8-19.0 ms, GL 21.2 ms; p99 about
-  the same (24-26 ms).
+- Frame time (test level, 22-25 s, no vsync, no validation): GL 21.2 ms; Vulkan 19.4 ms at first,
+  14.2 ms (70 fps) once a draw sets only the dynamic state that changed, samplers and views are
+  kept on the texture and identical descriptor and vertex binds are skipped. The GPU part of a
+  Vulkan frame is about 3.5 ms and the CPU never waits for it: the frame is CPU-bound. (GL's pass
+  timers read higher because a GL pass includes the GPU waiting for the driver to feed it.)
+- Per draw after that work (`SE_VK_PROFILE=1`): descriptors 0.47 us, vertex input 0.68 us, state
+  0.08 us; about 2300 draws and 66 000 `glUniform*` calls a frame.
 - SPIR-V cache: glslang's output is kept in the engine's DiskCache (kinds `vkspirv`, `vkglsl`). Cold,
   glslang takes about 460 ms for the 49 programs of a run; warm, 0. The driver's
   `vkCreateShadersEXT` stays at about 150 ms. A run prints `## vk shaders: ...` at exit. (The 5 s first

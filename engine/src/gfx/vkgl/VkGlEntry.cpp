@@ -4,10 +4,14 @@
 #if SE_HAS_VULKAN
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "VkGlCore.h"
 #include "engine/Log.h"
@@ -950,8 +954,44 @@ void APIENTRY X_glGetQueryObjectui64v(GLuint id, GLenum pname, GLuint64* v) { Qu
 
 // --- name table and traps ------------------------------------------------------------------------
 
-#define SE_VKGL_FN(n) {#n, reinterpret_cast<void*>(&X_##n)}
-const std::pair<const char*, void*> kFunctions[] = {
+// SE_VK_PROFILE=1: glad gets a timed wrapper of each entry point instead; the time spent in each
+// GL function, by name, is printed at exit ("## vk call ..."), with Present's (slot 0).
+struct CallStat {
+    const char* name  = nullptr;
+    uint64_t    calls = 0;
+    double      ms    = 0.0;
+};
+std::vector<CallStat> g_callStats{CallStat{"(present)"}};
+
+struct CallTimer {
+    size_t                                slot;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    ~CallTimer() {
+        CallStat& s = g_callStats[slot];
+        ++s.calls;
+        s.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+};
+
+template <auto F>
+struct Timed;
+template <class R, class... A, R(APIENTRY* F)(A...)>
+struct Timed<F> {
+    static inline size_t slot = 0;  // 0: not handed out yet
+    static R APIENTRY    Call(A... a) {
+        CallTimer timer{slot};
+        return F(a...);
+    }
+};
+
+struct FnEntry {
+    const char* name;
+    void*       plain;
+    void*       timed;
+    size_t*     slot;
+};
+#define SE_VKGL_FN(n) FnEntry{#n, reinterpret_cast<void*>(&X_##n), reinterpret_cast<void*>(&Timed<&X_##n>::Call), &Timed<&X_##n>::slot}
+const FnEntry kFunctions[] = {
     SE_VKGL_FN(glGetString), SE_VKGL_FN(glGetStringi), SE_VKGL_FN(glGetError), SE_VKGL_FN(glDebugMessageCallback),
     SE_VKGL_FN(glDebugMessageControl), SE_VKGL_FN(glObjectLabel), SE_VKGL_FN(glPushDebugGroup), SE_VKGL_FN(glPopDebugGroup),
     SE_VKGL_FN(glFinish), SE_VKGL_FN(glFlush), SE_VKGL_FN(glHint),
@@ -1021,7 +1061,15 @@ std::array<void*, sizeof...(I)> MakeTraps(std::integer_sequence<int, I...>) {
 }  // namespace
 
 void* GetProc(const char* name) {
-    static const std::unordered_map<std::string, void*> table(std::begin(kFunctions), std::end(kFunctions));
+    static const std::unordered_map<std::string, const FnEntry*> table = [] {
+        std::unordered_map<std::string, const FnEntry*> t;
+        for (const FnEntry& e : kFunctions) t[e.name] = &e;
+        return t;
+    }();
+    static const bool profile = [] {
+        const char* p = std::getenv("SE_VK_PROFILE");
+        return p && p[0] == '1';
+    }();
     static const std::array<void*, kTraps>              traps = MakeTraps(std::make_integer_sequence<int, kTraps>{});
     if (g_version.empty()) {
         g_version  = "4.6.0 vkgl (Vulkan " + std::to_string(VK_API_VERSION_MAJOR(g->props.apiVersion)) + "." +
@@ -1029,12 +1077,43 @@ void* GetProc(const char* name) {
         g_renderer = std::string(g->props.deviceName) + " (Vulkan)";
     }
     auto it = table.find(name);
-    if (it != table.end()) return it->second;
+    if (it != table.end()) {
+        const FnEntry& e = *it->second;
+        if (!profile) return e.plain;
+        if (*e.slot == 0) {
+            *e.slot = g_callStats.size();
+            g_callStats.push_back({e.name});
+        }
+        return e.timed;
+    }
     for (int i = 0; i < g_trapCount; ++i)
         if (std::strcmp(g_trapNames[i], name) == 0) return traps[i];
     if (g_trapCount >= kTraps) return nullptr;
     g_trapNames[g_trapCount] = name;  // glad passes string literals
     return traps[g_trapCount++];
+}
+
+void AddPresentTime(double ms) {
+    ++g_callStats[0].calls;
+    g_callStats[0].ms += ms;
+}
+
+void PrintCallStats() {
+    std::vector<CallStat> s;
+    double                total = 0.0;
+    for (const CallStat& c : g_callStats)
+        if (c.calls) {
+            s.push_back(c);
+            total += c.ms;
+        }
+    if (s.size() < 2 || !g->frameSerial) return;  // only Present: not profiling
+    std::sort(s.begin(), s.end(), [](const CallStat& a, const CallStat& b) { return a.ms > b.ms; });
+    const double frames = static_cast<double>(g->frameSerial);
+    std::printf("## vk calls: %.2f ms a frame in GL calls and present (%.0f frames)%c", total / frames, frames, 10);
+    for (size_t i = 0; i < s.size() && i < 20; ++i)
+        std::printf("## vk call %-30s %7.3f ms a frame %8.1f calls a frame %7.2f us each%c", s[i].name, s[i].ms / frames,
+                    static_cast<double>(s[i].calls) / frames, 1000.0 * s[i].ms / static_cast<double>(s[i].calls), 10);
+    std::fflush(stdout);
 }
 
 void DestroyAll() {
