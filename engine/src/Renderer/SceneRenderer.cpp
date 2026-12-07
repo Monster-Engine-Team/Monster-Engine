@@ -120,6 +120,22 @@ void main() {
 }
 )";
 
+// The G-buffer's depth into the scene pass's (SetDepthFromGBuffer), the nearer of the two kept:
+// the characters, drawn before the scene pass, are in it already and not in the G-buffer.
+constexpr const char* kDepthCopyVertexSource = R"(#version 330 core
+void main() {
+    vec2 p      = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));  // one triangle over the screen
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+constexpr const char* kDepthCopyFragmentSource = R"(#version 330 core
+uniform sampler2D uDepth;
+void main() {
+    gl_FragDepth = texelFetch(uDepth, ivec2(gl_FragCoord.xy), 0).r;
+}
+)";
+
 constexpr const char* kShadowFragmentSource = R"(#version 330 core
 void main() {
     // depth only
@@ -256,6 +272,8 @@ void SceneRenderer::Shutdown() {
     depthSpan_.Release(), sceneSpan_.Release(), afterSpan_.Release(), prepassSpan_.Release();
     if (particleVbo_ != 0) glDeleteBuffers(1, &particleVbo_), particleVbo_ = 0;
     if (particleVao_ != 0) glDeleteVertexArrays(1, &particleVao_), particleVao_ = 0;
+    if (depthCopyVao_ != 0) glDeleteVertexArrays(1, &depthCopyVao_), depthCopyVao_ = 0;
+    depthCopyShader_.reset();
     particleCapacity_ = 0;
     if (!initialized_) return;
 
@@ -511,9 +529,11 @@ void SceneRenderer::RenderLightPasses() {
                        (ssgiPass_ && ssgiPass_->IsReady()) ||
                        (ssaoEnabled_ && ssaoPass_);
     
+    gbufferDrawn_ = false;
     if (gbuffer_ && gbuffer_->IsInitialized() && needGBuffer) {
         SE_PROFILE_GPU_COLOR("GBufferPass", ProfilerColors::Carrot);
         RenderGBufferPass();
+        gbufferDrawn_ = true;
         // Light bounced off what is not baked, from the last frame's picture (BouncePass; SSGI
         // does the same further out, and takes its place when on).
         bounceReady_ = false;
@@ -2097,7 +2117,8 @@ void SceneRenderer::RenderGBufferPass() {
     auto drawInto = [&](Shader& shader, const Submission& submission) {
         // An impostor's card is placed by the vertex shader (gbuffer.vert, as model.vert).
         const bool impostor = submission.textureMaterial && submission.textureMaterial->Shading == TextureMaterial::kShadingImpostor;
-        shader.setInt("uShading", impostor ? TextureMaterial::kShadingImpostor : 0);
+        const bool foliage  = submission.textureMaterial && submission.textureMaterial->Shading == TextureMaterial::kShadingFoliage;
+        shader.setInt("uShading", impostor ? TextureMaterial::kShadingImpostor : foliage ? TextureMaterial::kShadingFoliage : 0);
         if (impostor) {
             shader.setVec4("uShadingParams[0]", submission.textureMaterial->ShadingParams[0]);
             shader.setVec4("uShadingParams[1]", submission.textureMaterial->ShadingParams[1]);
@@ -2127,6 +2148,7 @@ void SceneRenderer::RenderGBufferPass() {
     gbufferShader_->bind();
     gbufferShader_->setMat4("uView", sceneData_.ViewMatrix);
     gbufferShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
+    gbufferShader_->setFloat("uShadingTime", shadingTime_);  // (the wind in the foliage)
     OceanSurface::Off(*gbufferShader_);
     bool anyCutout = false;
     for (const auto& submission : sceneData_.Submissions) {
@@ -2141,6 +2163,7 @@ void SceneRenderer::RenderGBufferPass() {
         cutoutShader->bind();
         cutoutShader->setMat4("uView", sceneData_.ViewMatrix);
         cutoutShader->setMat4("uProj", sceneData_.ProjectionMatrix);
+        cutoutShader->setFloat("uShadingTime", shadingTime_);
         OceanSurface::Off(*cutoutShader);
         for (const auto& submission : sceneData_.Submissions) {
             if (!submission.vertex_array || !submission.Seen || IsGlass(submission) || !IsCutout(submission)) continue;
@@ -2635,8 +2658,9 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     const bool      twoSided = cutoutShader && submission.textureMaterial && submission.textureMaterial->TwoSided;
     const GLboolean culled   = twoSided && glIsEnabled(GL_CULL_FACE);
     if (culled) glDisable(GL_CULL_FACE);
-    // Laid into the depth already: shaded where it is the nearest, the depth left as it is.
-    const bool prepassed = cutoutPrepassDone_ && Prepassed(submission);
+    // Laid into the depth already: shaded where it is the nearest, the depth left as it is. (From
+    // the G-buffer: everything seen that is not glass, as RenderGBufferPass draws it.)
+    const bool prepassed = (cutoutPrepassDone_ && Prepassed(submission)) || (depthReused_ && submission.Seen && !IsGlass(submission));
     GLint      depthFunc = GL_LESS;
     if (prepassed) glGetIntegerv(GL_DEPTH_FUNC, &depthFunc), glDepthFunc(GL_LEQUAL), glDepthMask(GL_FALSE);
     DrawGeometry(*shader, submission, &CameraBatches());
@@ -2647,6 +2671,42 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     stats_.VisibleObjects += copies;
     stats_.DrawCalls++;
     stats_.TriangleCount += submission.vertex_array->GetIndexBuffer()->GetCount() / 3 * copies;
+}
+
+// The G-buffer's depth into the bound target's, the nearer kept (SetDepthFromGBuffer). Only when
+// the G-buffer holds exactly what the scene pass will draw, at its size: drawn this frame, its
+// cut-outs with their holes, and no old-style instanced meshes (drawn by their own shaders).
+bool SceneRenderer::CopyGBufferDepth() {
+    if (!depthFromGBuffer_ || !gbufferDrawn_ || !gbuffer_ || !gbuffer_->IsInitialized() || !instancedSubmissions_.empty()) return false;
+    if (!gbufferShader_ || !gbufferShader_->Variant("SE_CUTOUT")) return false;
+    GLint view[4];
+    glGetIntegerv(GL_VIEWPORT, view);
+    if (view[0] != 0 || view[1] != 0 || view[2] != gbuffer_->GetWidth() || view[3] != gbuffer_->GetHeight()) return false;
+    if (!depthCopyShader_) {
+        depthCopyShader_ = std::make_shared<Shader>(kDepthCopyVertexSource, kDepthCopyFragmentSource);
+        glGenVertexArrays(1, &depthCopyVao_);
+    }
+    GLboolean colour[4];
+    glGetBooleanv(GL_COLOR_WRITEMASK, colour);
+    GLint depthFunc = GL_LESS;
+    glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
+    const GLboolean culled = glIsEnabled(GL_CULL_FACE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    if (culled) glDisable(GL_CULL_FACE);
+    depthCopyShader_->bind();
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, gbuffer_->GetDepthTexture());
+    depthCopyShader_->setInt("uDepth", 0);
+    glBindVertexArray(depthCopyVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    if (culled) glEnable(GL_CULL_FACE);
+    glDepthFunc(static_cast<GLenum>(depthFunc));
+    glColorMask(colour[0], colour[1], colour[2], colour[3]);
+    return true;
 }
 
 void SceneRenderer::RenderScenePass() {
@@ -2694,8 +2754,10 @@ void SceneRenderer::RenderScenePass() {
 
     // What is cut out, into the depth alone first (the G-buffer's cut-out shader: the same place,
     // the same holes, the same hand-overs), then shaded where it is the nearest (DrawSubmission).
+    // Or the whole depth from the G-buffer, if it was drawn this frame (SetDepthFromGBuffer).
     cutoutPrepassDone_ = false;
-    std::shared_ptr<Shader> pre = cutoutPrepass_ && gbufferShader_ ? gbufferShader_->Variant("SE_CUTOUT") : nullptr;
+    depthReused_       = CopyGBufferDepth();
+    std::shared_ptr<Shader> pre = cutoutPrepass_ && !depthReused_ && gbufferShader_ ? gbufferShader_->Variant("SE_CUTOUT") : nullptr;
     if (pre && std::any_of(sceneData_.Submissions.begin(), sceneData_.Submissions.end(), [](const Submission& s) { return Prepassed(s); })) {
         SE_PROFILE_GPU_COLOR("CutoutDepth", ProfilerColors::Carrot);
         prepassSpan_.Begin(stats_.PrepassGpuMs);

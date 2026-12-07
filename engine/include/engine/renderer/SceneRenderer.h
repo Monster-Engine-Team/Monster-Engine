@@ -424,6 +424,12 @@ class SceneRenderer {
     // of leaves. On by default.
     void SetCutoutDepthPrepass(bool on) { cutoutPrepass_ = on; }
     bool CutoutDepthPrepass() const { return cutoutPrepass_; }
+    // The scene pass starts from the G-buffer's depth, copied, when the G-buffer was drawn this
+    // frame at the picture's size: every surface in it (opaque and cut out) is then shaded only
+    // where it is the nearest, and nothing is laid into the depth a second time (the cut-out
+    // pre-pass is not drawn). Off: the pre-pass, to compare. On by default.
+    void SetDepthFromGBuffer(bool on) { depthFromGBuffer_ = on; }
+    bool DepthFromGBuffer() const { return depthFromGBuffer_; }
 
     void SetFrustumCullingEnabled(bool enabled) {
         frustumCullingEnabled_ = enabled;
@@ -605,10 +611,16 @@ class SceneRenderer {
     // An impostor's card (TextureMaterial::kShadingImpostor): placed by the vertex shader.
     static bool IsImpostor(const Submission& s);
     // Whether a submission is laid into the depth before the scene pass shades it (SetCutoutDepthPrepass):
-    // cut out, seen, not glass, not moved by the wind (model.vert sways foliage, the G-buffer's
-    // shader does not: the depths would not match).
+    // cut out, seen, not glass, not moved by the wind (foliage: left to the scene pass, as before
+    // the G-buffer's shader swayed it too).
     static bool Prepassed(const Submission& s);
     bool        cutoutPrepass_ = true, cutoutPrepassDone_ = false;
+    // SetDepthFromGBuffer: whether it is on, whether the G-buffer was drawn this frame, whether
+    // the scene pass took its depth; the copy's shader and its empty vertex array.
+    bool                    depthFromGBuffer_ = true, gbufferDrawn_ = false, depthReused_ = false;
+    std::shared_ptr<Shader> depthCopyShader_;
+    uint32_t                depthCopyVao_ = 0;
+    bool                    CopyGBufferDepth();
     // The uniforms the cut-out shaders read, and its colour map on unit 1 (the shadows' and the
     // G-buffer's; the scene pass binds its own maps).
     static void BindCutout(Shader& shader, const Submission& s, bool colourMap);

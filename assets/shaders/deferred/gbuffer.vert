@@ -60,6 +60,13 @@ void main() {
         return;
     }
     vec4 worldPos = model * vec4(a_Position, 1.0);
+    if (uShading == 3) {  // foliage in the wind, as model.vert moves it (the scene pass reuses this depth)
+        float w  = a_TexCoord.x * a_TexCoord.x;
+        float ph = dot(worldPos.xz, vec2(0.11, 0.07)) + fract(a_TexCoord.y) * 6.2831;
+        float s  = 0.65 + 0.35 * sin(uShadingTime * 1.3 + ph) + 0.15 * sin(uShadingTime * 3.1 + ph * 2.3);
+        worldPos.xz += vec2(0.85, 0.35) * (0.22 * w * s);
+        worldPos.y  -= 0.05 * w * s;
+    }
     if (uWaveCount > 0) {
         vec2 rest = clamp(worldPos.xz, uWaveBounds.xy, uWaveBounds.zw);
         worldPos  = vec4(owSwellPoint(rest, uShadingTime, owSwellShoal(rest), a_TexCoord.x), 1.0);
