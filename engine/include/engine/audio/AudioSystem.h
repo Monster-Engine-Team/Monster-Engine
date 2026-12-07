@@ -22,6 +22,14 @@ struct SoundDesc {
     // How much of the treble gets through (EFX low-pass gain at high frequencies): 1 all of it, 0
     // none. Distance, walls and water dull a sound this way.
     float lowpass = 1.0f;
+    // What the way to the ear leaves of the low (250 Hz), middle (1 kHz) and high (5 kHz) bands
+    // (amplitude, 0..1; se::acoustics): the air, a wall it comes through, an edge it bends round.
+    // On top of `volume` and `lowpass`. One EFX filter shapes them: two shelves, the gain given
+    // being the gain at 250 Hz and at 5 kHz; past them OpenAL Soft's shelves go on down to the
+    // square of it (an octave out), as air and walls take more the further from the middle. The
+    // middle lower than both ends only as far as the ends allow (BandFilter).
+    glm::vec3 bands{1.0f};
+    glm::vec3 sendBands{1.0f};  // the same for what it sends to the reverberation
     float delay   = 0.0f;  // seconds before it starts (sound travelling, a timed effect)
     bool  loop    = false;
     // Relative to the listener: {0,0,0} is inside the head (music, interface sounds).
@@ -55,6 +63,16 @@ struct ReverbDesc {
     float lateGain         = 1.26f;   // late reverberation, 0..10
     float lateDelay        = 0.011f;  // s after the early reflections, 0..0.1
     float airAbsorptionHF  = 0.994f;  // per metre, 0.892..1
+    // EAX reverb (where OpenAL has it; else these are not heard): the bass, and where the
+    // reverberation comes from.
+    float     gainLF       = 1.0f;   // the room's bass, 0..1
+    float     decayLFRatio = 1.0f;   // the bass's decay time against decayTime, 0.1..2
+    // Where the early reflections and the late reverberation come from, in the listener's frame
+    // (x right, y up, z ahead); the length is how much from there (0 all round, 1 all from there).
+    glm::vec3 reflectionsPan{0.0f};
+    glm::vec3 latePan{0.0f};
+    float     echoTime  = 0.25f;  // s, 0.075..0.25: a distinct echo in the reverberation (a facade)
+    float     echoDepth = 0.0f;   // 0..1
 };
 
 enum class HrtfMode { Auto, On, Off };
@@ -106,6 +124,11 @@ class AudioSystem {
     void    SetVolume(SoundId id, float volume);
     void    SetPitch(SoundId id, float pitch);
     void    SetLowpass(SoundId id, float lowpass);
+    void    SetBands(SoundId id, const glm::vec3& bands, const glm::vec3& sendBands);
+    // The one EFX filter for a voice's `bands` (and `lowpass` on the high): its gain, gain under
+    // 250 Hz and gain over 5 kHz, each 0..1. Where the low is over the middle (through a wall, round
+    // a corner), the gain is the geometric mean of the two: each off by the same dB.
+    static glm::vec3 BandFilter(const glm::vec3& bands, float lowpass = 1.0f);
     // Stops every sound of `clip` (playing or waiting); a clip calls this before freeing its buffer.
     void StopClip(const AudioClip* clip);
     void StopAll();
@@ -118,14 +141,25 @@ class AudioSystem {
         return masterVolume_;
     }
     void SetMuted(bool muted);
-    // The listener's space. Values change smoothly enough to be set every frame; a set equal to the
-    // last is not sent again.
-    void              SetReverb(const ReverbDesc& reverb);
+    // The listener's space. Can be set every frame: the reverberation moves towards it over a
+    // quarter of a second (Update), and is sent to OpenAL only when it has moved by a few percent
+    // (each change rebuilds the reverb's delay lines: sent every frame, they are heard as a
+    // flutter). The first set, and `now`, take it at once.
+    void              SetReverb(const ReverbDesc& reverb, bool now = false);
     const ReverbDesc& GetReverb() const {
         return reverb_;
     }
+    const ReverbDesc& GetReverbTarget() const {
+        return reverbTarget_;
+    }
+    int ReverbSends() const {
+        return reverbSends_;  // times sent to OpenAL since Initialise
+    }
     bool ReverbAvailable() const {
         return reverbSlot_ != 0;
+    }
+    bool EaxReverb() const {
+        return eax_;
     }
     bool IsMuted() const {
         return muted_;
@@ -185,8 +219,14 @@ class AudioSystem {
     bool        loopback_   = false;
     bool        efx_        = false;
     uint32_t    reverbEffect_ = 0, reverbSlot_ = 0;
-    ReverbDesc  reverb_;
+    bool        eax_ = false;  // the effect is an EAX reverb
+    ReverbDesc  reverb_;        // as sent
+    ReverbDesc  reverbTarget_;  // as asked
+    ReverbDesc  reverbNow_;     // on its way from one to the other
     bool        reverbSet_ = false;
+    int         reverbSends_ = 0;
+    void        SendReverb(const ReverbDesc& r);
+    void        EaseReverb(float dt);
     int         sampleRate_ = 0;
 
     std::vector<Voice>   voices_;

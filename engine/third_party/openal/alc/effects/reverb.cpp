@@ -1164,16 +1164,22 @@ void ReverbPipeline::update3DPanning(const al::span<const float,3> ReflectionsPa
         {
             std::array<std::array<float,MaxAmbiChannels>,NUM_LINES> res{};
 
+            /* Monster Engine: the panning transform's rows are its outputs, as
+             * the upsampling path above takes them: B-Format channel c out is
+             * the sum over k of mtx2[c][k] times channel k in. Taken the other
+             * way round, a pan moved the directional channels into W and left
+             * the reverb centred (measured in the game's tests/ScenariosAcoustics.cpp).
+             */
             for(size_t i{0};i < mtx1[0].size();++i)
             {
                 const al::span dst{res[i]};
                 static_assert(dst.size() >= std::tuple_size_v<decltype(mtx2)::element_type>);
-                for(size_t k{0};k < mtx1.size();++k)
+                for(size_t c{0};c < mtx2.size();++c)
                 {
-                    const float a{mtx1[k][i]};
-                    std::transform(mtx2[k].begin(), mtx2[k].end(), dst.begin(), dst.begin(),
-                        [a](const float in, const float out) noexcept -> float
-                        { return a*in + out; });
+                    float sum{0.0f};
+                    for(size_t k{0};k < mtx1.size();++k)
+                        sum += mtx2[c][k] * mtx1[k][i];
+                    dst[c] = sum;
                 }
             }
 
