@@ -737,6 +737,7 @@ void*                   DeadProc(const char* name) {
 
 void Shutdown() {
     if (!g) return;
+    PrintShaderStats();
     if (g->dev) {
         if (g->cmd) Flush(true);
         vkDeviceWaitIdle(g->dev);

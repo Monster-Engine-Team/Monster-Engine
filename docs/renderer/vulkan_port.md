@@ -99,5 +99,10 @@ the Vulkan build folder with `-T v143,version=14.44` (game: `scripts\build.ps1 -
   floor except where the animation phase differs (the crate walk, a step apart). No validation
   errors; two warnings left (a fragment input at location 5 no vertex stage writes, a `gNormal`
   write with no attachment 1).
-- Frame time at the start: Vulkan 21.9 ms, GL 19.7 ms (gallery, no validation). The first frame
-  compiles about 31 programs (about 5 s); a SPIR-V cache is the first optimisation.
+- Frame time (test level, 25 s, no vsync, no validation): Vulkan 18.8-19.0 ms, GL 21.2 ms; p99 about
+  the same (24-26 ms).
+- SPIR-V cache: glslang's output is kept in the engine's DiskCache (kinds `vkspirv`, `vkglsl`). Cold,
+  glslang takes about 460 ms for the 49 programs of a run; warm, 0. The driver's
+  `vkCreateShadersEXT` stays at about 150 ms. A run prints `## vk shaders: ...` at exit. (The 5 s first
+  frame seen before was `MeshLod::Build` with a cold cache, not shaders.)
+- `scripts\gfx_parity.ps1 -Check` (game): GL and Vulkan on the still stages, exit 1 past mean 2.

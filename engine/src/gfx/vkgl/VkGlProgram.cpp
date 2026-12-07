@@ -3,14 +3,19 @@
 // block layout and vertex inputs, and shader objects made from it.
 #if SE_HAS_VULKAN
 #include <glslang/Public/ResourceLimits.h>
+#include <glslang/build_info.h>
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/SPIRV/GlslangToSpv.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <map>
 #include <unordered_set>
 
 #include "VkGlCore.h"
+#include "engine/core/DiskCache.h"
+#include "engine/core/LoadProfile.h"
 #include "engine/Log.h"
 
 namespace se::vkgl {
@@ -336,7 +341,138 @@ std::string StripIndex(const std::string& n) {
     return b == std::string::npos ? n : n.substr(0, b);
 }
 
+// --- SPIR-V cache ----------------------------------------------------------------------------------
+// glslang takes most of a program's creation (the first gameplay frame made about 31 programs in 5
+// s). Its output is kept in the engine's DiskCache, keyed by everything that shapes it: this
+// version (bump it when Configure or the payload changes), glslang's version, each stage and its
+// source. Kinds: "vkspirv" (a linked program's SPIR-V and the bindings its source declares),
+// "vkglsl" (a shader source that parses, so glCompileShader can skip the syntax check).
+constexpr uint32_t kSpirvCacheVersion = 1;
+constexpr uint32_t kGlslangVersion = GLSLANG_VERSION_MAJOR * 10000 + GLSLANG_VERSION_MINOR * 100 + GLSLANG_VERSION_PATCH;
+
+struct ShaderStats {
+    int    programs = 0, programsCached = 0, checks = 0, checksCached = 0;
+    double glslangMs = 0.0, driverMs = 0.0;
+} g_shaderStats;
+
+double MsSince(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+
+uint64_t CheckKey(EShLanguage stage, const std::string& source) {
+    return se::Hasher().Str("vkglsl").Pod(kSpirvCacheVersion).Pod(kGlslangVersion).Pod(static_cast<int32_t>(stage)).Str(source).Value();
+}
+
+uint64_t ProgramKey(const std::vector<EShLanguage>& stages, const std::vector<std::string>& sources) {
+    se::Hasher h;
+    h.Str("vkspirv").Pod(kSpirvCacheVersion).Pod(kGlslangVersion);
+    for (size_t i = 0; i < stages.size(); ++i) h.Pod(static_cast<int32_t>(stages[i])).Str(sources[i]);
+    return h.Value();
+}
+
+using SpirvByStage = std::map<EShLanguage, std::vector<uint32_t>>;
+using Declared     = std::unordered_map<std::string, int>;
+
+bool ReadProgram(uint64_t key, SpirvByStage& spirv, Declared& declared) {
+    se::CacheBlob blob = se::DiskCache::Open("vkspirv", kSpirvCacheVersion, key);
+    if (!blob) return false;
+    se::BlobReader r(blob.Data(), blob.Size());
+    uint32_t       n = 0;
+    r.Pod(n);
+    for (uint32_t i = 0; i < n && r.Ok(); ++i) {
+        int32_t               st = 0;
+        std::vector<uint32_t> words;
+        r.Pod(st);
+        r.Vec(words);
+        spirv[static_cast<EShLanguage>(st)] = std::move(words);
+    }
+    r.Pod(n);
+    for (uint32_t i = 0; i < n && r.Ok(); ++i) {
+        std::string name;
+        int32_t     binding = 0;
+        r.Str(name);
+        r.Pod(binding);
+        declared[name] = binding;
+    }
+    if (r.AtEnd()) return true;
+    spirv.clear();
+    declared.clear();
+    return false;
+}
+
+void WriteProgram(uint64_t key, const SpirvByStage& spirv, const Declared& declared) {
+    se::BlobWriter w;
+    w.Pod(static_cast<uint32_t>(spirv.size()));
+    for (const auto& [st, words] : spirv) {
+        w.Pod(static_cast<int32_t>(st));
+        w.Vec(words);
+    }
+    w.Pod(static_cast<uint32_t>(declared.size()));
+    for (const auto& [name, binding] : declared) {
+        w.Str(name);
+        w.Pod(static_cast<int32_t>(binding));
+    }
+    se::DiskCache::Write("vkspirv", kSpirvCacheVersion, key, w.bytes.data(), w.bytes.size());
+}
+
+// glslang: the program's SPIR-V per stage and the bindings its source declares. False with p.log set.
+bool CompileWithGlslang(Program& p, const std::vector<EShLanguage>& stages, const std::vector<std::string>& sources,
+                        SpirvByStage& spirv, Declared& declared) {
+    std::vector<std::unique_ptr<glslang::TShader>> shaders;
+    glslang::TProgram                               prog;
+    for (size_t i = 0; i < stages.size(); ++i) {
+        auto        sh  = std::make_unique<glslang::TShader>(stages[i]);
+        const char* src = sources[i].c_str();
+        Configure(*sh, stages[i], &src);
+        if (!sh->parse(GetDefaultResources(), 450, false, kMessages)) {
+            p.log = sh->getInfoLog();
+            return false;
+        }
+        prog.addShader(sh.get());
+        shaders.push_back(std::move(sh));
+    }
+    if (shaders.empty() || !prog.link(kMessages)) {
+        p.log = shaders.empty() ? "no shaders attached" : prog.getInfoLog();
+        return false;
+    }
+    // The bindings as written in the source (before the IO mapper moves them): GL's units and
+    // binding points. Resources without one start at 0, as in GL.
+    if (prog.buildReflection(EShReflectionDefault)) {
+        for (int i = 0; i < prog.getNumUniformVariables(); ++i) {
+            const auto& u = prog.getUniform(i);
+            if (u.getBinding() >= 0) declared[StripIndex(u.name)] = u.getBinding();
+        }
+        for (int i = 0; i < prog.getNumUniformBlocks(); ++i) {
+            const auto& u = prog.getUniformBlock(i);
+            if (u.getBinding() >= 0) declared["ubo:" + StripIndex(u.name)] = u.getBinding();
+        }
+        for (int i = 0; i < prog.getNumBufferBlocks(); ++i) {
+            const auto& u = prog.getBufferBlock(i);
+            if (u.getBinding() >= 0) declared["ssbo:" + StripIndex(u.name)] = u.getBinding();
+        }
+    }
+    if (!prog.mapIO()) {
+        p.log = std::string("binding assignment failed: ") + prog.getInfoLog();
+        return false;
+    }
+    for (EShLanguage st : stages) {
+        glslang::SpvOptions opt;
+        opt.disableOptimizer = false;
+        opt.validate         = false;
+        glslang::GlslangToSpv(*prog.getIntermediate(st), spirv[st], &opt);
+    }
+    return true;
+}
+
 }  // namespace
+
+void PrintShaderStats() {
+    const ShaderStats& s = g_shaderStats;
+    if (s.programs == 0 && s.checks == 0) return;
+    std::printf("## vk shaders: %d programs (%d from cache), %d sources checked (%d from cache), glslang %.0f ms, driver %.0f ms\n",
+                s.programs, s.programsCached, s.checks, s.checksCached, s.glslangMs, s.driverMs);
+    std::fflush(stdout);
+}
 
 void CompileShader(ShaderObj& s) {
     if (!g_glslangReady) g_glslangReady = glslang::InitializeProcess();
@@ -347,12 +483,28 @@ void CompileShader(ShaderObj& s) {
         s.log      = "shader stage not supported by the Vulkan backend";
         return;
     }
-    // A syntax check here, so that glGetShaderiv reports errors where GL would; linking compiles again.
+    // A syntax check here, so that glGetShaderiv reports errors where GL would; linking compiles
+    // again. A source that parsed once is remembered on disk.
+    SE_LOAD_SCOPE("vk: shader syntax check");
+    ++g_shaderStats.checks;
+    const uint64_t key = CheckKey(stage, s.source);
+    if (se::DiskCache::Open("vkglsl", kSpirvCacheVersion, key)) {
+        ++g_shaderStats.checksCached;
+        s.compiled = true;
+        return;
+    }
+    const auto       t0 = std::chrono::steady_clock::now();
     glslang::TShader sh(stage);
     const char*      src = s.source.c_str();
     Configure(sh, stage, &src);
     s.compiled = sh.parse(GetDefaultResources(), 450, false, kMessages);
-    if (!s.compiled) s.log = sh.getInfoLog();
+    g_shaderStats.glslangMs += MsSince(t0);
+    if (!s.compiled) {
+        s.log = sh.getInfoLog();
+        return;
+    }
+    const uint8_t ok = 1;
+    se::DiskCache::Write("vkglsl", kSpirvCacheVersion, key, &ok, 1);
 }
 
 void DestroyProgram(Program& p) {
@@ -383,64 +535,40 @@ void LinkProgram(Program& p) {
     p.defaultBlock = -1;
     p.compute      = false;
 
-    std::vector<std::unique_ptr<glslang::TShader>> shaders;
-    std::vector<std::string>                        sources;
-    std::vector<EShLanguage>                        stages;
+    SE_LOAD_SCOPE("vk: program link");
+    std::vector<std::string> sources;
+    std::vector<EShLanguage> stages;
     for (GLuint n : p.shaders) {
         auto it = g->shaderObjs.find(n);
         if (it == g->shaderObjs.end()) continue;
         stages.push_back(StageOf(it->second->type));
         sources.push_back(it->second->source);
     }
-    glslang::TProgram prog;
-    for (size_t i = 0; i < stages.size(); ++i) {
-        if (stages[i] == EShLangCount || stages[i] == EShLangGeometry) {
+    for (EShLanguage st : stages) {
+        if (st == EShLangCount || st == EShLangGeometry) {
             p.log = "shader stage not supported by the Vulkan backend";
             return;
         }
-        auto        sh  = std::make_unique<glslang::TShader>(stages[i]);
-        const char* src = sources[i].c_str();
-        Configure(*sh, stages[i], &src);
-        if (!sh->parse(GetDefaultResources(), 450, false, kMessages)) {
-            p.log = sh->getInfoLog();
-            return;
-        }
-        prog.addShader(sh.get());
-        shaders.push_back(std::move(sh));
-        if (stages[i] == EShLangCompute) p.compute = true;
+        if (st == EShLangCompute) p.compute = true;
     }
-    if (shaders.empty() || !prog.link(kMessages)) {
-        p.log = shaders.empty() ? "no shaders attached" : prog.getInfoLog();
+    if (stages.empty()) {
+        p.log = "no shaders attached";
         return;
     }
-    // The bindings as written in the source (before the IO mapper moves them): GL's units and
-    // binding points. Resources without one start at 0, as in GL.
-    std::unordered_map<std::string, int> declared;
-    if (prog.buildReflection(EShReflectionDefault)) {
-        for (int i = 0; i < prog.getNumUniformVariables(); ++i) {
-            const auto& u = prog.getUniform(i);
-            if (u.getBinding() >= 0) declared[StripIndex(u.name)] = u.getBinding();
-        }
-        for (int i = 0; i < prog.getNumUniformBlocks(); ++i) {
-            const auto& u = prog.getUniformBlock(i);
-            if (u.getBinding() >= 0) declared["ubo:" + StripIndex(u.name)] = u.getBinding();
-        }
-        for (int i = 0; i < prog.getNumBufferBlocks(); ++i) {
-            const auto& u = prog.getBufferBlock(i);
-            if (u.getBinding() >= 0) declared["ssbo:" + StripIndex(u.name)] = u.getBinding();
-        }
+    ++g_shaderStats.programs;
+    SpirvByStage   spirv;
+    Declared       declared;
+    const uint64_t cacheKey = ProgramKey(stages, sources);
+    if (ReadProgram(cacheKey, spirv, declared)) {
+        ++g_shaderStats.programsCached;
+    } else {
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = CompileWithGlslang(p, stages, sources, spirv, declared);
+        g_shaderStats.glslangMs += MsSince(t0);
+        if (!ok) return;
+        WriteProgram(cacheKey, spirv, declared);
     }
-    if (!prog.mapIO()) {
-        p.log = std::string("binding assignment failed: ") + prog.getInfoLog();
-        return;
-    }
-    std::map<EShLanguage, std::vector<uint32_t>> spirv;
-    for (EShLanguage st : stages) {
-        glslang::SpvOptions opt;
-        opt.disableOptimizer = false;
-        opt.validate         = false;
-        glslang::GlslangToSpv(*prog.getIntermediate(st), spirv[st], &opt);
-    }
+    for (const auto& [st, words] : spirv) se::DiskCache::Tally(words.data(), words.size() * 4);
 
     // Resources of all stages by binding.
     std::map<uint32_t, Resource> byBinding;
@@ -550,7 +678,9 @@ void LinkProgram(Program& p) {
     if (infos.size() > 1)
         for (auto& ci : infos) ci.flags |= VK_SHADER_CREATE_LINK_STAGE_BIT_EXT;
     std::vector<VkShaderEXT> made(infos.size());
+    const auto     t1 = std::chrono::steady_clock::now();
     const VkResult r = g->CreateShadersEXT(g->dev, static_cast<uint32_t>(infos.size()), infos.data(), nullptr, made.data());
+    g_shaderStats.driverMs += MsSince(t1);
     if (r != VK_SUCCESS) {
         p.log = "vkCreateShadersEXT failed: " + std::to_string(static_cast<int>(r));
         for (VkShaderEXT s : made)

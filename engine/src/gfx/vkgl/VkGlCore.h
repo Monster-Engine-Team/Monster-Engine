@@ -374,6 +374,7 @@ VertexArray* Vao(GLuint name);
 // --- VkGlProgram.cpp --------------------------------------------------------------------------
 void        CompileShader(ShaderObj& s);
 void        LinkProgram(Program& p);
+void        PrintShaderStats();  // "## vk shaders: ..." (programs, cache hits, glslang and driver time)
 void        DestroyProgram(Program& p);
 void        SetUniform(Program& p, GLint location, int components, int count, const float* f, const GLint* i,
                        bool matrix);
