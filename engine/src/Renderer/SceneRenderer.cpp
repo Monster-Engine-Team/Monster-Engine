@@ -1052,6 +1052,15 @@ void BoundByMesh(S& s) {
     s.BoundsKnown    = true;
 }
 
+// Off the screen: a submission that knows its box, the sphere round it (a quarter of a metre over
+// it, for what sways in the wind: model.vert's foliage) outside the camera's view. One that does
+// not know its box is never off: its sphere is at the transform's origin, which for a mesh built
+// in world coordinates says nothing about where the mesh is.
+template <class S>
+bool OffScreen(const S& s, const Frustum& view) {
+    return s.BoundsKnown && !view.IsSphereInside(s.Center, s.BoundingRadius + 0.25f);
+}
+
 // Whether a sphere can cast a shadow into what an orthographic light's view holds: inside its
 // sides, and not beyond its far end (nothing there is between the light and what it lights). What
 // is nearer the light than its near end is kept: the near end is where the view was put, not where
@@ -2150,9 +2159,14 @@ void SceneRenderer::RenderGBufferPass() {
     gbufferShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
     gbufferShader_->setFloat("uShadingTime", shadingTime_);  // (the wind in the foliage)
     OceanSurface::Off(*gbufferShader_);
+    // (What is off the screen is left out here as in the scene pass: SetFrustumCullingEnabled.)
+    Frustum view;
+    view.ExtractPlanes(sceneData_.view_projection_matrix);
+    const bool cull = frustumCullingEnabled_;
     bool anyCutout = false;
     for (const auto& submission : sceneData_.Submissions) {
         if (!submission.vertex_array || !submission.Seen || IsGlass(submission)) continue;  // (glass is not in the depth: what is behind it is)
+        if (cull && OffScreen(submission, view)) continue;
         if (IsCutout(submission) && cutoutShader) {
             anyCutout = true;
             continue;
@@ -2167,6 +2181,7 @@ void SceneRenderer::RenderGBufferPass() {
         OceanSurface::Off(*cutoutShader);
         for (const auto& submission : sceneData_.Submissions) {
             if (!submission.vertex_array || !submission.Seen || IsGlass(submission) || !IsCutout(submission)) continue;
+            if (cull && OffScreen(submission, view)) continue;
             BindCutout(*cutoutShader, submission, true);
             const bool twoSided = submission.textureMaterial && submission.textureMaterial->TwoSided;
             const GLboolean culled = glIsEnabled(GL_CULL_FACE);
@@ -2728,6 +2743,8 @@ void SceneRenderer::RenderScenePass() {
     const float                    kOccluderThreshold = 5.0f;
 
     glassQueue_.clear();
+    Frustum frustumView;
+    frustumView.ExtractPlanes(sceneData_.view_projection_matrix);
     for (const auto& submission : sceneData_.Submissions) {
         if (!submission.vertex_array || !submission.material || !submission.Seen) continue;
         if (IsGlass(submission)) {  // drawn last, over everything (RenderGlassPass)
@@ -2737,12 +2754,10 @@ void SceneRenderer::RenderScenePass() {
 
         stats_.TotalObjects++;
 
-        // Frustum culling first
-        if (frustumCullingEnabled_) {
-            if (!occlusionCuller_.IsSphereVisible(submission.Center, submission.BoundingRadius)) {
-                stats_.FrustumCulled++;
-                continue;
-            }
+        // Frustum culling first (OffScreen: only what knows its own box).
+        if (frustumCullingEnabled_ && OffScreen(submission, frustumView)) {
+            stats_.FrustumCulled++;
+            continue;
         }
 
         if (submission.BoundingRadius > kOccluderThreshold) {
