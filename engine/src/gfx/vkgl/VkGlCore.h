@@ -1,0 +1,412 @@
+#pragma once
+// Internals of the Vulkan backend for GL (engine/gfx/VkGl.h). One context, used from the thread
+// that would own the GL context. GL objects live in per-kind name tables, as in GL; the GL state
+// machine is copied in `State`; Vulkan work is recorded lazily (see docs/renderer/vulkan_port.md).
+#if SE_HAS_VULKAN
+
+#include <glad/glad.h>
+#include <vulkan/vulkan.h>
+
+#include <RmlUi_Vulkan/vk_mem_alloc.h>
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace se::vkgl {
+
+constexpr int kFrames         = 2;
+constexpr int kMaxUnits       = 32;  // texture units
+constexpr int kMaxImageUnits  = 16;
+constexpr int kMaxBufferSlots = 16;  // indexed UBO / SSBO binding points
+constexpr int kMaxAttribs     = 16;
+constexpr int kMaxDrawBuffers = 8;
+
+// glslang shifts each kind of binding so that GL's separate namespaces (texture units, image units,
+// UBO and SSBO binding points) do not collide in the one descriptor set a program has.
+constexpr uint32_t kShiftTexture = 0, kShiftImage = 32, kShiftUbo = 48, kShiftSsbo = 64;
+
+// Names the backend makes for itself (backbuffer, renderbuffer storage) start here, far from the
+// small numbers glGen* hands out.
+constexpr GLuint kInternalNames = 0x40000000u;
+
+struct FormatInfo {
+    VkFormat           vk         = VK_FORMAT_UNDEFINED;
+    uint32_t           texelBytes = 0;
+    VkImageAspectFlags aspect     = 0;
+    bool               depth = false, stencil = false;
+    uint8_t            channels = 0;  // components stored
+    uint8_t            kind     = 0;  // 0 unorm/float, 1 sint, 2 uint
+};
+FormatInfo FormatFor(GLenum internalFormat);
+
+struct SamplerState {
+    GLenum minFilter = GL_NEAREST_MIPMAP_LINEAR, magFilter = GL_LINEAR;
+    GLenum wrapS = GL_REPEAT, wrapT = GL_REPEAT, wrapR = GL_REPEAT;
+    GLenum compareMode = GL_NONE, compareFunc = GL_LEQUAL;
+    float  border[4] = {0, 0, 0, 0};
+    float  maxAniso  = 1.0f;
+    float  lodBias   = 0.0f;
+    float  minLod = -1000.0f, maxLod = 1000.0f;
+};
+
+struct Texture {
+    GLenum             target         = 0;
+    GLenum             internalFormat = 0;
+    FormatInfo         fmt;
+    VkImage            image = VK_NULL_HANDLE;
+    VmaAllocation      alloc = nullptr;
+    uint32_t           width = 0, height = 0, depth = 1, layers = 1, levels = 1;
+    bool               immutable = false;  // glTexStorage*
+    int                baseLevel = 0, maxLevel = 1000;
+    SamplerState       sampler;
+    bool               storage = false;    // created with STORAGE usage
+    std::unordered_map<uint64_t, VkImageView> views;
+    std::string        name;
+};
+
+// A place in a buffer the GPU reads: an object's own allocation or a slice of a per-frame ring.
+struct Slice {
+    VkBuffer     buf    = VK_NULL_HANDLE;
+    VkDeviceSize offset = 0;
+    uint8_t*     ptr    = nullptr;  // mapped, when host-visible
+};
+
+struct Buffer {
+    VkDeviceSize         size = 0;
+    Slice                cur;                  // what draws bind now
+    VkBuffer             own      = VK_NULL_HANDLE;  // device-local storage (static buffers)
+    VmaAllocation        ownAlloc = nullptr;
+    bool                 inRing          = false;  // `cur` is a ring slice (renamed on update)
+    uint64_t             ringFrame       = 0;      // frame serial of that slice
+    bool                 usedSinceWrite  = false;  // a recorded command reads `cur`
+    bool                 gpuWritten      = false;  // bound as SSBO: kept in place
+    std::vector<uint8_t> shadow;                   // CPU copy of ring-backed contents
+};
+
+struct Attachment {
+    GLuint tex     = 0;  // texture name (renderbuffers map to internal texture names)
+    int    level   = 0;
+    int    layer   = 0;
+    bool   layered = false;  // glFramebufferTexture: every layer
+};
+
+struct Framebuffer {
+    Attachment color[kMaxDrawBuffers];
+    Attachment depth;  // depth or depth-stencil
+    GLenum     drawBuffers[kMaxDrawBuffers] = {GL_COLOR_ATTACHMENT0};
+    int        numDrawBuffers               = 1;
+    GLenum     readBuffer                   = GL_COLOR_ATTACHMENT0;
+    uint32_t   generation                   = 1;  // bumped on any attachment change
+};
+
+struct VertexAttrib {
+    bool      enabled = false;
+    GLint     size    = 4;
+    GLenum    type    = GL_FLOAT;
+    bool      normalized = false, integer = false;
+    GLsizei   stride  = 0;
+    uintptr_t offset  = 0;
+    GLuint    buffer  = 0;
+    GLuint    divisor = 0;
+};
+
+struct VertexArray {
+    VertexAttrib attribs[kMaxAttribs];
+    GLuint       elementBuffer = 0;
+};
+
+enum class ResKind : uint8_t { Sampler, Image, Ubo, Ssbo, DefaultBlock };
+
+struct Resource {
+    ResKind          kind;
+    uint32_t         binding = 0;
+    uint32_t         count   = 1;
+    VkDescriptorType type;
+    VkImageViewType  viewType = VK_IMAGE_VIEW_TYPE_2D;
+    bool             shadow   = false;
+    VkFormat         imageFormat = VK_FORMAT_UNDEFINED;  // storage images
+    std::string      name;
+    std::vector<int> slot;  // per element: texture unit, image unit or buffer binding point
+};
+
+struct UniformLeaf {
+    std::string name;  // without [index]
+    uint32_t    offset = 0, arraySize = 0 /* 0: not an array */, arrayStride = 0;
+    uint32_t    columns = 1, rows = 1, matrixStride = 0;
+    uint8_t     scalar   = 0;  // 0 float, 1 int, 2 uint, 3 bool
+    int         resource = -1;  // a sampler or image uniform: its resource
+};
+
+struct VertexInput {
+    uint32_t location = 0, locations = 1;
+    VkFormat format   = VK_FORMAT_R32G32B32A32_SFLOAT;  // what the shader reads (for unset attributes)
+    bool     integer  = false;
+    std::string name;
+};
+
+struct ShaderObj {
+    GLenum      type = 0;
+    std::string source;
+    bool        compiled = false;
+    std::string log;
+};
+
+struct Program {
+    std::vector<GLuint>       shaders;
+    bool                      linked = false;
+    std::string               log;
+    bool                      compute = false;
+    VkShaderEXT               vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE, cs = VK_NULL_HANDLE;
+    VkDescriptorSetLayout     setLayout = VK_NULL_HANDLE;
+    VkPipelineLayout          layout    = VK_NULL_HANDLE;
+    std::vector<Resource>     resources;  // by binding
+    int                       defaultBlock = -1;
+    std::vector<uint8_t>      uniforms;
+    bool                      uniformsDirty = true;
+    uint64_t                  uploadedFrame = ~0ull;
+    Slice                     uploaded;
+    std::vector<UniformLeaf>  leaves;
+    std::unordered_map<std::string, GLint> locations;
+    std::vector<VertexInput>  inputs;
+    std::unordered_map<std::string, GLint> attribLocations;
+};
+
+struct Query {
+    GLenum                target = 0;
+    std::vector<uint32_t> slots;      // pool slots of this use (more than one when a scope split)
+    uint64_t              frame  = 0;  // frame serial the slots belong to
+    uint64_t              submit = 0;  // submit serial that holds the commands
+    bool                  ready  = false;
+    uint64_t              result = 0;
+};
+
+struct State {
+    GLuint program = 0, vao = 0, arrayBuffer = 0, genericUbo = 0, genericSsbo = 0;
+    struct Indexed { GLuint buf = 0; GLintptr offset = 0; GLsizeiptr size = 0; };
+    Indexed ubo[kMaxBufferSlots], ssbo[kMaxBufferSlots];
+    GLuint  activeUnit = 0;
+    struct Unit { GLuint tex2D = 0, tex2DArray = 0, tex3D = 0, texCube = 0, texCubeArray = 0, sampler = 0; };
+    Unit units[kMaxUnits];
+    struct ImageUnit { GLuint tex = 0; GLint level = 0; GLboolean layered = GL_FALSE; GLint layer = 0; GLenum access = GL_READ_ONLY; GLenum format = GL_R32F; };
+    ImageUnit images[kMaxImageUnits];
+    GLuint  drawFb = 0, readFb = 0, renderbuffer = 0;
+    GLint   viewport[4] = {0, 0, 0, 0};
+    GLint   scissor[4]  = {0, 0, 0, 0};
+    bool    depthTest = false, depthWrite = true, blend = false, cull = false, scissorTest = false;
+    bool    polyOffsetFill = false, depthClamp = false, stencilTest = false;
+    GLenum  depthFunc = GL_LESS, cullFace = GL_BACK, frontFace = GL_CCW;
+    GLenum  blendSrcRGB = GL_ONE, blendDstRGB = GL_ZERO, blendSrcA = GL_ONE, blendDstA = GL_ZERO;
+    GLenum  blendEqRGB = GL_FUNC_ADD, blendEqA = GL_FUNC_ADD;
+    bool    colorMask[4] = {true, true, true, true};
+    float   clearColor[4] = {0, 0, 0, 0};
+    float   clearDepth = 1.0f;
+    float   polyFactor = 0, polyUnits = 0, lineWidth = 1.0f;
+    GLenum  polygonMode = GL_FILL;
+    GLint   unpackAlignment = 4, packAlignment = 4, unpackRowLength = 0;
+    GLuint  activeOcclusion = 0;
+};
+
+struct RingChunk {
+    VkBuffer      buf   = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    uint8_t*      ptr   = nullptr;
+    VkDeviceSize  size = 0, used = 0;
+};
+
+struct FrameRes {
+    VkCommandPool                      pool = VK_NULL_HANDLE;
+    std::vector<VkCommandBuffer>       cmds;
+    size_t                             cmdUsed = 0;
+    VkFence                            fence    = VK_NULL_HANDLE;
+    VkSemaphore                        acquired = VK_NULL_HANDLE;
+    std::vector<RingChunk>             ring;
+    size_t                             ringCur = 0;
+    std::vector<VkDescriptorPool>      descPools;
+    size_t                             descPoolCur = 0;
+    std::unordered_map<uint64_t, VkDescriptorSet> sets;
+    std::vector<std::function<void()>> deletes;
+    uint32_t                           querySlotsUsed[2] = {0, 0};  // timestamp, occlusion
+    bool                               submitted = false;  // fence will signal
+};
+
+struct Scope {
+    bool     active = false;
+    GLuint   fb     = 0;
+    uint32_t generation = 0;
+    uint32_t width = 0, height = 0;
+    int      colorCount = 0;          // attachments in VkRenderingInfo (draw buffer order)
+    uint32_t layers = 1;
+    bool     colorPresent[kMaxDrawBuffers] = {};
+    bool     colorIsInt[kMaxDrawBuffers]   = {};  // integer formats: no blending
+    bool     hasDepth = false, hasStencil = false;
+};
+
+struct Ctx {
+    // device
+    VkInstance       instance = VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+    VkPhysicalDevice phys     = VK_NULL_HANDLE;
+    VkDevice         dev      = VK_NULL_HANDLE;
+    VkQueue          queue    = VK_NULL_HANDLE;
+    uint32_t         queueFamily = 0;
+    VmaAllocator     vma = nullptr;
+    VkPhysicalDeviceProperties props{};
+    float            maxAniso = 1.0f;
+    bool             customBorder = false;
+    // window
+    struct GLFWwindow* window = nullptr;
+    VkSurfaceKHR     surface   = VK_NULL_HANDLE;
+    VkSwapchainKHR   swapchain = VK_NULL_HANDLE;
+    VkFormat         swapFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    VkExtent2D       swapExtent{};
+    std::vector<VkImage>     swapImages;
+    std::vector<VkSemaphore> swapDone;  // per swapchain image
+    int              swapInterval = 1;
+    bool             swapDirty    = true;
+    // frames
+    FrameRes         frames[kFrames];
+    uint32_t         frameIndex  = 0;
+    uint64_t         frameSerial = 1;  // grows by one per Present
+    uint64_t         submitSerial = 1; // grows by one per submit; commands recorded now go in this one
+    VkCommandBuffer  cmd = VK_NULL_HANDLE;  // being recorded
+    VkFence          flushFence = VK_NULL_HANDLE;
+    bool             pendingBarrier = false;
+    Scope            scope;
+    // GL objects
+    std::unordered_map<GLuint, std::unique_ptr<Texture>>     textures;
+    std::unordered_map<GLuint, std::unique_ptr<Buffer>>      buffers;
+    std::unordered_map<GLuint, std::unique_ptr<Framebuffer>> framebuffers;
+    std::unordered_map<GLuint, GLuint>                       renderbuffers;  // name -> texture name
+    std::unordered_map<GLuint, std::unique_ptr<VertexArray>> vaos;
+    std::unordered_map<GLuint, std::unique_ptr<Program>>     programs;
+    std::unordered_map<GLuint, std::unique_ptr<ShaderObj>>   shaderObjs;
+    std::unordered_map<GLuint, std::unique_ptr<Query>>       queries;
+    GLuint nextTexture = 1, nextBuffer = 1, nextFb = 1, nextRb = 1, nextVao = 1, nextProgram = 1, nextQuery = 1;
+    GLuint nextInternal = kInternalNames;
+    Framebuffer defaultFb;  // color = backColor, depth = backDepth
+    GLuint backColor = 0, backDepth = 0;
+    GLuint frontColor = 0;  // the picture last presented (GL_FRONT); swapped with backColor at Present
+    State  st;
+    // caches
+    std::unordered_map<uint64_t, VkSampler> samplers;
+    std::unordered_map<uint64_t, GLuint>    dummies;  // (view type, shadow) -> texture
+    VkBuffer        zeroBuf = VK_NULL_HANDLE;  // (0,0,0,1) for attributes a shader reads but no array feeds
+    VmaAllocation   zeroAlloc = nullptr;
+    VkQueryPool     queryPools[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};  // timestamps, occlusion
+    static constexpr uint32_t kQueriesPerFrame = 2048;
+    // last state sent to the command buffer (dynamic state is set again after each scope begin)
+    bool            dynDirty = true;
+    const Program*  boundGraphics = nullptr;
+    const Program*  boundCompute  = nullptr;
+    uint64_t        boundVertexInputHash = 0;
+    // diagnostics: SE_VK_TRACE=<frame> prints that frame's commands, SE_VK_SKIP=<program> skips a program
+    uint64_t        traceFrame  = 0;
+    bool            traceOnRead = false;  // SE_VK_TRACE=read: the frame after the first GL_FRONT read
+    bool            tracing     = false;
+    GLuint          skipProgram = 0;
+    // extension functions
+    PFN_vkCreateShadersEXT                  CreateShadersEXT = nullptr;
+    PFN_vkDestroyShaderEXT                  DestroyShaderEXT = nullptr;
+    PFN_vkCmdBindShadersEXT                 CmdBindShadersEXT = nullptr;
+    PFN_vkCmdSetVertexInputEXT              CmdSetVertexInputEXT = nullptr;
+    PFN_vkCmdSetPolygonModeEXT              CmdSetPolygonModeEXT = nullptr;
+    PFN_vkCmdSetRasterizationSamplesEXT     CmdSetRasterizationSamplesEXT = nullptr;
+    PFN_vkCmdSetSampleMaskEXT               CmdSetSampleMaskEXT = nullptr;
+    PFN_vkCmdSetAlphaToCoverageEnableEXT    CmdSetAlphaToCoverageEnableEXT = nullptr;
+    PFN_vkCmdSetAlphaToOneEnableEXT         CmdSetAlphaToOneEnableEXT = nullptr;
+    PFN_vkCmdSetLogicOpEnableEXT            CmdSetLogicOpEnableEXT = nullptr;
+    PFN_vkCmdSetColorBlendEnableEXT         CmdSetColorBlendEnableEXT = nullptr;
+    PFN_vkCmdSetColorBlendEquationEXT       CmdSetColorBlendEquationEXT = nullptr;
+    PFN_vkCmdSetColorWriteMaskEXT           CmdSetColorWriteMaskEXT = nullptr;
+    PFN_vkCmdSetDepthClampEnableEXT         CmdSetDepthClampEnableEXT = nullptr;
+    PFN_vkCmdSetDepthClipNegativeOneToOneEXT CmdSetDepthClipNegativeOneToOneEXT = nullptr;
+    PFN_vkSetDebugUtilsObjectNameEXT        SetDebugUtilsObjectNameEXT = nullptr;
+    PFN_vkCmdBeginDebugUtilsLabelEXT        CmdBeginDebugUtilsLabelEXT = nullptr;
+    PFN_vkCmdEndDebugUtilsLabelEXT          CmdEndDebugUtilsLabelEXT = nullptr;
+};
+
+extern Ctx* g;
+
+// --- VkGlDevice.cpp ---------------------------------------------------------------------------
+VkCommandBuffer Cmd();                     // the command buffer being recorded (begun if needed)
+void            Barrier();                 // full memory barrier if anything wrote since the last one
+void            MarkWritten();             // the next Barrier() is needed
+void            Flush(bool wait);          // submit what is recorded; wait for the GPU when asked
+Slice           RingAlloc(VkDeviceSize size, VkDeviceSize align);
+void            DeferDelete(std::function<void()> fn);
+void            LogOnce(const std::string& what);
+void            BackbufferResize(uint32_t w, uint32_t h);
+FrameRes&       Frame();
+
+// --- VkGlResources.cpp ------------------------------------------------------------------------
+Texture*    Tex(GLuint name);
+GLuint      NameOf(const Texture& t);   // its GL name (a search: diagnostics only)
+Texture*    BoundTexture(GLenum target);   // on the active unit
+Texture*    NewInternalTexture(GLuint* name);
+void        TexImage(Texture& t, GLenum target, GLint level, GLenum internalFormat, GLsizei w, GLsizei h,
+                     GLsizei d, GLenum format, GLenum type, const void* data);
+void        TexStorage(Texture& t, GLenum target, GLsizei levels, GLenum internalFormat, GLsizei w, GLsizei h, GLsizei d);
+void        TexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h,
+                        GLsizei d, GLenum format, GLenum type, const void* data);
+void        GenerateMips(Texture& t);
+void        DestroyTexture(GLuint name);
+VkImageView View(Texture& t, VkImageViewType type, uint32_t baseLevel, uint32_t levelCount, uint32_t baseLayer,
+                 uint32_t layerCount, VkFormat format = VK_FORMAT_UNDEFINED, VkImageAspectFlags aspect = 0);
+VkImageView SampleView(Texture& t, VkImageViewType type);
+VkSampler   SamplerFor(const Texture& t, bool shadow, GLuint samplerObject);
+GLuint      Dummy(VkImageViewType type, bool shadow);
+void        ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, int w, int h, GLenum format,
+                      GLenum type, void* dst, GLint packAlignment);
+Buffer*     Buf(GLuint name);
+void        BufferData(Buffer& b, GLsizeiptr size, const void* data, GLenum usage);
+void        BufferSubData(Buffer& b, GLintptr offset, GLsizeiptr size, const void* data);
+void        UseBuffer(Buffer& b);           // a recorded command reads it from now on
+void        PinForWrite(Buffer& b);         // shaders write it: keep it in device memory, in place
+void        DestroyBuffer(GLuint name);
+Framebuffer* Fb(GLuint name);              // 0: the default framebuffer
+VertexArray* Vao(GLuint name);
+
+// --- VkGlProgram.cpp --------------------------------------------------------------------------
+void        CompileShader(ShaderObj& s);
+void        LinkProgram(Program& p);
+void        DestroyProgram(Program& p);
+void        SetUniform(Program& p, GLint location, int components, int count, const float* f, const GLint* i,
+                       bool matrix);
+GLint       UniformLocation(Program& p, const char* name);
+
+// --- VkGlDraw.cpp -----------------------------------------------------------------------------
+void        EndScope();
+bool        EnsureScope();
+void        Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, const void* indices,
+                 GLsizei instances, GLint baseVertex, bool indexed);
+void        Dispatch(GLuint x, GLuint y, GLuint z);
+void        Clear(GLbitfield mask);
+void        ClearBuffer(GLenum buffer, GLint drawbuffer, const GLfloat* value);
+void        ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void* dst);
+void        QueryBegin(Query& q);
+void        QueryEnd(Query& q);
+void        QueryTimestamp(Query& q);
+bool        QueryResult(Query& q, bool wait);
+void        OnScopeEnd();                  // occlusion query split bookkeeping
+void        FrameBegin();                  // after the fence of the reused frame: queries
+void        CopyImage(Texture& src, GLint srcLevel, GLint sx, GLint sy, GLint sz, Texture& dst, GLint dstLevel,
+                      GLint dx, GLint dy, GLint dz, GLsizei w, GLsizei h, GLsizei d);
+
+// --- diagnostics (VkGlDraw.cpp) -----------------------------------------------------------------
+void        Trace(const char* fmt, ...);   // a "## vk" line, only in the traced frame
+std::string TexDesc(GLuint name);
+void        TraceFlush();                  // pending "N draws" line
+
+// --- conversions (VkGlResources.cpp) ------------------------------------------------------------
+uint16_t FloatToHalf(float f);
+float    HalfToFloat(uint16_t h);
+VkCompareOp CompareOp(GLenum f);
+
+}  // namespace se::vkgl
+
+#endif

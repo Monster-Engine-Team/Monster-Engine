@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "engine/Log.h"
+#include "engine/gfx/VkGl.h"
 
 namespace se {
 
@@ -13,15 +14,17 @@ GraphicsContext::GraphicsContext(GLFWwindow* windowHandle) : windowHandle_(windo
     if (!windowHandle_) { throw std::runtime_error("Window handle is null!"); }
 }
 
-GraphicsContext::~GraphicsContext() {}
+GraphicsContext::~GraphicsContext() { vkgl::Shutdown(); }
 
 void GraphicsContext::Init() {
-    glfwMakeContextCurrent(windowHandle_);
-
-    // Initialize GLAD
-    if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)) {
-        throw std::runtime_error("Failed to initialize GLAD");
+    if (vkgl::Requested()) {
+        // The window was made without a GL context (Window::Init), so there is no GL to fall back to.
+        if (!vkgl::Install(windowHandle_)) throw std::runtime_error("SE_GFX=vulkan: the Vulkan backend did not start");
+    } else {
+        glfwMakeContextCurrent(windowHandle_);
+        if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)) throw std::runtime_error("Failed to initialize GLAD");
     }
+
 
     SE_LOG_INFO("OpenGL Info:");
     SE_LOG_INFO("  Vendor: {}", (const char*)glGetString(GL_VENDOR));
@@ -30,7 +33,8 @@ void GraphicsContext::Init() {
 }
 
 void GraphicsContext::SwapBuffers() {
-    glfwSwapBuffers(windowHandle_);
+    if (vkgl::Active()) vkgl::Present();
+    else glfwSwapBuffers(windowHandle_);
 }
 
 }  // namespace se

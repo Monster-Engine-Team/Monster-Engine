@@ -8,6 +8,7 @@
 #include "engine/Log.h"
 #include "engine/core/ServiceLocator.h"
 #include "engine/events/Events.h"
+#include "engine/gfx/VkGl.h"
 #include "engine/renderer/GraphicsContext.h"
 
 #ifdef _WIN32
@@ -166,7 +167,9 @@ void Window::OnUpdate() {
 }
 
 void Window::SetVSync(bool enabled) {
-    if (enabled)
+    if (vkgl::Active())
+        vkgl::SetSwapInterval(enabled ? 1 : 0);
+    else if (enabled)
         glfwSwapInterval(1);
     else
         glfwSwapInterval(0);
@@ -233,9 +236,13 @@ void Window::Init() {
     }
 
     // Set OpenGL version hints (4.3 required for compute shaders)
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    if (vkgl::Requested()) {
+        vkgl::SetWindowHints();
+    } else {
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    }
     glfwWindowHint(GLFW_DECORATED, spec_.Decorated);
     glfwWindowHint(GLFW_RESIZABLE, spec_.Resizable);
 
@@ -356,6 +363,7 @@ void Window::Init() {
 }
 
 void Window::Shutdown() {
+    context_.reset();  // the Vulkan backend's surface belongs to the window
     if (window_handle_) {
         glfwDestroyWindow(window_handle_);
         window_handle_ = nullptr;

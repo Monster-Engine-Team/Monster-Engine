@@ -183,14 +183,41 @@ target_compile_definitions(simple_engine PUBLIC
 )
 target_compile_definitions(simple_engine PRIVATE SE_OPENAL_DLL="$<TARGET_FILE_NAME:OpenAL>")
 
+# Vulkan backend for the GL calls (src/gfx/vkgl, picked at start with SE_GFX=vulkan). Built when the
+# Vulkan SDK is found: vulkan-1 and glslang come from it; VMA is the copy RmlUi's backend carries.
+set(SE_VULKAN_SDK "$ENV{VULKAN_SDK}" CACHE PATH "Vulkan SDK root (empty: no Vulkan backend)")
+# The SDK's glslang/SPIRV-Tools libraries need MSVC 14.44's STL (__std_* helpers); an older toolset
+# fails to link them, so it builds GL only. Pick the toolset with -T v143,version=14.44.
+if (MSVC AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19.44)
+    message(STATUS "Vulkan backend: off (MSVC ${CMAKE_CXX_COMPILER_VERSION}, the SDK libraries need 19.44+)")
+elseif (SE_VULKAN_SDK AND EXISTS "${SE_VULKAN_SDK}/Include/vulkan/vulkan.h")
+    message(STATUS "Vulkan backend: SDK at ${SE_VULKAN_SDK}")
+    set(_vk "${SE_VULKAN_SDK}/Lib")
+    target_compile_definitions(simple_engine PUBLIC SE_HAS_VULKAN=1)
+    target_include_directories(simple_engine PRIVATE "${SE_VULKAN_SDK}/Include" ${rmlui_DIR}/Backends)
+    target_link_libraries(simple_engine PUBLIC
+            "${_vk}/vulkan-1.lib"
+            "$<IF:$<CONFIG:Debug>,${_vk}/glslangd.lib,${_vk}/glslang.lib>"
+            "$<IF:$<CONFIG:Debug>,${_vk}/SPIRVd.lib,${_vk}/SPIRV.lib>"
+            "$<IF:$<CONFIG:Debug>,${_vk}/glslang-default-resource-limitsd.lib,${_vk}/glslang-default-resource-limits.lib>"
+            "$<IF:$<CONFIG:Debug>,${_vk}/SPIRV-Tools-optd.lib,${_vk}/SPIRV-Tools-opt.lib>"
+            "$<IF:$<CONFIG:Debug>,${_vk}/SPIRV-Toolsd.lib,${_vk}/SPIRV-Tools.lib>")
+else ()
+    message(STATUS "Vulkan backend: off (no Vulkan SDK)")
+endif ()
+
 
 # ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 # ┃            IMGUI CONSUMER CONFIGURATION                 ┃
 # ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
 
+# ImGui 1.92 ignores IMGUI_IMPL_OPENGL_LOADER_GLAD and loads GL on its own; with the custom loader
+# its OpenGL backend calls through glad, so SE_GFX=vulkan reaches it too.
 target_compile_definitions(ImGui PUBLIC
-        IMGUI_IMPL_OPENGL_LOADER_GLAD
+        IMGUI_IMPL_OPENGL_LOADER_CUSTOM
 )
+set_source_files_properties(${third_party_dir}/imgui/backends/imgui_impl_opengl3.cpp TARGET_DIRECTORY ImGui
+        PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/FIglad/glad.h,-includeglad/glad.h>")
 target_include_directories(ImGui PUBLIC
         ${glad_DIR}/include
         ${glfw_DIR}/include

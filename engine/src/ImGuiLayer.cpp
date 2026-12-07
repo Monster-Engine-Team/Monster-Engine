@@ -5,6 +5,7 @@
 
 #include "engine/Log.h"
 #include "backends/imgui_impl_glfw.h"
+#include "engine/gfx/VkGl.h"
 #include "backends/imgui_impl_opengl3.h"
 
 namespace se {
@@ -39,7 +40,8 @@ void ImGuiLayer::OnAttach() {
 
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-    io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    // Windows outside the main one need a GL context each; the Vulkan backend has a single swapchain.
+    if (!vkgl::Active()) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
 
     // Setup Dear ImGui style
     ImGui::StyleColorsDark();

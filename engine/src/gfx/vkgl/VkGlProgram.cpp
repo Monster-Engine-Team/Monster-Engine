@@ -1,0 +1,620 @@
+// GL programs on Vulkan: GLSL compiled by glslang under its relaxed Vulkan rules (loose uniforms
+// gathered in one default uniform block shared by the stages), the SPIR-V read back for bindings,
+// block layout and vertex inputs, and shader objects made from it.
+#if SE_HAS_VULKAN
+#include <glslang/Public/ResourceLimits.h>
+#include <glslang/Public/ShaderLang.h>
+#include <glslang/SPIRV/GlslangToSpv.h>
+
+#include <algorithm>
+#include <map>
+#include <unordered_set>
+
+#include "VkGlCore.h"
+#include "engine/Log.h"
+
+namespace se::vkgl {
+
+namespace {
+
+// --- SPIR-V reading --------------------------------------------------------------------------------
+
+enum : uint32_t {
+    OpName = 5, OpMemberName = 6, OpTypeBool = 20, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23,
+    OpTypeMatrix = 24, OpTypeImage = 25, OpTypeSampler = 26, OpTypeSampledImage = 27, OpTypeArray = 28,
+    OpTypeRuntimeArray = 29, OpTypeStruct = 30, OpTypePointer = 32, OpConstant = 43, OpVariable = 59,
+    OpFunction = 54, OpDecorate = 71, OpMemberDecorate = 72,
+};
+enum : uint32_t { DecBlock = 2, DecBufferBlock = 3, DecArrayStride = 6, DecMatrixStride = 7, DecBuiltIn = 11,
+                  DecLocation = 30, DecBinding = 33, DecSet = 34, DecOffset = 35 };
+enum : uint32_t { ScUniformConstant = 0, ScInput = 1, ScUniform = 2, ScStorageBuffer = 12 };
+
+struct SpvType {
+    uint32_t op = 0;
+    uint32_t a = 0, b = 0, c = 0;        // op-specific (component type, count, ...)
+    std::vector<uint32_t> members;
+    uint32_t imgDim = 0, imgDepth = 0, imgArrayed = 0, imgSampled = 0, imgFormat = 0;
+};
+
+struct Spv {
+    std::unordered_map<uint32_t, std::string>                           names;
+    std::unordered_map<uint32_t, std::unordered_map<uint32_t, std::string>> memberNames;
+    std::unordered_map<uint32_t, std::unordered_map<uint32_t, uint32_t>> deco;  // id -> decoration -> value
+    std::unordered_map<uint32_t, std::unordered_map<uint32_t, std::unordered_map<uint32_t, uint32_t>>> memberDeco;
+    std::unordered_map<uint32_t, SpvType>  types;
+    std::unordered_map<uint32_t, uint32_t> constants;
+    struct Var { uint32_t id, pointerType, storage; };
+    std::vector<Var> vars;
+    // Ids that function bodies reference. glslang keeps unused uniforms in the module (and in the
+    // SPIR-V 1.4+ entry point interface) with an auto binding that can equal a used one's; GL drops
+    // them, so reflection skips globals no function touches.
+    std::unordered_set<uint32_t> used;
+
+    explicit Spv(const std::vector<uint32_t>& w) {
+        bool inFunction = false;
+        for (size_t i = 5; i < w.size();) {
+            const uint32_t op = w[i] & 0xFFFF, n = w[i] >> 16;
+            if (n == 0) break;
+            const uint32_t* o = &w[i + 1];
+            if (op == OpFunction) inFunction = true;
+            if (inFunction) used.insert(o, o + n - 1);
+            switch (op) {
+                case OpName: names[o[0]] = reinterpret_cast<const char*>(&o[1]); break;
+                case OpMemberName: memberNames[o[0]][o[1]] = reinterpret_cast<const char*>(&o[2]); break;
+                case OpDecorate: deco[o[0]][o[1]] = n > 3 ? o[2] : 1; break;
+                case OpMemberDecorate: memberDeco[o[0]][o[1]][o[2]] = n > 4 ? o[3] : 1; break;
+                case OpTypeBool: types[o[0]] = {op}; break;
+                case OpTypeInt: types[o[0]] = {op, o[1], o[2]}; break;
+                case OpTypeFloat: types[o[0]] = {op, o[1]}; break;
+                case OpTypeVector: case OpTypeMatrix: types[o[0]] = {op, o[1], o[2]}; break;
+                case OpTypeImage: {
+                    SpvType t{op, o[1]};
+                    t.imgDim = o[2]; t.imgDepth = o[3]; t.imgArrayed = o[4]; t.imgSampled = o[6]; t.imgFormat = o[7];
+                    types[o[0]] = t;
+                    break;
+                }
+                case OpTypeSampler: types[o[0]] = {op}; break;
+                case OpTypeSampledImage: types[o[0]] = {op, o[1]}; break;
+                case OpTypeArray: types[o[0]] = {op, o[1], o[2]}; break;
+                case OpTypeRuntimeArray: types[o[0]] = {op, o[1]}; break;
+                case OpTypeStruct: { SpvType t{op}; t.members.assign(o + 1, o + n - 1); types[o[0]] = t; break; }
+                case OpTypePointer: types[o[0]] = {op, o[1], o[2]}; break;
+                case OpConstant: constants[o[1]] = o[2]; break;
+                case OpVariable: vars.push_back({o[1], o[0], o[2]}); break;
+                default: break;
+            }
+            i += n;
+        }
+    }
+    const SpvType& T(uint32_t id) const {
+        static const SpvType none;
+        auto it = types.find(id);
+        return it == types.end() ? none : it->second;
+    }
+    uint32_t Deco(uint32_t id, uint32_t d, uint32_t fallback = ~0u) const {
+        auto it = deco.find(id);
+        if (it == deco.end()) return fallback;
+        auto jt = it->second.find(d);
+        return jt == it->second.end() ? fallback : jt->second;
+    }
+    uint32_t MemberDeco(uint32_t st, uint32_t m, uint32_t d, uint32_t fallback = 0) const {
+        auto it = memberDeco.find(st);
+        if (it == memberDeco.end()) return fallback;
+        auto jt = it->second.find(m);
+        if (jt == it->second.end()) return fallback;
+        auto kt = jt->second.find(d);
+        return kt == jt->second.end() ? fallback : kt->second;
+    }
+    std::string Name(uint32_t id) const {
+        auto it = names.find(id);
+        return it == names.end() ? std::string() : it->second;
+    }
+    std::string MemberName(uint32_t st, uint32_t m) const {
+        auto it = memberNames.find(st);
+        if (it == memberNames.end()) return {};
+        auto jt = it->second.find(m);
+        return jt == it->second.end() ? std::string() : jt->second;
+    }
+};
+
+VkFormat StorageFormat(uint32_t f) {
+    switch (f) {
+        case 1: return VK_FORMAT_R32G32B32A32_SFLOAT;
+        case 2: return VK_FORMAT_R16G16B16A16_SFLOAT;
+        case 3: return VK_FORMAT_R32_SFLOAT;
+        case 4: return VK_FORMAT_R8G8B8A8_UNORM;
+        case 6: return VK_FORMAT_R32G32_SFLOAT;
+        case 7: return VK_FORMAT_R16G16_SFLOAT;
+        case 8: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+        case 9: return VK_FORMAT_R16_SFLOAT;
+        case 10: return VK_FORMAT_R16G16B16A16_UNORM;
+        case 11: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+        case 13: return VK_FORMAT_R8G8_UNORM;
+        case 15: return VK_FORMAT_R8_UNORM;
+        case 24: return VK_FORMAT_R32_SINT;
+        case 30: return VK_FORMAT_R32G32B32A32_UINT;
+        case 32: return VK_FORMAT_R8G8B8A8_UINT;
+        case 33: return VK_FORMAT_R32_UINT;
+        default: return VK_FORMAT_UNDEFINED;
+    }
+}
+
+VkImageViewType ViewTypeOf(const SpvType& img) {
+    switch (img.imgDim) {
+        case 0: return img.imgArrayed ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D;
+        case 2: return VK_IMAGE_VIEW_TYPE_3D;
+        case 3: return img.imgArrayed ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE;
+        default: return img.imgArrayed ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    }
+}
+
+// Every leaf of a block member, GL names (`a[2].b`), with its place in the block.
+void Flatten(const Spv& s, uint32_t typeId, uint32_t offset, const std::string& name, uint32_t arrayStride,
+             uint32_t matrixStride, std::vector<UniformLeaf>& out) {
+    const SpvType& t = s.T(typeId);
+    if (t.op == OpTypeArray) {
+        const uint32_t len    = s.constants.count(t.b) ? s.constants.at(t.b) : 1;
+        const uint32_t stride = s.Deco(typeId, DecArrayStride, arrayStride);
+        const SpvType& et     = s.T(t.a);
+        if (et.op == OpTypeStruct || et.op == OpTypeArray) {
+            for (uint32_t i = 0; i < len; ++i)
+                Flatten(s, t.a, offset + i * stride, name + "[" + std::to_string(i) + "]", 0, matrixStride, out);
+            return;
+        }
+        const size_t before = out.size();
+        Flatten(s, t.a, offset, name, 0, matrixStride, out);
+        if (out.size() == before + 1) {
+            out.back().arraySize   = len;
+            out.back().arrayStride = stride;
+        }
+        return;
+    }
+    if (t.op == OpTypeStruct) {
+        for (uint32_t m = 0; m < t.members.size(); ++m) {
+            const std::string mn = s.MemberName(typeId, m);
+            Flatten(s, t.members[m], offset + s.MemberDeco(typeId, m, DecOffset),
+                    name.empty() ? mn : name + "." + mn, 0, s.MemberDeco(typeId, m, DecMatrixStride, 16), out);
+        }
+        return;
+    }
+    UniformLeaf leaf;
+    leaf.name         = name;
+    leaf.offset       = offset;
+    leaf.matrixStride = matrixStride;
+    uint32_t scalarId = typeId;
+    if (t.op == OpTypeMatrix) {
+        leaf.columns     = t.b;
+        const SpvType& c = s.T(t.a);
+        leaf.rows        = c.b;
+        scalarId         = c.a;
+    } else if (t.op == OpTypeVector) {
+        leaf.rows = t.b;
+        scalarId  = t.a;
+    }
+    const SpvType& sc = s.T(scalarId);
+    leaf.scalar = sc.op == OpTypeFloat ? 0 : sc.op == OpTypeBool ? 3 : (sc.op == OpTypeInt && sc.b) ? 1 : 2;
+    out.push_back(leaf);
+}
+
+struct StageReflection {
+    struct Res {
+        ResKind         kind;
+        uint32_t        binding, count;
+        VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_2D;
+        bool            shadow   = false;
+        VkFormat        imageFormat = VK_FORMAT_UNDEFINED;
+        std::string     name;
+        uint32_t        blockType = 0;
+    };
+    std::vector<Res>         resources;
+    std::vector<UniformLeaf> leaves;
+    uint32_t                 defaultBlockSize = 0;
+    std::vector<VertexInput> inputs;
+};
+
+uint32_t BlockSize(const Spv& s, uint32_t structId) {
+    const SpvType& t = s.T(structId);
+    uint32_t       size = 0;
+    std::vector<UniformLeaf> leaves;
+    Flatten(s, structId, 0, "", 0, 16, leaves);
+    for (const auto& l : leaves) {
+        const uint32_t elem = l.columns > 1 ? (l.columns - 1) * l.matrixStride + l.rows * 4 : l.rows * 4;
+        const uint32_t end  = l.offset + (l.arraySize ? (l.arraySize - 1) * l.arrayStride : 0) + elem;
+        size = std::max(size, end);
+    }
+    (void)t;
+    return (size + 15) & ~15u;
+}
+
+StageReflection Reflect(const std::vector<uint32_t>& words, bool vertexStage) {
+    Spv             s(words);
+    StageReflection r;
+    for (const auto& v : s.vars) {
+        if (!s.used.empty() && !s.used.count(v.id)) continue;
+        const SpvType& ptr = s.T(v.pointerType);
+        uint32_t       tid = ptr.b;
+        uint32_t       count = 1;
+        if (s.T(tid).op == OpTypeArray) {
+            count = s.constants.count(s.T(tid).b) ? s.constants.at(s.T(tid).b) : 1;
+            tid   = s.T(tid).a;
+        } else if (s.T(tid).op == OpTypeRuntimeArray) {
+            count = 1;
+            tid   = s.T(tid).a;
+        }
+        const SpvType& t = s.T(tid);
+        if (v.storage == ScInput && vertexStage) {
+            if (s.Deco(v.id, DecBuiltIn) != ~0u) continue;
+            const uint32_t loc = s.Deco(v.id, DecLocation);
+            if (loc == ~0u) continue;
+            VertexInput in;
+            in.name     = s.Name(v.id);
+            in.location = loc;
+            uint32_t comps = 1, scalar = tid;
+            if (t.op == OpTypeVector) { comps = t.b; scalar = t.a; }
+            if (t.op == OpTypeMatrix) { in.locations = t.b; comps = s.T(t.a).b; scalar = s.T(t.a).a; }
+            in.locations *= count;
+            const SpvType& sc = s.T(scalar);
+            in.integer = sc.op == OpTypeInt;
+            static const VkFormat ff[4] = {VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT};
+            static const VkFormat fi[4] = {VK_FORMAT_R32_SINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R32G32B32_SINT, VK_FORMAT_R32G32B32A32_SINT};
+            static const VkFormat fu[4] = {VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32B32_UINT, VK_FORMAT_R32G32B32A32_UINT};
+            const int ci = static_cast<int>(std::clamp(comps, 1u, 4u)) - 1;
+            in.format = !in.integer ? ff[ci] : sc.b ? fi[ci] : fu[ci];
+            r.inputs.push_back(in);
+            continue;
+        }
+        if (v.storage != ScUniformConstant && v.storage != ScUniform && v.storage != ScStorageBuffer) continue;
+        const uint32_t binding = s.Deco(v.id, DecBinding);
+        if (binding == ~0u) continue;
+        StageReflection::Res res{};
+        res.binding = binding;
+        res.count   = count;
+        res.name    = s.Name(v.id);
+        if (t.op == OpTypeSampledImage || (t.op == OpTypeImage && t.imgSampled == 1)) {
+            const SpvType& img = t.op == OpTypeSampledImage ? s.T(t.a) : t;
+            res.kind     = ResKind::Sampler;
+            res.viewType = ViewTypeOf(img);
+            res.shadow   = img.imgDepth == 1;
+        } else if (t.op == OpTypeImage) {
+            res.kind        = ResKind::Image;
+            res.viewType    = ViewTypeOf(t);
+            res.imageFormat = StorageFormat(t.imgFormat);
+        } else if (t.op == OpTypeStruct) {
+            const std::string typeName = s.Name(tid);
+            const bool ssbo = v.storage == ScStorageBuffer || s.Deco(tid, DecBufferBlock) != ~0u;
+            res.blockType   = tid;
+            if (typeName == "gl_DefaultUniformBlock") {
+                res.kind           = ResKind::DefaultBlock;
+                r.defaultBlockSize = BlockSize(s, tid);
+                Flatten(s, tid, 0, "", 0, 16, r.leaves);
+            } else {
+                res.kind = ssbo ? ResKind::Ssbo : ResKind::Ubo;
+            }
+            res.name = typeName;
+        } else {
+            continue;
+        }
+        r.resources.push_back(res);
+    }
+    return r;
+}
+
+// --- glslang -------------------------------------------------------------------------------------
+
+EShLanguage StageOf(GLenum type) {
+    switch (type) {
+        case GL_VERTEX_SHADER: return EShLangVertex;
+        case GL_FRAGMENT_SHADER: return EShLangFragment;
+        case GL_COMPUTE_SHADER: return EShLangCompute;
+        case GL_GEOMETRY_SHADER: return EShLangGeometry;
+        default: return EShLangCount;
+    }
+}
+
+constexpr EShMessages kMessages = static_cast<EShMessages>(EShMsgSpvRules | EShMsgVulkanRules);
+
+void Configure(glslang::TShader& sh, EShLanguage stage, const char* const* src) {
+    sh.setStrings(src, 1);
+    sh.setEnvInput(glslang::EShSourceGlsl, stage, glslang::EShClientVulkan, 100);
+    sh.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_3);
+    sh.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_6);
+    sh.setEnvInputVulkanRulesRelaxed();
+    sh.setAutoMapBindings(true);
+    sh.setAutoMapLocations(true);
+    sh.setShiftBinding(glslang::EResSampler, kShiftTexture);
+    sh.setShiftBinding(glslang::EResTexture, kShiftTexture);
+    sh.setShiftBinding(glslang::EResCombinedSampler, kShiftTexture);
+    sh.setShiftBinding(glslang::EResImage, kShiftImage);
+    sh.setShiftBinding(glslang::EResUbo, kShiftUbo);
+    sh.setShiftBinding(glslang::EResSsbo, kShiftSsbo);
+}
+
+bool g_glslangReady = false;
+
+std::string StripIndex(const std::string& n) {
+    const size_t b = n.find('[');
+    return b == std::string::npos ? n : n.substr(0, b);
+}
+
+}  // namespace
+
+void CompileShader(ShaderObj& s) {
+    if (!g_glslangReady) g_glslangReady = glslang::InitializeProcess();
+    const EShLanguage stage = StageOf(s.type);
+    s.log.clear();
+    if (stage == EShLangCount || stage == EShLangGeometry) {
+        s.compiled = false;
+        s.log      = "shader stage not supported by the Vulkan backend";
+        return;
+    }
+    // A syntax check here, so that glGetShaderiv reports errors where GL would; linking compiles again.
+    glslang::TShader sh(stage);
+    const char*      src = s.source.c_str();
+    Configure(sh, stage, &src);
+    s.compiled = sh.parse(GetDefaultResources(), 450, false, kMessages);
+    if (!s.compiled) s.log = sh.getInfoLog();
+}
+
+void DestroyProgram(Program& p) {
+    VkShaderEXT           shaders[3] = {p.vs, p.fs, p.cs};
+    VkDescriptorSetLayout sl         = p.setLayout;
+    VkPipelineLayout      pl         = p.layout;
+    DeferDelete([shaders, sl, pl]() {
+        for (VkShaderEXT s : shaders)
+            if (s) g->DestroyShaderEXT(g->dev, s, nullptr);
+        if (pl) vkDestroyPipelineLayout(g->dev, pl, nullptr);
+        if (sl) vkDestroyDescriptorSetLayout(g->dev, sl, nullptr);
+    });
+    p.vs = p.fs = p.cs = VK_NULL_HANDLE;
+    p.setLayout        = VK_NULL_HANDLE;
+    p.layout           = VK_NULL_HANDLE;
+    p.linked           = false;
+}
+
+void LinkProgram(Program& p) {
+    if (!g_glslangReady) g_glslangReady = glslang::InitializeProcess();
+    if (p.linked || p.vs || p.cs) DestroyProgram(p);
+    p.log.clear();
+    p.resources.clear();
+    p.leaves.clear();
+    p.locations.clear();
+    p.inputs.clear();
+    p.attribLocations.clear();
+    p.defaultBlock = -1;
+    p.compute      = false;
+
+    std::vector<std::unique_ptr<glslang::TShader>> shaders;
+    std::vector<std::string>                        sources;
+    std::vector<EShLanguage>                        stages;
+    for (GLuint n : p.shaders) {
+        auto it = g->shaderObjs.find(n);
+        if (it == g->shaderObjs.end()) continue;
+        stages.push_back(StageOf(it->second->type));
+        sources.push_back(it->second->source);
+    }
+    glslang::TProgram prog;
+    for (size_t i = 0; i < stages.size(); ++i) {
+        if (stages[i] == EShLangCount || stages[i] == EShLangGeometry) {
+            p.log = "shader stage not supported by the Vulkan backend";
+            return;
+        }
+        auto        sh  = std::make_unique<glslang::TShader>(stages[i]);
+        const char* src = sources[i].c_str();
+        Configure(*sh, stages[i], &src);
+        if (!sh->parse(GetDefaultResources(), 450, false, kMessages)) {
+            p.log = sh->getInfoLog();
+            return;
+        }
+        prog.addShader(sh.get());
+        shaders.push_back(std::move(sh));
+        if (stages[i] == EShLangCompute) p.compute = true;
+    }
+    if (shaders.empty() || !prog.link(kMessages)) {
+        p.log = shaders.empty() ? "no shaders attached" : prog.getInfoLog();
+        return;
+    }
+    // The bindings as written in the source (before the IO mapper moves them): GL's units and
+    // binding points. Resources without one start at 0, as in GL.
+    std::unordered_map<std::string, int> declared;
+    if (prog.buildReflection(EShReflectionDefault)) {
+        for (int i = 0; i < prog.getNumUniformVariables(); ++i) {
+            const auto& u = prog.getUniform(i);
+            if (u.getBinding() >= 0) declared[StripIndex(u.name)] = u.getBinding();
+        }
+        for (int i = 0; i < prog.getNumUniformBlocks(); ++i) {
+            const auto& u = prog.getUniformBlock(i);
+            if (u.getBinding() >= 0) declared["ubo:" + StripIndex(u.name)] = u.getBinding();
+        }
+        for (int i = 0; i < prog.getNumBufferBlocks(); ++i) {
+            const auto& u = prog.getBufferBlock(i);
+            if (u.getBinding() >= 0) declared["ssbo:" + StripIndex(u.name)] = u.getBinding();
+        }
+    }
+    if (!prog.mapIO()) {
+        p.log = std::string("binding assignment failed: ") + prog.getInfoLog();
+        return;
+    }
+    std::map<EShLanguage, std::vector<uint32_t>> spirv;
+    for (EShLanguage st : stages) {
+        glslang::SpvOptions opt;
+        opt.disableOptimizer = false;
+        opt.validate         = false;
+        glslang::GlslangToSpv(*prog.getIntermediate(st), spirv[st], &opt);
+    }
+
+    // Resources of all stages by binding.
+    std::map<uint32_t, Resource> byBinding;
+    uint32_t                     blockSize = 0;
+    for (auto& [st, words] : spirv) {
+        StageReflection r = Reflect(words, st == EShLangVertex);
+        if (st == EShLangVertex) p.inputs = r.inputs;
+        if (r.defaultBlockSize > blockSize) {
+            blockSize = r.defaultBlockSize;
+            p.leaves  = r.leaves;
+        }
+        for (auto& res : r.resources) {
+            Resource& o = byBinding[res.binding];
+            o.kind      = res.kind;
+            o.binding   = res.binding;
+            o.count     = std::max(o.count, res.count);
+            o.viewType  = res.viewType;
+            o.shadow    = res.shadow;
+            o.imageFormat = res.imageFormat;
+            o.name      = res.name;
+        }
+    }
+    for (auto& [b, res] : byBinding) {
+        switch (res.kind) {
+            case ResKind::Sampler: res.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; break;
+            case ResKind::Image: res.type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; break;
+            case ResKind::Ssbo: res.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC; break;
+            default: res.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; break;
+        }
+        std::string key = res.name;
+        if (res.kind == ResKind::Ubo) key = "ubo:" + res.name;
+        if (res.kind == ResKind::Ssbo) key = "ssbo:" + res.name;
+        auto it = declared.find(key);
+        const int base = it == declared.end() ? 0 : it->second;
+        res.slot.resize(res.count);
+        for (uint32_t i = 0; i < res.count; ++i) res.slot[i] = base + static_cast<int>(i);
+        if (res.kind == ResKind::DefaultBlock) p.defaultBlock = static_cast<int>(p.resources.size());
+        p.resources.push_back(res);
+    }
+    p.uniforms.assign(blockSize, 0);
+    p.uniformsDirty = true;
+    p.uploadedFrame = ~0ull;
+
+    // GL locations: one per leaf element, plus every sampler and image uniform.
+    for (size_t i = 0; i < p.leaves.size(); ++i) {
+        const UniformLeaf& l = p.leaves[i];
+        const GLint        base = static_cast<GLint>(i) << 12;
+        p.locations[l.name]     = base;
+        if (l.arraySize)
+            for (uint32_t e = 0; e < l.arraySize; ++e) p.locations[l.name + "[" + std::to_string(e) + "]"] = base + static_cast<GLint>(e);
+    }
+    for (size_t r = 0; r < p.resources.size(); ++r) {
+        const Resource& res = p.resources[r];
+        if (res.kind != ResKind::Sampler && res.kind != ResKind::Image) continue;
+        UniformLeaf l;
+        l.name      = res.name;
+        l.resource  = static_cast<int>(r);
+        l.arraySize = res.count > 1 ? res.count : 0;
+        p.leaves.push_back(l);
+        const GLint base    = static_cast<GLint>(p.leaves.size() - 1) << 12;
+        p.locations[l.name] = base;
+        if (res.count > 1)
+            for (uint32_t e = 0; e < res.count; ++e) p.locations[l.name + "[" + std::to_string(e) + "]"] = base + static_cast<GLint>(e);
+    }
+    for (const auto& in : p.inputs) p.attribLocations[in.name] = static_cast<GLint>(in.location);
+
+    // Vulkan objects.
+    std::vector<VkDescriptorSetLayoutBinding> lb;
+    for (const auto& res : p.resources) {
+        VkDescriptorSetLayoutBinding b{};
+        b.binding         = res.binding;
+        b.descriptorType  = res.type;
+        b.descriptorCount = res.count;
+        b.stageFlags      = VK_SHADER_STAGE_ALL;
+        lb.push_back(b);
+    }
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = static_cast<uint32_t>(lb.size());
+    li.pBindings    = lb.data();
+    if (vkCreateDescriptorSetLayout(g->dev, &li, nullptr, &p.setLayout) != VK_SUCCESS) {
+        p.log = "descriptor set layout failed";
+        return;
+    }
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts    = &p.setLayout;
+    vkCreatePipelineLayout(g->dev, &pli, nullptr, &p.layout);
+
+    std::vector<VkShaderCreateInfoEXT> infos;
+    std::vector<EShLanguage>           order;
+    for (EShLanguage st : {EShLangVertex, EShLangFragment, EShLangCompute}) {
+        auto it = spirv.find(st);
+        if (it == spirv.end()) continue;
+        VkShaderCreateInfoEXT ci{VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT};
+        ci.stage    = st == EShLangVertex ? VK_SHADER_STAGE_VERTEX_BIT
+                    : st == EShLangFragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
+        ci.nextStage = st == EShLangVertex && spirv.count(EShLangFragment) ? VK_SHADER_STAGE_FRAGMENT_BIT : 0;
+        ci.codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT;
+        ci.codeSize = it->second.size() * 4;
+        ci.pCode    = it->second.data();
+        ci.pName    = "main";
+        ci.setLayoutCount = 1;
+        ci.pSetLayouts    = &p.setLayout;
+        infos.push_back(ci);
+        order.push_back(st);
+    }
+    if (infos.size() > 1)
+        for (auto& ci : infos) ci.flags |= VK_SHADER_CREATE_LINK_STAGE_BIT_EXT;
+    std::vector<VkShaderEXT> made(infos.size());
+    const VkResult r = g->CreateShadersEXT(g->dev, static_cast<uint32_t>(infos.size()), infos.data(), nullptr, made.data());
+    if (r != VK_SUCCESS) {
+        p.log = "vkCreateShadersEXT failed: " + std::to_string(static_cast<int>(r));
+        for (VkShaderEXT s : made)
+            if (s) g->DestroyShaderEXT(g->dev, s, nullptr);
+        return;
+    }
+    for (size_t i = 0; i < order.size(); ++i) {
+        if (order[i] == EShLangVertex) p.vs = made[i];
+        else if (order[i] == EShLangFragment) p.fs = made[i];
+        else p.cs = made[i];
+    }
+    if (!p.compute && (!p.vs || !p.fs)) {
+        p.log = "a program needs a vertex and a fragment shader";
+        return;
+    }
+    p.linked = true;
+}
+
+GLint UniformLocation(Program& p, const char* name) {
+    auto it = p.locations.find(name);
+    return it == p.locations.end() ? -1 : it->second;
+}
+
+void SetUniform(Program& p, GLint location, int components, int count, const float* f, const GLint* iv, bool matrix) {
+    if (location < 0) return;
+    const size_t leafIndex = static_cast<size_t>(location) >> 12;
+    uint32_t     element   = static_cast<uint32_t>(location) & 0xFFF;
+    if (leafIndex >= p.leaves.size()) return;
+    const UniformLeaf& l = p.leaves[leafIndex];
+    if (l.resource >= 0) {  // a sampler or image: its unit
+        Resource& res = p.resources[l.resource];
+        for (int k = 0; k < count && element + k < res.slot.size(); ++k)
+            res.slot[element + k] = iv ? iv[k] : static_cast<int>(f[k]);
+        return;
+    }
+    const uint32_t elements = l.arraySize ? l.arraySize : 1;
+    uint8_t*       base     = p.uniforms.data();
+    for (int k = 0; k < count && element < elements; ++k, ++element) {
+        uint8_t* dst = base + l.offset + element * l.arrayStride;
+        if (matrix) {
+            const int rows = static_cast<int>(l.rows), cols = static_cast<int>(l.columns);
+            const float* m = f + k * components;
+            for (int c = 0; c < cols; ++c) {
+                const int src = c * (components == 16 ? 4 : components == 9 ? 3 : rows);
+                if (dst + c * l.matrixStride + rows * 4 <= base + p.uniforms.size())
+                    std::memcpy(dst + c * l.matrixStride, m + src, rows * 4);
+            }
+            continue;
+        }
+        const int n = std::min<int>(components, static_cast<int>(l.rows));
+        if (dst + n * 4 > base + p.uniforms.size()) break;
+        for (int c = 0; c < n; ++c) {
+            if (l.scalar == 0) {
+                const float v = f ? f[k * components + c] : static_cast<float>(iv[k * components + c]);
+                std::memcpy(dst + 4 * c, &v, 4);
+            } else {
+                int32_t v = iv ? iv[k * components + c] : static_cast<int32_t>(f[k * components + c]);
+                if (l.scalar == 3) v = v != 0 ? 1 : 0;
+                std::memcpy(dst + 4 * c, &v, 4);
+            }
+        }
+    }
+    p.uniformsDirty = true;
+}
+
+}  // namespace se::vkgl
+#endif
