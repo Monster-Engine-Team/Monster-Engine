@@ -38,39 +38,63 @@ vec3 lyNormalOn(vec3 tn, vec3 n, vec3 t, vec3 b) {
     return normalize(t * tn.x + b * tn.y + n * tn.z);
 }
 
-// The three slices at uv for layer k, twice: at uv and turned and moved, the two mixed by noise
-// where each is higher (so neither repeat nor a ghost of both shows). gx, gy: uv's change across a
-// pixel (read with them, the mip and the filtering are right inside branches too). The normal and
-// ARM are read only from the read that shows (both only where the two are mixed); the normal not
-// at all with `normals` off (far off, where it would be finer than a pixel).
-const mat2 kLyTurn = mat2(0.7986, 0.6018, -0.6018, 0.7986);  // 37 degrees
+// Hex tiling (after Mikkelsen, "Practical Real-Time Hex-Tiling", JCGT 11(2), 2022): the plane cut
+// in a triangle grid; round each vertex a hexagon showing the picture turned and moved at random;
+// at a point the three hexagons round it mixed by how near it is to each (w^7) and how high each
+// one's relief is there (0.4 + 0.6 relief: the tops of the stones win, not a smear of three). No
+// tile repeats, no line between hexagons. The random is an integer hash cut to 8 bits, repeating
+// every 64 vertices (tools/blender ground_look reads the same numbers from a 64 x 64 table, so the
+// editor shows this ground as the game does).
+const float kLyHex = 1.7320508;  // sqrt(3) vertices a tile: hexagons about 1.15 tiles across
+float lyHash8(ivec2 c, int seed) {
+    uint h = uint(c.x) * 374761393u + uint(c.y) * 668265263u + uint(seed) * 2246822519u;
+    h      = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) & 255u) / 255.0;
+}
+
+// The three slices at uv for layer k, hex tiled. gx, gy: uv's change across a pixel (each read
+// takes them turned as its uv is, so the mip and the filtering are right, inside branches too).
+// The normal and ARM read only from the hexagons that show; the normal not at all with `normals`
+// off (far off, where it would be finer than a pixel). Then the layer's colour wandering by ±8 %
+// over some 20 m, each layer its own way (world: p.xz).
 void lyFetch(int k, vec2 uv, vec2 gx, vec2 gy, vec2 world, bool normals, out vec4 colour, out vec3 tn, out vec3 arm) {
     float base = float(k * 3);
-    vec2  uvB  = kLyTurn * uv + vec2(0.317, 0.671);
-    vec2  gxB  = kLyTurn * gx, gyB = kLyTurn * gy;
-    vec4  cA   = textureGrad(uLayers, vec3(uv, base), gx, gy);
-    vec4  cB   = textureGrad(uLayers, vec3(uvB, base), gxB, gyB);
-    float w    = smoothstep(0.3, 0.7, lyNoise(world * 0.11 + float(k) * 7.31).a);
-    // The higher of the two wins, softly: a + (1 - w) against b + w.
-    float a = cA.a + (1.0 - w), b = cB.a + w;
-    float m = max(a, b) - 0.2;
-    float wa = max(a - m, 0.0), wb = max(b - m, 0.0);
-    float sA = wa / max(wa + wb, 1e-4);
-    colour = mix(cB, cA, sA);
-    vec3 nA = vec3(0.0, 0.0, 1.0), nB = nA, armA = vec3(0.0), armB = vec3(0.0);
-    if (sA > 0.001) {
-        armA = textureGrad(uLayers, vec3(uv, base + 2.0), gx, gy).rgb;
-        if (normals) nA = textureGrad(uLayers, vec3(uv, base + 1.0), gx, gy).rgb * 2.0 - 1.0;
+    vec2  st   = uv * kLyHex;
+    vec2  sk   = vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y);
+    vec2  b    = floor(sk), f = sk - b;
+    float z    = 1.0 - f.x - f.y;
+    float s    = z < 0.0 ? 1.0 : 0.0, s2 = 2.0 * s - 1.0;
+    vec3  near = vec3(-z * s2, s - f.y * s2, s - f.x * s2);
+    vec2  vert[3] = vec2[3](b + vec2(s, s), b + vec2(s, 1.0 - s), b + vec2(1.0 - s, s));
+    mat2  turn[3];
+    vec2  at[3];
+    vec4  c[3];
+    for (int i = 0; i < 3; ++i) {
+        ivec2 cell = (ivec2(vert[i]) + ivec2(17 * k, 31 * k)) & 63;
+        float a    = lyHash8(cell, 0) * 6.2831853;
+        turn[i]    = mat2(cos(a), sin(a), -sin(a), cos(a));
+        vec2 cen   = vec2(vert[i].x + 0.5 * vert[i].y, 0.8660254 * vert[i].y) / kLyHex;
+        at[i]      = turn[i] * (uv - cen) + cen + vec2(lyHash8(cell, 1), lyHash8(cell, 2));
+        c[i]       = textureGrad(uLayers, vec3(at[i], base), turn[i] * gx, turn[i] * gy);
     }
-    if (sA < 0.999) {
-        armB = textureGrad(uLayers, vec3(uvB, base + 2.0), gxB, gyB).rgb;
+    vec3 n7 = near * near * near;
+    vec3 W  = n7 * n7 * near * (0.4 + 0.6 * vec3(c[0].a, c[1].a, c[2].a));
+    W /= max(W.x + W.y + W.z, 1e-6);
+    colour = c[0] * W.x + c[1] * W.y + c[2] * W.z;
+    vec3 n = vec3(0.0);
+    arm    = vec3(0.0);
+    for (int i = 0; i < 3; ++i) {
+        if (W[i] < 0.001) continue;
+        arm += W[i] * textureGrad(uLayers, vec3(at[i], base + 2.0), turn[i] * gx, turn[i] * gy).rgb;
+        vec3 ni = vec3(0.0, 0.0, 1.0);
         if (normals) {
-            nB    = textureGrad(uLayers, vec3(uvB, base + 1.0), gxB, gyB).rgb * 2.0 - 1.0;
-            nB.xy = transpose(kLyTurn) * nB.xy;  // (B's map was read turned: its slopes turned back)
+            ni    = textureGrad(uLayers, vec3(at[i], base + 1.0), turn[i] * gx, turn[i] * gy).rgb * 2.0 - 1.0;
+            ni.xy = transpose(turn[i]) * ni.xy;  // (read turned: its slopes turned back)
         }
+        n += W[i] * ni;
     }
-    tn  = normalize(mix(nB, nA, sA));
-    arm = mix(armB, armA, sA);
+    tn = normalize(n);
+    colour.rgb *= mix(0.92, 1.08, lyNoise(world * 0.05 + float(k) * 3.1).b);
 }
 
 // Layer k at p: its colour (alpha: relief 0..1), the world normal its map gives, its ARM. gx, gy:
