@@ -459,7 +459,8 @@ void main() {
     // 7. Evaluate direct lighting using Filament pipeline
     // (No pixel is lit by the sun to more than a few times what falls on it: its glint in a small
     // smooth thing is a spark that the bloom spreads.)
-    vec3 directLight = min(surfaceShading(pixel, shading, light, visibility), uLightColor * (uLightIntensity * 4.0));
+    vec3 directLight = surfaceShading(pixel, shading, light, visibility);
+    if (uPhysical == 0) directLight = min(directLight, uLightColor * (uLightIntensity * 4.0));
 #ifdef SE_CUTOUT
     // The sun on its back face, through it: spread out as it goes (Lambert on the far side),
     // coloured by the leaf on the way, stopped by what shades the back.

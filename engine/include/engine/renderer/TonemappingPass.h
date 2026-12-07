@@ -12,7 +12,9 @@ enum class TonemapOperator {
     Reinhard,
     Uncharted2,
     Neutral,
-    AgX
+    AgX,
+    Uchimura,    // Gran Turismo Sport's curve: straight through the mid tones
+    PbrNeutral   // Khronos PBR Neutral: hue kept, only the highlights compressed
 };
 
 class TonemappingPass : public PostProcessPass {
@@ -31,6 +33,10 @@ public:
     void SetExposure(float e) { exposure_ = e; }
     float GetGamma() const { return gamma_; }
     void SetGamma(float g) { gamma_ = g; }
+    // On: the picture leaves in sRGB's own encoding, what the screen decodes (the gamma above is
+    // then unused). Off: a plain power with the gamma, the older look.
+    bool IsOutputSrgb() const { return outputSrgb_; }
+    void SetOutputSrgb(bool on) { outputSrgb_ = on; }
     TonemapOperator GetOperator() const { return tonemapOp_; }
     void SetOperator(TonemapOperator op) { tonemapOp_ = op; }
 
@@ -54,6 +60,7 @@ private:
 
     float exposure_ = 0.898f;
     float gamma_ = 1.161f;
+    bool  outputSrgb_ = false;
     TonemapOperator tonemapOp_ = TonemapOperator::ACES;
 
     bool  autoExposure_ = false;

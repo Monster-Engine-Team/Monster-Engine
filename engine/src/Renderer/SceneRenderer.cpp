@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <glad/glad.h>
 
 #include <gtc/matrix_transform.hpp>
@@ -81,12 +82,21 @@ void main() {
         vec4  P0    = uShadingParams[0], P1 = uShadingParams[1];
         float s     = length(model[1].xyz);
         vec3  foot  = (model * vec4(P0.x, P0.w, P0.y, 1.0)).xyz;
-        vec3  d     = vec3(uToLight.x, 0.0, uToLight.z);
+        vec3  L     = normalize(uToLight);
+        vec3  d     = vec3(L.x, 0.0, L.z);
         vec3  toSun = length(d) > 1e-4 ? normalize(d) : vec3(0.0, 0.0, 1.0);
         vec3  right = vec3(toSun.z, 0.0, -toSun.x);
         vec3  local = transpose(mat3(model)) * toSun;  // (the turn undone; its scale does not change the angle)
         float view  = mod(floor(atan(local.x, local.z) / 6.2831853 * P1.w + 0.5) + P1.w, P1.w);
-        vec3  world = foot + right * (a_Position.x * P0.z * s) + vec3(0.0, a_Position.y * (P1.x - P0.w) * s, 0.0);
+        // Leant back to face the sun itself, about the picture's middle, and as long across the
+        // sun's rays as the tree is: its height seen slanting, and a quarter of its crown's width
+        // seen from above. Upright, a high sun saw only the crown's side: a forest's floor 12%
+        // brighter than under the leaves themselves; with the whole width, 21% darker (a crown is
+        // not a box); with a quarter, the same within 1% (forest_clearing, exposure fixed).
+        float h     = (P1.x - P0.w) * s;
+        float span  = h * length(d) + 0.5 * P0.z * s * max(L.y, 0.0);
+        vec3  up    = normalize(cross(L, right));
+        vec3  world = foot + vec3(0.0, 0.5 * h, 0.0) + right * (a_Position.x * P0.z * s) + up * ((a_Position.y - 0.5) * span);
         v_TexCoord  = (vec2(mod(view, P1.y), floor(view / P1.y + 1e-3)) + a_TexCoord) / P1.yz;
         gl_Position = uLightSpaceMatrix * vec4(world, 1.0);
         return;
@@ -1466,6 +1476,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
     shader.setInt("uPointLightCount", count);
     shader.setFloat("uAmbientFloorCut", iblData_.AmbientFloorCut);
     shader.setFloat("uShadowStrength", shadowStrength_);
+    shader.setInt("uPhysical", physical_ ? 1 : 0);
     shader.setInt("uProbeOn", probeOn_ ? 1 : 0);
     if (probeOn_) {
         // The samplers name their own units (15 to 17) in scene_light.glsl.
@@ -3172,8 +3183,31 @@ bool SceneRenderer::RenderCSMPass() {
     // Light direction should be normalized and pointing FROM the light
     float aspectRatio = (float)screenWidth_ / (float)screenHeight_;
     glm::vec3 lightDir = glm::normalize(sceneData_.directional_light.Direction);
-    csm_->CalculateCascades(*sceneData_.CurrentCamera, lightDir, aspectRatio, 100.0f);
-    
+    csm_->CalculateCascades(*sceneData_.CurrentCamera, lightDir, aspectRatio, cascadeFar_);
+
+    // How far up the sun's rays a caster can stand and still shade what a cascade holds. A point
+    // the cascade holds is no lower than its sphere's bottom, and the ray from it to the sun has
+    // risen past the tallest caster's top after (top - bottom) / sin(elevation). The light's box
+    // reaches 600 m towards the sun and every caster in that column was drawn (the forest's
+    // 2,900, 12 ms): only those within reach can throw a shadow into the cascade.
+    float casterTop = -std::numeric_limits<float>::max();
+    if (casterReachCull_) {
+        for (const auto& s : sceneData_.Submissions)
+            if (s.CastsShadows && s.BoundsKnown && s.Batch < 0) casterTop = std::max(casterTop, s.Center.y + s.BoundingRadius);
+        for (const BatchRun& b : batches_)
+            if (b.casts)
+                for (uint32_t i = b.first; i < b.first + b.count; ++i) casterTop = std::max(casterTop, batchSpheres_[i].y + batchSpheres_[i].w);
+    }
+    const float sunUp = std::max(-lightDir.y, 0.05f);  // sin of the sun's elevation (a low sun: reach capped near 20 x height)
+    // True if a caster's sphere can shade the cascade's slice (towards the sun from its centre,
+    // no further than its radius and the reach; nor wholly beyond the slice, away from the sun).
+    auto withinReach = [&](const CascadeData& c, const glm::vec3& centre, float radius) {
+        if (!casterReachCull_ || casterTop == -std::numeric_limits<float>::max()) return true;
+        const float reach = std::max(casterTop - (c.Center.y - c.Radius), 0.0f) / sunUp;
+        const float along = glm::dot(centre - c.Center, -lightDir);
+        return along - radius <= c.Radius + reach && along + radius >= -c.Radius;
+    };
+
     // Save current state
     GLint previousFramebuffer = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
@@ -3203,9 +3237,13 @@ bool SceneRenderer::RenderCSMPass() {
         csm_->BeginCascade(cascade);
         
         glm::mat4 lightSpaceMatrix = csm_->GetCascadeMatrix(cascade);
+        const CascadeData& slice   = csm_->GetCascade(cascade);
+        auto casts = [&](const glm::vec3& centre, float radius) {
+            return !cascadeCulling_ || (InLightView(lightSpaceMatrix, centre, radius) && withinReach(slice, centre, radius));
+        };
         // The batches' copies this cascade holds, each by its own sphere.
         if (!batches_.empty())
-            CullBatches(batchCascade_, [&](const glm::vec4& c) { return !cascadeCulling_ || InLightView(lightSpaceMatrix, glm::vec3(c), c.w); }, true);
+            CullBatches(batchCascade_, [&](const glm::vec4& c) { return casts(glm::vec3(c), c.w); }, true);
         auto copies = [&](const Submission& s) { return s.Batch < 0 ? 1u : batchCascade_.runs[static_cast<size_t>(s.Batch)].count; };
         
         // Render regular submissions
@@ -3219,7 +3257,7 @@ bool SceneRenderer::RenderCSMPass() {
                 if (!submission.vertex_array) continue;
                 // (Only what can shadow what this cascade holds: drawn into all four, every
                 // caster was drawn four times over.)
-                if (cascadeCulling_ && submission.BoundsKnown && !InLightView(lightSpaceMatrix, submission.Center, submission.BoundingRadius)) {
+                if (submission.BoundsKnown && !casts(submission.Center, submission.BoundingRadius)) {
                     ++stats_.CascadeCulled;
                     continue;
                 }
@@ -3238,7 +3276,7 @@ bool SceneRenderer::RenderCSMPass() {
                 cut.setVec3("uToLight", -glm::normalize(sceneData_.directional_light.Direction));
                 for (const auto& submission : sceneData_.Submissions) {
                     if (!submission.CastsShadows || !submission.vertex_array || !IsCutout(submission)) continue;
-                    if (cascadeCulling_ && submission.BoundsKnown && !InLightView(lightSpaceMatrix, submission.Center, submission.BoundingRadius)) continue;
+                    if (submission.BoundsKnown && !casts(submission.Center, submission.BoundingRadius)) continue;
                     stats_.CascadeCasters += copies(submission);
                     BindCutout(cut, submission, true);
                     DrawGeometry(cut, submission, &batchCascade_);

@@ -216,6 +216,9 @@ void LodBatch::Add(const LodModel& model, const glm::mat4& transform, bool shado
     else h.imp = h.impostor ? std::min(h.imp + step, 1.0f) : std::max(h.imp - step, 0.0f);
     if (fresh || h.level.size() != parts.size()) h.level.assign(parts.size(), -1), h.from.assign(parts.size(), -1), h.t.assign(parts.size(), 1.0f);
     bool handing = h.imp > 0.0f && h.imp < 1.0f;
+    // Far enough for its impostor's card to cast its shadow (SetShadowCardFrom): its parts cast none.
+    const bool card = imp && shadows && shadowCardFrom_ > 0.0f && distance >= shadowCardFrom_;
+    if (card) shadows = false;
     for (size_t i = 0; i < parts.size(); ++i) {
         const LodModel::Part& part = parts[i];
         // The level its distance wants; in a band between two, the one of them it has.
@@ -250,16 +253,17 @@ void LodBatch::Add(const LodModel& model, const glm::mat4& transform, bool shado
         handing = true;
     }
     if (handing) ++handing_;
-    if (h.imp <= 0.0f) return;
-    // The impostor (as in Add without an id).
+    if (h.imp <= 0.0f && !card) return;
+    // The impostor (as in Add without an id), and the card casting the shadow under its hand-over.
     int   va = 0, vb = 0;
     float t  = 0.0f;
     imp->Choose(transform, eye_, va, vb, t);
-    ++impostors_;
     glm::mat4 m = transform;
     m[1][3]     = static_cast<float>(va);
     m[2][3]     = t < 0.01f ? 0.0f : std::min(t, 1.0f);
-    Put(imp->Card(), imp->Look(), 2, m, h.imp < 1.0f ? h.imp : 0.0f, shadows);
+    const bool whole = h.imp >= 1.0f;
+    if (h.imp > 0.0f) ++impostors_, Put(imp->Card(), imp->Look(), 2, m, whole ? 0.0f : h.imp, card ? whole : shadows);
+    if (card && !whole) Put(imp->Card(), imp->Look(), 2, m, 0.0f, true, false);
 }
 
 void LodBatch::Put(const std::shared_ptr<VertexArray>& mesh, const std::shared_ptr<TextureMaterial>& look, uint32_t triangles, const glm::mat4& transform,
@@ -282,6 +286,9 @@ void LodBatch::Add(const LodModel& model, const glm::mat4& transform, bool shado
     const float     from  = imp ? model.ImpostorFrom(fovY_, height_) * scale : 0.0f;
     const float     band  = from * model.Options().fadeBand;
     const float     share = imp && distance > from ? std::min((distance - from) / std::max(band, 1e-4f), 1.0f) : 0.0f;
+    // Far enough for its impostor's card to cast its shadow (SetShadowCardFrom): its parts cast none.
+    const bool card = imp && shadows && shadowCardFrom_ > 0.0f && distance >= shadowCardFrom_;
+    if (card) shadows = false;
     // A pick put as it is: its level whole, or handing over to the next (dithered, each over its
     // share); `over`: the impostor's share it leaves, the level whole under it.
     auto put = [&](const LodModel::Part& part, const LodModel::Pick& p, float over, bool cast, bool seen) {
@@ -320,19 +327,20 @@ void LodBatch::Add(const LodModel& model, const glm::mat4& transform, bool shado
         put(part, p, share, false, true);  // seen, casting nothing
         put(part, s, share, true, false);  // casting, not seen
     }
-    if (share <= 0.0f) return;
+    if (share <= 0.0f && !card) return;
     // The impostor: the picture nearest before the way it is seen, and the next one's share,
     // blended by the shader (model.vert: the picture's number in the transform's [1][3], the
     // share in [2][3]), over the impostor's share of the pixels.
     int   va = 0, vb = 0;
     float t  = 0.0f;
     imp->Choose(transform, eye_, va, vb, t);
-    ++impostors_;
     glm::mat4 m = transform;
     m[1][3]     = static_cast<float>(va);
     m[2][3]     = t < 0.01f ? 0.0f : std::min(t, 1.0f);
     // (Its shadow: the card turned to the sun, the picture from the sun's side, the shader's.)
-    Put(imp->Card(), imp->Look(), 2, m, share < 1.0f ? share : 0.0f, shadows);
+    const bool whole = share >= 1.0f;
+    if (share > 0.0f) ++impostors_, Put(imp->Card(), imp->Look(), 2, m, whole ? 0.0f : share, card ? whole : shadows);
+    if (card && !whole) Put(imp->Card(), imp->Look(), 2, m, 0.0f, true, false);
 }
 
 void LodBatch::Submit(SceneRenderer& r, const std::shared_ptr<Material>& material) {

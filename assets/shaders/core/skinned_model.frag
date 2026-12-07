@@ -219,7 +219,8 @@ void main() {
     // Direct lighting
     // (No pixel is lit by the sun to more than a few times what falls on it: its glint in a small
     // smooth thing is a spark that the bloom spreads.)
-    vec3 directLight = min(surfaceShading(pixel, shading, light, visibility), uLightColor * (uLightIntensity * 4.0));
+    vec3 directLight = surfaceShading(pixel, shading, light, visibility);
+    if (uPhysical == 0) directLight = min(directLight, uLightColor * (uLightIntensity * 4.0));
     // Light under the skin (uSubsurfaceColor): it goes a little way in and comes out near by, so
     // the line between light and shade is not a line: the light carries on past it, in the
     // colour of what is under the surface, and thin parts (uThickness) glow when the sun is

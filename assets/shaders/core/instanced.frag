@@ -310,7 +310,8 @@ void main() {
     // Evaluate direct lighting 
     // (No pixel is lit by the sun to more than a few times what falls on it: its glint in a small
     // smooth thing is a spark that the bloom spreads.)
-    vec3 directLight = min(surfaceShading(pixel, shading, light, visibility), uLightColor * (uLightIntensity * 4.0));
+    vec3 directLight = surfaceShading(pixel, shading, light, visibility);
+    if (uPhysical == 0) directLight = min(directLight, uLightColor * (uLightIntensity * 4.0));
     directLight += evaluatePointLights(pixel, shading, v_FragPos, normal);
 
     // Evaluate IBL: what the sky gives, diffuse and specular apart

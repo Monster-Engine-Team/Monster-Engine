@@ -6,6 +6,7 @@ in vec2 vTexCoord;
 uniform sampler2D uHDRTexture;
 uniform float uExposure;
 uniform float uGamma;
+uniform int uOutputCurve;
 uniform int uTonemapOperator;
 // Exposure that follows the picture, as an eye or a camera does: the scene's mean luminance,
 // eased over time (a 1 x 1 texture the pass keeps), is brought to uKey. Off (0): uExposure alone.
@@ -93,6 +94,42 @@ vec3 AgX(vec3 color) {
     return clamp(col, 0.0, 1.0);
 }
 
+// Uchimura 2017 ("HDR theory and practice", the Gran Turismo Sport curve): a toe (power c below
+// m), a straight line through the mid tones (no loss of colour there, unlike a curve that bends
+// everywhere), and a shoulder easing to the peak P. Per channel.
+vec3 Uchimura(vec3 x) {
+    const float P = 1.0, a = 1.0, m = 0.22, l = 0.4, c = 1.33, b = 0.0;
+    float l0 = ((P - m) * l) / a;
+    float S0 = m + l0;
+    float S1 = m + a * l0;
+    float C2 = (a * P) / (P - S1);
+    float CP = -C2 / P;
+    vec3 w0 = vec3(1.0) - smoothstep(0.0, m, x);
+    vec3 w2 = step(vec3(m + l0), x);
+    vec3 w1 = vec3(1.0) - w0 - w2;
+    vec3 T = m * pow(x / m, vec3(c)) + b;
+    vec3 S = P - (P - S1) * exp(CP * (x - S0));
+    vec3 L = m + a * (x - m);
+    return clamp(T * w0 + L * w1 + S * w2, 0.0, 1.0);
+}
+
+// Khronos PBR Neutral (2024): the base colour of a lit white surface reaches the screen as it
+// is up to 0.76, hue kept; only what is brighter is compressed, towards white.
+vec3 PbrNeutral(vec3 color) {
+    const float startCompression = 0.8 - 0.04;
+    const float desaturation     = 0.15;
+    float x      = min(color.r, min(color.g, color.b));
+    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+    color -= offset;
+    float peak = max(color.r, max(color.g, color.b));
+    if (peak < startCompression) return color;
+    const float d = 1.0 - startCompression;
+    float newPeak = 1.0 - d * d / (peak + d - startCompression);
+    color *= newPeak / peak;
+    float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+    return mix(color, vec3(newPeak), g);
+}
+
 void main() {
     vec3 hdr = texture(uHDRTexture, vTexCoord).rgb;
     if (any(isnan(hdr)) || any(isinf(hdr))) hdr = vec3(0.0);
@@ -110,11 +147,18 @@ void main() {
         case 2: ldr = Uncharted2(hdr); break;
         case 3: ldr = Neutral(hdr); break;
         case 4: ldr = AgX(hdr); break;
+        case 5: ldr = Uchimura(hdr); break;
+        case 6: ldr = PbrNeutral(hdr); break;
         default: ldr = ACESFilm(hdr); break;
     }
     
-    // Gamma correction
-    ldr = pow(ldr, vec3(1.0 / uGamma));
+    // The screen's own encoding. 1: sRGB's (the swapchain is UNORM with the sRGB colour space,
+    // so the display decodes exactly this: linear 0.18 grey reaches the screen as grey, code 118).
+    // 0: a plain power with uGamma, the engine's older look (1.161: mid grey near code 58).
+    if (uOutputCurve == 1)
+        ldr = mix(ldr * 12.92, 1.055 * pow(ldr, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), ldr));
+    else
+        ldr = pow(ldr, vec3(1.0 / uGamma));
     
     FragColor = vec4(ldr, 1.0);
 }

@@ -13,6 +13,9 @@ constexpr int CASCADE_COUNT = 4;
 struct CascadeData {
     glm::mat4 ViewProjection;
     float SplitDepth = 0.0f;
+    // The sphere round the slice of the view the cascade holds (what its map is fitted to).
+    glm::vec3 Center{0.0f};
+    float     Radius = 0.0f;
 };
 
 class CascadedShadowMap {
@@ -33,6 +36,7 @@ public:
     uint32_t GetTextureArray() const { return shadowTextureArray_; }
     const glm::mat4& GetCascadeMatrix(int index) const { return cascadeData_[index].ViewProjection; }
     float GetCascadeSplit(int index) const { return cascadeData_[index].SplitDepth; }
+    const CascadeData& GetCascade(int index) const { return cascadeData_[index]; }
     int GetResolution() const { return resolution_; }
     
     void SetSplitLambda(float lambda) { splitLambda_ = lambda; }
@@ -40,7 +44,7 @@ public:
 
 private:
     void CalculateSplitDepths(float nearPlane, float farPlane);
-    glm::mat4 CalculateLightSpaceMatrix(const Camera& camera, const glm::vec3& lightDir, float aspectRatio, float nearSplit, float farSplit);
+    glm::mat4 CalculateLightSpaceMatrix(const Camera& camera, const glm::vec3& lightDir, float aspectRatio, float nearSplit, float farSplit, CascadeData& out);
     
     uint32_t shadowFBO_ = 0;
     uint32_t shadowTextureArray_ = 0;

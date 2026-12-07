@@ -31,7 +31,7 @@ float specularAntiAliasing(float perceptualRoughness, vec3 worldNormal) {
 // What a pixel may be: a number, not negative, no brighter than anything lit can be.
 vec3 safeRadiance(vec3 c) {
     if (any(isnan(c)) || any(isinf(c))) return vec3(0.0);
-    return clamp(c, vec3(0.0), vec3(16.0));
+    return clamp(c, vec3(0.0), vec3(uPhysical == 1 ? PHYSICAL_MAX_RADIANCE : 16.0));
 }
 
 // -----------------------------------------------------------------------------

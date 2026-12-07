@@ -264,6 +264,11 @@ class SceneRenderer {
     // How much of the sun a shadow takes away (scene_light.glsl). 0: the old 0.65.
     void  SetShadowStrength(float strength) { shadowStrength_ = strength; }
     float GetShadowStrength() const { return shadowStrength_; }
+    // Light as it is (pbr_common.glsl, uPhysical): no cap on a specular peak below the HDR
+    // target's range, so the sun's glint in chrome or water goes past white and blooms. Off: the
+    // older look, every peak cut to a few times the light that falls.
+    void SetPhysicalShading(bool on) { physical_ = on; }
+    bool IsPhysicalShading() const { return physical_; }
 
     // A box of baked light probes on a regular grid (scene_light.glsl). Each probe is the light
     // arriving there as irradiance: for red, green and blue, four numbers (from all round, and
@@ -461,6 +466,13 @@ class SceneRenderer {
     // Each cascade drawn with only what can shadow what it holds (a mesh that knows its box);
     // off: everything into every cascade (to compare).
     void SetCascadeCulling(bool on) { cascadeCulling_ = on; }
+    // A caster drawn into a cascade only if it stands near enough up the sun's rays to shade
+    // what the cascade holds (its height over the cascade, along the sun's elevation); off: every
+    // caster in the light's column, 600 m long (to compare).
+    void SetCasterReachCulling(bool on) { casterReachCull_ = on; }
+    // How far from the camera the cascades reach (m). 100 by default.
+    void  SetCascadeDistance(float metres) { cascadeFar_ = metres > 1.0f ? metres : 1.0f; }
+    float GetCascadeDistance() const { return cascadeFar_; }
     bool IsCSMEnabled() const { return csmEnabled_; }
     void SetVisualizeCascades(bool enabled) { visualizeCascades_ = enabled; }
     bool IsVisualizeCascadesEnabled() const { return visualizeCascades_; }
@@ -525,6 +537,7 @@ class SceneRenderer {
     IBLData iblData_;
     std::vector<PointLightData> pointLights_;
     float    shadowStrength_ = 0.0f;
+    bool     physical_ = false;
     // Light probes: three 3D textures (red, green, blue), on units 15 to 17.
     bool     probeOn_ = false;
     uint32_t probeTextures_[3] = {0, 0, 0};
@@ -725,6 +738,8 @@ class SceneRenderer {
     bool csmEnabled_ = true;
     bool sunMapAlways_ = false;
     bool cascadeCulling_ = true;
+    bool casterReachCull_ = true;
+    float cascadeFar_ = 100.0f;
     uint32_t shadowTimer_[4] = {0, 0, 0, 0};  // GPU timestamps round the sun's shadow maps: two frames of a start and an end
     // A span of the frame timed on the GPU (RenderStats' *GpuMs): its start and end each frame, read
     // back two frames later, when the GPU is long done with them.

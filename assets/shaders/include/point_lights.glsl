@@ -166,7 +166,7 @@ vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, 
         PixelParams wide = pixel;
         wide.roughness   = clamp(pixel.roughness + 0.03 * inversesqrt(max(dist2, 0.01)), 0.0, 1.0);
         vec3 lit = surfaceShading(wide, shading, light, visible);
-        sum += min(lit, uPointLightColor[i].rgb * (uPointLightColor[i].w * light.attenuation * 3.0));
+        sum += uPhysical == 1 ? lit : min(lit, uPointLightColor[i].rgb * (uPointLightColor[i].w * light.attenuation * 3.0));
         // Light under the skin: on the lit side, the falloff towards the shade is softer and
         // takes the colour of what is under the surface (the characters' shader sets it).
         if (pixel.subsurfacePower > 0.0) {

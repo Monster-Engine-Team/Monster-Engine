@@ -145,6 +145,12 @@ class LodBatch {
     // the coarser level casts the same shadow, for fewer triangles). 1: the level drawn casts.
     void  SetShadowLod(float scale) { shadowLod_ = std::max(scale, 1.0f); }
     float ShadowLod() const { return shadowLod_; }
+    // From `metres` away (to its near side), a copy with an impostor casts the impostor card's
+    // shadow (facing the sun: SceneRenderer's cut-out shadow shader) instead of its parts', though
+    // its parts are still drawn: a tree's crown of a hundred thousand leaves casts much the same
+    // dappled shadow as its picture. 0: off.
+    void  SetShadowCardFrom(float metres) { shadowCardFrom_ = std::max(metres, 0.0f); }
+    float ShadowCardFrom() const { return shadowCardFrom_; }
     uint64_t ShadowTriangles() const { return shadowTriangles_; }  // what was added to cast shadows (hand-overs: both)
     // Submits what was added and empties the batches (they keep their room for the next frame).
     void Submit(SceneRenderer& r, const std::shared_ptr<Material>& material);
@@ -165,7 +171,7 @@ class LodBatch {
     float     fovY_ = 1.0f, height_ = 1.0f;
     uint64_t  triangles_ = 0, shadowTriangles_ = 0;
     size_t    batches_   = 0, impostors_ = 0;
-    float     shadowLod_ = 4.0f;
+    float     shadowLod_ = 4.0f, shadowCardFrom_ = 0.0f;
     void      Put(const std::shared_ptr<VertexArray>& mesh, const std::shared_ptr<TextureMaterial>& look, uint32_t triangles, const glm::mat4& transform,
                   float fade, bool cast, bool seen = true);
     // A copy with an id, as it was last frame.

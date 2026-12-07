@@ -147,6 +147,7 @@ void TonemappingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     tonemapShader_->setInt("uHDRTexture", 0);
     tonemapShader_->setFloat("uExposure", exposure_);
     tonemapShader_->setFloat("uGamma", gamma_);
+    tonemapShader_->setInt("uOutputCurve", outputSrgb_ ? 1 : 0);
     tonemapShader_->setInt("uTonemapOperator", static_cast<int>(tonemapOp_));
     tonemapShader_->setInt("uAdaptedLuminance", 1);
     tonemapShader_->setFloat("uAutoExposure", autoExposure_ ? 1.0f : 0.0f);
@@ -167,8 +168,9 @@ void TonemappingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
 void TonemappingPass::RenderUI() {
     ImGui::SliderFloat("Exposure##tonemap", &exposure_, 0.1f, 5.0f);
     ImGui::SliderFloat("Gamma", &gamma_, 1.0f, 3.0f);
-    
-    const char* operators[] = { "ACES", "Reinhard", "Uncharted2", "Neutral", "AgX" };
+    ImGui::Checkbox("sRGB output", &outputSrgb_);
+
+    const char* operators[] = { "ACES", "Reinhard", "Uncharted2", "Neutral", "AgX", "Uchimura (GT)", "PBR Neutral" };
     int currentOp = static_cast<int>(tonemapOp_);
     if (ImGui::Combo("Operator", &currentOp, operators, IM_ARRAYSIZE(operators))) {
         tonemapOp_ = static_cast<TonemapOperator>(currentOp);

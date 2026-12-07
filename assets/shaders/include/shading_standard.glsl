@@ -79,8 +79,8 @@ vec3 isotropicLobe(PixelParams pixel, float NoV, float NoL, float NoH, float LoH
     float D = D_GGX(NoH, pixel.roughness);
     float V = V_SmithGGXCorrelated(NoV, NoL, pixel.roughness);
     vec3  F = F_Schlick(LoH, pixel.f0, pixel.f90);
-    // Clamp specular to prevent hotspots from D*V becoming too large
-    return min((D * V) * F, vec3(1.0));
+    // (The older look cuts the peak: a hot spot was a flickering spark before there was TAA.)
+    return uPhysical == 1 ? (D * V) * F : min((D * V) * F, vec3(1.0));
 }
 
 // Anisotropic specular lobe - for brushed metal, hair
@@ -97,8 +97,7 @@ vec3 anisotropicLobe(PixelParams pixel, ShadingData shading, vec3 h,
     float D = D_GGX_Anisotropic(pixel.at, pixel.ab, ToH, BoH, NoH);
     float V = V_SmithGGXCorrelated_Anisotropic(pixel.at, pixel.ab, ToV, BoV, ToL, BoL, NoV, NoL);
     vec3  F = F_Schlick(LoH, pixel.f0, pixel.f90);
-    // Clamp specular to prevent hotspots
-    return min((D * V) * F, vec3(1.0));
+    return uPhysical == 1 ? (D * V) * F : min((D * V) * F, vec3(1.0));
 }
 
 // Select appropriate specular lobe
@@ -197,9 +196,9 @@ vec3 surfaceShading(PixelParams pixel, ShadingData shading, Light light, float o
     // Final light contribution - guard against NaN
     vec3 result = (color * light.colorIntensity.rgb) *
            (light.colorIntensity.w * light.attenuation * NoL * occlusion);
-    
+
     // Clamp result to reasonable HDR range
-    return clamp(result, vec3(0.0), vec3(10.0));
+    return clamp(result, vec3(0.0), vec3(uPhysical == 1 ? PHYSICAL_MAX_RADIANCE : 10.0));
 }
 
 // Simplified surface shading without optional layers

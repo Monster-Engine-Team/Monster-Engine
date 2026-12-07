@@ -90,7 +90,7 @@ void CascadedShadowMap::CalculateSplitDepths(float nearPlane, float farPlane) {
     }
 }
 
-glm::mat4 CascadedShadowMap::CalculateLightSpaceMatrix(const Camera& camera, const glm::vec3& lightDir, float aspectRatio, float nearSplit, float farSplit) {
+glm::mat4 CascadedShadowMap::CalculateLightSpaceMatrix(const Camera& camera, const glm::vec3& lightDir, float aspectRatio, float nearSplit, float farSplit, CascadeData& out) {
     float fov = glm::radians(camera.GetZoom());
     
     // Calculate frustum corners in world space
@@ -120,6 +120,8 @@ glm::mat4 CascadedShadowMap::CalculateLightSpaceMatrix(const Camera& camera, con
         radius = glm::max(radius, dist);
     }
     radius = std::ceil(radius * 16.0f) / 16.0f; // Round up for stability
+    out.Center = center;
+    out.Radius = radius;
     
     // Create light view matrix
     glm::vec3 up = glm::abs(lightDir.y) < 0.999f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(0.0f, 0.0f, 1.0f);
@@ -158,7 +160,7 @@ void CascadedShadowMap::CalculateCascades(const Camera& camera, const glm::vec3&
     
     float prevSplit = nearPlane;
     for (int i = 0; i < CASCADE_COUNT; i++) {
-        cascadeData_[i].ViewProjection = CalculateLightSpaceMatrix(camera, lightDir, aspectRatio, prevSplit, cascadeData_[i].SplitDepth);
+        cascadeData_[i].ViewProjection = CalculateLightSpaceMatrix(camera, lightDir, aspectRatio, prevSplit, cascadeData_[i].SplitDepth, cascadeData_[i]);
         prevSplit = cascadeData_[i].SplitDepth;
     }
 }
