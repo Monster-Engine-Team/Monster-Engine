@@ -22,6 +22,7 @@ uniform sampler2D uNoiseTexture;   // kept for the pass that feeds it; the patte
 
 uniform vec3 uSamples[64];         // (unused: the old kernel)
 uniform mat4 uProjection;
+uniform mat4 uInvProjection;       // (worked out once on the CPU, not for every sample)
 uniform mat4 uView;
 uniform vec2 uNoiseScale;
 uniform float uRadius;             // m: how far something still shades
@@ -36,7 +37,7 @@ const int   STEPS  = 6;
 vec3 viewPosition(vec2 uv) {
     float depth = texture(uDepthTexture, uv).r;
     vec4  clip  = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
-    vec4  view  = inverse(uProjection) * clip;
+    vec4  view  = uInvProjection * clip;
     return view.xyz / view.w;
 }
 

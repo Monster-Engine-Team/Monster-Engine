@@ -97,6 +97,7 @@ void SSAOPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     ssaoShader_->setInt("uNormalTexture", 1);
     ssaoShader_->setInt("uNoiseTexture", 2);
     ssaoShader_->setMat4("uProjection", projection_);
+    ssaoShader_->setMat4("uInvProjection", glm::inverse(projection_));
     ssaoShader_->setMat4("uView", view_);
     ssaoShader_->setVec2("uNoiseScale", glm::vec2(width_ / 4.0f, height_ / 4.0f));
     ssaoShader_->setFloat("uRadius", radius_);
@@ -126,10 +127,20 @@ void SSAOPass::Execute(GLuint inputTexture, GLuint outputFBO) {
 
     blurShader_->bind();
     blurShader_->setInt("uSSAOTexture", 0);
+    blurShader_->setInt("uDepthTexture", 1);
+    blurShader_->setInt("uNormalTexture", 2);
+    blurShader_->setMat4("uInvProjection", glm::inverse(projection_));
+    blurShader_->setMat4("uView", view_);
     blurShader_->setInt("uBlurSize", blurSize_);
+    blurShader_->setInt("uBilateral", bilateral_ ? 1 : 0);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, aoTexture_);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, depthTexture_);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, normalTexture_);
+    glActiveTexture(GL_TEXTURE0);
 
     RenderQuad();
 

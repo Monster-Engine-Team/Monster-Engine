@@ -385,6 +385,26 @@ class SceneRenderer {
     void SetAmbientStrength(float strength);
     void SetAOStrength(float strength);
     void SetAORadius(float radius);
+    // The occlusion's blur keeps to each pixel's own surface (SSAOPass::SetBilateral); off: a
+    // plain box across depth edges, to compare.
+    void SetAOBilateral(bool on) { aoBilateral_ = on; }
+    void SetAOBlur(int r) { aoBlur_ = r; }  // the blur's square, 2 r + 1 pixels a side (0: SSAOPass's own)
+
+    // What the camera saw at a world point in the frame just drawn, before the post: the scene's
+    // radiance (the HDR target, linear, no exposure) and the screen-space occlusion, each the
+    // mean of a square of 2 r + 1 pixels round where the point lands. For test rooms whose
+    // numbers have a closed form: no tone curve and no 8 bits between the light and the check.
+    // Reads the GPU back (a stall): for captures, not every frame.
+    struct PointReading {
+        bool      onScreen = false;  // in front of the camera and inside the picture
+        bool      hidden   = false;  // a nearer surface covers it there
+        glm::vec2 pixel{0.0f};       // where it lands, from the bottom left
+        glm::vec3 radiance{0.0f};
+        float     ao       = 1.0f;   // 1: nothing occludes it (also when there is no SSAO)
+        float     aoNoise  = 0.0f;   // the occlusion's spread about a plane fitted over the square (grain, not slope)
+        float     depthGap = 0.0f;   // the point's distance less the depth buffer's there, m
+    };
+    PointReading ReadPoint(const glm::vec3& world, int r = 2) const;
     
     // PBR Environment lighting
     void SetEnvironmentLighting(const IBLData& ibl);
@@ -710,6 +730,8 @@ class SceneRenderer {
     OcclusionCuller occlusionCuller_;
     bool            initialized_             = false;
     bool            frustumCullingEnabled_   = true;
+    bool            aoBilateral_             = true;
+    int             aoBlur_                  = 0;
     bool            occlusionCullingEnabled_ = true;
     uint32_t        nextObjectId_            = 1;
     

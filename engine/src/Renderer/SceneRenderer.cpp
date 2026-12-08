@@ -574,6 +574,8 @@ void SceneRenderer::RenderLightPasses() {
             ssaoPass_->SetNormalTexture(gbuffer_->GetNormalTexture());
             ssaoPass_->SetProjectionMatrix(sceneData_.ProjectionMatrix);
             ssaoPass_->SetViewMatrix(sceneData_.ViewMatrix);
+            ssaoPass_->SetBilateral(aoBilateral_);
+            if (aoBlur_ > 0) ssaoPass_->SetBlurSize(aoBlur_);
             
             // Execute SSAO (renders to internal FBO)
             ssaoPass_->Execute(0, 0);  // Input not used, output not used (uses internal FBOs)
@@ -3808,6 +3810,75 @@ void SceneRenderer::SetCSMSplitLambda(float lambda) {
     if (csm_) {
         csm_->SetSplitLambda(lambda);
     }
+}
+
+SceneRenderer::PointReading SceneRenderer::ReadPoint(const glm::vec3& world, int r) const {
+    PointReading out;
+    if (hdrFBO_ == 0 || screenWidth_ == 0 || screenHeight_ == 0) return out;
+    const glm::vec4 clip = sceneData_.view_projection_matrix * glm::vec4(world, 1.0f);
+    if (clip.w <= 1e-4f) return out;
+    const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+    if (std::abs(ndc.x) > 1.0f || std::abs(ndc.y) > 1.0f || std::abs(ndc.z) > 1.0f) return out;
+    const int w = static_cast<int>(screenWidth_), h = static_cast<int>(screenHeight_);
+    out.onScreen = true;
+    out.pixel    = (glm::vec2(ndc) * 0.5f + 0.5f) * glm::vec2(w, h);
+    r            = std::clamp(r, 0, 16);
+    const int n  = 2 * r + 1;
+    const int cx = std::clamp(static_cast<int>(out.pixel.x), 0, w - 1);
+    const int cy = std::clamp(static_cast<int>(out.pixel.y), 0, h - 1);
+    const int x  = std::clamp(cx - r, 0, std::max(0, w - n));
+    const int y  = std::clamp(cy - r, 0, std::max(0, h - n));
+
+    GLint readFb = 0, pack = 4;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFb);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &pack);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, hdrFBO_);
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    std::vector<float> px(static_cast<size_t>(n) * n * 4, 0.0f);
+    glReadPixels(x, y, n, n, GL_RGBA, GL_FLOAT, px.data());
+    glm::vec3 sum(0.0f);
+    for (int i = 0; i < n * n; ++i) sum += glm::vec3(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
+    out.radiance = sum / static_cast<float>(n * n);
+
+    // The depth there against the point's own: short of it, something nearer covers the point.
+    float depth = 1.0f;
+    glReadPixels(cx, cy, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth);
+    const glm::vec4 seen  = glm::inverse(sceneData_.ProjectionMatrix) * glm::vec4(ndc.x, ndc.y, depth * 2.0f - 1.0f, 1.0f);
+    const float     there = -seen.z / seen.w;
+    const float     own   = -(sceneData_.ViewMatrix * glm::vec4(world, 1.0f)).z;
+    out.depthGap = own - there;
+    out.hidden   = out.depthGap > 0.02f + 0.01f * own;
+
+    if (ssaoPass_ && ssaoTexture_ != 0 && ssaoPass_->GetAOFramebuffer() != 0) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, ssaoPass_->GetAOFramebuffer());
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
+        std::vector<float> ao(static_cast<size_t>(n) * n, 1.0f);
+        glReadPixels(x, y, n, n, GL_RED, GL_FLOAT, ao.data());
+        // The mean, and what is left about the plane a + b x + c y through the square (on a grid
+        // round its centre, b and c are each a sum on its own) as the grain.
+        float a = 0.0f, bx = 0.0f, cy = 0.0f, xx = 0.0f;
+        for (int j = 0; j < n; ++j) {
+            for (int i = 0; i < n; ++i) {
+                const float v = ao[static_cast<size_t>(j * n + i)];
+                a += v, bx += v * static_cast<float>(i - r), cy += v * static_cast<float>(j - r);
+                xx += static_cast<float>((i - r) * (i - r));
+            }
+        }
+        out.ao = a / static_cast<float>(n * n);
+        const float b = xx > 0.0f ? bx / xx : 0.0f, c = xx > 0.0f ? cy / xx : 0.0f;
+        float       left = 0.0f;
+        for (int j = 0; j < n; ++j) {
+            for (int i = 0; i < n; ++i) {
+                const float d = ao[static_cast<size_t>(j * n + i)] - (out.ao + b * static_cast<float>(i - r) + c * static_cast<float>(j - r));
+                left += d * d;
+            }
+        }
+        out.aoNoise = std::sqrt(left / static_cast<float>(n * n));
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(readFb));
+    glPixelStorei(GL_PACK_ALIGNMENT, pack);
+    return out;
 }
 
 void SceneRenderer::InitHDRFramebuffer() {
