@@ -50,6 +50,7 @@ struct BakeSettings {
     float     linkRange   = 30.0f;   // m: probes this near are tried for seeing each other
     int       maxLinks    = 24;      // the nearest that see each other, each probe
     int       maxProbes   = 20000;
+    glm::vec3 focus{0.0f};              // more probes than maxProbes: those nearest this (x, z) are kept
     int       threads     = 0;  // 0: all the processor has
     uint32_t  seed        = 1;
 };
@@ -106,6 +107,23 @@ class Field {
         std::vector<glm::vec3> points;  // `from`, the corners, `to`
     };
     Route Way(const glm::vec3& from, const glm::vec3& to, const RayFn& ray, float maxLength = 120.0f) const;
+
+    // What reaches each probe of a sound made at `source` (energy by band, against the sound 1 m
+    // off): straight to a probe that sees it; round the edges to the others, by the shortest way
+    // over probes that see each other, any angle (a probe that the way's last corner sees is
+    // reached from that corner: Theta*), less what Maekawa's screen takes for the way's extra
+    // length; plus what comes through what is between (Through). The air takes its share of each.
+    // A probe no way reaches within `maxLength`, and that nothing comes through to: nothing.
+    struct Arrival {
+        Bands energy{0.0f, 0.0f, 0.0f};
+        Bands round{0.0f, 0.0f, 0.0f};    // ... of it, the way round (or straight)
+        Bands through{0.0f, 0.0f, 0.0f};  // ... of it, through walls
+        float length  = 0.0f;   // m of the way round (the straight distance, seen)
+        float extra   = 0.0f;   // m it is longer than the straight line
+        bool  seen    = false;  // the probe sees the source
+        bool  reached = false;  // a way round was found
+    };
+    std::vector<Arrival> Spread(const glm::vec3& source, const RayFn& ray, float maxLength = 120.0f) const;
 
    private:
     std::vector<Probe> probes_;

@@ -105,9 +105,12 @@ void ColumnProbes(const RayFn& ray, const BakeSettings& s, float x, float z, std
         if (ok && floor > 0) {
             // Under something: there must be a ceiling over this floor (from inside a wall or a
             // slab, a ray up meets nothing: it does not see the faces of what it starts in), with
-            // room under it.
+            // room under it, and under the floor above (a slab has some thickness: a ceiling met
+            // as high as that floor was the underside of something on top of the solid the ray
+            // started in, a block on a roof).
             Hit c;
-            ok = ray(p + up * kLift, up, above - p.y, -1, c) && c.normal.y < -0.3f && c.distance > s.height + 0.15f;
+            ok = ray(p + up * kLift, up, above - p.y, -1, c) && c.normal.y < -0.3f && c.distance > s.height + 0.15f &&
+                 p.y + kLift + c.distance < above - 0.02f;
         }
         for (int k = 0; ok && k < 4; ++k) {
             const glm::vec3 side = p + glm::vec3(k == 0 ? 0.35f : k == 1 ? -0.35f : 0.0f, 0.5f, k == 2 ? 0.35f : k == 3 ? -0.35f : 0.0f);
@@ -233,7 +236,7 @@ void Trace(Probe& P, const RayFn& ray, const BakeSettings& s, uint32_t index) {
 }
 
 constexpr char     kMagic[4] = {'S', 'E', 'A', 'F'};
-constexpr uint32_t kVersion  = 1;
+constexpr uint32_t kVersion  = 2;
 struct FileHead {
     char         magic[4];
     uint32_t     version, probeSize, linkSize, probes, links;
@@ -261,13 +264,28 @@ Field Field::Bake(const RayFn& ray, const BakeSettings& settings, std::string* r
         const int ix = c % nx, iz = c / nx;
         ColumnProbes(ray, s, s.min.x + (ix + 0.5f) * s.spacing, s.min.z + (iz + 0.5f) * s.spacing, columns[static_cast<size_t>(c)]);
     });
-    bool capped = false;
+    // More than maxProbes: the columns nearest the focus are kept (in their own order).
+    size_t total = 0;
+    for (const auto& column : columns) total += column.size();
+    const bool capped = total > static_cast<size_t>(std::max(s.maxProbes, 0));
+    if (capped) {
+        std::vector<int> byDistance(columns.size());
+        for (size_t c = 0; c < columns.size(); ++c) byDistance[c] = static_cast<int>(c);
+        auto away = [&](int c) {
+            const float dx = s.min.x + (static_cast<float>(c % nx) + 0.5f) * s.spacing - s.focus.x, dz = s.min.z + (static_cast<float>(c / nx) + 0.5f) * s.spacing - s.focus.z;
+            return dx * dx + dz * dz;
+        };
+        std::stable_sort(byDistance.begin(), byDistance.end(), [&](int a, int b) { return away(a) < away(b); });
+        const size_t most = static_cast<size_t>(std::max(s.maxProbes, 0));
+        size_t       kept = 0;
+        for (int c : byDistance) {
+            auto& column = columns[static_cast<size_t>(c)];
+            column.resize(std::min(column.size(), most - kept));  // (the last one kept: its top floors)
+            kept += column.size();
+        }
+    }
     for (const auto& column : columns)
         for (const glm::vec3& p : column) {
-            if (static_cast<int>(f.probes_.size()) >= s.maxProbes) {
-                capped = true;
-                break;
-            }
             Probe probe;
             probe.pos = p;
             f.probes_.push_back(probe);
@@ -512,6 +530,70 @@ Field::Route Field::Way(const glm::vec3& from, const glm::vec3& to, const RayFn&
     for (size_t i = 1; i < pts.size(); ++i) length += glm::distance(pts[i - 1], pts[i]);
     r.found = length <= maxLength, r.length = length, r.points = std::move(pts);
     return r;
+}
+
+std::vector<Field::Arrival> Field::Spread(const glm::vec3& source, const RayFn& ray, float maxLength) const {
+    const size_t         n = probes_.size();
+    std::vector<Arrival> out(n);
+    if (n == 0) return out;
+    // Lazy Theta*: each probe's way (its length) and the corner it is reached from (-1 the source
+    // itself). A probe is taken to see its neighbour's corner as it is put in the queue, and that
+    // is checked with one ray when it comes out; not seen, the best of its neighbours done instead.
+    std::vector<float> cost(n, std::numeric_limits<float>::max());
+    std::vector<int>   from(n, -2);
+    std::vector<char>  done(n, 0);
+    auto               at = [&](int i) { return i < 0 ? source : probes_[static_cast<size_t>(i)].pos; };
+    auto               of = [&](int i) { return i < 0 ? 0.0f : cost[static_cast<size_t>(i)]; };
+    using Item           = std::pair<float, uint32_t>;
+    std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open;
+    for (uint32_t i : Nearest(source, 16, 4.0f * cell_))
+        if (Clear(ray, source, probes_[i].pos)) cost[i] = glm::distance(source, probes_[i].pos), from[i] = -1, open.push({cost[i], i});
+    std::vector<char> checked(n, 0);
+    for (size_t i = 0; i < n; ++i) checked[i] = from[i] == -1;
+    while (!open.empty()) {
+        const auto [c, i] = open.top();
+        open.pop();
+        if (done[i] || c > cost[i]) continue;
+        const Probe& p = probes_[i];
+        if (!checked[i] && !Clear(ray, at(from[i]), p.pos)) {
+            // Its corner does not see it: the best neighbour done.
+            cost[i] = std::numeric_limits<float>::max();
+            for (uint32_t k = p.firstLink; k < p.firstLink + p.links; ++k) {
+                const uint32_t j = links_[k].to;
+                if (done[j] && cost[j] + links_[k].distance < cost[i]) cost[i] = cost[j] + links_[k].distance, from[i] = static_cast<int>(j);
+            }
+        }
+        checked[i] = 1, done[i] = 1;
+        if (cost[i] > maxLength) continue;
+        const int       corner = from[i];
+        const glm::vec3 seat   = at(corner);
+        for (uint32_t k = p.firstLink; k < p.firstLink + p.links; ++k) {
+            const uint32_t j = links_[k].to;
+            if (done[j]) continue;
+            const float nc = of(corner) + glm::distance(seat, probes_[j].pos);
+            if (nc < cost[j] && nc <= maxLength) cost[j] = nc, from[j] = corner, open.push({nc, j});
+        }
+    }
+    // What arrives: the way round (straight where seen), and through what is between.
+    ParallelFor(static_cast<int>(n), settings_.threads, [&](int k) {
+        const size_t i = static_cast<size_t>(k);
+        Arrival&     a = out[i];
+        const float  d = std::max(glm::distance(source, probes_[i].pos), 1.0f);
+        a.seen         = from[i] == -1 && done[i];
+        a.reached      = done[i] && cost[i] <= maxLength;
+        if (a.reached) {
+            a.length       = std::max(cost[i], 1.0f);
+            a.extra        = std::max(a.length - d, 0.0f);
+            const Bands g  = AirGains(a.length) * (a.seen ? Bands::All(1.0f) : DiffractionGains(a.extra));
+            a.round        = g * g * (1.0f / (a.length * a.length));
+        }
+        if (!a.seen && d <= maxLength) {
+            const Bands t = Through(source, probes_[i].pos, ray) * AirGains(d);
+            a.through     = t * t * (1.0f / (d * d));
+        }
+        a.energy = a.round + a.through;
+    });
+    return out;
 }
 
 ReverbDesc ReverbFor(const Probe& here, const glm::vec3& forward, const glm::vec3& up) {
