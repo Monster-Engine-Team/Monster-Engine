@@ -347,7 +347,8 @@ std::string StripIndex(const std::string& n) {
 // version (bump it when Configure or the payload changes), glslang's version, each stage and its
 // source. Kinds: "vkspirv" (a linked program's SPIR-V and the bindings its source declares),
 // "vkglsl" (a shader source that parses, so glCompileShader can skip the syntax check).
-constexpr uint32_t kSpirvCacheVersion = 1;
+// 2: storage blocks' binding points kept under "ssbo:" (version 1 had them under "ubo:").
+constexpr uint32_t kSpirvCacheVersion = 2;
 constexpr uint32_t kGlslangVersion = GLSLANG_VERSION_MAJOR * 10000 + GLSLANG_VERSION_MINOR * 100 + GLSLANG_VERSION_PATCH;
 
 struct ShaderStats {
@@ -436,19 +437,22 @@ bool CompileWithGlslang(Program& p, const std::vector<EShLanguage>& stages, cons
         return false;
     }
     // The bindings as written in the source (before the IO mapper moves them): GL's units and
-    // binding points. Resources without one start at 0, as in GL.
-    if (prog.buildReflection(EShReflectionDefault)) {
+    // binding points. Resources without one start at 0, as in GL. (Storage blocks listed apart:
+    // by default glslang lists them with the uniform blocks, and each then read slot 0.)
+    if (prog.buildReflection(EShReflectionDefault | EShReflectionSeparateBuffers)) {
         for (int i = 0; i < prog.getNumUniformVariables(); ++i) {
             const auto& u = prog.getUniform(i);
             if (u.getBinding() >= 0) declared[StripIndex(u.name)] = u.getBinding();
         }
+        // Every block is kept, 0 where the source names no binding point: a block missing here is
+        // one the lookup below cannot place.
         for (int i = 0; i < prog.getNumUniformBlocks(); ++i) {
             const auto& u = prog.getUniformBlock(i);
-            if (u.getBinding() >= 0) declared["ubo:" + StripIndex(u.name)] = u.getBinding();
+            declared["ubo:" + StripIndex(u.name)] = std::max(u.getBinding(), 0);
         }
         for (int i = 0; i < prog.getNumBufferBlocks(); ++i) {
             const auto& u = prog.getBufferBlock(i);
-            if (u.getBinding() >= 0) declared["ssbo:" + StripIndex(u.name)] = u.getBinding();
+            declared["ssbo:" + StripIndex(u.name)] = std::max(u.getBinding(), 0);
         }
     }
     if (!prog.mapIO()) {
@@ -605,6 +609,8 @@ void LinkProgram(Program& p) {
         if (res.kind == ResKind::Ssbo) key = "ssbo:" + res.name;
         auto it = declared.find(key);
         const int base = it == declared.end() ? 0 : it->second;
+        if (it == declared.end() && (res.kind == ResKind::Ubo || res.kind == ResKind::Ssbo))
+            SE_LOG_ERROR("[vkgl] block {} has no binding point from the source: it reads binding point 0", key);
         res.slot.resize(res.count);
         for (uint32_t i = 0; i < res.count; ++i) res.slot[i] = base + static_cast<int>(i);
         if (res.kind == ResKind::DefaultBlock) p.defaultBlock = static_cast<int>(p.resources.size());
