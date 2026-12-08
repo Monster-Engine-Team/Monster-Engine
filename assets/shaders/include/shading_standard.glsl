@@ -29,10 +29,11 @@ PixelParams getPixelParams(MaterialInputs material, ShadingData shading) {
     // Uses analytical DFG approximation
     vec2 dfg = prefilteredDFG_Karis(shading.NoV, pixel.perceptualRoughness);
     pixel.dfg = vec3(dfg.x, dfg.y, 0.0);
-    // energyCompensation = 1 + f0 * (1/dfg.y - 1)
-    // Clamp dfg.y to minimum 0.1 to prevent explosion (was 0.001 which caused 1000x multiplier)
-    // Also clamp final result to max 2.0 for safety
-    float energyMultiplier = 1.0 / max(dfg.y, 0.1) - 1.0;
+    // energyCompensation = 1 + f0 * (1/E - 1), E the lobe's single-scatter albedo with f0 = 1.
+    // Karis's fit returns a scale and a bias (reflectance = f0 * x + f90 * y), so E = x + y,
+    // between 0.45 (rough) and 1 (smooth). Taking the bias alone as E (near 0, held at 0.1) made
+    // every lamp's and the sun's highlight 1.36x on paint and 2x on metal (docs/lab_pbr.md).
+    float energyMultiplier = 1.0 / max(dfg.x + dfg.y, 0.1) - 1.0;
     vec3 safeEnergy = vec3(1.0) + pixel.f0 * energyMultiplier;
     pixel.energyCompensation = clamp(safeEnergy, vec3(1.0), vec3(2.0));
     
