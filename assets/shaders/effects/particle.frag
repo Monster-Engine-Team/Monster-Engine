@@ -83,11 +83,7 @@ float fbm(vec2 p) {
 // (with its shadow), the sky or the probes from round it, and the lamps.
 vec3 ambientAt(vec3 p, vec3 n) {
     vec3 sky = uHasIBLCubemaps == 1 ? texture(uIrradianceMap, n).rgb * uIBLIntensity : vec3(0.55, 0.6, 0.7) * uAmbientStrength * 0.3;
-    if (uProbeOn == 1) {
-        vec3  e, amb;
-        float w = lightProbes(p, n, e, amb);
-        sky     = mix(sky, e * (1.0 / 3.14159265), w);
-    }
+    if (uProbeOn == 1) sky = probeLight(p, n, sky);
     return sky;
 }
 float sunSeen(vec3 p) {

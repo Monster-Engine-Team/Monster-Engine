@@ -39,7 +39,7 @@ uniform int  uLightCount;
 uniform vec4 uLightPosRange[MAX_LIGHTS];  // xyz: position, w: range
 uniform vec4 uLightColor[MAX_LIGHTS];     // rgb: colour, w: intensity times how much of it the air takes
 uniform vec4 uLightDirCone[MAX_LIGHTS];   // xyz: a spot's direction, w: 0 all round, else 2 + cos(half angle)
-uniform vec4 uLightExtra[MAX_LIGHTS];     // x: 0 no shadow map, else 1 + its layer
+uniform vec4 uLightExtra[MAX_LIGHTS];     // x: 0 no shadow map, else 1 + its layer; z, w: a beam's core (point_lights.glsl)
 uniform int  uSpotShadowCount;
 uniform mat4 uSpotShadowMatrix[MAX_SPOT_SHADOWS];
 
@@ -95,10 +95,19 @@ float lampVisible(int i, vec3 p) {
 float cone(int i, vec3 fromLight) {
     float w = uLightDirCone[i].w;
     if (w < 0.5) return 1.0;
+    float c        = dot(uLightDirCone[i].xyz, fromLight);
     float cosOuter = w - 2.0;
     float cosInner = mix(cosOuter, 1.0, 0.45);
-    float t        = clamp((dot(uLightDirCone[i].xyz, fromLight) - cosOuter) / max(cosInner - cosOuter, 1e-4), 0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
+    float t        = clamp((c - cosOuter) / max(cosInner - cosOuter, 1e-4), 0.0, 1.0);
+    float s        = t * t * (3.0 - 2.0 * t);
+    float kind     = uLightExtra[i].z;
+    if (kind > 1.5) {  // a beam with a core: as spotCone in point_lights.glsl
+        float cosCore = uLightExtra[i].w - 2.0;
+        float cosHot  = mix(cosCore, 1.0, 0.45);
+        float u       = clamp((c - cosCore) / max(cosHot - cosCore, 1e-4), 0.0, 1.0);
+        s             = mix(s * (kind - 2.0), 1.0, u * u * (3.0 - 2.0 * u));
+    }
+    return s;
 }
 
 #endif

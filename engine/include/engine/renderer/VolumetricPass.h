@@ -40,7 +40,7 @@ public:
         glm::vec4 LightPosRange[kMaxLights];
         glm::vec4 LightColor[kMaxLights];    // w: intensity times the light's share in the air
         glm::vec4 LightDirCone[kMaxLights];
-        glm::vec4 LightExtra[kMaxLights];  // x: 0 no shadow map, else 1 + its layer
+        glm::vec4 LightExtra[kMaxLights];  // x: 0 no shadow map, else 1 + its layer; z, w: a beam's core (point_lights.glsl)
         GLuint    SpotShadowArray = 0;
         int       SpotShadowCount = 0;
         glm::mat4 SpotShadowMatrices[8];

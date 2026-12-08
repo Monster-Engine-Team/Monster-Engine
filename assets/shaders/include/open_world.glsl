@@ -389,9 +389,16 @@ vec4 owShadeWater() {
     float skySeen = 1.0;
     vec3  roundAbout = vec3(0.0);
     {
-        vec4  cr, cg, cb;
-        float wP = probeCoefficients(p, vec3(0.0, 1.0, 0.0), cr, cg, cb);
-        if (wP > 0.0 && uProbeSkyRef > 0.0) {
+        vec4  cr, cg, cb, cs;
+        float wP = probeCoefficients4(p, vec3(0.0, 1.0, 0.0), cr, cg, cb, cs);
+        if (wP > 0.0 && uProbeSlabs >= 4) {
+            // A world volume: the sky as much as it is seen from here, and the bounce.
+            vec3 amb   = vec3(cr.x, cg.x, cb.x);
+            vec3 up    = max(amb + vec3(cr.z, cg.z, cb.z), amb * 0.1);
+            skySeen    = mix(1.0, probeSeen(cs, vec3(0.0, 1.0, 0.0)), wP);
+            skyUp      = skyUp * skySeen + up * wP;
+            roundAbout = amb * (wP / PI);
+        } else if (wP > 0.0 && uProbeSkyRef > 0.0) {
             vec3 amb   = vec3(cr.x, cg.x, cb.x);
             vec3 up    = max(amb + vec3(cr.z, cg.z, cb.z), amb * 0.1);  // (facing up: the y term of dot(c.yzw, n))
             skySeen    = mix(1.0, clamp(probeLuma(amb) / uProbeSkyRef, 0.0, 1.0), wP);

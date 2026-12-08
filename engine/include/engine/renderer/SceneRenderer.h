@@ -157,6 +157,14 @@ class SceneRenderer {
         float   ConeCos = -2.0f;
         float   Volumetric = 1.0f;    // how much of it the volumetric pass scatters in the air (0: none)
         bool    CastShadows = true;   // a spot only: one of the kMaxSpotShadows nearest the camera gets a shadow map
+        // Light a surface sends on (one bounce of another light, a patch of it standing for the
+        // surface): no shadow of its own, neither a map nor a ray through what stands still, and
+        // its highlights spread as from a patch, not a point. Many of them cost little.
+        bool    Bounce = false;
+        // A beam with a bright core (a torch): inside the cone a narrower one, the cosine of its
+        // half angle (below -1: none), at full Intensity; the rest of the cone at Spill times it.
+        float   CoreCos = -2.0f;
+        float   Spill   = 1.0f;
     };
     // Spots with a shadow map of their own, drawn every frame (level, props and the characters
     // near them): the first of the list that are spots and ask for one.
@@ -290,6 +298,19 @@ class SceneRenderer {
         std::vector<float> Reach;
         int   ReachWidth = 0, ReachHeight = 0, ReachTile = 0, ReachPerRow = 0;
         float ReachMax = 0.0f;
+        // A world volume (coarse probes over a whole open place): Sky, four numbers a probe as
+        // Red's, of the sky's light (luma) arriving there, and SkyOpen the same for a probe with
+        // nothing round it; Red, Green, Blue then hold only the light bounced off surfaces. The
+        // shaders cut the sky's own light by how much of it is seen each way and add the bounce
+        // (scene_light.glsl). Empty: Red, Green, Blue are all the light there, sky and all.
+        std::vector<float> Sky;
+        Vector4            SkyOpen{0.0f};
+        // Finer probes in some cells (BrickSide > 1): a brick of BrickSide^3 probes, corner to
+        // corner of the cell, x fastest. Cells: for each cell ((CountX - 1) * (CountY - 1) *
+        // (CountZ - 1), x fastest) the brick it holds, -1 none. The bricks' probes come after the
+        // grid's in Red, Green, Blue, Sky and the reach picture.
+        int                  BrickSide = 0;
+        std::vector<int32_t> Cells;
     };
     void SetLightProbes(const LightProbeVolume& volume);
     void ClearLightProbes();
@@ -564,12 +585,21 @@ class SceneRenderer {
     std::vector<PointLightData> pointLights_;
     float    shadowStrength_ = 0.0f;
     bool     physical_ = false;
-    // Light probes: three 3D textures (red, green, blue), on units 15 to 17.
+    // Light probes: one 3D texture on unit 15, the probes' red, green, blue (and, for a world
+    // volume, sky) numbers one block of z after the other (probeSlabs_ blocks).
     bool     probeOn_ = false;
-    uint32_t probeTextures_[3] = {0, 0, 0};
+    uint32_t probeTexture_ = 0;
+    int      probeSlabs_ = 3;
+    Vector4  probeSkyOpen_{0.0f};
     Vector3  probeMin_{0.0f}, probeInvSpan_{0.0f}, probeCount_{1.0f};
     float    probeNormalOffset_ = 0.3f, probeSkyRef_ = 0.0f;
     uint32_t probeReachTexture_ = 0;   // unit 24
+    // The finer bricks of some cells: their probes in one 3D texture (unit 16), bricks side by
+    // side, the blocks one after the other along z as in probeTexture_; which brick each cell
+    // holds (unit 17, -1 none). probeBrickInfo_: x the brick's side in probes (0: no bricks), yzw
+    // bricks along x, y, z of the atlas.
+    uint32_t probeBrickTexture_ = 0, probeCellTexture_ = 0;
+    Vector4  probeBrickInfo_{0.0f};
     // The last frame's picture before the lens (unit 26), and how the world was seen then.
     bool     screenReflections_ = true, historyValid_ = false;
     float    contactShadow_ = 0.0f, bounceReach_ = 0.0f;

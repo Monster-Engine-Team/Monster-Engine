@@ -26,7 +26,10 @@ uniform vec4 uPointLightColor[MAX_POINT_LIGHTS];     // rgb: colour, w: intensit
 // nobody set), else 2 + the cosine of the cone's half angle.
 uniform vec4 uPointLightDirCone[MAX_POINT_LIGHTS];
 // x: 0 for a light without a shadow map, else 1 + its layer in uSpotShadowMap. y: the same for
-// a lamp that shines all round, in uOmniShadowMap (a cube of depth each).
+// a lamp that shines all round, in uOmniShadowMap (a cube of depth each). z: 1 for light a surface
+// sends on (PointLightData::Bounce): no shadow at all, sent as from a matte patch facing the
+// spot's direction; 2 + the rest of the cone's share for a beam with a core (a torch), w then
+// 2 + the cosine of the core's half angle.
 uniform vec4 uPointLightExtra[MAX_POINT_LIGHTS];
 layout(binding = 25) uniform samplerCubeArrayShadow uOmniShadowMap;
 #define MAX_SPOT_SHADOWS 8
@@ -109,14 +112,24 @@ float omniShadow(int i, vec3 worldPos, vec3 normal, float NoL, out bool sure) {
 }
 
 // How much of light i reaches along `fromLight` (unit, from the light to the point): 1 inside
-// the cone, falling to 0 at its edge over the outer part of the angle.
+// the cone, falling to 0 at its edge over the outer part of the angle. A beam with a core: 1 in
+// the core, the rest of the cone its share of that, falling the same way at each edge.
 float spotCone(int i, vec3 fromLight) {
     float w = uPointLightDirCone[i].w;
     if (w < 0.5) return 1.0;
+    float c        = dot(uPointLightDirCone[i].xyz, fromLight);
     float cosOuter = w - 2.0;
     float cosInner = mix(cosOuter, 1.0, 0.45);
-    float t        = clamp((dot(uPointLightDirCone[i].xyz, fromLight) - cosOuter) / max(cosInner - cosOuter, 1e-4), 0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
+    float t        = clamp((c - cosOuter) / max(cosInner - cosOuter, 1e-4), 0.0, 1.0);
+    float s        = t * t * (3.0 - 2.0 * t);
+    float kind     = uPointLightExtra[i].z;
+    if (kind > 1.5) {
+        float cosCore = uPointLightExtra[i].w - 2.0;
+        float cosHot  = mix(cosCore, 1.0, 0.45);
+        float u       = clamp((c - cosCore) / max(cosHot - cosCore, 1e-4), 0.0, 1.0);
+        s             = mix(s * (kind - 2.0), 1.0, u * u * (3.0 - 2.0 * u));
+    }
+    return s;
 }
 
 // Inverse-square falloff, windowed to reach zero at the range (Karis 2013), so a
@@ -147,6 +160,18 @@ vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, 
         light.attenuation = cone * window * window / max(dist2, 0.04);
         light.NoL         = saturate(dot(normal, light.l));
         if (light.NoL <= 0.0) continue;
+        if (uPointLightExtra[i].z > 0.5 && uPointLightExtra[i].z < 1.5) {
+            // Bounced light: a lit matte patch some 30 cm across, not a bulb. It sends by the
+            // cosine off its face (the spot's direction), so never onto its own surface; near it
+            // the light is the patch's, not a point's; its highlight widened by the angle the
+            // patch fills, as for a lamp below, and never sharp; no shadow of its own.
+            light.attenuation = saturate(dot(uPointLightDirCone[i].xyz, -l)) * window * window / (dist2 + 0.04);
+            PixelParams sheet = pixel;
+            sheet.roughness   = clamp(max(pixel.roughness, 0.35) + 0.15 * inversesqrt(max(dist2, 0.01)), 0.0, 1.0);
+            vec3 bounced      = surfaceShading(sheet, shading, light, 1.0);
+            sum += uPhysical == 1 ? bounced : min(bounced, uPointLightColor[i].rgb * (uPointLightColor[i].w * light.attenuation * 3.0));
+            continue;
+        }
         bool  sure;
         float visible = uPointLightDirCone[i].w < 0.5 ? omniShadow(i, worldPos, normal, light.NoL, sure) : spotShadow(i, worldPos, normal, light.NoL, sure);
         // Where the map cannot tell: a ray from just off the surface to just short of the lamp

@@ -208,6 +208,18 @@ constexpr const char* kCascadeSplitNames[4] = {
 
 namespace se {
 
+// A lamp's kind for the shaders (uPointLightExtra.z, uLightExtra.z): 0 a lamp, 1 light a surface
+// sends on (PointLightData::Bounce), 2 + its Spill for a beam with a core; and w, 2 + the cosine
+// of the core's half angle (0: no core).
+static float BeamKind(const SceneRenderer::PointLightData& l) {
+    if (l.Bounce) return 1.0f;
+    return l.CoreCos > -1.0f && l.ConeCos > -1.0f ? 2.0f + std::clamp(l.Spill, 0.0f, 0.999f) : 0.0f;
+}
+static float BeamCore(const SceneRenderer::PointLightData& l) {
+    return !l.Bounce && l.CoreCos > -1.0f && l.ConeCos > -1.0f ? 2.0f + std::min(std::max(l.CoreCos, l.ConeCos + 1e-4f), 0.9999f) : 0.0f;
+}
+
+
 SceneRenderer::SceneRenderer() {}
 
 SceneRenderer::~SceneRenderer() {
@@ -960,7 +972,8 @@ void SceneRenderer::FinishFrame() {
                     f.LightPosRange[i] = Vector4(l.Position, l.Range);
                     f.LightColor[i]    = Vector4(l.Color, l.Intensity * l.Volumetric);
                     f.LightDirCone[i]  = l.ConeCos <= -1.0f || len < 1e-5f ? Vector4(0.0f) : Vector4(l.Direction / len, 2.0f + std::min(l.ConeCos, 0.9999f));
-                    f.LightExtra[i]    = Vector4(spotShadowCount_ > 0 && spotShadowOf_[i] >= 0 && spotShadowOf_[i] < spotShadowCount_ ? static_cast<float>(spotShadowOf_[i] + 1) : 0.0f, 0.0f, 0.0f, 0.0f);
+                    f.LightExtra[i]    = Vector4(spotShadowCount_ > 0 && spotShadowOf_[i] >= 0 && spotShadowOf_[i] < spotShadowCount_ ? static_cast<float>(spotShadowOf_[i] + 1) : 0.0f, 0.0f,
+                                                 BeamKind(l), BeamCore(l));
                 }
                 f.SpotShadowArray = spotShadowArray_;
                 f.SpotShadowCount = spotShadowCount_;
@@ -1510,18 +1523,26 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
     shader.setInt("uPhysical", physical_ ? 1 : 0);
     shader.setInt("uProbeOn", probeOn_ ? 1 : 0);
     if (probeOn_) {
-        // The samplers name their own units (15 to 17) in scene_light.glsl.
-        for (int i = 0; i < 3; ++i) {
-            glActiveTexture(GL_TEXTURE15 + i);
-            glBindTexture(GL_TEXTURE_3D, probeTextures_[i]);
-        }
+        // The sampler names its own unit (15) in scene_light.glsl.
+        glActiveTexture(GL_TEXTURE15);
+        glBindTexture(GL_TEXTURE_3D, probeTexture_);
         glActiveTexture(GL_TEXTURE0);
+        shader.setInt("uProbeSlabs", probeSlabs_);
+        shader.setVec4("uProbeSkyOpen", probeSkyOpen_);
         shader.setVec3("uProbeMin", probeMin_);
         shader.setVec3("uProbeInvSpan", probeInvSpan_);
         shader.setVec3("uProbeCount", probeCount_);
         shader.setFloat("uProbeNormalOffset", probeNormalOffset_);
         shader.setFloat("uProbeSkyRef", probeSkyRef_);
         shader.setVec4("uProbeReachInfo", probeReachInfo_);
+        shader.setVec4("uProbeBrickInfo", probeBrickInfo_);
+        if (probeBrickInfo_.x > 1.5f) {
+            glActiveTexture(GL_TEXTURE16);
+            glBindTexture(GL_TEXTURE_3D, probeBrickTexture_);
+            glActiveTexture(GL_TEXTURE17);
+            glBindTexture(GL_TEXTURE_3D, probeCellTexture_);
+            glActiveTexture(GL_TEXTURE0);
+        }
         if (probeReachInfo_.z > 0.5f) {
             glActiveTexture(GL_TEXTURE24);
             glBindTexture(GL_TEXTURE_2D, probeReachTexture_);
@@ -1627,7 +1648,8 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
     bool cubes = false;
     for (int i = 0; i < count; ++i) {
         extra[i] = Vector4(spotShadowCount_ > 0 && spotShadowOf_[i] >= 0 && spotShadowOf_[i] < spotShadowCount_ ? static_cast<float>(spotShadowOf_[i] + 1) : 0.0f,
-                           omniShadowArray_ != 0 && omniShadowOf_[i] >= 0 ? static_cast<float>(omniShadowOf_[i] + 1) : 0.0f, 0.0f, 0.0f);
+                           omniShadowArray_ != 0 && omniShadowOf_[i] >= 0 ? static_cast<float>(omniShadowOf_[i] + 1) : 0.0f,
+                           BeamKind(pointLights_[static_cast<size_t>(i)]), BeamCore(pointLights_[static_cast<size_t>(i)]));
         cubes    = cubes || extra[i].y > 0.5f;
     }
     if (cubes) {  // the cubes of the lamps that shine all round (unit 25, named in point_lights.glsl)
@@ -1847,23 +1869,91 @@ void SceneRenderer::BindSunShadow(const Shader& shader) const {
 
 void SceneRenderer::SetLightProbes(const LightProbeVolume& v) {
     const size_t probes = static_cast<size_t>(std::max(v.CountX, 0)) * static_cast<size_t>(std::max(v.CountY, 0)) * static_cast<size_t>(std::max(v.CountZ, 0));
-    if (probes == 0 || v.Red.size() != probes * 4 || v.Green.size() != probes * 4 || v.Blue.size() != probes * 4) {
+    const size_t cells  = static_cast<size_t>(std::max(v.CountX - 1, 0)) * static_cast<size_t>(std::max(v.CountY - 1, 0)) * static_cast<size_t>(std::max(v.CountZ - 1, 0));
+    const int    side   = v.BrickSide >= 2 && v.Cells.size() == cells && cells > 0 ? v.BrickSide : 0;
+    const size_t per    = static_cast<size_t>(side) * static_cast<size_t>(side) * static_cast<size_t>(side);
+    const size_t bricks = side > 0 && v.Red.size() >= probes * 4 ? (v.Red.size() / 4 - probes) / per : 0;
+    const size_t total  = probes + bricks * per;
+    if (probes == 0 || v.Red.size() != total * 4 || v.Green.size() != total * 4 || v.Blue.size() != total * 4) {
         SE_LOG_WARN("[LightProbes] volume of {}x{}x{} probes with the wrong amount of data: not set", v.CountX, v.CountY, v.CountZ);
         ClearLightProbes();
         return;
     }
-    const std::vector<float>* channels[3] = {&v.Red, &v.Green, &v.Blue};
-    for (int i = 0; i < 3; ++i) {
-        if (probeTextures_[i] == 0) glGenTextures(1, &probeTextures_[i]);
-        glBindTexture(GL_TEXTURE_3D, probeTextures_[i]);
-        glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F, v.CountX, v.CountY, v.CountZ, 0, GL_RGBA, GL_FLOAT, channels[i]->data());
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    // One texture, the channels one after the other along z (red's CountZ layers, then green's,
+    // blue's, and a world volume's sky): the shaders read the eight probes round a point one by
+    // one, so nothing is read across two channels. (One unit, where three were taken.)
+    const bool                world    = v.Sky.size() == total * 4;
+    const std::vector<float>* channels[4] = {&v.Red, &v.Green, &v.Blue, &v.Sky};
+    probeSlabs_                        = world ? 4 : 3;
+    std::vector<float> all;
+    all.reserve(probes * 4 * static_cast<size_t>(probeSlabs_));
+    for (int i = 0; i < probeSlabs_; ++i) all.insert(all.end(), channels[i]->begin(), channels[i]->begin() + static_cast<std::ptrdiff_t>(probes * 4));
+    if (probeTexture_ == 0) glGenTextures(1, &probeTexture_);
+    glBindTexture(GL_TEXTURE_3D, probeTexture_);
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F, v.CountX, v.CountY, v.CountZ * probeSlabs_, 0, GL_RGBA, GL_FLOAT, all.data());
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_3D, 0);
+    probeSkyOpen_ = world ? v.SkyOpen : Vector4(0.0f);
+    // The bricks: side by side in a box of bricks as near a cube as they go, each block (red,
+    // green, blue, sky) a box of its own along z; and each cell's brick.
+    probeBrickInfo_ = Vector4(0.0f);
+    if (bricks > 0) {
+        const int    ax = std::max(1, static_cast<int>(std::ceil(std::cbrt(static_cast<double>(bricks))))), ay = ax;
+        const int    az = static_cast<int>((bricks + static_cast<size_t>(ax * ay) - 1) / static_cast<size_t>(ax * ay));
+        const size_t s = static_cast<size_t>(side), w = static_cast<size_t>(ax) * s, h = static_cast<size_t>(ay) * s, d = static_cast<size_t>(az) * s;
+        std::vector<float> atlas(w * h * d * static_cast<size_t>(probeSlabs_) * 4, 0.0f);
+        for (int slab = 0; slab < probeSlabs_; ++slab)
+            for (size_t b = 0; b < bricks; ++b) {
+                const size_t bx = (b % static_cast<size_t>(ax)) * s, by = ((b / static_cast<size_t>(ax)) % static_cast<size_t>(ay)) * s,
+                             bz = (b / static_cast<size_t>(ax * ay)) * s + static_cast<size_t>(slab) * d;
+                for (size_t l = 0; l < per; ++l) {
+                    const size_t x = bx + l % s, y = by + (l / s) % s, z = bz + l / (s * s);
+                    const float* from = &(*channels[slab])[(probes + b * per + l) * 4];
+                    std::copy(from, from + 4, atlas.begin() + static_cast<std::ptrdiff_t>(((z * h + y) * w + x) * 4));
+                }
+            }
+        if (probeBrickTexture_ == 0) glGenTextures(1, &probeBrickTexture_);
+        glBindTexture(GL_TEXTURE_3D, probeBrickTexture_);
+        glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F, static_cast<int>(w), static_cast<int>(h), static_cast<int>(d) * probeSlabs_, 0, GL_RGBA, GL_FLOAT, atlas.data());
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+        // Each cell's brick times 64 plus which of its six sides face a cell with no brick (bits
+        // -x, +x, -y, +y, -z, +z): there the shaders go over from the brick to the grid (-1: none).
+        const int cx = v.CountX - 1, cy = v.CountY - 1, cz = v.CountZ - 1;
+        auto      bare = [&](int x, int y, int z) {
+            return x >= 0 && y >= 0 && z >= 0 && x < cx && y < cy && z < cz && v.Cells[static_cast<size_t>((z * cy + y) * cx + x)] < 0;
+        };
+        std::vector<float> index(cells);
+        for (int z = 0; z < cz; ++z)
+            for (int y = 0; y < cy; ++y)
+                for (int x = 0; x < cx; ++x) {
+                    const size_t c = static_cast<size_t>((z * cy + y) * cx + x);
+                    if (v.Cells[c] < 0) {
+                        index[c] = -1.0f;
+                        continue;
+                    }
+                    const int mask = (bare(x - 1, y, z) ? 1 : 0) | (bare(x + 1, y, z) ? 2 : 0) | (bare(x, y - 1, z) ? 4 : 0) | (bare(x, y + 1, z) ? 8 : 0) | (bare(x, y, z - 1) ? 16 : 0) |
+                                     (bare(x, y, z + 1) ? 32 : 0);
+                    index[c] = static_cast<float>(v.Cells[c] * 64 + mask);
+                }
+        if (probeCellTexture_ == 0) glGenTextures(1, &probeCellTexture_);
+        glBindTexture(GL_TEXTURE_3D, probeCellTexture_);
+        glTexImage3D(GL_TEXTURE_3D, 0, GL_R32F, v.CountX - 1, v.CountY - 1, v.CountZ - 1, 0, GL_RED, GL_FLOAT, index.data());
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_3D, 0);
+        probeBrickInfo_ = Vector4(static_cast<float>(side), static_cast<float>(ax), static_cast<float>(ay), static_cast<float>(az));
     }
-    glBindTexture(GL_TEXTURE_3D, 0);
     const Vector3 span = v.Max - v.Min;
     probeMin_          = v.Min;
     probeInvSpan_      = Vector3(span.x > 1e-5f ? 1.0f / span.x : 0.0f, span.y > 1e-5f ? 1.0f / span.y : 0.0f, span.z > 1e-5f ? 1.0f / span.z : 0.0f);
