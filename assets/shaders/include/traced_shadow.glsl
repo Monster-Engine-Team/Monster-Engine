@@ -106,4 +106,76 @@ bool occludedStatic(vec3 from, vec3 to) {
     return true;  // (never: the walk ends long before)
 }
 
+// How far along o + t d shape s is met, t from 0 to len (0: o is inside it); below 0: not met.
+float occEnter(OccluderShape s, vec3 o, vec3 d, float len) {
+    vec4  qi   = vec4(-s.rotation.xyz, s.rotation.w);
+    vec3  lo   = occRotate(qi, o - s.centerKind.xyz);
+    vec3  ld   = occRotate(qi, d);
+    vec3  h    = s.size.xyz;
+    int   kind = int(s.centerKind.w + 0.5);
+    if (kind == 1) {
+        float r = h.x, b = dot(lo, ld), c = dot(lo, lo) - r * r;
+        if (c <= 0.0) return 0.0;
+        float disc = b * b - c;
+        if (disc < 0.0) return -1.0;
+        float t = -b - sqrt(disc);
+        return t >= 0.0 && t <= len ? t : -1.0;
+    }
+    vec3  inv = occInverse(ld);
+    float tmin, tmax;
+    if (kind == 2) {
+        float ty0 = (-h.y - lo.y) * inv.y, ty1 = (h.y - lo.y) * inv.y;
+        tmin = min(ty0, ty1);
+        tmax = max(ty0, ty1);
+        float a = ld.x * ld.x + ld.z * ld.z, b = lo.x * ld.x + lo.z * ld.z, c = lo.x * lo.x + lo.z * lo.z - h.x * h.x;
+        if (a < 1e-10) {
+            if (c > 0.0) return -1.0;
+        } else {
+            float disc = b * b - a * c;
+            if (disc < 0.0) return -1.0;
+            float q = sqrt(disc);
+            tmin = max(tmin, (-b - q) / a);
+            tmax = min(tmax, (-b + q) / a);
+        }
+    } else {
+        vec3 t0 = (-h - lo) * inv, t1 = (h - lo) * inv;
+        vec3 a = min(t0, t1), b = max(t0, t1);
+        tmin = max(a.x, max(a.y, a.z));
+        tmax = min(b.x, min(b.y, b.z));
+    }
+    return tmax >= max(tmin, 0.0) && tmin <= len ? max(tmin, 0.0) : -1.0;
+}
+
+// How far from `from` along d (unit) the first thing that stands still is: `len` where nothing
+// is met within it, 0 where `from` is inside something.
+float closestStatic(vec3 from, vec3 d, float len) {
+    if (uOccluderCount <= 0) return len;
+    vec3  inv  = occInverse(d);
+    float best = len;
+    int   stack[32];
+    int   sp = 0, i = 0;
+    for (int guard = 0; guard < 4096; ++guard) {
+        OccluderNode n  = uOccNodes[i];
+        vec3         t0 = (n.lo - from) * inv, t1 = (n.hi - from) * inv;
+        vec3         a  = min(t0, t1), b = max(t0, t1);
+        float        tmin = max(max(a.x, a.y), max(a.z, 0.0)), tmax = min(min(b.x, b.y), min(b.z, best));
+        if (tmin <= tmax) {
+            if (n.count > 0) {
+                for (int k = 0; k < n.count; ++k) {
+                    float t = occEnter(uOccShapes[n.next + k], from, d, best);
+                    if (t >= 0.0) best = min(best, t);
+                }
+            } else if (sp < 32) {
+                bool back  = d[-n.count - 1] < 0.0;
+                stack[sp++] = back ? i + 1 : n.next;
+                i           = back ? n.next : i + 1;
+                continue;
+            }
+        }
+        if (sp == 0) break;
+        i = stack[--sp];
+    }
+    return best;
+}
+
 #endif

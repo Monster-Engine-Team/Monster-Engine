@@ -449,6 +449,7 @@ layout(binding = 30) uniform sampler2D uBounce;
 // open sky is lit by the sky's upper half alone and comes out near black. Zero: none.
 uniform vec3 uGroundBounce;
 uniform vec2 uBounceTexel;  // one over the picture's size (0: none)
+#include "local_gi.glsl"
 
 vec3 indirectWithProbes(vec3 skyDiffuse, vec3 skySpecular, vec3 worldPos, vec3 n, vec3 reflected, vec3 diffuseColor, vec3 specularColor, vec3 mirrored,
                         float perceptualRoughness, vec4 baked, out float skyOpen) {
@@ -503,7 +504,11 @@ vec3 indirectWithProbes(vec3 skyDiffuse, vec3 skySpecular, vec3 worldPos, vec3 n
     if (uBounceTexel.x > 0.0) diffuse += diffuseColor * textureLod(uBounce, gl_FragCoord.xy * uBounceTexel, 0.0).rgb * (1.0 / 3.14159265);
     // What the surface mirrors: the surroundings (the room's picture, the sky), or, where the
     // reflected ray meets something that is on the screen, that.
-    vec3 mirror = (far + soft) * (1.0 - wRoom) + room;
+    // Light that moves, bounced (a torch's): on top of all the rest, which knows nothing of it.
+    vec3 giFacingN, giMirrored;
+    localGi(worldPos, n, reflected, giFacingN, giMirrored);
+    diffuse += diffuseColor * giFacingN * (1.0 / 3.14159265);
+    vec3 mirror = (far + soft) * (1.0 - wRoom) + room + specularColor * giMirrored * (1.0 / 3.14159265);
     vec4 seen   = screenReflection(worldPos, n, reflected, perceptualRoughness);
     if (seen.a > 0.0) mirror = mix(mirror, seen.rgb * mirrored, seen.a);
     return diffuse + mirror;

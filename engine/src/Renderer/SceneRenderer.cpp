@@ -15,6 +15,7 @@
 #include "engine/debug/FrameProfiler.h"
 #include "engine/renderer/Frustum.h"
 #include "engine/renderer/GBufferPass.h"
+#include "engine/renderer/LocalGiPass.h"
 #include "engine/renderer/RadianceCascadesPass.h"
 #include "engine/renderer/RenderCommand.h"
 #include "engine/renderer/TextureMaterial.h"
@@ -281,7 +282,7 @@ void SceneRenderer::Init() {
 void SceneRenderer::Shutdown() {
     for (BatchView* v : {&batchAll_, &batchCamera_, &batchCascade_})
         if (v->buffer != 0) glDeleteBuffers(1, &v->buffer), v->buffer = 0;
-    depthSpan_.Release(), sceneSpan_.Release(), afterSpan_.Release(), prepassSpan_.Release();
+    depthSpan_.Release(), sceneSpan_.Release(), afterSpan_.Release(), prepassSpan_.Release(), localGiSpan_.Release();
     if (particleVbo_ != 0) glDeleteBuffers(1, &particleVbo_), particleVbo_ = 0;
     if (particleVao_ != 0) glDeleteVertexArrays(1, &particleVao_), particleVao_ = 0;
     if (depthCopyVao_ != 0) glDeleteVertexArrays(1, &depthCopyVao_), depthCopyVao_ = 0;
@@ -531,6 +532,14 @@ void SceneRenderer::RenderLightPasses() {
     }
     RenderSpotShadowPass();  // the lamps' own shadows (they need no sun)
     RenderOmniShadowPass();
+    // The bounce of light that moves: its probes, for this frame.
+    if (localGiSet_ && localGiOn_ && (localGi_ || !localGiPatches_.empty())) {
+        if (!localGi_) localGi_ = std::make_unique<LocalGiPass>();
+        localGiSpan_.Begin(stats_.LocalGiGpuMs);
+        localGi_->Update(localGiPatches_, localGiCenter_, localGiDt_, occluderNodes_, occluderShapes_, occluderCount_, occluderStamp_);
+        localGiSpan_.End();
+        localGiSet_ = false;
+    }
     depthSpan_.Begin(stats_.DepthGpuMs);
     BuildLightClusters();  // which lamps reach which part of the view
     BuildDecalBuffers();   // ... and which marks
@@ -1619,6 +1628,8 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
     }
     // What stands still, for the lamps' rays and the screen's reflections (traced_shadow.glsl):
     // set with no lamp too, the reflections follow it.
+    if (localGi_) localGi_->Bind(shader, localGiOn_ && debugMode_ == 0);
+    else shader.setInt("uGiOn", 0);
     shader.setInt("uOccluderCount", occluderCount_);
     if (occluderCount_ > 0) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, occluderNodes_);
@@ -1670,10 +1681,18 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
     }
 }
 
+void SceneRenderer::SetLocalGi(const std::vector<LocalGiPatch>& patches, const Vector3& center, float dt) {
+    localGiPatches_ = patches;
+    localGiCenter_  = center;
+    localGiDt_      = dt;
+    localGiSet_     = true;
+}
+
 // A tree of boxes round boxes over the shapes, laid out for traced_shadow.glsl: each node's first
 // child is the node after it, its second at `next`, and count = -1 - the axis it is cut along; a
 // leaf (count > 0) holds the shapes from `next` on.
 void SceneRenderer::SetStaticOccluders(const std::vector<Occluder>& shapes) {
+    ++occluderStamp_;
     struct Node {
         float   lo[3];
         int32_t next;

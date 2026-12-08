@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/renderer/CloudPass.h"
+#include "engine/renderer/LocalGiPass.h"
 #include <glm.hpp>
 #include <gtc/quaternion.hpp>
 #include <functional>
@@ -54,6 +55,7 @@ struct RenderStats {
     // the glass, the particles and the lens after it.
     float DepthGpuMs = 0.0f, SceneGpuMs = 0.0f, AfterGpuMs = 0.0f;
     float PrepassGpuMs = 0.0f;  // (inside the scene's: what is cut out, laid into the depth first)
+    float LocalGiGpuMs = 0.0f;  // (before the depth's: the moving light's probes, LocalGiPass)
 
     void Reset() {
         DrawCalls        = 0;
@@ -263,6 +265,12 @@ class SceneRenderer {
         int       Kind = 0;                       // 0 a box, 1 a ball, 2 a cylinder along its own y
     };
     void SetStaticOccluders(const std::vector<Occluder>& shapes);
+    // The bounce of light that moves (LocalGiPass.h): what such light falls on this frame, as
+    // patches; the point the probes follow; the seconds since the last call. Call it every frame
+    // while anything is lit (and after, with none, for the light to fade out).
+    void SetLocalGi(const std::vector<LocalGiPatch>& patches, const Vector3& center, float dt);
+    void SetLocalGiEnabled(bool on) { localGiOn_ = on; }
+    const LocalGiPass* LocalGi() const { return localGi_.get(); }
     int  StaticOccluderCount() const { return occluderCount_; }
     // Sets the uniforms of point_lights.glsl and scene_light.glsl on a shader that is bound.
     void BindLightingExtras(const Shader& shader) const;
@@ -630,7 +638,12 @@ class SceneRenderer {
     bool     spotShadowsEnabled_ = true;
     // What stands still, for the lamps' traced shadows: a tree of boxes (SSBO binding 4) over the
     // shapes (binding 5).
-    uint32_t occluderNodes_ = 0, occluderShapes_ = 0;
+    uint32_t occluderNodes_ = 0, occluderShapes_ = 0, occluderStamp_ = 0;
+    std::unique_ptr<LocalGiPass> localGi_;
+    std::vector<LocalGiPatch>   localGiPatches_;
+    Vector3  localGiCenter_{0.0f};
+    float    localGiDt_ = 0.0f;
+    bool     localGiOn_ = true, localGiSet_ = false;
     int      occluderCount_ = 0;
     void     RenderSpotShadowPass();
     void     RenderOmniShadowPass();
@@ -814,7 +827,7 @@ class SceneRenderer {
         void     End();
         void     Release();
     };
-    GpuSpan depthSpan_, sceneSpan_, afterSpan_, prepassSpan_;
+    GpuSpan depthSpan_, sceneSpan_, afterSpan_, prepassSpan_, localGiSpan_;
     uint32_t shadowTimerFrames_ = 0;
     bool visualizeCascades_ = false;
     int debugMode_ = 0;  // 0=off, 1=AO, 2=Normals, 3=Roughness, 4=Metallic
