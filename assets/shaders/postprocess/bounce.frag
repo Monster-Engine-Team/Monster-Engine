@@ -11,6 +11,8 @@
 // The result is grainy, a few rays to the point: bounce_blur.frag smooths it.
 // =============================================================================
 
+#include "../include/traced_shadow.glsl"
+
 in vec2 vTexCoord;
 out vec4 FragColor;
 
@@ -22,6 +24,10 @@ uniform mat4  uViewProj, uInvViewProj, uPrevViewProj;
 uniform vec4  uProj;   // x, y: the projection's [2][2] and [3][2]
 uniform float uReach;  // m a ray goes
 uniform float uSkipGround;  // 1: what faces up is left out (the ground's bounce is given whole, by uGroundBounce)
+// A moving light whose bounce off what stands still the probes give already (LocalGiPass): what it
+// lights there is not taken again from the picture. xyz where, w m it reaches (0: none); xyz the
+// way it points, w the cosine of its cone.
+uniform vec4  uGiLightPos, uGiLightDir;
 
 const int   kRays  = 6;
 const int   kSteps = 6;
@@ -70,6 +76,17 @@ void main() {
             vec4 nm  = textureLod(uNormal, at, 0.0);
             vec3 met = normalize(nm.xyz);
             if (textureLod(uAlbedo, at, 0.0).a > 0.5 && nm.w < 1.5 && dot(met, d) < 0.15 && (uSkipGround < 0.5 || met.y < 0.85)) {
+                if (uGiLightPos.w > 0.0) {
+                    // The surface met, where the picture has it: in the light's cone and standing
+                    // still (a ray from here meets something still within a hand of it)?
+                    vec4  mw  = uInvViewProj * vec4(at * 2.0 - 1.0, textureLod(uDepth, at, 0.0).r * 2.0 - 1.0, 1.0);
+                    vec3  m   = mw.xyz / mw.w, lm = m - uGiLightPos.xyz, to = m - from;
+                    float far = length(lm), len = length(to);
+                    if (far < uGiLightPos.w && dot(lm, uGiLightDir.xyz) > uGiLightDir.w * far && len > 1e-3) {
+                        float still = closestStatic(from, to / len, len + 0.1);
+                        if (still < len + 0.099 && still > len - 0.15) break;
+                    }
+                }
                 vec4 was = uPrevViewProj * vec4(q, 1.0);
                 vec2 uv  = was.xy / max(was.w, 1e-4) * 0.5 + 0.5;
                 if (was.w > 0.05 && all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {

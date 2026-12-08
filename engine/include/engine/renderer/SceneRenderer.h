@@ -270,6 +270,11 @@ class SceneRenderer {
     // while anything is lit (and after, with none, for the light to fade out).
     void SetLocalGi(const std::vector<LocalGiPatch>& patches, const Vector3& center, float dt);
     void SetLocalGiEnabled(bool on) { localGiOn_ = on; }
+    // The light those patches are of, as a cone (range 0: none): what it lights on what stands
+    // still is bounced by the probes, so the screen's own bounce (SetScreenBounce) leaves it out.
+    void SetLocalGiLight(const Vector3& position, const Vector3& direction, float coneCos, float range) {
+        localGiLightPos_ = Vector4(position, range), localGiLightDir_ = Vector4(direction, coneCos);
+    }
     const LocalGiPass* LocalGi() const { return localGi_.get(); }
     int  StaticOccluderCount() const { return occluderCount_; }
     // Sets the uniforms of point_lights.glsl and scene_light.glsl on a shader that is bound.
@@ -644,6 +649,7 @@ class SceneRenderer {
     Vector3  localGiCenter_{0.0f};
     float    localGiDt_ = 0.0f;
     bool     localGiOn_ = true, localGiSet_ = false;
+    Vector4  localGiLightPos_{0.0f}, localGiLightDir_{0.0f};
     int      occluderCount_ = 0;
     void     RenderSpotShadowPass();
     void     RenderOmniShadowPass();

@@ -65,7 +65,8 @@ bool BouncePass::Ensure(uint32_t width, uint32_t height) {
 }
 
 bool BouncePass::Execute(uint32_t width, uint32_t height, uint32_t depth, uint32_t normal, uint32_t albedo, uint32_t history, const glm::mat4& viewProj,
-                         const glm::mat4& prevViewProj, const glm::vec4& proj, float reach, bool skipGround) {
+                         const glm::mat4& prevViewProj, const glm::vec4& proj, float reach, bool skipGround, const glm::vec4& giLightPos, const glm::vec4& giLightDir,
+                         uint32_t occluderNodes, uint32_t occluderShapes, int occluderCount) {
     GLint was = 0, viewport[4];
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
     glGetIntegerv(GL_VIEWPORT, viewport);
@@ -97,6 +98,15 @@ bool BouncePass::Execute(uint32_t width, uint32_t height, uint32_t depth, uint32
     trace_->setVec4("uProj", proj);
     trace_->setFloat("uReach", reach);
     trace_->setFloat("uSkipGround", skipGround ? 1.0f : 0.0f);
+    // (A moving light the probes bounce: what it lights on what stands still is theirs.)
+    const bool still = occluderCount > 0 && giLightPos.w > 0.0f;
+    trace_->setVec4("uGiLightPos", still ? giLightPos : glm::vec4(0.0f));
+    trace_->setVec4("uGiLightDir", giLightDir);
+    trace_->setInt("uOccluderCount", still ? occluderCount : 0);
+    if (still) {
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, occluderNodes);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, occluderShapes);
+    }
     bind(0, depth), bind(1, normal), bind(2, albedo), bind(3, history);
     draw();
 

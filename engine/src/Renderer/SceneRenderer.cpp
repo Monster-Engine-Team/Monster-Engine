@@ -564,7 +564,9 @@ void SceneRenderer::RenderLightPasses() {
             bounceReady_ = bouncePass_->Execute(static_cast<uint32_t>(screenWidth_), static_cast<uint32_t>(screenHeight_), gbuffer_->GetDepthTexture(), gbuffer_->GetNormalTexture(),
                                                 gbuffer_->GetAlbedoTexture(), historyTexture_, sceneData_.ProjectionMatrix * sceneData_.ViewMatrix, historyViewProj_,
                                                 Vector4(sceneData_.ProjectionMatrix[2][2], sceneData_.ProjectionMatrix[3][2], 0.0f, 0.0f), bounceReach_,
-                                                glm::dot(groundBounce_, groundBounce_) > 0.0f);
+                                                glm::dot(groundBounce_, groundBounce_) > 0.0f,
+                                                localGi_ && localGi_->Active() && localGiOn_ ? localGiLightPos_ : Vector4(0.0f), localGiLightDir_, occluderNodes_, occluderShapes_,
+                                                occluderCount_);
         }
         
         // Voxelize from GBuffer for world-space GI
