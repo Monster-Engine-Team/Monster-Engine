@@ -405,6 +405,8 @@ VkSampler   SamplerFor(const Texture& t, bool shadow, GLuint samplerObject);
 GLuint      Dummy(VkImageViewType type, bool shadow);
 void        ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, int w, int h, GLenum format,
                       GLenum type, void* dst, GLint packAlignment);
+// glGetBufferSubData: waits for the GPU, then copies `size` bytes from `offset` of `b` to `dst`.
+void        ReadBuffer(Buffer& b, GLintptr offset, GLsizeiptr size, void* dst);
 Buffer*     Buf(GLuint name);
 void        BufferData(Buffer& b, GLsizeiptr size, const void* data, GLenum usage);
 void        BufferSubData(Buffer& b, GLintptr offset, GLsizeiptr size, const void* data);
@@ -435,6 +437,9 @@ void        EndScope();
 bool        EnsureScope();
 void        Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, const void* indices,
                  GLsizei instances, GLint baseVertex, bool indexed);
+// glDrawArraysIndirect: one command (count, instances, first, first instance) read by the GPU from
+// `commands` (the bound GL_DRAW_INDIRECT_BUFFER) at byte `offset`.
+void        DrawArraysIndirect(GLenum mode, Buffer* commands, GLintptr offset);
 void        Dispatch(GLuint x, GLuint y, GLuint z);
 void        Clear(GLbitfield mask);
 void        ClearBuffer(GLenum buffer, GLint drawbuffer, const GLfloat* value);

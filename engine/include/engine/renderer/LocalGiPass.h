@@ -10,6 +10,12 @@
  * scene's shaders read the probes round each point (local_gi.glsl), each only as far as it sees
  * the point. A probe's light is blended over a few frames, so a patch that jumps does not pop.
  * The patches are the light's every bounce: the owner follows its light as far as it likes.
+ *
+ * Or the probes follow it on themselves (SetFeedback): the patches are then the first bounce
+ * alone, and each frame every probe adds, for each way of its reach tile, the light the surface
+ * met that way sends back (its colour, SceneRenderer::Occluder::Color, over pi, times the light
+ * falling on it as the probes held it the frame before). The blend over frames sums the series:
+ * every bounce, one more a frame.
  */
 
 #include <cstdint>
@@ -48,8 +54,25 @@ public:
     void Update(const std::vector<LocalGiPatch>& patches, const glm::vec3& center, float dt, uint32_t occluderNodes, uint32_t occluderShapes, int occluderCount,
                 uint32_t stamp);
     bool Active() const { return active_; }
+    // The light after the patches' followed by the probes themselves (above); off, the patches
+    // are all there is.
+    void SetFeedback(bool on) { feedback_ = on; }
+    bool Feedback() const { return feedback_; }
+    // Something that moves and stands in the light's way: a capsule (a body's limb).
+    struct Blocker {
+        glm::vec3 A{0.0f}, B{0.0f};
+        float     Radius = 0.1f;
+    };
+    static constexpr int kMaxBlockers = 64;
+    // The first bounce summed point by point for this picture (local_gi_first.frag), past the
+    // blockers: after Update, with the picture's depth and normals. While it is there the scene's
+    // shaders take the first bounce from it and only the later ones from the probes.
+    void First(uint32_t width, uint32_t height, uint32_t depth, uint32_t normal, const glm::mat4& viewProj, const glm::vec4& proj, const glm::vec3& eye,
+               const std::vector<Blocker>& blockers, uint32_t occluderNodes, uint32_t occluderShapes, int occluderCount);
+    void DropFirst() { firstReady_ = false; }
     // Sets local_gi.glsl's uniforms on a shader that is bound (uGiOn 0 while resting or `on` false).
-    void Bind(const Shader& shader, bool on) const;
+    // `whole`: every bounce from the probes, whatever First gave (for a pass that is not the picture).
+    void Bind(const Shader& shader, bool on, bool whole = false) const;
     // A level's first probe (for checks and debug views).
     glm::vec3 Origin(int level) const { return origin_[level]; }
     int       ReachRefreshes() const { return refreshes_; }
@@ -57,9 +80,15 @@ public:
 private:
     bool Ensure();
     void Draw() const;
-    std::shared_ptr<Shader> reach_, gather_, sum_;
-    bool      tried_ = false, active_ = false, history_ = false;
-    uint32_t  coef_[2] = {0, 0}, coefFbo_[2] = {0, 0}, parts_ = 0, partsFbo_ = 0, reachTexture_ = 0, reachFbo_ = 0, patchBuffer_ = 0;
+    std::shared_ptr<Shader> reach_, gather_, sum_, first_, firstBlur_;
+    uint32_t  firstTexture_ = 0, openTexture_ = 0, firstFbo_ = 0, smoothTexture_[2] = {0, 0}, smoothFbo_ = 0, laterTexture_[2] = {0, 0}, firstW_ = 0, firstH_ = 0, fullW_ = 0, fullH_ = 0;
+    int       patchCount_ = 0, firstCount_ = 0;
+    uint32_t  firstBuffer_ = 0;
+    std::vector<LocalGiPatch> held_;  // this frame's patches, for First
+    bool      firstTried_ = false, firstReady_ = false;
+    bool      tried_ = false, active_ = false, history_ = false, feedback_ = false;
+    uint32_t  coef_[2] = {0, 0}, coefFbo_[2] = {0, 0}, parts_ = 0, partsFbo_ = 0, reachTexture_ = 0, hitTexture_ = 0, reachFbo_ = 0, patchBuffer_ = 0;
+    float     solid_[kTile * kTile] = {};  // steradians of each texel of a reach tile
     uint32_t  vao_ = 0, vbo_ = 0;
     int       front_ = 0;  // the coefficients the scene reads
     glm::vec3 origin_[2] = {glm::vec3(0.0f), glm::vec3(0.0f)};

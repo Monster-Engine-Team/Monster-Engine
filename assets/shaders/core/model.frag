@@ -43,6 +43,23 @@ vec4 seMap(sampler2D map) {
 
 out vec4 FragColor;
 
+// Cluster geometry's debug view (ClusterRenderer::View; model.vert's v_ClusterViz): each triangle,
+// cluster or group a colour of its own, or each level a colour of a ramp, flat and unlit but for
+// a little light from above to read the shapes by.
+flat in uvec4 v_ClusterViz;
+uniform int   uClusterView;  // 0 off, 1 triangles, 2 clusters, 3 groups, 4 levels
+vec3 seClusterViewColor() {
+    uint key = uClusterView == 1 ? v_ClusterViz.x * 128u + v_ClusterViz.y : uClusterView == 2 ? v_ClusterViz.x : v_ClusterViz.z;
+    key ^= key >> 16u, key *= 0x7feb352du, key ^= key >> 15u, key *= 0x846ca68bu, key ^= key >> 16u;
+    vec3 c = 0.15 + 0.85 * vec3(float(key & 255u), float((key >> 8u) & 255u), float((key >> 16u) & 255u)) / 255.0;
+    if (uClusterView == 4) {  // level 0 blue, then cyan, green, yellow, red, magenta
+        const vec3 ramp[6] = vec3[6](vec3(0.1, 0.2, 0.9), vec3(0.1, 0.8, 0.9), vec3(0.2, 0.85, 0.2), vec3(0.95, 0.9, 0.15), vec3(0.95, 0.3, 0.1), vec3(0.85, 0.2, 0.85));
+        float l = float(v_ClusterViz.w) * 0.5;  // (half a step a level: twelve levels on the ramp)
+        c = mix(ramp[min(int(l), 5)], ramp[min(int(l) + 1, 5)], fract(l));
+    }
+    return c * (0.7 + 0.3 * max(dot(normalize(v_Normal), vec3(0.37, 0.86, 0.35)), 0.0));
+}
+
 // -----------------------------------------------------------------------------
 // Light Uniforms
 // -----------------------------------------------------------------------------
@@ -291,6 +308,10 @@ void main() {
     }
     if (uAlphaCutoff > 0.0 && uHasAlbedo == 1 && seMap(uAlbedoMap).a < uAlphaCutoff) discard;
 #endif
+    if (uClusterView > 0 && v_ClusterViz.x != 0xFFFFFFFFu) {  // (the debug view)
+        FragColor = vec4(seClusterViewColor(), 1.0);
+        return;
+    }
     // 1. Sample/compute normal
     vec3 normal;
     vec3 tangentW = vec3(0.0), bitangentW = vec3(0.0);  // the tangent frame, where there is one

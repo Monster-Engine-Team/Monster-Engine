@@ -821,6 +821,35 @@ void Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, const void*
     }
 }
 
+void DrawArraysIndirect(GLenum mode, Buffer* cmd, GLintptr offset) {
+    auto pit = g->programs.find(g->st.program);
+    if (pit == g->programs.end() || !pit->second->linked || pit->second->compute) return;
+    Program& p = *pit->second;
+    if (g->skipProgram == g->st.program) return;
+    if (!cmd || !cmd->cur.buf) {
+        LogOnce("indirect draw without a GL_DRAW_INDIRECT_BUFFER skipped");
+        return;
+    }
+    ++g_drawCount;
+    { SectionTimer t(0); Prepare(p); }
+    UseBuffer(*cmd);
+    {
+        SectionTimer t(1);
+        if (!EnsureScope()) return;
+    }
+    if (g->tracing) TraceDraw(g->st.program, p);
+    VkCommandBuffer c = Cmd();
+    { SectionTimer t(2); ApplyState(mode); }
+    { SectionTimer t(3); BindGraphicsShaders(p); }
+    { SectionTimer t(4); BindVertexInput(p); }
+    {
+        SectionTimer t(5);
+        if (!BindDescriptors(p, VK_PIPELINE_BIND_POINT_GRAPHICS)) return;
+    }
+    SectionTimer t(6);
+    vkCmdDrawIndirect(c, cmd->cur.buf, cmd->cur.offset + static_cast<VkDeviceSize>(offset), 1, 4 * sizeof(uint32_t));
+}
+
 void Dispatch(GLuint x, GLuint y, GLuint z) {
     auto pit = g->programs.find(g->st.program);
     if (pit == g->programs.end() || !pit->second->linked || !pit->second->compute) return;

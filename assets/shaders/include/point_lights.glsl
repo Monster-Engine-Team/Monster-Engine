@@ -182,7 +182,7 @@ vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, 
         // And past what touches the surface there (a foot, a cup: contact_shadow.glsl), where the
         // lamp gives enough light for it to show.
 #ifndef NO_CONTACT_SHADOW_HERE
-        if (light.attenuation * uPointLightColor[i].w * light.NoL > 0.15) visible *= mix(1.0, contactLit(worldPos, normal, l, sqrt(dist2), 5), smoothstep(0.08, 0.35, light.NoL));
+        if (light.attenuation * uPointLightColor[i].w * light.NoL > 0.15) visible *= mix(1.0, contactLit(worldPos, normal, l, sqrt(dist2), uPointLightExtra[i].x + uPointLightExtra[i].y > 0.5 ? 12 : 5), smoothstep(0.08, 0.35, light.NoL));
 #endif
         if (visible <= 0.0) continue;
         // A lamp is not a point: seen in a smooth surface it is a small disc, not a spark. The

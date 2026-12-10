@@ -119,6 +119,13 @@ add_library(simple_engine STATIC
         ${MESHOPTIMIZER_SRCS}
 )
 
+# METIS 5.2.1 and the GKlib it runs on (both Apache 2.0, third_party/metis/LICENSE.txt): graph
+# partitioning for the cluster geometry's clusters and groups (renderer/ClusterMesh.h). Prebuilt
+# release libraries (/MD).
+set(metis_DIR ${CMAKE_CURRENT_SOURCE_DIR}/${third_party_dir}/metis)
+target_include_directories(simple_engine PRIVATE ${metis_DIR}/include)
+target_link_libraries(simple_engine PUBLIC ${metis_DIR}/lib/metis.lib ${metis_DIR}/lib/GKlib.lib)
+
 target_include_directories(simple_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${meshoptimizer_DIR}

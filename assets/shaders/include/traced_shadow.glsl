@@ -19,6 +19,7 @@ struct OccluderShape {
     vec4 centerKind;  // xyz: centre; w: 0 a box, 1 a ball, 2 a cylinder along its own y
     vec4 size;        // a box's half size; a ball's radius in x; a cylinder's radius in x, half its height in y
     vec4 rotation;    // a quaternion, xyz w
+    vec4 color;       // rgb: the share of each colour it sends back (linear; 0: it sends nothing)
 };
 layout(std430, binding = 4) readonly buffer OccluderNodes { OccluderNode uOccNodes[]; };
 layout(std430, binding = 5) readonly buffer OccluderShapes { OccluderShape uOccShapes[]; };
@@ -146,9 +147,27 @@ float occEnter(OccluderShape s, vec3 o, vec3 d, float len) {
     return tmax >= max(tmin, 0.0) && tmin <= len ? max(tmin, 0.0) : -1.0;
 }
 
-// How far from `from` along d (unit) the first thing that stands still is: `len` where nothing
-// is met within it, 0 where `from` is inside something.
-float closestStatic(vec3 from, vec3 d, float len) {
+// The way out of shape s at a point p on its surface (world space).
+vec3 occNormal(OccluderShape s, vec3 p) {
+    vec4 qi   = vec4(-s.rotation.xyz, s.rotation.w);
+    vec3 lp   = occRotate(qi, p - s.centerKind.xyz);
+    vec3 h    = max(s.size.xyz, vec3(1e-6));
+    int  kind = int(s.centerKind.w + 0.5);
+    vec3 n;
+    if (kind == 1) {
+        n = lp;
+    } else if (kind == 2) {
+        n = abs(lp.y) / h.y > length(lp.xz) / h.x ? vec3(0.0, sign(lp.y), 0.0) : vec3(lp.x, 0.0, lp.z);
+    } else {
+        vec3 a = abs(lp) / h;
+        n = a.x >= a.y && a.x >= a.z ? vec3(sign(lp.x), 0.0, 0.0) : a.y >= a.z ? vec3(0.0, sign(lp.y), 0.0) : vec3(0.0, 0.0, sign(lp.z));
+    }
+    return normalize(occRotate(s.rotation, n));
+}
+
+// closestStatic, and which shape it met (-1: none within len).
+float closestStaticShape(vec3 from, vec3 d, float len, out int shape) {
+    shape = -1;
     if (uOccluderCount <= 0) return len;
     vec3  inv  = occInverse(d);
     float best = len;
@@ -163,7 +182,7 @@ float closestStatic(vec3 from, vec3 d, float len) {
             if (n.count > 0) {
                 for (int k = 0; k < n.count; ++k) {
                     float t = occEnter(uOccShapes[n.next + k], from, d, best);
-                    if (t >= 0.0) best = min(best, t);
+                    if (t >= 0.0 && (t < best || shape < 0)) best = t, shape = n.next + k;
                 }
             } else if (sp < 32) {
                 bool back  = d[-n.count - 1] < 0.0;
@@ -176,6 +195,13 @@ float closestStatic(vec3 from, vec3 d, float len) {
         i = stack[--sp];
     }
     return best;
+}
+
+// How far from `from` along d (unit) the first thing that stands still is: `len` where nothing
+// is met within it, 0 where `from` is inside something.
+float closestStatic(vec3 from, vec3 d, float len) {
+    int shape;
+    return closestStaticShape(from, d, len, shape);
 }
 
 #endif

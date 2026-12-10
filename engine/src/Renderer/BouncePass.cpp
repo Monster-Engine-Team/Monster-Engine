@@ -4,6 +4,7 @@
 
 #include "engine/Log.h"
 #include "engine/Shader.h"
+#include "engine/renderer/LocalGiPass.h"
 
 namespace se {
 
@@ -66,7 +67,7 @@ bool BouncePass::Ensure(uint32_t width, uint32_t height) {
 
 bool BouncePass::Execute(uint32_t width, uint32_t height, uint32_t depth, uint32_t normal, uint32_t albedo, uint32_t history, const glm::mat4& viewProj,
                          const glm::mat4& prevViewProj, const glm::vec4& proj, float reach, bool skipGround, const glm::vec4& giLightPos, const glm::vec4& giLightDir,
-                         uint32_t occluderNodes, uint32_t occluderShapes, int occluderCount) {
+                         uint32_t occluderNodes, uint32_t occluderShapes, int occluderCount, const LocalGiPass* probes) {
     GLint was = 0, viewport[4];
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
     glGetIntegerv(GL_VIEWPORT, viewport);
@@ -103,6 +104,10 @@ bool BouncePass::Execute(uint32_t width, uint32_t height, uint32_t depth, uint32
     trace_->setVec4("uGiLightPos", still ? giLightPos : glm::vec4(0.0f));
     trace_->setVec4("uGiLightDir", giLightDir);
     trace_->setInt("uOccluderCount", still ? occluderCount : 0);
+    // (And with the probes following it on themselves, what they light on what stands still too.)
+    trace_->setInt("uGiTake", still && probes ? 1 : 0);
+    if (still && probes) probes->Bind(*trace_, true, true);
+    else trace_->setInt("uGiOn", 0);
     if (still) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, occluderNodes);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, occluderShapes);

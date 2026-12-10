@@ -505,8 +505,22 @@ vec3 indirectWithProbes(vec3 skyDiffuse, vec3 skySpecular, vec3 worldPos, vec3 n
     // What the surface mirrors: the surroundings (the room's picture, the sky), or, where the
     // reflected ray meets something that is on the screen, that.
     // Light that moves, bounced (a torch's): on top of all the rest, which knows nothing of it.
-    vec3 giFacingN, giMirrored;
-    localGi(worldPos, n, reflected, giFacingN, giMirrored);
+    vec3  giFacingN = vec3(0.0), giMirrored = vec3(0.0), giLater;
+    float giMirrorOpen;
+    bool  giFound;
+    vec4  giOnce = giFirst(n, giMirrorOpen, giLater, giFound);
+    // With the first bounce summed for the picture (LocalGiPass::First), the later ones come
+    // read with it; else, or where the picture's depth has nothing of this surface, from the
+    // probes here.
+    if (giFound) giFacingN = giMirrored = giLater;
+    else localGi(worldPos, n, reflected, giFacingN, giMirrored);
+    // (What a surface mirrors of that light: the light as it falls on the surface, less the
+    // further the mirrored way leans off the surface's own, and less what its neighbours hide
+    // of that way. Given whole, a body's edge, which mirrors what is behind it, was drawn with a
+    // bright line round it.)
+    float giLean = giFound ? max(dot(n, reflected), 0.0) : 1.0;
+    giMirrored = (giMirrored * giOnce.a * giLean + giOnce.rgb * max(dot(n, reflected), 0.0)) * giMirrorOpen;
+    giFacingN  = giFacingN * giOnce.a + giOnce.rgb;
     diffuse += diffuseColor * giFacingN * (1.0 / 3.14159265);
     vec3 mirror = (far + soft) * (1.0 - wRoom) + room + specularColor * giMirrored * (1.0 / 3.14159265);
     vec4 seen   = screenReflection(worldPos, n, reflected, perceptualRoughness);

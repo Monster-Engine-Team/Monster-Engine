@@ -15,6 +15,7 @@
 namespace se {
 
 class Shader;
+class LocalGiPass;
 
 class BouncePass {
 public:
@@ -23,7 +24,8 @@ public:
     // Works the bounce out for this frame; false if it could not (no shaders).
     bool Execute(uint32_t width, uint32_t height, uint32_t depth, uint32_t normal, uint32_t albedo, uint32_t history, const glm::mat4& viewProj,
                  const glm::mat4& prevViewProj, const glm::vec4& proj, float reach, bool skipGround, const glm::vec4& giLightPos = glm::vec4(0.0f),
-                 const glm::vec4& giLightDir = glm::vec4(0.0f), uint32_t occluderNodes = 0, uint32_t occluderShapes = 0, int occluderCount = 0);
+                 const glm::vec4& giLightDir = glm::vec4(0.0f), uint32_t occluderNodes = 0, uint32_t occluderShapes = 0, int occluderCount = 0,
+                 const LocalGiPass* probes = nullptr);
     uint32_t Texture() const { return texture_[0]; }
 
 private:

@@ -29,6 +29,7 @@ namespace se {
 
 // Forward declaration
 struct TextureMaterial;
+class ClusterRenderer;
 
 struct RenderStats {
     uint32_t DrawCalls        = 0;
@@ -263,6 +264,7 @@ class SceneRenderer {
         Vector3   Half{0.5f};                     // a ball: Half.x its radius; an upright cylinder: Half.x its radius, Half.y half its height
         glm::quat Rotation{1.0f, 0.0f, 0.0f, 0.0f};
         int       Kind = 0;                       // 0 a box, 1 a ball, 2 a cylinder along its own y
+        Vector3   Color{0.0f};                    // the share of each colour it sends back (linear; for LocalGiPass's feedback; 0: none)
     };
     void SetStaticOccluders(const std::vector<Occluder>& shapes);
     // The bounce of light that moves (LocalGiPass.h): what such light falls on this frame, as
@@ -270,6 +272,12 @@ class SceneRenderer {
     // while anything is lit (and after, with none, for the light to fade out).
     void SetLocalGi(const std::vector<LocalGiPatch>& patches, const Vector3& center, float dt);
     void SetLocalGiEnabled(bool on) { localGiOn_ = on; }
+    // The bounces after the patches' followed by the probes themselves (LocalGiPass::SetFeedback):
+    // the patches given are then the first bounce alone.
+    void SetLocalGiFeedback(bool on) { localGiFeedback_ = on; }
+    // What moves and stands in that light's way this frame (bodies, as capsules): it shades the
+    // first bounce (LocalGiPass::First). `on` false: the first bounce stays with the probes.
+    void SetLocalGiBlockers(const std::vector<LocalGiPass::Blocker>& blockers, bool on = true) { localGiBlockers_ = blockers, localGiFirst_ = on; }
     // The light those patches are of, as a cone (range 0: none): what it lights on what stands
     // still is bounced by the probes, so the screen's own bounce (SetScreenBounce) leaves it out.
     void SetLocalGiLight(const Vector3& position, const Vector3& direction, float coneCos, float range) {
@@ -533,6 +541,9 @@ class SceneRenderer {
     // How far from the camera the cascades reach (m). 100 by default.
     void  SetCascadeDistance(float metres) { cascadeFar_ = metres > 1.0f ? metres : 1.0f; }
     float GetCascadeDistance() const { return cascadeFar_; }
+    // Cluster geometry (ClusterRenderer.h): meshes added once, their copies placed each frame
+    // between BeginScene and EndScene; drawn in every pass as the scene's own meshes are.
+    ClusterRenderer& Clusters();
     bool IsCSMEnabled() const { return csmEnabled_; }
     void SetVisualizeCascades(bool enabled) { visualizeCascades_ = enabled; }
     bool IsVisualizeCascadesEnabled() const { return visualizeCascades_; }
@@ -567,6 +578,7 @@ class SceneRenderer {
         float                        LodFade = 0.0f;  // SubmitFaded's; 0: drawn whole
         int                          Batch   = -1;    // SubmitBatch's: its copies are batches_[Batch]
         bool                         Seen    = true;  // false: drawn into the shadow maps only
+        int                          Cluster = -1;    // >= 0: a ClusterRenderer material list (vertex_array a stand-in)
     };
 
     struct SceneData {
@@ -645,6 +657,9 @@ class SceneRenderer {
     // shapes (binding 5).
     uint32_t occluderNodes_ = 0, occluderShapes_ = 0, occluderStamp_ = 0;
     std::unique_ptr<LocalGiPass> localGi_;
+    std::unique_ptr<ClusterRenderer> clusters_;
+    bool                         localGiFeedback_ = false, localGiFirst_ = false;
+    std::vector<LocalGiPass::Blocker> localGiBlockers_;
     std::vector<LocalGiPatch>   localGiPatches_;
     Vector3  localGiCenter_{0.0f};
     float    localGiDt_ = 0.0f;

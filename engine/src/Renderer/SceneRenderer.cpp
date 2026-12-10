@@ -12,7 +12,9 @@
 #include <vector>
 
 #include "engine/Log.h"
+#include "engine/ShaderPreprocessor.h"
 #include "engine/debug/FrameProfiler.h"
+#include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/Frustum.h"
 #include "engine/renderer/GBufferPass.h"
 #include "engine/renderer/LocalGiPass.h"
@@ -33,27 +35,37 @@
 #include "engine/renderer/ColorGradingPass.h"
 
 namespace {
-constexpr const char* kShadowVertexSource = R"(#version 330 core
+constexpr const char* kShadowVertexSource = R"(#version 430 core
 layout(location = 0) in vec3 a_Position;
 layout(location = 10) in mat4 a_Instance;  // SubmitBatch's copy (model.vert)
 
 uniform mat4 uLightSpaceMatrix;
 uniform mat4 uModel;
 uniform int  uInstanced;
+//SE_CLUSTER_FETCH
 
 void main() {
-    mat4 model = uModel;
+    mat4 model    = uModel;
+    vec3 position = a_Position;
     if (uInstanced == 1) {
         model       = a_Instance;
         model[0][3] = 0.0, model[1][3] = 0.0, model[2][3] = 0.0;
     }
-    gl_Position = uLightSpaceMatrix * model * vec4(a_Position, 1.0);
+#ifdef SE_CLUSTER_FETCH
+    vec3 n, t, b;
+    vec2 uv;
+    if (uClusters == 1 && !seClusterFetch(model, position, n, uv, t, b)) {
+        gl_Position = seClusterNowhere();
+        return;
+    }
+#endif
+    gl_Position = uLightSpaceMatrix * model * vec4(position, 1.0);
 }
 )";
 
 // What is cut out by its colour's alpha or fading between levels of detail: its shadow has the
 // same holes (TextureMaterial::AlphaCutoff, SceneRenderer::SubmitFaded).
-constexpr const char* kCutoutShadowVertexSource = R"(#version 330 core
+constexpr const char* kCutoutShadowVertexSource = R"(#version 430 core
 layout(location = 0) in vec3 a_Position;
 layout(location = 2) in vec2 a_TexCoord;
 layout(location = 10) in mat4 a_Instance;  // SubmitBatch's copy (model.vert)
@@ -69,16 +81,26 @@ uniform vec4  uShadingParams[2];
 uniform vec3  uToLight;
 out vec2 v_TexCoord;
 flat out float v_LodFade;
+//SE_CLUSTER_FETCH
 
 void main() {
-    mat4 model = uModel;
-    v_LodFade  = uLodFade;
+    mat4 model    = uModel;
+    vec3 position = a_Position;
+    vec2 texCoord = a_TexCoord;
+    v_LodFade     = uLodFade;
     if (uInstanced == 1) {
         model       = a_Instance;
         v_LodFade   = model[0][3];
         model[0][3] = 0.0, model[1][3] = 0.0, model[2][3] = 0.0;
     }
-    v_TexCoord = a_TexCoord;
+#ifdef SE_CLUSTER_FETCH
+    vec3 n, t, b;
+    if (uClusters == 1 && !seClusterFetch(model, position, n, texCoord, t, b)) {
+        gl_Position = seClusterNowhere();
+        return;
+    }
+#endif
+    v_TexCoord = texCoord;
     if (uShading == 5) {
         vec4  P0    = uShadingParams[0], P1 = uShadingParams[1];
         float s     = length(model[1].xyz);
@@ -97,12 +119,12 @@ void main() {
         float h     = (P1.x - P0.w) * s;
         float span  = h * length(d) + 0.5 * P0.z * s * max(L.y, 0.0);
         vec3  up    = normalize(cross(L, right));
-        vec3  world = foot + vec3(0.0, 0.5 * h, 0.0) + right * (a_Position.x * P0.z * s) + up * ((a_Position.y - 0.5) * span);
-        v_TexCoord  = (vec2(mod(view, P1.y), floor(view / P1.y + 1e-3)) + a_TexCoord) / P1.yz;
+        vec3  world = foot + vec3(0.0, 0.5 * h, 0.0) + right * (position.x * P0.z * s) + up * ((position.y - 0.5) * span);
+        v_TexCoord  = (vec2(mod(view, P1.y), floor(view / P1.y + 1e-3)) + texCoord) / P1.yz;
         gl_Position = uLightSpaceMatrix * vec4(world, 1.0);
         return;
     }
-    gl_Position = uLightSpaceMatrix * model * vec4(a_Position, 1.0);
+    gl_Position = uLightSpaceMatrix * model * vec4(position, 1.0);
 }
 )";
 
@@ -453,6 +475,7 @@ void SceneRenderer::BeginScene(const Camera& camera, const Matrix4& projection) 
     instancedSubmissions_.clear();
     skinnedSubmissions_.clear();
     lightPassesDone_ = false;
+    if (clusters_) clusters_->BeginScene();
 
     // Prepare directional light data and shadow matrix
     if (!sceneData_.directional_light.Active) {
@@ -503,6 +526,23 @@ void SceneRenderer::RenderLightPasses() {
     GLint target = 0, viewport[4];
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
     glGetIntegerv(GL_VIEWPORT, viewport);
+    // Cluster geometry: what of it is drawn this frame chosen on the GPU, from the camera, then a
+    // submission for each material list, drawn by every pass as any mesh is (DrawGeometry). Its
+    // sphere so wide that no culling of the CPU's leaves a list out: the GPU culls its clusters.
+    if (clusters_ && clusters_->Copies() > 0 && ClusterRenderer::Enabled()) {
+        clusters_->Select(sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, static_cast<float>(viewport[3]),
+                          std::max(cascadeFar_, sceneData_.ShadowDistance));
+        for (int list : clusters_->Lists()) {
+            const ClusterRenderer::Bucket& b = clusters_->GetBucket(list);
+            Submission                     s;
+            s.vertex_array    = clusters_->Stub();
+            s.material        = b.Shading;
+            s.textureMaterial = b.Look;
+            s.BoundingRadius  = 1e6f;
+            s.Cluster         = list;
+            sceneData_.Submissions.push_back(std::move(s));
+        }
+    }
     if (sceneData_.ShadowsEnabled) { 
         SE_PROFILE_GPU_COLOR("ShadowPass", ProfilerColors::Amethyst);
         // (Timed on the GPU: a start and an end each frame, read back two frames later, when the
@@ -536,6 +576,7 @@ void SceneRenderer::RenderLightPasses() {
     if (localGiSet_ && localGiOn_ && (localGi_ || !localGiPatches_.empty())) {
         if (!localGi_) localGi_ = std::make_unique<LocalGiPass>();
         localGiSpan_.Begin(stats_.LocalGiGpuMs);
+        localGi_->SetFeedback(localGiFeedback_);
         localGi_->Update(localGiPatches_, localGiCenter_, localGiDt_, occluderNodes_, occluderShapes_, occluderCount_, occluderStamp_);
         localGiSpan_.End();
         localGiSet_ = false;
@@ -557,6 +598,15 @@ void SceneRenderer::RenderLightPasses() {
         gbufferDrawn_ = true;
         // Light bounced off what is not baked, from the last frame's picture (BouncePass; SSGI
         // does the same further out, and takes its place when on).
+        // The moving light's first bounce, point by point, past what moves (LocalGiPass::First).
+        if (localGi_) {
+            if (localGiFirst_ && localGiOn_ && debugMode_ == 0)
+                localGi_->First(static_cast<uint32_t>(screenWidth_), static_cast<uint32_t>(screenHeight_), gbuffer_->GetDepthTexture(), gbuffer_->GetNormalTexture(),
+                                sceneData_.ProjectionMatrix * sceneData_.ViewMatrix, Vector4(sceneData_.ProjectionMatrix[2][2], sceneData_.ProjectionMatrix[3][2], 0.0f, 0.0f),
+                                Vector3(glm::inverse(sceneData_.ViewMatrix)[3]), localGiBlockers_,
+                                occluderNodes_, occluderShapes_, occluderCount_);
+            else localGi_->DropFirst();
+        }
         bounceReady_ = false;
         const bool ssgiOn = ssgiPass_ && ssgiPass_->IsReady();
         if (bounceReach_ > 0.0f && !ssgiOn && historyValid_ && historyTexture_ != 0 && debugMode_ == 0) {
@@ -566,7 +616,7 @@ void SceneRenderer::RenderLightPasses() {
                                                 Vector4(sceneData_.ProjectionMatrix[2][2], sceneData_.ProjectionMatrix[3][2], 0.0f, 0.0f), bounceReach_,
                                                 glm::dot(groundBounce_, groundBounce_) > 0.0f,
                                                 localGi_ && localGi_->Active() && localGiOn_ ? localGiLightPos_ : Vector4(0.0f), localGiLightDir_, occluderNodes_, occluderShapes_,
-                                                occluderCount_);
+                                                occluderCount_, localGiFeedback_ && localGi_ && localGi_->Active() && localGiOn_ ? localGi_.get() : nullptr);
         }
         
         // Voxelize from GBuffer for world-space GI
@@ -1221,6 +1271,11 @@ const SceneRenderer::BatchView& SceneRenderer::AllBatches() {
     return batchAll_;
 }
 
+ClusterRenderer& SceneRenderer::Clusters() {
+    if (!clusters_) clusters_ = std::make_unique<ClusterRenderer>();
+    return *clusters_;
+}
+
 const SceneRenderer::BatchView& SceneRenderer::CameraBatches() {
     if (!batchCameraReady_) {
         Frustum view;
@@ -1232,6 +1287,11 @@ const SceneRenderer::BatchView& SceneRenderer::CameraBatches() {
 }
 
 void SceneRenderer::DrawGeometry(Shader& shader, const Submission& s, const BatchView* view) {
+    // A cluster list: the camera's clusters for the camera's passes, the shadows' for the rest.
+    if (s.Cluster >= 0) {
+        if (clusters_) clusters_->Draw(shader, s.Cluster, view != &batchCamera_);
+        return;
+    }
     if (s.Batch < 0) {
         shader.setMat4("uModel", s.Transform);
         RenderCommand::DrawIndexed(s.vertex_array.get());
@@ -1631,7 +1691,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
     // What stands still, for the lamps' rays and the screen's reflections (traced_shadow.glsl):
     // set with no lamp too, the reflections follow it.
     if (localGi_) localGi_->Bind(shader, localGiOn_ && debugMode_ == 0);
-    else shader.setInt("uGiOn", 0);
+    else shader.setInt("uGiOn", 0), shader.setVec2("uGiFirstTexel", glm::vec2(0.0f));
     shader.setInt("uOccluderCount", occluderCount_);
     if (occluderCount_ > 0) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, occluderNodes_);
@@ -1702,9 +1762,9 @@ void SceneRenderer::SetStaticOccluders(const std::vector<Occluder>& shapes) {
         int32_t count;
     };
     struct Shape {
-        float centerKind[4], half[4], rotation[4];
+        float centerKind[4], half[4], rotation[4], color[4];
     };
-    static_assert(sizeof(Node) == 32 && sizeof(Shape) == 48, "laid out as std430 reads them");
+    static_assert(sizeof(Node) == 32 && sizeof(Shape) == 64, "laid out as std430 reads them");
     occluderCount_ = 0;
     for (OmniSlot& s : omniSlots_) s.ready = false;  // the cubes of what stands still are drawn anew (or left empty)
     if (shapes.empty()) {
@@ -1796,7 +1856,7 @@ void SceneRenderer::SetStaticOccluders(const std::vector<Occluder>& shapes) {
             nodes[static_cast<size_t>(at)].count = n;
             for (int k = first; k < last; ++k) {
                 const Occluder& s = shapes[static_cast<size_t>(items[static_cast<size_t>(k)].shape)];
-                out.push_back({{s.Center.x, s.Center.y, s.Center.z, static_cast<float>(s.Kind)}, {s.Half.x, s.Half.y, s.Half.z, 0.0f}, {s.Rotation.x, s.Rotation.y, s.Rotation.z, s.Rotation.w}});
+                out.push_back({{s.Center.x, s.Center.y, s.Center.z, static_cast<float>(s.Kind)}, {s.Half.x, s.Half.y, s.Half.z, 0.0f}, {s.Rotation.x, s.Rotation.y, s.Rotation.z, s.Rotation.w}, {s.Color.x, s.Color.y, s.Color.z, 0.0f}});
             }
             return;
         }
@@ -2037,17 +2097,29 @@ void SceneRenderer::DeleteTexture(uint32_t texture) {
 
 void SceneRenderer::ClearLightProbes() { probeOn_ = false; }
 
+// A shadow shader that also draws cluster geometry (ClusterRenderer): cluster_fetch.glsl in place
+// of its //SE_CLUSTER_FETCH line. Without that file the shader is built without it.
+static std::string WithClusterFetch(const char* source) {
+    std::string       s(source);
+    const std::string mark = "//SE_CLUSTER_FETCH";
+    const size_t      at   = s.find(mark);
+    if (at == std::string::npos) return s;
+    std::string fetch = ShaderPreprocessor::Process("#include \"../include/cluster_fetch.glsl\"\n", "assets/shaders/core");
+    if (fetch.find("seClusterFetch") == std::string::npos) fetch.clear();
+    return s.replace(at, mark.size(), fetch);
+}
+
 void SceneRenderer::InitializeShadowResources() {
     SE_LOG_INFO("Creating shadow resources ({}x{})", sceneData_.ShadowMapSize.x,
                 sceneData_.ShadowMapSize.y);
 
-    sceneData_.ShadowShader = std::make_shared<Shader>(kShadowVertexSource, kShadowFragmentSource);
+    sceneData_.ShadowShader = std::make_shared<Shader>(WithClusterFetch(kShadowVertexSource), kShadowFragmentSource);
     if (!sceneData_.ShadowShader || sceneData_.ShadowShader->getID() == 0) {
         SE_LOG_ERROR("Failed to create shadow shader");
         return;
     }
     try {
-        sceneData_.CutoutShadowShader = std::make_shared<Shader>(kCutoutShadowVertexSource, kCutoutShadowFragmentSource);
+        sceneData_.CutoutShadowShader = std::make_shared<Shader>(WithClusterFetch(kCutoutShadowVertexSource), kCutoutShadowFragmentSource);
         if (sceneData_.CutoutShadowShader->getID() == 0) sceneData_.CutoutShadowShader.reset();
     } catch (const std::exception& e) {
         SE_LOG_ERROR("Cut-out shadow shader: {}", e.what());

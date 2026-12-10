@@ -826,6 +826,31 @@ void ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, int w, 
     DeferDelete([buf, alloc]() { vmaDestroyBuffer(g->vma, buf, alloc); });
 }
 
+void ReadBuffer(Buffer& b, GLintptr offset, GLsizeiptr size, void* dst) {
+    if (!b.cur.buf || size <= 0 || !dst) return;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size  = static_cast<VkDeviceSize>(size);
+    bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VmaAllocationCreateInfo ac{};
+    ac.usage = VMA_MEMORY_USAGE_AUTO;
+    ac.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VkBuffer          buf   = VK_NULL_HANDLE;
+    VmaAllocation     alloc = nullptr;
+    VmaAllocationInfo info{};
+    if (vmaCreateBuffer(g->vma, &bi, &ac, &buf, &alloc, &info) != VK_SUCCESS) return;
+    EndScope();
+    Barrier();
+    VkBufferCopy region{};
+    region.srcOffset = b.cur.offset + static_cast<VkDeviceSize>(offset);
+    region.size      = static_cast<VkDeviceSize>(size);
+    vkCmdCopyBuffer(Cmd(), b.cur.buf, buf, 1, &region);
+    MarkWritten();
+    Flush(true);
+    vmaInvalidateAllocation(g->vma, alloc, 0, VK_WHOLE_SIZE);
+    std::memcpy(dst, info.pMappedData, static_cast<size_t>(size));
+    DeferDelete([buf, alloc]() { vmaDestroyBuffer(g->vma, buf, alloc); });
+}
+
 void CopyImage(Texture& src, GLint srcLevel, GLint sx, GLint sy, GLint sz, Texture& dst, GLint dstLevel, GLint dx,
                GLint dy, GLint dz, GLsizei w, GLsizei h, GLsizei d) {
     if (g->tracing) Trace("copy %s level %d -> %s level %d, %dx%dx%d", TexDesc(NameOf(src)).c_str(), srcLevel, TexDesc(NameOf(dst)).c_str(), dstLevel, w, h, d);

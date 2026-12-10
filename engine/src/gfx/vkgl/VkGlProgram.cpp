@@ -348,7 +348,8 @@ std::string StripIndex(const std::string& n) {
 // source. Kinds: "vkspirv" (a linked program's SPIR-V and the bindings its source declares),
 // "vkglsl" (a shader source that parses, so glCompileShader can skip the syntax check).
 // 2: storage blocks' binding points kept under "ssbo:" (version 1 had them under "ubo:").
-constexpr uint32_t kSpirvCacheVersion = 2;
+// 3: the stages' inputs and outputs matched by name (GetGlslIoMapper), not by declaration order.
+constexpr uint32_t kSpirvCacheVersion = 3;
 constexpr uint32_t kGlslangVersion = GLSLANG_VERSION_MAJOR * 10000 + GLSLANG_VERSION_MINOR * 100 + GLSLANG_VERSION_PATCH;
 
 struct ShaderStats {
@@ -455,7 +456,16 @@ bool CompileWithGlslang(Program& p, const std::vector<EShLanguage>& stages, cons
             declared["ssbo:" + StripIndex(u.name)] = std::max(u.getBinding(), 0);
         }
     }
-    if (!prog.mapIO()) {
+    // The stages' inputs and outputs matched by name, as GL matches them. (glslang's default
+    // mapper numbers each stage's in the order they are declared: a fragment shader that declared
+    // its inputs in another order than the vertex shader's outputs read the wrong ones, model.frag's
+    // v_Atlas2 the vertex shader's v_LodFade.)
+    // (The GLSL mapper needs its resolver given: glslang's own Vulkan-relaxed tests take the first
+    // stage's.)
+    std::unique_ptr<glslang::TIoMapper>      mapper(glslang::GetGlslIoMapper());
+    std::unique_ptr<glslang::TIoMapResolver> resolver;
+    for (int st = 0; st < EShLangCount && !resolver; ++st) resolver.reset(prog.getGlslIoResolver(static_cast<EShLanguage>(st)));
+    if (!resolver || !prog.mapIO(resolver.get(), mapper.get())) {
         p.log = std::string("binding assignment failed: ") + prog.getInfoLog();
         return false;
     }

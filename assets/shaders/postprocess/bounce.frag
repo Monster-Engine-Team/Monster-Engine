@@ -13,6 +13,14 @@
 
 #include "../include/traced_shadow.glsl"
 
+vec2 probeOct(vec3 d) {
+    d /= max(abs(d.x) + abs(d.y) + abs(d.z), 1e-9);
+    vec2 e = d.xy;
+    if (d.z < 0.0) e = (vec2(1.0) - abs(d.yx)) * vec2(d.x >= 0.0 ? 1.0 : -1.0, d.y >= 0.0 ? 1.0 : -1.0);
+    return e * 0.5 + 0.5;
+}
+#include "../include/local_gi.glsl"
+
 in vec2 vTexCoord;
 out vec4 FragColor;
 
@@ -28,6 +36,9 @@ uniform float uSkipGround;  // 1: what faces up is left out (the ground's bounce
 // lights there is not taken again from the picture. xyz where, w m it reaches (0: none); xyz the
 // way it points, w the cosine of its cone.
 uniform vec4  uGiLightPos, uGiLightDir;
+// 1: those probes also follow that light on off what stands still, every bounce (LocalGiPass's
+// feedback): what they light there (local_gi.glsl) is not taken again either.
+uniform int   uGiTake;
 
 const int   kRays  = 6;
 const int   kSteps = 6;
@@ -76,21 +87,29 @@ void main() {
             vec4 nm  = textureLod(uNormal, at, 0.0);
             vec3 met = normalize(nm.xyz);
             if (textureLod(uAlbedo, at, 0.0).a > 0.5 && nm.w < 1.5 && dot(met, d) < 0.15 && (uSkipGround < 0.5 || met.y < 0.85)) {
+                vec3 taken = vec3(0.0);
                 if (uGiLightPos.w > 0.0) {
                     // The surface met, where the picture has it: in the light's cone and standing
                     // still (a ray from here meets something still within a hand of it)?
                     vec4  mw  = uInvViewProj * vec4(at * 2.0 - 1.0, textureLod(uDepth, at, 0.0).r * 2.0 - 1.0, 1.0);
                     vec3  m   = mw.xyz / mw.w, lm = m - uGiLightPos.xyz, to = m - from;
                     float far = length(lm), len = length(to);
-                    if (far < uGiLightPos.w && dot(lm, uGiLightDir.xyz) > uGiLightDir.w * far && len > 1e-3) {
+                    bool  cone = far < uGiLightPos.w && dot(lm, uGiLightDir.xyz) > uGiLightDir.w * far;
+                    if ((cone || uGiTake != 0) && len > 1e-3) {
                         float still = closestStatic(from, to / len, len + 0.1);
-                        if (still < len + 0.099 && still > len - 0.15) break;
+                        if (still < len + 0.099 && still > len - 0.15) {
+                            if (cone) break;
+                            // Out of the cone: what the probes light it with is theirs to send on.
+                            vec3 facing, mirrored;
+                            localGi(m, met, met, facing, mirrored);
+                            taken = textureLod(uAlbedo, at, 0.0).rgb * facing * (1.0 / kPi);
+                        }
                     }
                 }
                 vec4 was = uPrevViewProj * vec4(q, 1.0);
                 vec2 uv  = was.xy / max(was.w, 1e-4) * 0.5 + 0.5;
                 if (was.w > 0.05 && all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {
-                    vec3 light = textureLod(uHistory, uv, 0.0).rgb;
+                    vec3 light = max(textureLod(uHistory, uv, 0.0).rgb - taken, vec3(0.0));
                     if (!any(isnan(light)) && !any(isinf(light))) sum += min(light, vec3(6.0));
                 }
             }

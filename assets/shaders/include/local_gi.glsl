@@ -12,6 +12,7 @@
 layout(binding = 32) uniform sampler2DArray uGiCoef;  // layers: red, green, blue; a probe at (x + z * nx, y + level * ny)
 layout(binding = 33) uniform sampler2D uGiReach;      // a tile a probe, laid out the same way: mean distance, mean of its square
 uniform int  uGiOn;
+uniform int  uGiBase;       // the first of the three layers read: 0 all the bounced light, 3 what came after the first bounce
 uniform vec4 uGiOrigin[2];  // xyz: a level's first probe; w: m between its probes
 uniform vec4 uGiInfo;       // xyz: probes along x, y, z; w: texels to a tile's side
 uniform vec4 uGiReachMax;   // x, y: the furthest a probe of each level measures; z: m off the surface a point reads at
@@ -54,6 +55,14 @@ float giLevel(int level, vec3 q, vec3 n, out vec4 cr, out vec4 cg, out vec4 cb) 
         if (wt <= 0.0) continue;
         ivec3 c    = base + o;
         ivec2 cell = ivec2(c.x + c.z * nx, c.y + level * ny);
+        ivec2 held = cell;
+#ifdef GI_HELD_SHIFT
+        // (The probes' light read where the box stood when it was summed: local_gi_gather.frag,
+        // reading the last frame's while the box may have moved since.)
+        ivec3 was = c + GI_HELD_SHIFT(level);
+        if (any(lessThan(was, ivec3(0))) || any(greaterThanEqual(was, ivec3(count + 0.5)))) continue;
+        held = ivec2(was.x + was.z * nx, was.y + level * ny);
+#endif
         vec3  to   = q - (uGiOrigin[level].xyz + vec3(c) * gap);
         float dist = length(to);
         vec3  dir  = dist > 1e-3 ? to / dist : vec3(0.0, 1.0, 0.0);
@@ -64,21 +73,22 @@ float giLevel(int level, vec3 q, vec3 n, out vec4 cr, out vec4 cg, out vec4 cb) 
             // A probe behind the surface itself (past its plane by more than the point is off it)
             // does not see it.
             if (dot(-to, n) < -uGiReachMax.z - 0.02) sees = 0.0;
-            // The probe's own reach that way ends short of the point: something may stand between.
-            // Where the reach's mean and spread (Chebyshev's bound) say the point is well hidden,
-            // it is; else a ray from the point to the probe through the world decides. (The bound
-            // alone let 1% of a lit probe's light through a 4 cm wall to the floor at its foot on
-            // the far side: a thin bright line along the seam.)
-            else if (dist > m.x && m.x < 0.98 * far) {
-                float var = abs(m.y - m.x * m.x), d = dist - m.x, c3 = var / (var + d * d);
-                sees = c3 * c3 * c3 < 1e-4 ? 0.0 : (occludedStatic(q, q - to) ? 0.0 : 1.0);
-            }
+            // Else a ray from the point to the probe through the world decides, always. (Asked
+            // only where the probe's own reach that way, a mean over a wide angle, ended short of
+            // the point, a hidden probe lit everything nearer than that mean: an arc on the wall
+            // round it. Skipped where the mean less twice its spread was longer, hidden probes
+            // still got in and the wall behind a pillar read 0.66 where the traced reference has
+            // 0.77. The mean and spread used to call a point hidden, Chebyshev's bound, let 1% of
+            // a lit probe's light through a 4 cm wall.)
+            // (Not even for the probes' own feedback, where the rays cost 0.7 ms: without them
+            // 0.4% of the room's light reached the chamber behind the 4 cm wall.)
+            else if (occludedStatic(q, q - to)) sees = 0.0;
             float wrap = (dot(-dir, n) + 1.0) * 0.5;
             wt *= wrap * wrap + 0.2;
         }
-        cr += (wt * sees) * texelFetch(uGiCoef, ivec3(cell, 0), 0);
-        cg += (wt * sees) * texelFetch(uGiCoef, ivec3(cell, 1), 0);
-        cb += (wt * sees) * texelFetch(uGiCoef, ivec3(cell, 2), 0);
+        cr += (wt * sees) * texelFetch(uGiCoef, ivec3(held, uGiBase), 0);
+        cg += (wt * sees) * texelFetch(uGiCoef, ivec3(held, uGiBase + 1), 0);
+        cb += (wt * sees) * texelFetch(uGiCoef, ivec3(held, uGiBase + 2), 0);
         total += wt * sees;
         whole += wt;
     }
@@ -87,6 +97,66 @@ float giLevel(int level, vec3 q, vec3 n, out vec4 cr, out vec4 cg, out vec4 cb) 
     float k = 1.0 / max(max(total, 0.25 * whole), 1e-6);
     cr *= k, cg *= k, cb *= k;
     return cover;
+}
+
+// The first bounce, summed point by point at half the picture's size (local_gi_first.frag): rgb
+// the light falling on the surface, a how far ahead of the eye. Read from the texels round this
+// fragment that lie as far ahead as it does (a body's edge does not take the wall's behind it).
+layout(binding = 34) uniform sampler2D uGiFirst;
+layout(binding = 35) uniform sampler2D uGiOpen;  // r, a: the shares of the light from all round and of what is mirrored that pass what moves; g, b: the normal there, folded
+layout(binding = 36) uniform sampler2D uGiLater;  // rgb: the bounces after the first, as the probes hold them there
+vec3 giOctDir(vec2 e) {
+    e = e * 2.0 - 1.0;
+    vec3 v = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (v.z < 0.0) v.xy = (vec2(1.0) - abs(v.yx)) * vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+    return normalize(v);
+}
+uniform vec2 uGiFirstTexel;  // one over the picture's size (0: none, and the probes hold every bounce)
+// rgb the first bounce; a the share of the later ones that passes what moves; `mirror`: the same
+// for what the surface mirrors.
+// `later`: the bounces after the first. `found`: false where no texel lies on this surface (glass,
+// what is drawn after the picture's depth was taken): the caller reads the probes itself.
+vec4 giFirst(vec3 n, out float mirror, out vec3 later, out bool found) {
+    mirror = 1.0, later = vec3(0.0), found = false;
+    if (uGiFirstTexel.x <= 0.0) return vec4(0.0, 0.0, 0.0, 1.0);
+    ivec2 size  = textureSize(uGiFirst, 0);
+    vec2  st    = gl_FragCoord.xy * uGiFirstTexel * vec2(size) - 0.5;
+    ivec2 base  = ivec2(floor(st));
+    vec2  f     = st - vec2(base);
+    float here  = 1.0 / gl_FragCoord.w;
+    vec4  sum   = vec4(0.0), nearest = vec4(0.0, 0.0, 0.0, 1.0);
+    float total = 0.0, least = 1e9, msum = 0.0, mnear = 1.0;
+    vec3  lsum  = vec3(0.0);
+    for (int k = 0; k < 4; ++k) {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        ivec2 at = clamp(base + o, ivec2(0), size - 1);
+        vec4  t  = texelFetch(uGiFirst, at, 0);
+        vec4  on = texelFetch(uGiOpen, at, 0);
+        vec4  v  = vec4(t.rgb, on.r);
+        float off = abs(t.a - here);
+        // (A texel of the same surface: as far ahead, and facing the same way. The light falling
+        // on two faces of one box differs as their normals do.)
+        float same = max(dot(giOctDir(on.gb), n), 0.0);
+        float w = mix(1.0 - f.x, f.x, float(o.x)) * mix(1.0 - f.y, f.y, float(o.y)) * exp(-off / (0.04 + 0.02 * here)) * same * same * same * same;
+        sum += v * w, msum += on.a * w, lsum += texelFetch(uGiLater, at, 0).rgb * w, total += w;
+        if (off < least) least = off, nearest = v, mnear = on.a;
+    }
+    mirror = msum / max(total, 1e-6), later = lsum / max(total, 1e-6), found = true;
+    if (total > 0.2) return sum / total;
+    // None of the four lies on this fragment's surface (the edge of something thin, a quarter of
+    // the picture's size away from its texels): the sixteen round it, by how far ahead alone.
+    sum = vec4(0.0), total = 0.0, msum = 0.0, lsum = vec3(0.0);
+    for (int k = 0; k < 16; ++k) {
+        ivec2 at = clamp(base + ivec2(k & 3, k >> 2) - 1, ivec2(0), size - 1);
+        vec4  t  = texelFetch(uGiFirst, at, 0);
+        vec4  on = texelFetch(uGiOpen, at, 0);
+        float same = max(dot(giOctDir(on.gb), n), 0.0);
+        float w  = exp(-abs(t.a - here) / (0.04 + 0.02 * here)) * (same * same * same * same + 1e-3);
+        sum += vec4(t.rgb, on.r) * w, msum += on.a * w, lsum += texelFetch(uGiLater, at, 0).rgb * w, total += w;
+    }
+    found  = total > 1e-4;
+    mirror = found ? msum / total : mnear, later = found ? lsum / total : vec3(0.0);
+    return found ? sum / total : nearest;
 }
 
 // The bounced light falling on a face at worldPos looking along n, and on one looking along r
