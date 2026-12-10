@@ -43,6 +43,35 @@ struct MeshLodOptions {
     const float* Normals      = nullptr;
     size_t       NormalStride = 0;
     float        NormalWeight = 0.5f;
+    // Other values a vertex carries that a collapse should not smear together: `ExtraCount` floats
+    // a vertex, `ExtraStride` bytes apart (which bones it follows, its colour). Two vertices far
+    // apart in them are joined last. Null: none.
+    const float* Extra        = nullptr;
+    size_t       ExtraStride  = 0;
+    int          ExtraCount   = 0;
+    float        ExtraWeight  = 0.05f;
+    // A closed mesh keeps its volume: a level that encloses less than this share less of it than
+    // the original (a head caving in, a limb thinning) is made again with half the error allowed,
+    // until it holds (or is not worth keeping). 0: not looked at. Only the closed parts of a mesh
+    // are counted (an open one encloses nothing).
+    float MaxVolumeLoss = 0.0f;
+    // The share allowed doubles (times this) with each level after the second: a level drawn from
+    // further off may give up more, as it covers fewer pixels. 1: the same for every level.
+    float VolumeLossGrowth = 1.0f;
+    float VolumeLossAt(int level) const {  // level: 0 the first coarser one
+        float share = MaxVolumeLoss;
+        for (int i = 1; i < level; ++i) share *= VolumeLossGrowth;
+        return share;
+    }
+    // Levels from `CautionFrom` on (0: the first coarser one; -1: none) are treated as straying
+    // `Caution` times as far as they do, so they are drawn only from that many times further off:
+    // for the coarsest levels, sound in shape but plainly faceted, kept for the far distance.
+    int   CautionFrom = -1;
+    float Caution     = 1.0f;
+    // From this level on (0: the first coarser one; -1: never) small parts not joined to the rest
+    // may be dropped whole once they are smaller than the error allowed, rather than be worn down
+    // to a few crooked triangles.
+    int PruneFrom = -1;
 };
 
 // A level of a mesh made of many small pieces (MeshLod::Thin): fewer of them, each grown.
@@ -75,6 +104,9 @@ class MeshLod {
     static std::vector<MeshThinLevel> ThinUncached(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount,
                                                    const std::vector<float>& keeps, float maxGrowth = 2.5f);
 
+    // The share of the mesh's enclosed volume a level keeps (1: all of it), counted over the parts of
+    // the mesh that are closed surfaces; 1 where it has none. What MaxVolumeLoss is held to.
+    static float VolumeKept(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount, const uint32_t* level, size_t levelCount);
     // How many pixels `error` covers seen from `distance` (a view `fovY` radians tall drawn `viewportHeight` pixels tall).
     static float Pixels(float error, float distance, float fovY, float viewportHeight);
     // The distance from which `error` covers `pixels` pixels.

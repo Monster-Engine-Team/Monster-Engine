@@ -3,6 +3,8 @@
 #include <glad/glad.h>
 
 #include "engine/Log.h"
+#include "engine/renderer/AutoLod.h"
+#include "engine/renderer/MeshLod.h"
 #include "engine/renderer/TextureMaterial.h"
 
 namespace se {
@@ -94,6 +96,39 @@ void SkinnedMesh::Create(const SkinnedSubMeshData& data) {
     glBindVertexArray(0);
     
     indexCount_ = static_cast<uint32_t>(data.Indices.size());
+
+    // The coarser levels: the same vertices (so the same skinning), fewer triangles each.
+    FreeLods();
+    {
+        for (const MeshLodLevel& level : AutoLod::SkinnedLevels(data)) {
+            uint32_t vao = 0, ebo = 0;
+            glGenVertexArrays(1, &vao);
+            glGenBuffers(1, &ebo);
+            glBindVertexArray(vao);
+            glBindBuffer(GL_ARRAY_BUFFER, vboId_);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, level.Indices.size() * sizeof(uint32_t), level.Indices.data(), GL_STATIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Position));
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Normal));
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, TexCoord));
+            glEnableVertexAttribArray(3);
+            glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Tangent));
+            glEnableVertexAttribArray(4);
+            glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Bitangent));
+            glEnableVertexAttribArray(5);
+            glVertexAttribIPointer(5, 4, GL_INT, stride, (void*)offsetof(SkinnedVertexGPU, BoneIds));
+            glEnableVertexAttribArray(6);
+            glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, BoneWeights));
+            glBindVertexArray(0);
+            lodVaos_.push_back(vao);
+            lodEbos_.push_back(ebo);
+            lodCounts_.push_back(static_cast<uint32_t>(level.Indices.size()));
+            lodErrors_.push_back(level.Error);
+        }
+    }
     
     SE_LOG_INFO("SkinnedMesh::Create: '{}' - {} vertices, {} indices", name_, gpuVertices.size(), indexCount_);
 }
@@ -106,7 +141,24 @@ void SkinnedMesh::Draw() const {
     glBindVertexArray(0);
 }
 
+void SkinnedMesh::Draw(int level) const {
+    if (level <= 0 || level >= LodCount()) return Draw();
+    glBindVertexArray(lodVaos_[static_cast<size_t>(level - 1)]);
+    glDrawElements(GL_TRIANGLES, lodCounts_[static_cast<size_t>(level - 1)], GL_UNSIGNED_INT, nullptr);
+    glBindVertexArray(0);
+}
+
+void SkinnedMesh::FreeLods() {
+    if (!lodVaos_.empty()) glDeleteVertexArrays(static_cast<GLsizei>(lodVaos_.size()), lodVaos_.data());
+    if (!lodEbos_.empty()) glDeleteBuffers(static_cast<GLsizei>(lodEbos_.size()), lodEbos_.data());
+    lodVaos_.clear();
+    lodEbos_.clear();
+    lodCounts_.clear();
+    lodErrors_.assign(1, 0.0f);
+}
+
 SkinnedMesh::~SkinnedMesh() {
+    FreeLods();
     if (vaoId_) glDeleteVertexArrays(1, &vaoId_);
     if (vboId_) glDeleteBuffers(1, &vboId_);
     if (eboId_) glDeleteBuffers(1, &eboId_);
@@ -118,11 +170,17 @@ SkinnedMesh::SkinnedMesh(SkinnedMesh&& other) noexcept
       vboId_(other.vboId_),
       eboId_(other.eboId_),
       material_(std::move(other.material_)),
-      indexCount_(other.indexCount_) {
+      indexCount_(other.indexCount_),
+      lodVaos_(std::move(other.lodVaos_)),
+      lodEbos_(std::move(other.lodEbos_)),
+      lodCounts_(std::move(other.lodCounts_)),
+      lodErrors_(std::move(other.lodErrors_)) {
     other.vaoId_ = 0;
     other.vboId_ = 0;
     other.eboId_ = 0;
     other.indexCount_ = 0;
+    other.lodVaos_.clear(), other.lodEbos_.clear(), other.lodCounts_.clear();
+    other.lodErrors_.assign(1, 0.0f);
 }
 
 SkinnedMesh& SkinnedMesh::operator=(SkinnedMesh&& other) noexcept {
@@ -130,6 +188,7 @@ SkinnedMesh& SkinnedMesh::operator=(SkinnedMesh&& other) noexcept {
         if (vaoId_) glDeleteVertexArrays(1, &vaoId_);
         if (vboId_) glDeleteBuffers(1, &vboId_);
         if (eboId_) glDeleteBuffers(1, &eboId_);
+        FreeLods();
         
         name_ = std::move(other.name_);
         vaoId_ = other.vaoId_;
@@ -137,11 +196,17 @@ SkinnedMesh& SkinnedMesh::operator=(SkinnedMesh&& other) noexcept {
         eboId_ = other.eboId_;
         material_ = std::move(other.material_);
         indexCount_ = other.indexCount_;
+        lodVaos_    = std::move(other.lodVaos_);
+        lodEbos_    = std::move(other.lodEbos_);
+        lodCounts_  = std::move(other.lodCounts_);
+        lodErrors_  = std::move(other.lodErrors_);
         
         other.vaoId_ = 0;
         other.vboId_ = 0;
         other.eboId_ = 0;
         other.indexCount_ = 0;
+        other.lodVaos_.clear(), other.lodEbos_.clear(), other.lodCounts_.clear();
+        other.lodErrors_.assign(1, 0.0f);
     }
     return *this;
 }

@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <glm.hpp>
 
@@ -19,6 +20,12 @@ struct SkinnedModelComponent {
     bool IsVisible = true;
     bool CastShadows = true;
     bool ReceiveShadows = true;
+    // The level each mesh was drawn at last frame (AutoLod: kept until another is clearly right).
+    std::vector<int> LodLevels;
+    // While a mesh hands over from one level to another: the level it is leaving (-1: none) and
+    // how far the hand-over has got, 0 to 1.
+    std::vector<int>   LodFrom;
+    std::vector<float> LodShare;
     
     // Transform corrections for imported models (e.g., FBX scale issues)
     glm::vec3 ModelScale{1.0f};

@@ -28,6 +28,13 @@ in mat3 v_TBN;
 
 out vec4 FragColor;
 
+// One level of detail handing over to another (RenderSystem, AutoLod): while it lasts both are
+// drawn, each pixel by one of them only, by a fixed pattern on the screen. 0: drawn whole; > 0:
+// the share of the pixels this level draws (the one coming in); < 0: the rest (the one going).
+// The pattern is model.frag's, so a character and what stands beside it hand over alike.
+uniform float uLodFade;
+float seLodDither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
 // Light Uniforms
 uniform vec3 uLightDirection;
 uniform vec3 uLightColor;
@@ -175,6 +182,10 @@ MaterialInputs getMaterialInputs(vec3 normal) {
 }
 
 void main() {
+    if (uLodFade != 0.0) {
+        float d = seLodDither(gl_FragCoord.xy);
+        if (uLodFade > 0.0 ? d >= uLodFade : d < -uLodFade) discard;
+    }
     // Normal mapping
     vec3 normal;
     if (uHasNormal == 1) {

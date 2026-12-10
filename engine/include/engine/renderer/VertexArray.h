@@ -47,6 +47,18 @@ class VertexArray {
     const glm::vec3& LocalBoundsMin() const { return boundsMin_; }
     const glm::vec3& LocalBoundsMax() const { return boundsMax_; }
 
+    // Coarser levels of this mesh (AutoLod.h): each a vertex array over the same vertex buffers
+    // with a shorter list of triangles. `errors`: how far each surface strays from this one's, in
+    // the mesh's units, this mesh's own (0) first, so one longer than `levels`. The render system
+    // draws the coarsest one that cannot be told from this at the distance it is seen from. None:
+    // always drawn as it is.
+    void SetLods(std::vector<std::shared_ptr<VertexArray>> levels, std::vector<float> errors) {
+        lods_      = std::move(levels);
+        lodErrors_ = std::move(errors);
+    }
+    const std::vector<std::shared_ptr<VertexArray>>& Lods() const { return lods_; }
+    const std::vector<float>&                        LodErrors() const { return lodErrors_; }
+
    private:
     glm::vec3                                  boundsMin_{0.0f}, boundsMax_{0.0f};
     bool                                       hasBounds_ = false;
@@ -55,6 +67,8 @@ class VertexArray {
     std::vector<std::shared_ptr<VertexBuffer>> vertexBuffers_;
     std::shared_ptr<IInstanceBuffer>           instanceBuffer_;
     std::shared_ptr<IndexBuffer>               indexBuffer_;
+    std::vector<std::shared_ptr<VertexArray>>  lods_;
+    std::vector<float>                         lodErrors_;
 };
 
 }  // namespace se

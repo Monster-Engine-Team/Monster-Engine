@@ -1,15 +1,21 @@
 #include "engine/ecs/RenderSystem.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <glad/glad.h>
 #include "engine/Log.h"
 #include "engine/core/ServiceLocator.h"
+#include "engine/core/Time.h"
 #include "engine/debug/FrameProfiler.h"
 #include "engine/ecs/AnimatorComponent.h"
 #include "engine/ecs/ModelComponent.h"
 #include "engine/ecs/Scene.h"
 #include "engine/ecs/SimpleComponents.h"
 #include "engine/ecs/SkinnedModelComponent.h"
+#include "engine/renderer/AutoLod.h"
 #include "engine/renderer/InstancedMesh.h"
 #include "engine/renderer/Material.h"
 #include "engine/renderer/MaterialInstance.h"
@@ -237,6 +243,29 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
 
     int skippedCount = 0;
 
+    // What the levels of detail are chosen by: the eye, how tall the view is in radians and in pixels.
+    const glm::vec3 lodEye = glm::vec3(glm::inverse(camera.getViewMatrix())[3]);
+    const float     lodFov = 2.0f * std::atan(1.0f / std::max(std::abs(projection[1][1]), 1e-4f));
+    GLint           lodViewport[4] = {0, 0, 1920, 1080};
+    glGetIntegerv(GL_VIEWPORT, lodViewport);
+    const float     lodHeight = static_cast<float>(std::max(lodViewport[3], 240));
+    AutoLodStats&   lodStats  = AutoLod::Stats();
+    lodStats = AutoLodStats{};
+    // The mesh of a component as it is drawn this frame: itself, or a coarser level of it.
+    auto lodOf = [&](MeshRenderComponent& meshRender, const glm::mat4& world) -> const std::shared_ptr<VertexArray>& {
+        const std::shared_ptr<VertexArray>& whole = meshRender.vertex_array;
+        if (whole->Lods().empty()) return whole;
+        float       scale = 1.0f;
+        const float dist  = AutoLod::Distance(*whole, world, lodEye, &scale);
+        const std::shared_ptr<VertexArray>& drawn = AutoLod::Pick(whole, dist, scale, lodFov, lodHeight, &meshRender.LodLevel);
+        if (whole->GetIndexBuffer() && drawn->GetIndexBuffer()) {
+            lodStats.Full  += whole->GetIndexBuffer()->GetCount() / 3;
+            lodStats.Drawn += drawn->GetIndexBuffer()->GetCount() / 3;
+        }
+        if (drawn != whole) ++lodStats.Coarser;
+        return drawn;
+    };
+
     // Group entities by (VertexArray, Material) for instancing
     // Entities with customTextureMaterial are stored separately for individual rendering
     struct TexturedMeshData {
@@ -267,12 +296,13 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
 
         // All MeshRenderComponent entities without custom textures use instanced batching
         // Color and emissive properties are stored in InstanceData
-        InstanceBatchKey key{meshRender.vertex_array.get(), meshRender.material.get()};
+        const std::shared_ptr<VertexArray>& drawnArray = lodOf(meshRender, transform.WorldMatrix);
+        InstanceBatchKey key{drawnArray.get(), meshRender.material.get()};
 
         // Cache shared_ptrs and properties on first encounter for this batch
         if (batchResources_.find(key) == batchResources_.end()) {
             batchResources_[key] = BatchResources{
-                meshRender.vertex_array,
+                drawnArray,
                 meshRender.material,
                 meshRender.EmissiveColor,
                 meshRender.EmissiveFactor
@@ -298,7 +328,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
             auto texMat = meshRender.customTextureMaterial;
             
             // Submit to scene renderer - it will handle texture binding and uniforms
-            sceneRenderer.Submit(meshRender.vertex_array, modelMaterial_, transform.WorldMatrix,
+            sceneRenderer.Submit(lodOf(meshRender, transform.WorldMatrix), modelMaterial_, transform.WorldMatrix,
                                  meshRender.CastShadows, meshRender.ReceiveShadows, 1.0f, texMat,
                                  meshRender.EmissiveColor, meshRender.EmissiveFactor);
         }
@@ -447,8 +477,12 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         const bool hasBones = animComp && animComp->HasBones();
         std::vector<glm::mat4> bones;
         if (hasBones) bones = animComp->GetBoneMatrices();
+        size_t meshIndex = 0;
         for (const auto& mesh : skinnedComp.model->GetMeshes()) {
-            sceneRenderer.SubmitSkinnedForShadow(mesh.GetVaoId(), mesh.GetIndexCount(), transform.WorldMatrix, bones, hasBones);
+            // (The level its colour is drawn at below, chosen there: the same triangles cast the shadow.)
+            const int level = meshIndex < skinnedComp.LodLevels.size() ? std::max(skinnedComp.LodLevels[meshIndex], 0) : 0;
+            ++meshIndex;
+            sceneRenderer.SubmitSkinnedForShadow(mesh.GetVaoId(level), mesh.GetIndexCount(level), transform.WorldMatrix, bones, hasBones);
         }
     }
     }
@@ -636,8 +670,45 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         shader->setFloat("uSubsurfacePower", 0.0f);
         shader->setFloat("uThickness", 0.0f);
 
+        // Each mesh at the level its distance needs: the coarsest whose error is under a pixel from
+        // here (the model's size is the transform's; its origin is at the feet, so the distance is
+        // taken to a point a metre up, less a metre for its reach).
+        const size_t meshCount = skinnedComp.model->GetMeshes().size();
+        if (skinnedComp.LodLevels.size() != meshCount) skinnedComp.LodLevels.assign(meshCount, -1);
+        if (skinnedComp.LodFrom.size() != meshCount) skinnedComp.LodFrom.assign(meshCount, -1), skinnedComp.LodShare.assign(meshCount, 0.0f);
+        const float lodStep = AutoLod::HandOver() > 0.0f ? std::clamp(Time::DeltaTime(), 0.0f, 0.1f) / AutoLod::HandOver() : 2.0f;
+        // SE_AUTO_LOD_SHOW_FADE=1: every mesh held half way between its two finest levels, to look at the hand-over.
+        static const bool showFade = [] {
+            const char* e = std::getenv("SE_AUTO_LOD_SHOW_FADE");
+            return e && e[0] == '1';
+        }();
+        const float lodScale = std::max({glm::length(glm::vec3(transform.WorldMatrix[0])), glm::length(glm::vec3(transform.WorldMatrix[1])), glm::length(glm::vec3(transform.WorldMatrix[2])), 1e-6f});
+        const float lodDist  = std::max(glm::distance(lodEye, glm::vec3(transform.WorldMatrix[3]) + glm::vec3(0.0f, 1.0f, 0.0f)) - 1.0f, 0.05f);
+        size_t      lodMesh  = 0;
+
         // Draw all meshes
         for (const auto& mesh : skinnedComp.model->GetMeshes()) {
+            int&   lodLevel = skinnedComp.LodLevels[lodMesh];
+            int&   lodFrom  = skinnedComp.LodFrom[lodMesh];
+            float& lodShare = skinnedComp.LodShare[lodMesh];
+            ++lodMesh;
+            // A hand-over under way is finished before another is begun: the level waits.
+            if (lodFrom < 0) {
+                const int before = lodLevel;
+                lodLevel         = AutoLod::Enabled() && mesh.LodCount() > 1
+                                       ? MeshLod::Select(mesh.LodErrors(), lodDist / lodScale, lodFov, lodHeight, AutoLod::Pixels(), lodLevel)
+                                       : 0;
+                // (Its first frame has nothing to hand over from.)
+                if (before >= 0 && before != lodLevel && lodStep < 1.0f) lodFrom = before, lodShare = 0.0f;
+            }
+            if (lodFrom >= 0) {
+                lodShare += lodStep;
+                if (lodShare >= 1.0f) lodFrom = -1, lodShare = 0.0f;
+            }
+            if (showFade && mesh.LodCount() > 1) lodLevel = 1, lodFrom = 0, lodShare = 0.5f;
+            lodStats.SkinnedFull  += mesh.GetIndexCount() / 3;
+            lodStats.SkinnedDrawn += mesh.GetIndexCount(lodLevel) / 3 + (lodFrom >= 0 ? mesh.GetIndexCount(lodFrom) / 3 : 0);
+            if (lodLevel > 0) ++lodStats.Coarser;
             auto texMat = mesh.GetMaterial();
             
             // Use MaterialInstance if available (new unified system)
@@ -710,7 +781,17 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
                 shader->setInt("uHasEmissive", hasEmissive);
             }
             
-            mesh.Draw();
+            if (lodFrom >= 0) {
+                // Both levels, each over its own share of the pixels: the one coming in, then the one going.
+                shader->setFloat("uLodFade", std::clamp(lodShare, 0.01f, 0.99f));
+                mesh.Draw(lodLevel);
+                shader->setFloat("uLodFade", -std::clamp(lodShare, 0.01f, 0.99f));
+                mesh.Draw(lodFrom);
+                shader->setFloat("uLodFade", 0.0f);
+            } else {
+                shader->setFloat("uLodFade", 0.0f);
+                mesh.Draw(lodLevel);
+            }
 
         }
         
@@ -725,6 +806,21 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         skinnedDebugCount++;
     }
     } // End SkinnedModelComponent scope
+
+    // SE_AUTO_LOD_LOG=1: what the levels of detail saved, once every two seconds or so.
+    {
+        static const bool log = [] {
+            const char* e = std::getenv("SE_AUTO_LOD_LOG");
+            return e && e[0] == '1';
+        }();
+        static uint32_t frame = 0;
+        if (log && ++frame % 120 == 0) {
+            std::printf("## autolod static %llu / %llu triangles, skinned %llu / %llu, %u submissions below their finest level\n",
+                        static_cast<unsigned long long>(lodStats.Drawn), static_cast<unsigned long long>(lodStats.Full),
+                        static_cast<unsigned long long>(lodStats.SkinnedDrawn), static_cast<unsigned long long>(lodStats.SkinnedFull), lodStats.Coarser);
+            std::fflush(stdout);
+        }
+    }
 
     sceneRenderer.EndScene();
     sceneRenderer.FinishFrame();  // Execute post-processing after all rendering is complete

@@ -19,7 +19,7 @@ namespace {
 // The levels are kept in the DiskCache, keyed by everything they are made from. Raise this when
 // what Build or Thin makes changes for the same input: an edit of BuildUncached or ThinUncached
 // below. The meshoptimizer version is in the key on its own.
-constexpr uint32_t kCacheVersion = 1;
+constexpr uint32_t kCacheVersion = 4;
 constexpr int      kMeshopt      = MESHOPTIMIZER_VERSION;
 
 // The bytes of `count` elements of `size` bytes, `stride` bytes apart.
@@ -41,6 +41,11 @@ std::vector<MeshLodLevel> MeshLod::Build(const float* positions, size_t vertexCo
         key.Pod(options.NormalStride).Pod(options.NormalWeight);
         AddStrided(key, options.Normals, vertexCount, options.NormalStride, 3 * sizeof(float));
     }
+    if (options.Extra && options.ExtraStride > 0 && options.ExtraCount > 0) {
+        key.Pod(options.ExtraStride).Pod(options.ExtraCount).Pod(options.ExtraWeight);
+        AddStrided(key, options.Extra, vertexCount, options.ExtraStride, static_cast<size_t>(options.ExtraCount) * sizeof(float));
+    }
+    key.Pod(options.MaxVolumeLoss).Pod(options.PruneFrom).Pod(options.VolumeLossGrowth).Pod(options.CautionFrom).Pod(options.Caution);
     if (CacheBlob blob = DiskCache::Open("meshlod", kCacheVersion, key.Value())) {
         SE_LOAD_SCOPE("MeshLod::Build cache read");
         BlobReader                in(blob.Data(), blob.Size());
@@ -99,34 +104,120 @@ std::vector<MeshThinLevel> MeshLod::Thin(const float* positions, size_t vertexCo
     return levels;
 }
 
+namespace {
+// Which vertices lie on a closed part of the mesh: a part (what its triangles join up through
+// vertices in the same place) every edge of which has a triangle on each side. A character is
+// such parts and a few open ones (a cap, a card); only the closed ones enclose a volume.
+std::vector<uint8_t> ClosedVertices(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount) {
+    std::vector<uint32_t> welded(indexCount);
+    meshopt_generateShadowIndexBuffer(welded.data(), indices, indexCount, positions, vertexCount, 3 * sizeof(float), stride);
+    std::vector<uint32_t> weldOf(vertexCount, UINT32_MAX), parent(vertexCount);
+    std::iota(parent.begin(), parent.end(), 0u);
+    for (size_t i = 0; i < indexCount; ++i) weldOf[indices[i]] = welded[i];
+    auto find = [&](uint32_t v) {
+        while (parent[v] != v) v = parent[v] = parent[parent[v]];
+        return v;
+    };
+    std::unordered_map<uint64_t, int> edges;
+    edges.reserve(indexCount);
+    for (size_t i = 0; i + 2 < indexCount; i += 3) {
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t a = welded[i + static_cast<size_t>(k)], b = welded[i + static_cast<size_t>((k + 1) % 3)];
+            if (a == b) continue;
+            parent[find(a)] = find(b);
+            // One way round adds, the other takes away: a closed surface leaves every edge at nought.
+            edges[(static_cast<uint64_t>(std::min(a, b)) << 32) | std::max(a, b)] += a < b ? 1 : -1;
+        }
+    }
+    std::vector<uint8_t> open(vertexCount, 0), closed(vertexCount, 0);
+    for (const auto& [edge, n] : edges) {
+        if (n != 0) open[find(static_cast<uint32_t>(edge >> 32))] = 1;
+    }
+    for (size_t v = 0; v < vertexCount; ++v) closed[v] = weldOf[v] != UINT32_MAX && !open[find(weldOf[v])];
+    return closed;
+}
+// The volume the triangles on closed parts enclose.
+double EnclosedBy(const float* positions, size_t stride, const uint32_t* indices, size_t indexCount, const std::vector<uint8_t>& closed) {
+    auto at = [&](uint32_t i) {
+        const float* p = reinterpret_cast<const float*>(reinterpret_cast<const unsigned char*>(positions) + static_cast<size_t>(i) * stride);
+        return glm::dvec3(p[0], p[1], p[2]);
+    };
+    double v = 0.0;
+    for (size_t i = 0; i + 2 < indexCount; i += 3) {
+        if (!closed[indices[i]]) continue;
+        v += glm::dot(at(indices[i]), glm::cross(at(indices[i + 1]), at(indices[i + 2])));
+    }
+    return std::abs(v) / 6.0;
+}
+}  // namespace
+
+float MeshLod::VolumeKept(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount, const uint32_t* level, size_t levelCount) {
+    if (!positions || !indices || !level || vertexCount < 3) return 1.0f;
+    const std::vector<uint8_t> closed = ClosedVertices(positions, vertexCount, stride, indices, indexCount);
+    const double               whole  = EnclosedBy(positions, stride, indices, indexCount, closed);
+    return whole > 0.0 ? static_cast<float>(EnclosedBy(positions, stride, level, levelCount, closed) / whole) : 1.0f;
+}
+
 std::vector<MeshLodLevel> MeshLod::BuildUncached(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount,
                                                  const MeshLodOptions& options) {
     SE_LOAD_SCOPE("MeshLod::Build (simplify)");
     std::vector<MeshLodLevel> levels;
     if (!positions || !indices || vertexCount < 3 || indexCount < 3) return levels;
-    const float           scale = meshopt_simplifyScale(positions, vertexCount, stride);
-    const unsigned int    flags = options.LockBorder ? meshopt_SimplifyLockBorder : 0u;
-    const float           weights[3] = {options.NormalWeight, options.NormalWeight, options.NormalWeight};
+    const float scale = meshopt_simplifyScale(positions, vertexCount, stride);
+    // What a collapse is weighed by besides where the vertices are: the normals, then the extras.
+    const bool         normals = options.Normals && options.NormalStride > 0;
+    const bool         extras  = options.Extra && options.ExtraStride > 0 && options.ExtraCount > 0;
+    const int          count   = std::min((normals ? 3 : 0) + (extras ? options.ExtraCount : 0), 32);
+    std::vector<float> attributes, weights;
+    if (count > 0) {
+        attributes.resize(vertexCount * static_cast<size_t>(count));
+        for (size_t v = 0; v < vertexCount; ++v) {
+            float* out = &attributes[v * static_cast<size_t>(count)];
+            int    k   = 0;
+            if (normals) {
+                const float* n = reinterpret_cast<const float*>(reinterpret_cast<const unsigned char*>(options.Normals) + v * options.NormalStride);
+                out[k++] = n[0], out[k++] = n[1], out[k++] = n[2];
+            }
+            if (extras) {
+                const float* e = reinterpret_cast<const float*>(reinterpret_cast<const unsigned char*>(options.Extra) + v * options.ExtraStride);
+                for (int i = 0; i < options.ExtraCount && k < count; ++i) out[k++] = e[i];
+            }
+        }
+        for (int k = 0; k < count; ++k) weights.push_back(normals && k < 3 ? options.NormalWeight : options.ExtraWeight);
+    }
+    // The volume is watched only where there is one to watch.
+    const std::vector<uint8_t> closed = options.MaxVolumeLoss > 0.0f ? ClosedVertices(positions, vertexCount, stride, indices, indexCount) : std::vector<uint8_t>();
+    const double               whole  = closed.empty() ? 0.0 : EnclosedBy(positions, stride, indices, indexCount, closed);
+    const bool                 watch  = whole > 0.0;
     std::vector<uint32_t> work(indexCount);
     size_t                before = indexCount;
+    int                   number = 0;
     for (float ratio : options.Ratios) {
         const size_t target = std::max<size_t>(static_cast<size_t>(static_cast<double>(indexCount) * std::clamp(ratio, 0.0f, 1.0f)) / 3 * 3, 3);
+        const int    here   = number++;
         if (target >= before) continue;
-        float  error = 0.0f;
+        const unsigned int flags = (options.LockBorder ? meshopt_SimplifyLockBorder : 0u) | (options.PruneFrom >= 0 && here >= options.PruneFrom ? meshopt_SimplifyPrune : 0u);
+        float  error = 0.0f, limit = options.MaxError;
         size_t got   = 0;
         // Every level from the original, not from the level before it: the errors do not add up.
-        if (options.Normals && options.NormalStride > 0) {
-            got = meshopt_simplifyWithAttributes(work.data(), indices, indexCount, positions, vertexCount, stride, options.Normals, options.NormalStride, weights, 3, nullptr, target,
-                                                 options.MaxError, flags, &error);
-        } else {
-            got = meshopt_simplify(work.data(), indices, indexCount, positions, vertexCount, stride, target, options.MaxError, flags, &error);
+        for (int attempt = 0; attempt < 6; ++attempt) {
+            if (count > 0) {
+                got = meshopt_simplifyWithAttributes(work.data(), indices, indexCount, positions, vertexCount, stride, attributes.data(), static_cast<size_t>(count) * sizeof(float),
+                                                     weights.data(), static_cast<size_t>(count), nullptr, target, limit, flags, &error);
+            } else {
+                got = meshopt_simplify(work.data(), indices, indexCount, positions, vertexCount, stride, target, limit, flags, &error);
+            }
+            if (!watch || whole <= 0.0 || got < 3) break;
+            const double kept = EnclosedBy(positions, stride, work.data(), got, closed) / whole;
+            if (std::abs(1.0 - kept) <= static_cast<double>(options.VolumeLossAt(here))) break;
+            limit *= 0.5f;  // it caved in (or swelled): allow less, and take what triangles that leaves
         }
         // Worth having only if it is a good deal smaller than the one before.
         if (got < 3 || static_cast<double>(got) > static_cast<double>(before) * 0.85) break;
         MeshLodLevel level;
         level.Indices.resize(got);
         meshopt_optimizeVertexCache(level.Indices.data(), work.data(), got, vertexCount);
-        level.Error = error * scale;
+        level.Error = error * scale * (options.CautionFrom >= 0 && here >= options.CautionFrom ? std::max(options.Caution, 1.0f) : 1.0f);
         // (Errors grow with the level: Select leans on it.)
         if (!levels.empty()) level.Error = std::max(level.Error, levels.back().Error);
         levels.push_back(std::move(level));

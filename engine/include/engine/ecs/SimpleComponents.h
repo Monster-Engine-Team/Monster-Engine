@@ -150,6 +150,7 @@ struct MeshRenderComponent {
     bool                         IsVisible      = true;
     bool                         CastShadows    = true;
     bool                         ReceiveShadows = true;
+    int                          LodLevel       = -1;  // the level drawn last (AutoLod), -1 before the first
     
     // Emissive properties for GI
     Vector3                      EmissiveColor{0.0f, 0.0f, 0.0f};  // RGB emissive color
