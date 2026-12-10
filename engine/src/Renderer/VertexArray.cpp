@@ -3,6 +3,7 @@
 #include <glad/glad.h>
 
 #include "engine/Log.h"
+#include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/IInstanceBuffer.h"
 
 namespace se {
@@ -33,6 +34,7 @@ VertexArray::VertexArray() {
 }
 
 VertexArray::~VertexArray() {
+    if (cluster_.mesh >= 0) AutoClusters::Forget(cluster_.mesh, cluster_.generation);  // (its cluster geometry goes at the next frame)
     glDeleteVertexArrays(1, &rendererId_);
 }
 

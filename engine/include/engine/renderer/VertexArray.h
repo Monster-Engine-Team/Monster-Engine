@@ -59,6 +59,17 @@ class VertexArray {
     const std::vector<std::shared_ptr<VertexArray>>& Lods() const { return lods_; }
     const std::vector<float>&                        LodErrors() const { return lodErrors_; }
 
+    // This mesh as cluster geometry (AutoClusters.h): where its making is, and its number in the
+    // scene's ClusterRenderer once made.
+    struct ClusterSlot {
+        enum State : uint8_t { kUnseen, kBuilding, kReady, kRefused };
+        State    state      = kUnseen;
+        int      mesh       = -1;
+        uint32_t generation = 0;  // the ClusterRenderer's (ClusterRenderer::Generation) when it was made
+    };
+    ClusterSlot&       Cluster() { return cluster_; }
+    const ClusterSlot& Cluster() const { return cluster_; }
+
    private:
     glm::vec3                                  boundsMin_{0.0f}, boundsMax_{0.0f};
     bool                                       hasBounds_ = false;
@@ -69,6 +80,7 @@ class VertexArray {
     std::shared_ptr<IndexBuffer>               indexBuffer_;
     std::vector<std::shared_ptr<VertexArray>>  lods_;
     std::vector<float>                         lodErrors_;
+    ClusterSlot                                cluster_;
 };
 
 }  // namespace se

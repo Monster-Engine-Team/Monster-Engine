@@ -1,5 +1,7 @@
 #include "engine/renderer/Buffer.h"
 
+#include "engine/renderer/AutoClusters.h"
+
 #include <glad/glad.h>
 
 #include <stdexcept>
@@ -101,13 +103,17 @@ void BufferLayout::CalculateOffsetsAndStride() {
 
 // ========== VertexBuffer ==========
 
-VertexBuffer::VertexBuffer(const void* vertices, uint32_t size) {
+VertexBuffer::VertexBuffer(const void* vertices, uint32_t size) : size_(size) {
     glGenBuffers(1, &rendererId_);
     glBindBuffer(GL_ARRAY_BUFFER, rendererId_);
     glBufferData(GL_ARRAY_BUFFER, size, vertices, GL_STATIC_DRAW);
+    if (vertices && size > 0 && AutoClusters::Enabled()) {
+        const auto* bytes = static_cast<const uint8_t*>(vertices);
+        cpu_.assign(bytes, bytes + size);
+    }
 }
 
-VertexBuffer::VertexBuffer(uint32_t size) {
+VertexBuffer::VertexBuffer(uint32_t size) : size_(size), dynamic_(true) {
     glGenBuffers(1, &rendererId_);
     glBindBuffer(GL_ARRAY_BUFFER, rendererId_);
     glBufferData(GL_ARRAY_BUFFER, size, nullptr, GL_DYNAMIC_DRAW);
@@ -126,6 +132,8 @@ void VertexBuffer::Unbind() const {
 }
 
 void VertexBuffer::SetData(const void* data, uint32_t size) {
+    dynamic_ = true;
+    ReleaseCpuCopy();
     glBindBuffer(GL_ARRAY_BUFFER, rendererId_);
     glBufferSubData(GL_ARRAY_BUFFER, 0, size, data);
 }
@@ -133,6 +141,7 @@ void VertexBuffer::SetData(const void* data, uint32_t size) {
 // ========== IndexBuffer ==========
 
 IndexBuffer::IndexBuffer(const uint32_t* indices, uint32_t count) : count_(count) {
+    if (indices && count > 0 && AutoClusters::Enabled()) cpu_.assign(indices, indices + count);
     glGenBuffers(1, &rendererId_);
     // GL_ELEMENT_ARRAY_BUFFER is state of whichever vertex array is bound right now, and that is
     // usually the last mesh created or drawn: uploading through it would silently replace that

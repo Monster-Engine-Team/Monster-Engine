@@ -88,9 +88,21 @@ class VertexBuffer {
         layout_ = layout;
     }
 
+    // Whether its vertices change after it is made (made by size, or given new data since): what
+    // changes is never made cluster geometry (AutoClusters.h).
+    bool IsDynamic() const { return dynamic_; }
+    uint32_t GetSize() const { return size_; }
+    // A copy of the vertices it was made with, kept while AutoClusters may still want them (null:
+    // none, or let go). ReleaseCpuCopy lets it go.
+    const std::vector<uint8_t>* CpuCopy() const { return cpu_.empty() ? nullptr : &cpu_; }
+    void ReleaseCpuCopy() { std::vector<uint8_t>().swap(cpu_); }
+
    private:
-    uint32_t     rendererId_;
-    BufferLayout layout_;
+    uint32_t             rendererId_;
+    BufferLayout         layout_;
+    uint32_t             size_    = 0;
+    bool                 dynamic_ = false;
+    std::vector<uint8_t> cpu_;
 };
 
 // Index Buffer
@@ -105,10 +117,14 @@ class IndexBuffer {
     uint32_t GetCount() const {
         return count_;
     }
+    // The indices it was made with, kept as VertexBuffer::CpuCopy is (null: none, or let go).
+    const std::vector<uint32_t>* CpuCopy() const { return cpu_.empty() ? nullptr : &cpu_; }
+    void ReleaseCpuCopy() { std::vector<uint32_t>().swap(cpu_); }
 
    private:
-    uint32_t rendererId_;
-    uint32_t count_;
+    uint32_t              rendererId_;
+    uint32_t              count_;
+    std::vector<uint32_t> cpu_;
 };
 
 }  // namespace se

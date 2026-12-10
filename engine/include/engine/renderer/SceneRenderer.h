@@ -30,6 +30,7 @@ namespace se {
 // Forward declaration
 struct TextureMaterial;
 class ClusterRenderer;
+class AutoClusters;
 
 struct RenderStats {
     uint32_t DrawCalls        = 0;
@@ -544,6 +545,8 @@ class SceneRenderer {
     // Cluster geometry (ClusterRenderer.h): meshes added once, their copies placed each frame
     // between BeginScene and EndScene; drawn in every pass as the scene's own meshes are.
     ClusterRenderer& Clusters();
+    // Every static mesh submitted made cluster geometry and drawn as it (AutoClusters.h).
+    AutoClusters& AutoClustering();
     bool IsCSMEnabled() const { return csmEnabled_; }
     void SetVisualizeCascades(bool enabled) { visualizeCascades_ = enabled; }
     bool IsVisualizeCascadesEnabled() const { return visualizeCascades_; }
@@ -658,6 +661,11 @@ class SceneRenderer {
     uint32_t occluderNodes_ = 0, occluderShapes_ = 0, occluderStamp_ = 0;
     std::unique_ptr<LocalGiPass> localGi_;
     std::unique_ptr<ClusterRenderer> clusters_;
+    std::unique_ptr<AutoClusters>    autoClusters_;
+    // Submit without AutoClusters: drawn as it is.
+    void SubmitPlain(const std::shared_ptr<VertexArray>& vertexArray, const std::shared_ptr<Material>& material, const Matrix4& transform,
+                     bool castsShadows, bool receiveShadows, float boundingRadius, const std::shared_ptr<TextureMaterial>& textureMaterial,
+                     const Vector3& emissiveColor, float emissiveFactor);
     bool                         localGiFeedback_ = false, localGiFirst_ = false;
     std::vector<LocalGiPass::Blocker> localGiBlockers_;
     std::vector<LocalGiPatch>   localGiPatches_;

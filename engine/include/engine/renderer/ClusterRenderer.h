@@ -18,10 +18,16 @@
  *
  * SceneRenderer owns one (SceneRenderer::Clusters()) and submits a material list as it submits
  * any mesh. SE_CLUSTERS=0 turns the whole of it off: nothing placed is drawn.
+ *
+ * A copy may be drawn with a look of its own (Place with a Look): each mesh then has a material
+ * list for each look it is placed with, made the first time. AutoClusters (AutoClusters.h) adds
+ * every static mesh the scene submits this way.
  */
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -40,11 +46,22 @@ struct ModelVertex;
 
 class ClusterRenderer {
    public:
-    // One material of one mesh: one indirect draw a pass.
+    // One material of one mesh, in one look: one indirect draw a pass.
     struct Bucket {
         int                              Mesh = -1;
         std::shared_ptr<Material>        Shading;  // the scene pass's (its shader, its maps)
         std::shared_ptr<TextureMaterial> Look;
+        glm::vec3                        Emissive{0.0f};  // as SceneRenderer::Submit takes them
+        float                            EmissiveFactor = 0.0f;
+        bool                             ReceiveShadows = true;
+    };
+    // How a copy is drawn, all of its mesh's materials alike (SceneRenderer::Submit's arguments).
+    struct Look {
+        std::shared_ptr<Material>        Shading;
+        std::shared_ptr<TextureMaterial> Texture;
+        glm::vec3                        Emissive{0.0f};
+        float                            EmissiveFactor = 0.0f;
+        bool                             ReceiveShadows = true;
     };
     // What the last Select chose (ReadStats: read back from the GPU).
     struct Stats {
@@ -67,13 +84,22 @@ class ClusterRenderer {
 
     // A mesh: its vertices (the clusters' triangles index them), its clusters, and for each of its
     // materials (ClusterMeshCluster::Material) the scene material and look it is drawn with.
-    // Returns its number, -1 if it has nothing to draw.
+    // `lightUVs`: each vertex's place in the lightmap, or null for none. Returns its number, -1 if
+    // it has nothing to draw.
     int Add(const ModelVertex* vertices, size_t vertexCount, const ClusterMesh& mesh, const std::vector<std::shared_ptr<Material>>& shading,
-            const std::vector<std::shared_ptr<TextureMaterial>>& looks);
+            const std::vector<std::shared_ptr<TextureMaterial>>& looks, const glm::vec2* lightUVs = nullptr);
     void Clear();  // every mesh gone (their numbers no longer mean anything)
-    // A copy of `mesh` drawn this frame.
+    uint32_t Generation() const { return generation_; }  // one more at each Clear
+    // Mesh `mesh` gone: its vertices, clusters and lists let go; the other meshes keep their
+    // numbers. This frame's copies go too (call it before any is placed).
+    void Remove(int mesh);
+    void Remove(const std::vector<int>& meshes);  // many at once (one pass over everything)
+    // A copy of `mesh` drawn this frame, with the materials Add was given or in `look`.
     void   Place(int mesh, const glm::mat4& world, bool castsShadows = true);
+    void   Place(int mesh, const glm::mat4& world, bool castsShadows, const Look& look);
     size_t Copies() const { return copies_.size(); }
+    size_t Meshes() const { return meshes_.size() - deadMeshes_; }  // added and not removed
+    size_t Vertices() const { return vertices_.size(); }
     void   BeginScene();  // the last frame's copies go
 
     // Chooses, on the GPU, what is drawn this frame: after every copy is placed, before any pass.
@@ -82,6 +108,9 @@ class ClusterRenderer {
     // The material lists with copies this frame, and what each is.
     const std::vector<int>& Lists() const { return drawnBuckets_; }
     const Bucket&           GetBucket(int b) const { return buckets_[static_cast<size_t>(b)]; }
+    // A sphere around this frame's copies in list `b` (each pass leaves out a list none of whose
+    // copies it can see).
+    glm::vec4 ListSphere(int b) const;
     // Draws list `bucket` with `shader` (bound, its pass's uniforms set): the shadows' clusters or the camera's.
     void Draw(Shader& shader, int bucket, bool shadow);
     // A vertex array that stands for a list in a submission (it draws nothing of its own).
@@ -120,28 +149,38 @@ class ClusterRenderer {
     };
     struct MeshInfo {
         uint32_t  firstCluster = 0, clusterCount = 0, firstBucket = 0, bucketCount = 0, leafClusters = 0;
+        uint32_t  firstVertex = 0, vertexCount = 0, firstIndex = 0, indexCount = 0;
         uint64_t  triangles = 0;
         glm::vec4 sphere{0.0f};  // around all of it, in its own space
+        bool      dead = false;  // Removed
     };
+    // A mesh's material lists for one look: mesh, shading, texture, emissive, factor, receives shadows.
+    using LookKey = std::tuple<int, const void*, const void*, float, float, float, float, bool>;
     struct List {  // one of the two each frame: what the camera sees, what casts shadows
         uint32_t visible = 0, buckets = 0, commands = 0, draws = 0;  // GL buffers
         size_t   capacity = 0, bucketCapacity = 0;
     };
     void Upload();
+    void PlaceAt(int mesh, uint32_t firstBucket, const glm::mat4& world, bool castsShadows);
     void Grow(List& list, size_t capacity, size_t limit);
     void Run(List& list, bool shadow, const glm::mat4& view, float lodScale, float nearPlane, const glm::vec4* planes, const glm::vec3& eye, float reach);
 
     std::vector<GpuVertex>  vertices_;
+    std::vector<glm::vec2>  lightUVs_;  // one a vertex (negative: none)
     std::vector<uint32_t>   indices_;
     std::vector<GpuCluster> clusters_;
     std::vector<MeshInfo>   meshes_;
     std::vector<Bucket>     buckets_;
     std::vector<GpuCopy>    copies_;
     std::vector<uint8_t>    bucketUsed_;
+    std::vector<glm::vec3>  bucketLo_, bucketHi_;  // this frame's copies' spheres, list by list
     std::vector<int>        drawnBuckets_;
+    std::map<LookKey, uint32_t> looks_;  // a look's lists, after the mesh's own
+    size_t                  deadMeshes_ = 0;
+    uint32_t                generation_ = 0;
     bool                    dirty_ = false, reportAsked_ = false, reportReady_ = false;
     Stats                   report_;
-    uint32_t                vertexBuf_ = 0, indexBuf_ = 0, clusterBuf_ = 0, copyBuf_ = 0;
+    uint32_t                vertexBuf_ = 0, lightUVBuf_ = 0, indexBuf_ = 0, clusterBuf_ = 0, copyBuf_ = 0;
     List                    lists_[2];
     uint64_t                tested_ = 0, fullTriangles_ = 0, leafTotal_ = 0;
     std::shared_ptr<ComputeShader> select_;

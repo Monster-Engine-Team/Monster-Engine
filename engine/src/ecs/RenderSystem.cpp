@@ -15,6 +15,7 @@
 #include "engine/ecs/Scene.h"
 #include "engine/ecs/SimpleComponents.h"
 #include "engine/ecs/SkinnedModelComponent.h"
+#include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/AutoLod.h"
 #include "engine/renderer/InstancedMesh.h"
 #include "engine/renderer/Material.h"
@@ -254,7 +255,8 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
     // The mesh of a component as it is drawn this frame: itself, or a coarser level of it.
     auto lodOf = [&](MeshRenderComponent& meshRender, const glm::mat4& world) -> const std::shared_ptr<VertexArray>& {
         const std::shared_ptr<VertexArray>& whole = meshRender.vertex_array;
-        if (whole->Lods().empty()) return whole;
+        // (Made cluster geometry, or still to be: the whole mesh, its detail chosen cluster by cluster.)
+        if (whole->Lods().empty() || AutoClusters::Wanted(*whole)) return whole;
         float       scale = 1.0f;
         const float dist  = AutoLod::Distance(*whole, world, lodEye, &scale);
         const std::shared_ptr<VertexArray>& drawn = AutoLod::Pick(whole, dist, scale, lodFov, lodHeight, &meshRender.LodLevel);

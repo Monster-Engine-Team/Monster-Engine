@@ -20,7 +20,7 @@ namespace se {
 namespace {
 
 // Binding points of the storage buffers (shaders/include/cluster_fetch.glsl, core/cluster_select.comp).
-enum : GLuint { kVisible = 0, kBuckets = 1, kCommands = 2, kVertices = 11, kIndices = 12, kClusters = 13, kCopies = 14, kDraws = 15 };
+enum : GLuint { kVisible = 0, kBuckets = 1, kCommands = 2, kLightUVs = 3, kVertices = 11, kIndices = 12, kClusters = 13, kCopies = 14, kDraws = 15 };
 
 constexpr uint32_t kGroupSize   = 64;               // cluster_select.comp's local size
 constexpr uint32_t kMaxGroups   = 65535;            // a dispatch's, in x
@@ -52,7 +52,7 @@ float MaxScale(const glm::mat4& m) {
 ClusterRenderer::ClusterRenderer() = default;
 
 ClusterRenderer::~ClusterRenderer() {
-    GLuint bufs[] = {vertexBuf_, indexBuf_, clusterBuf_, copyBuf_, lists_[0].visible, lists_[0].buckets, lists_[0].commands, lists_[0].draws,
+    GLuint bufs[] = {vertexBuf_, lightUVBuf_, indexBuf_, clusterBuf_, copyBuf_, lists_[0].visible, lists_[0].buckets, lists_[0].commands, lists_[0].draws,
                      lists_[1].visible, lists_[1].buckets, lists_[1].commands, lists_[1].draws};
     for (GLuint b : bufs)
         if (b) glDeleteBuffers(1, &b);
@@ -88,23 +88,27 @@ const char* ClusterRenderer::ViewName(int mode) {
 }
 
 int ClusterRenderer::Add(const ModelVertex* vertices, size_t vertexCount, const ClusterMesh& mesh, const std::vector<std::shared_ptr<Material>>& shading,
-                         const std::vector<std::shared_ptr<TextureMaterial>>& looks) {
+                         const std::vector<std::shared_ptr<TextureMaterial>>& looks, const glm::vec2* lightUVs) {
     if (!vertices || vertexCount == 0 || mesh.Empty() || shading.empty()) return -1;
     MeshInfo info;
     info.firstCluster = static_cast<uint32_t>(clusters_.size());
     info.clusterCount = static_cast<uint32_t>(mesh.Clusters.size());
     info.firstBucket  = static_cast<uint32_t>(buckets_.size());
     for (const ClusterMeshCluster& c : mesh.Clusters) info.bucketCount = std::max(info.bucketCount, c.Material + 1);
-    if (info.firstBucket + info.bucketCount >= (1u << 20)) {
-        SE_LOG_ERROR("[clusters] more than a million material lists");
+    if (info.bucketCount >= (1u << 20)) {
+        SE_LOG_ERROR("[clusters] a mesh of more than a million materials");
         return -1;
     }
     const uint32_t baseVertex = static_cast<uint32_t>(vertices_.size()), baseIndex = static_cast<uint32_t>(indices_.size());
+    info.firstVertex = baseVertex, info.vertexCount = static_cast<uint32_t>(vertexCount);
+    info.firstIndex = baseIndex, info.indexCount = static_cast<uint32_t>(mesh.Indices.size());
     vertices_.reserve(vertices_.size() + vertexCount);
+    lightUVs_.reserve(lightUVs_.size() + vertexCount);
     for (size_t i = 0; i < vertexCount; ++i) {
         const ModelVertex& v    = vertices[i];
         const float        side = glm::dot(glm::cross(v.Normal, v.Tangent), v.Bitangent) < 0.0f ? -1.0f : 1.0f;
         vertices_.push_back({glm::vec4(v.Position, v.TexCoord.x), glm::vec4(v.Normal, v.TexCoord.y), glm::vec4(v.Tangent, side)});
+        lightUVs_.push_back(lightUVs ? lightUVs[i] : glm::vec2(-1.0f));
     }
     indices_.reserve(indices_.size() + mesh.Indices.size());
     for (uint32_t i : mesh.Indices) indices_.push_back(baseVertex + i);
@@ -117,7 +121,7 @@ int ClusterRenderer::Add(const ModelVertex* vertices, size_t vertexCount, const 
         gc.groupLodBounds = g.LodBounds;
         gc.errors         = {c.LodError, g.ParentError};
         gc.firstIndex     = baseIndex + c.FirstIndex;
-        gc.packed         = (c.TriangleCount << 24) | (std::min(c.Level, 15u) << 20) | (info.firstBucket + c.Material);
+        gc.packed         = (c.TriangleCount << 24) | (std::min(c.Level, 15u) << 20) | c.Material;
         clusters_.push_back(gc);
         if (c.Level == 0) {
             ++info.leafClusters;
@@ -138,6 +142,7 @@ int ClusterRenderer::Add(const ModelVertex* vertices, size_t vertexCount, const 
         buckets_.push_back(std::move(b));
     }
     bucketUsed_.resize(buckets_.size(), 0);
+    bucketLo_.resize(buckets_.size()), bucketHi_.resize(buckets_.size());
     meshes_.push_back(info);
     dirty_ = true;
     return static_cast<int>(meshes_.size() - 1);
@@ -145,26 +150,128 @@ int ClusterRenderer::Add(const ModelVertex* vertices, size_t vertexCount, const 
 
 void ClusterRenderer::Clear() {
     BeginScene();
-    vertices_.clear(), indices_.clear(), clusters_.clear(), meshes_.clear(), buckets_.clear(), bucketUsed_.clear();
+    vertices_.clear(), lightUVs_.clear(), indices_.clear(), clusters_.clear(), meshes_.clear(), buckets_.clear(), bucketUsed_.clear();
+    bucketLo_.clear(), bucketHi_.clear(), looks_.clear();
+    deadMeshes_ = 0;
+    ++generation_;
+    dirty_      = true;
+}
+
+void ClusterRenderer::Remove(int mesh) { Remove(std::vector<int>{mesh}); }
+
+void ClusterRenderer::Remove(const std::vector<int>& gone) {
+    std::vector<uint8_t> drop(meshes_.size(), 0);
+    bool                 any = false;
+    for (int m : gone)
+        if (m >= 0 && static_cast<size_t>(m) < meshes_.size() && !meshes_[static_cast<size_t>(m)].dead) drop[static_cast<size_t>(m)] = 1, any = true;
+    if (!any) return;
+    BeginScene();
+    // The meshes kept, in the order they were added (their vertices, indices and clusters lie in
+    // that order), each moved down over what went before it.
+    std::vector<GpuVertex>  vertices;
+    std::vector<glm::vec2>  lightUVs;
+    std::vector<uint32_t>   indices;
+    std::vector<GpuCluster> clusters;
+    vertices.reserve(vertices_.size()), lightUVs.reserve(lightUVs_.size()), indices.reserve(indices_.size()), clusters.reserve(clusters_.size());
+    for (size_t id = 0; id < meshes_.size(); ++id) {
+        MeshInfo& m = meshes_[id];
+        if (m.dead) continue;
+        if (drop[id]) {
+            m      = MeshInfo{};
+            m.dead = true;
+            ++deadMeshes_;
+            continue;
+        }
+        const uint32_t v0 = static_cast<uint32_t>(vertices.size()), i0 = static_cast<uint32_t>(indices.size()), c0 = static_cast<uint32_t>(clusters.size());
+        vertices.insert(vertices.end(), vertices_.begin() + m.firstVertex, vertices_.begin() + m.firstVertex + m.vertexCount);
+        lightUVs.insert(lightUVs.end(), lightUVs_.begin() + m.firstVertex, lightUVs_.begin() + m.firstVertex + m.vertexCount);
+        for (uint32_t i = 0; i < m.indexCount; ++i) indices.push_back(indices_[m.firstIndex + i] - m.firstVertex + v0);
+        for (uint32_t c = 0; c < m.clusterCount; ++c) {
+            GpuCluster gc = clusters_[m.firstCluster + c];
+            gc.firstIndex = gc.firstIndex - m.firstIndex + i0;
+            clusters.push_back(gc);
+        }
+        m.firstVertex = v0, m.firstIndex = i0, m.firstCluster = c0;
+    }
+    vertices_ = std::move(vertices), lightUVs_ = std::move(lightUVs), indices_ = std::move(indices), clusters_ = std::move(clusters);
+    // Their lists: those of the meshes gone go, the others close up (a mesh's, or a look's, stay together).
+    std::vector<uint32_t> remap(buckets_.size(), 0);
+    std::vector<Bucket>   buckets;
+    for (size_t b = 0; b < buckets_.size(); ++b) {
+        const int m = buckets_[b].Mesh;
+        if (m >= 0 && static_cast<size_t>(m) < drop.size() && drop[static_cast<size_t>(m)]) continue;
+        remap[b] = static_cast<uint32_t>(buckets.size());
+        buckets.push_back(std::move(buckets_[b]));
+    }
+    buckets_ = std::move(buckets);
+    for (MeshInfo& m : meshes_)
+        if (!m.dead && m.bucketCount > 0) m.firstBucket = remap[m.firstBucket];
+    for (auto it = looks_.begin(); it != looks_.end();) {
+        const int m = std::get<0>(it->first);
+        if (m >= 0 && static_cast<size_t>(m) < drop.size() && drop[static_cast<size_t>(m)]) it = looks_.erase(it);
+        else it->second = remap[it->second], ++it;
+    }
+    bucketUsed_.assign(buckets_.size(), 0);
+    bucketLo_.assign(buckets_.size(), glm::vec3(0.0f)), bucketHi_.assign(buckets_.size(), glm::vec3(0.0f));
     dirty_ = true;
 }
 
 void ClusterRenderer::Place(int mesh, const glm::mat4& world, bool castsShadows) {
-    if (mesh < 0 || static_cast<size_t>(mesh) >= meshes_.size()) return;
+    if (mesh < 0 || static_cast<size_t>(mesh) >= meshes_.size() || meshes_[static_cast<size_t>(mesh)].dead) return;
+    PlaceAt(mesh, meshes_[static_cast<size_t>(mesh)].firstBucket, world, castsShadows);
+}
+
+void ClusterRenderer::Place(int mesh, const glm::mat4& world, bool castsShadows, const Look& look) {
+    if (mesh < 0 || static_cast<size_t>(mesh) >= meshes_.size() || meshes_[static_cast<size_t>(mesh)].dead || !look.Shading) return;
+    const MeshInfo& m = meshes_[static_cast<size_t>(mesh)];
+    const LookKey   key{mesh, look.Shading.get(), look.Texture.get(), look.Emissive.x, look.Emissive.y, look.Emissive.z, look.EmissiveFactor, look.ReceiveShadows};
+    auto            it = looks_.find(key);
+    if (it == looks_.end()) {
+        // This mesh's lists for this look, made the first time it is placed with it.
+        const uint32_t first = static_cast<uint32_t>(buckets_.size());
+        for (uint32_t k = 0; k < m.bucketCount; ++k) {
+            Bucket b;
+            b.Mesh           = mesh;
+            b.Shading        = look.Shading;
+            b.Look           = look.Texture;
+            b.Emissive       = look.Emissive;
+            b.EmissiveFactor = look.EmissiveFactor;
+            b.ReceiveShadows = look.ReceiveShadows;
+            buckets_.push_back(std::move(b));
+        }
+        bucketUsed_.resize(buckets_.size(), 0);
+        bucketLo_.resize(buckets_.size()), bucketHi_.resize(buckets_.size());
+        it = looks_.emplace(key, first).first;
+    }
+    PlaceAt(mesh, it->second, world, castsShadows);
+}
+
+void ClusterRenderer::PlaceAt(int mesh, uint32_t firstBucket, const glm::mat4& world, bool castsShadows) {
     const MeshInfo& m = meshes_[static_cast<size_t>(mesh)];
     GpuCopy         c;
     c.world  = world;
-    c.mesh   = glm::uvec4(m.firstCluster, m.clusterCount, castsShadows ? 1u : 0u, static_cast<uint32_t>(mesh));
+    c.mesh   = glm::uvec4(m.firstCluster, m.clusterCount, castsShadows ? 1u : 0u, firstBucket);
     c.sphere = glm::vec4(glm::vec3(world * glm::vec4(glm::vec3(m.sphere), 1.0f)), m.sphere.w * MaxScale(world));
     copies_.push_back(c);
     tested_ += m.clusterCount;
     fullTriangles_ += m.triangles;
     leafTotal_ += m.leafClusters;
-    for (uint32_t b = m.firstBucket; b < m.firstBucket + m.bucketCount; ++b)
+    const glm::vec3 lo = glm::vec3(c.sphere) - c.sphere.w, hi = glm::vec3(c.sphere) + c.sphere.w;
+    for (uint32_t b = firstBucket; b < firstBucket + m.bucketCount; ++b) {
         if (!bucketUsed_[b]) {
             bucketUsed_[b] = 1;
             drawnBuckets_.push_back(static_cast<int>(b));
+            bucketLo_[b] = lo, bucketHi_[b] = hi;
+        } else {
+            bucketLo_[b] = glm::min(bucketLo_[b], lo), bucketHi_[b] = glm::max(bucketHi_[b], hi);
         }
+    }
+}
+
+glm::vec4 ClusterRenderer::ListSphere(int b) const {
+    if (b < 0 || static_cast<size_t>(b) >= bucketLo_.size()) return glm::vec4(0.0f, 0.0f, 0.0f, 1e6f);
+    const glm::vec3 lo = bucketLo_[static_cast<size_t>(b)], hi = bucketHi_[static_cast<size_t>(b)];
+    return glm::vec4(0.5f * (lo + hi), 0.5f * glm::length(hi - lo));
 }
 
 void ClusterRenderer::BeginScene() {
@@ -186,6 +293,7 @@ const std::shared_ptr<VertexArray>& ClusterRenderer::Stub() {
 void ClusterRenderer::Upload() {
     if (!dirty_) return;
     Fill(vertexBuf_, vertices_.data(), vertices_.size() * sizeof(GpuVertex), GL_STATIC_DRAW);
+    Fill(lightUVBuf_, lightUVs_.data(), lightUVs_.size() * sizeof(glm::vec2), GL_STATIC_DRAW);
     Fill(indexBuf_, indices_.data(), indices_.size() * sizeof(uint32_t), GL_STATIC_DRAW);
     Fill(clusterBuf_, clusters_.data(), clusters_.size() * sizeof(GpuCluster), GL_STATIC_DRAW);
     dirty_ = false;
@@ -301,6 +409,7 @@ void ClusterRenderer::Draw(Shader& shader, int bucket, bool shadow) {
         return;
     }
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kVertices, vertexBuf_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kLightUVs, lightUVBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kIndices, indexBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kClusters, clusterBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCopies, copyBuf_);

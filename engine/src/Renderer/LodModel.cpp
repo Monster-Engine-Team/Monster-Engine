@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "engine/core/LoadProfile.h"
+#include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/Impostor.h"
 #include "engine/renderer/MeshLod.h"
@@ -115,6 +116,11 @@ std::shared_ptr<LodModel> LodModel::Build(std::vector<LodPartDesc> parts, const 
                 part.levels.push_back(c);
             }
         }
+        // Its coarser levels are never made cluster geometry (AutoClusters): the finest is.
+        for (size_t k = 1; k < part.levels.size(); ++k) {
+            part.levels[k].mesh->Cluster().state = VertexArray::ClusterSlot::kRefused;
+            part.levels[k].mesh->GetIndexBuffer()->ReleaseCpuCopy();
+        }
         if (!part.levels.empty()) m->parts_.push_back(std::move(part));
     }
     return m->parts_.empty() ? nullptr : m;
@@ -155,9 +161,14 @@ void LodModel::Submit(SceneRenderer& r, const std::shared_ptr<Material>& materia
     // From the eye to the model's near side (halfway in from its bounding sphere).
     const float distance = std::max(glm::length(centre - r.GetCameraPosition()) - 0.5f * Radius() * scale, 0.1f);
     for (const Part& part : parts_) {
-        const Pick  p    = Choose(part, distance, scale, fovY, height);
-        const bool  cast = shadows && part.shadows;
-        const Level& a   = part.levels[static_cast<size_t>(p.level)];
+        const bool cast = shadows && part.shadows;
+        // Cluster geometry (or still to be): the finest level, its detail chosen cluster by cluster.
+        if (AutoClusters::Wanted(*part.levels[0].mesh)) {
+            r.Submit(part.levels[0].mesh, material, transform, cast, true, 1.0f, part.look);
+            continue;
+        }
+        const Pick   p = Choose(part, distance, scale, fovY, height);
+        const Level& a = part.levels[static_cast<size_t>(p.level)];
         if (p.next < 0 || p.share <= 1e-3f) {
             r.Submit(a.mesh, material, transform, cast, true, 1.0f, part.look);
             continue;

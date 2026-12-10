@@ -55,6 +55,8 @@ int AutoLod::Attach(const std::shared_ptr<VertexArray>& mesh, const float* posit
         auto array = std::make_shared<VertexArray>();
         for (const auto& buffer : mesh->GetVertexBuffers()) array->AddVertexBuffer(buffer);
         array->SetIndexBuffer(std::make_shared<IndexBuffer>(level.Indices.data(), static_cast<uint32_t>(level.Indices.size())));
+        array->GetIndexBuffer()->ReleaseCpuCopy();  // (a level is never made cluster geometry: the whole mesh is)
+        array->Cluster().state = VertexArray::ClusterSlot::kRefused;
         if (mesh->HasLocalBounds()) array->SetLocalBounds(mesh->LocalBoundsMin(), mesh->LocalBoundsMax());
         levels.push_back(std::move(array));
         errors.push_back(level.Error);

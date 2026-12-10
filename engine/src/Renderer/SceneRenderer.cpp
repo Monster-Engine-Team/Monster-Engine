@@ -14,6 +14,7 @@
 #include "engine/Log.h"
 #include "engine/ShaderPreprocessor.h"
 #include "engine/debug/FrameProfiler.h"
+#include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/Frustum.h"
 #include "engine/renderer/GBufferPass.h"
@@ -476,6 +477,8 @@ void SceneRenderer::BeginScene(const Camera& camera, const Matrix4& projection) 
     skinnedSubmissions_.clear();
     lightPassesDone_ = false;
     if (clusters_) clusters_->BeginScene();
+    // Meshes gone and cluster builds done, before anything is submitted.
+    if (AutoClusters::Enabled()) AutoClustering().Update(Clusters());
 
     // Prepare directional light data and shadow matrix
     if (!sceneData_.directional_light.Active) {
@@ -538,7 +541,14 @@ void SceneRenderer::RenderLightPasses() {
             s.vertex_array    = clusters_->Stub();
             s.material        = b.Shading;
             s.textureMaterial = b.Look;
-            s.BoundingRadius  = 1e6f;
+            s.EmissiveColor   = b.Emissive;
+            s.EmissiveFactor  = b.EmissiveFactor;
+            s.ReceiveShadows  = b.ReceiveShadows;
+            // Around its copies this frame: a pass that can see none of them leaves the list out.
+            const glm::vec4 sphere = clusters_->ListSphere(list);
+            s.Center          = glm::vec3(sphere);
+            s.BoundingRadius  = sphere.w;
+            s.BoundsKnown     = true;
             s.Cluster         = list;
             sceneData_.Submissions.push_back(std::move(s));
         }
@@ -1155,6 +1165,22 @@ void SceneRenderer::Submit(const std::shared_ptr<VertexArray>& vertexArray,
                            bool castsShadows, bool receiveShadows, float boundingRadius,
                            const std::shared_ptr<TextureMaterial>& textureMaterial,
                            const Vector3& emissiveColor, float emissiveFactor) {
+    // A static mesh made cluster geometry is placed there instead (AutoClusters.h).
+    if (vertexArray && material && AutoClusters::Enabled()) {
+        ClusterRenderer::Look look;
+        look.Shading        = material;
+        look.Texture        = textureMaterial;
+        look.Emissive       = emissiveColor;
+        look.EmissiveFactor = emissiveFactor;
+        look.ReceiveShadows = receiveShadows;
+        if (AutoClustering().Place(Clusters(), vertexArray, look, transform, castsShadows)) return;
+    }
+    SubmitPlain(vertexArray, material, transform, castsShadows, receiveShadows, boundingRadius, textureMaterial, emissiveColor, emissiveFactor);
+}
+
+void SceneRenderer::SubmitPlain(const std::shared_ptr<VertexArray>& vertexArray, const std::shared_ptr<Material>& material, const Matrix4& transform,
+                                bool castsShadows, bool receiveShadows, float boundingRadius, const std::shared_ptr<TextureMaterial>& textureMaterial,
+                                const Vector3& emissiveColor, float emissiveFactor) {
     Submission submission;
     submission.vertex_array    = vertexArray;
     submission.material        = material;
@@ -1193,7 +1219,9 @@ void SceneRenderer::SubmitFaded(const std::shared_ptr<VertexArray>& vertexArray,
     // (All of the pixels: drawn whole. None of them: not drawn.)
     if (fade >= 1.0f) fade = 0.0f;
     if (fade <= -1.0f) return;
-    Submit(vertexArray, material, transform, castsShadows, true, 1.0f, textureMaterial);
+    if (fade == 0.0f) return Submit(vertexArray, material, transform, castsShadows, true, 1.0f, textureMaterial);
+    // (Fading: each pixel by one level only, which cluster geometry does not do. Drawn as it is.)
+    SubmitPlain(vertexArray, material, transform, castsShadows, true, 1.0f, textureMaterial, Vector3(0.0f), 0.0f);
     sceneData_.Submissions.back().LodFade = fade;
 }
 
@@ -1274,6 +1302,11 @@ const SceneRenderer::BatchView& SceneRenderer::AllBatches() {
 ClusterRenderer& SceneRenderer::Clusters() {
     if (!clusters_) clusters_ = std::make_unique<ClusterRenderer>();
     return *clusters_;
+}
+
+AutoClusters& SceneRenderer::AutoClustering() {
+    if (!autoClusters_) autoClusters_ = std::make_unique<AutoClusters>();
+    return *autoClusters_;
 }
 
 const SceneRenderer::BatchView& SceneRenderer::CameraBatches() {

@@ -21,7 +21,7 @@ struct SeCluster {
 };
 struct SeClusterCopy {
     mat4  world;
-    uvec4 mesh;    // its mesh's first cluster, how many, whether it casts shadows, -
+    uvec4 mesh;    // its mesh's first cluster, how many, whether it casts shadows, its first material list
     vec4  sphere;  // around the whole copy, in the world
 };
 
@@ -29,6 +29,8 @@ layout(std430, binding = 11) readonly buffer SeClusterVertices { SeClusterVertex
 layout(std430, binding = 12) readonly buffer SeClusterIndices { uint seClusterIndices[]; };
 layout(std430, binding = 13) readonly buffer SeClusters { SeCluster seClusters[]; };
 layout(std430, binding = 14) readonly buffer SeClusterCopies { SeClusterCopy seClusterCopies[]; };
+// Each vertex's place in the lightmap (negative: none), as the mesh's a_LightUV.
+layout(std430, binding = 3) readonly buffer SeClusterLightUVs { vec2 seClusterLightUVs[]; };
 
 #ifndef SE_CLUSTER_SELECT
 layout(std430, binding = 15) readonly buffer SeClusterDraws { uint seClusterDraws[]; };  // [bucket]: where its list starts; then (copy, cluster) pairs
@@ -39,6 +41,8 @@ uniform int uClusterBucket;  // the material list drawn
 // What the debug view (ClusterRenderer::View) colours by, set by seClusterFetch: the cluster, the
 // triangle in it, its group (a hash of the group's sphere: one sphere a group), its level.
 uvec4 seClusterViz = uvec4(0xFFFFFFFFu);
+// The vertex seClusterFetch read (seClusterLightUVs[seClusterVertex]: its place in the lightmap).
+uint seClusterVertex = 0u;
 
 // This vertex's: false for one of a triangle its cluster does not have (put it at gl_Position = seClusterNowhere()).
 bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2 uv, out vec3 tangent, out vec3 bitangent) {
@@ -50,7 +54,8 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
     uvec4     g     = floatBitsToUint(c.groupLodBounds);
     seClusterViz    = uvec4(seClusterDraws[at + 1u], corner / 3u, g.x * 73856093u ^ g.y * 19349663u ^ g.z * 83492791u ^ g.w, (c.packed >> 20u) & 15u);
     world           = seClusterCopies[copy].world;
-    SeClusterVertex x = seClusterVertices[seClusterIndices[c.firstIndex + min(corner, 3u * tris - 1u)]];
+    seClusterVertex = seClusterIndices[c.firstIndex + min(corner, 3u * tris - 1u)];
+    SeClusterVertex x = seClusterVertices[seClusterVertex];
     position        = x.posU.xyz;
     uv              = vec2(x.posU.w, x.normalV.w);
     normal          = x.normalV.xyz;

@@ -97,7 +97,7 @@ void main() {
             uint slot = atomicAdd(seVisibleCount, 1u);
             if (slot >= uint(uCapacity)) continue;
             seVisible[slot] = uvec2(ci, id);
-            atomicAdd(seBucket[c.packed & 0xFFFFFu].x, 1u);
+            atomicAdd(seBucket[copy.mesh.w + (c.packed & 0xFFFFFu)].x, 1u);
             atomicAdd(seVisibleTriangles, c.packed >> 24u);
         }
         return;
@@ -120,7 +120,7 @@ void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= min(seVisibleCount, uint(uCapacity))) return;
     uvec2 e  = seVisible[i];
-    uint  b  = seClusters[e.y].packed & 0xFFFFFu;
+    uint  b  = seClusterCopies[e.x].mesh.w + (seClusters[e.y].packed & 0xFFFFFu);
     uint  at = seClusterDraws[b] + 2u * atomicAdd(seBucket[b].y, 1u);
     seClusterDraws[at]      = e.x;
     seClusterDraws[at + 1u] = e.y;
