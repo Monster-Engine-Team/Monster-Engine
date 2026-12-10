@@ -18,6 +18,11 @@ struct AnimatorComponent {
     std::shared_ptr<AnimationClip> currentClip;
     std::shared_ptr<SkinnedModelData> modelData;
     std::shared_ptr<AnimatorController> controller;
+    // A pose shared by many (a crowd's figures on the same frame of the same clip): its bone
+    // matrices in place of the animator's own, worked out once for all of them. As cluster
+    // geometry it is handed to the GPU once a frame however many it poses (RenderSystem).
+    // Null: the animator's own.
+    std::shared_ptr<const std::vector<glm::mat4>> sharedPose;
     
     bool autoPlay = true;
     bool playing = false;
@@ -147,6 +152,7 @@ struct AnimatorComponent {
     
     const std::vector<glm::mat4>& GetBoneMatrices() const {
         static std::vector<glm::mat4> empty;
+        if (sharedPose) return *sharedPose;
         return animator ? animator->GetBoneMatrices() : empty;
     }
     

@@ -22,6 +22,11 @@
  * A copy may be drawn with a look of its own (Place with a Look): each mesh then has a material
  * list for each look it is placed with, made the first time. AutoClusters (AutoClusters.h) adds
  * every static mesh the scene submits this way.
+ *
+ * A skinned mesh (Add with each vertex's bones) is placed with its copy's bone matrices
+ * (PlaceSkinned) and skinned in cluster_fetch.glsl, as Unreal's Nanite skins: its levels are
+ * chosen from the bind pose's spheres, and its clusters are not culled one by one (where they
+ * are depends on the pose), only the copy, by the sphere it is given.
  */
 #include <cstddef>
 #include <cstdint>
@@ -66,6 +71,7 @@ class ClusterRenderer {
     // What the last Select chose (ReadStats: read back from the GPU).
     struct Stats {
         uint32_t Copies = 0;            // placed
+        uint32_t SkinnedCopies = 0;     // ... of them skinned (PlaceSkinned)
         uint64_t Tested = 0;            // clusters of the copies placed
         uint64_t FullTriangles = 0;     // the copies' triangles, every one whole
         uint32_t Clusters = 0, Triangles = 0;              // the camera's list
@@ -84,10 +90,12 @@ class ClusterRenderer {
 
     // A mesh: its vertices (the clusters' triangles index them), its clusters, and for each of its
     // materials (ClusterMeshCluster::Material) the scene material and look it is drawn with.
-    // `lightUVs`: each vertex's place in the lightmap, or null for none. Returns its number, -1 if
-    // it has nothing to draw.
+    // `lightUVs`: each vertex's place in the lightmap, or null for none. `skin`: each vertex's four
+    // bones (a byte each, the first in the lowest) and their weights (a byte each, summing to 255;
+    // all 0: the vertex follows no bone), or null for a mesh that is not skinned. Returns its
+    // number, -1 if it has nothing to draw.
     int Add(const ModelVertex* vertices, size_t vertexCount, const ClusterMesh& mesh, const std::vector<std::shared_ptr<Material>>& shading,
-            const std::vector<std::shared_ptr<TextureMaterial>>& looks, const glm::vec2* lightUVs = nullptr);
+            const std::vector<std::shared_ptr<TextureMaterial>>& looks, const glm::vec2* lightUVs = nullptr, const glm::uvec2* skin = nullptr);
     void Clear();  // every mesh gone (their numbers no longer mean anything)
     uint32_t Generation() const { return generation_; }  // one more at each Clear
     // Mesh `mesh` gone: its vertices, clusters and lists let go; the other meshes keep their
@@ -97,7 +105,14 @@ class ClusterRenderer {
     // A copy of `mesh` drawn this frame, with the materials Add was given or in `look`.
     void   Place(int mesh, const glm::mat4& world, bool castsShadows = true);
     void   Place(int mesh, const glm::mat4& world, bool castsShadows, const Look& look);
+    // A pose for skinned copies this frame: each bone's matrix from the bind pose to the pose, in the
+    // mesh's space (as the skinned shader's uBoneMatrices). Returns what PlaceSkinned takes (never 0).
+    uint32_t PushBones(const glm::mat4* bones, size_t boneCount);
+    // A copy of a skinned mesh posed by `bones` (PushBones: one pose for all of a model's meshes),
+    // kept within `worldSphere`.
+    void   PlaceSkinned(int mesh, const glm::mat4& world, uint32_t bones, const glm::vec4& worldSphere, bool castsShadows, const Look& look);
     size_t Copies() const { return copies_.size(); }
+    size_t Bones() const { return bones_.size(); }  // the poses' matrices this frame (PushBones)
     size_t Meshes() const { return meshes_.size() - deadMeshes_; }  // added and not removed
     size_t Vertices() const { return vertices_.size(); }
     void   BeginScene();  // the last frame's copies go
@@ -144,8 +159,12 @@ class ClusterRenderer {
     };
     struct GpuCopy {
         glm::mat4  world;
-        glm::uvec4 mesh;
+        glm::uvec4 mesh;  // first cluster, clusters, (first bone + 1) << 1 | casts shadows, first list
         glm::vec4  sphere;
+    };
+    struct GpuExtra {  // a vertex's place in the lightmap (negative: none), its bones and weights
+        glm::vec2  lightUV;
+        glm::uvec2 skin;
     };
     struct MeshInfo {
         uint32_t  firstCluster = 0, clusterCount = 0, firstBucket = 0, bucketCount = 0, leafClusters = 0;
@@ -161,12 +180,14 @@ class ClusterRenderer {
         size_t   capacity = 0, bucketCapacity = 0;
     };
     void Upload();
-    void PlaceAt(int mesh, uint32_t firstBucket, const glm::mat4& world, bool castsShadows);
+    uint32_t LookLists(int mesh, const Look& look);  // its first list for `look`, made the first time
+    void PlaceAt(int mesh, uint32_t firstBucket, const glm::mat4& world, bool castsShadows, uint32_t bones = 0, const glm::vec4* sphere = nullptr);
     void Grow(List& list, size_t capacity, size_t limit);
     void Run(List& list, bool shadow, const glm::mat4& view, float lodScale, float nearPlane, const glm::vec4* planes, const glm::vec3& eye, float reach);
 
     std::vector<GpuVertex>  vertices_;
-    std::vector<glm::vec2>  lightUVs_;  // one a vertex (negative: none)
+    std::vector<GpuExtra>   extras_;  // one a vertex
+    std::vector<glm::mat4>  bones_;   // this frame's skinned copies', one after the other
     std::vector<uint32_t>   indices_;
     std::vector<GpuCluster> clusters_;
     std::vector<MeshInfo>   meshes_;
@@ -180,9 +201,10 @@ class ClusterRenderer {
     uint32_t                generation_ = 0;
     bool                    dirty_ = false, reportAsked_ = false, reportReady_ = false;
     Stats                   report_;
-    uint32_t                vertexBuf_ = 0, lightUVBuf_ = 0, indexBuf_ = 0, clusterBuf_ = 0, copyBuf_ = 0;
+    uint32_t                vertexBuf_ = 0, extraBuf_ = 0, indexBuf_ = 0, clusterBuf_ = 0, copyBuf_ = 0, boneBuf_ = 0;
     List                    lists_[2];
     uint64_t                tested_ = 0, fullTriangles_ = 0, leafTotal_ = 0;
+    uint32_t                skinnedCopies_ = 0;
     std::shared_ptr<ComputeShader> select_;
     std::shared_ptr<VertexArray>   stub_;
 };

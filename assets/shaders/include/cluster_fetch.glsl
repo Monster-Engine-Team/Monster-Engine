@@ -21,7 +21,7 @@ struct SeCluster {
 };
 struct SeClusterCopy {
     mat4  world;
-    uvec4 mesh;    // its mesh's first cluster, how many, whether it casts shadows, its first material list
+    uvec4 mesh;    // its mesh's first cluster, how many, (its first bone + 1) << 1 | whether it casts shadows, its first material list
     vec4  sphere;  // around the whole copy, in the world
 };
 
@@ -29,11 +29,18 @@ layout(std430, binding = 11) readonly buffer SeClusterVertices { SeClusterVertex
 layout(std430, binding = 12) readonly buffer SeClusterIndices { uint seClusterIndices[]; };
 layout(std430, binding = 13) readonly buffer SeClusters { SeCluster seClusters[]; };
 layout(std430, binding = 14) readonly buffer SeClusterCopies { SeClusterCopy seClusterCopies[]; };
-// Each vertex's place in the lightmap (negative: none), as the mesh's a_LightUV.
-layout(std430, binding = 3) readonly buffer SeClusterLightUVs { vec2 seClusterLightUVs[]; };
+// Each vertex's place in the lightmap (negative: none), as the mesh's a_LightUV; and, in a skinned
+// mesh, its four bones (a byte each, the first lowest) and their weights (a byte each, out of 255).
+struct SeClusterExtra {
+    vec2  lightUV;
+    uvec2 skin;
+};
+layout(std430, binding = 3) readonly buffer SeClusterExtras { SeClusterExtra seClusterExtras[]; };
 
 #ifndef SE_CLUSTER_SELECT
 layout(std430, binding = 15) readonly buffer SeClusterDraws { uint seClusterDraws[]; };  // [bucket]: where its list starts; then (copy, cluster) pairs
+// This frame's skinned copies' bone matrices (a copy's from its mesh.z >> 1, less one), bind pose to pose.
+layout(std430, binding = 0) readonly buffer SeClusterBones { mat4 seClusterBones[]; };
 
 uniform int uClusters;       // 1: this draw's vertices are read here, not from vertex buffers
 uniform int uClusterBucket;  // the material list drawn
@@ -41,7 +48,7 @@ uniform int uClusterBucket;  // the material list drawn
 // What the debug view (ClusterRenderer::View) colours by, set by seClusterFetch: the cluster, the
 // triangle in it, its group (a hash of the group's sphere: one sphere a group), its level.
 uvec4 seClusterViz = uvec4(0xFFFFFFFFu);
-// The vertex seClusterFetch read (seClusterLightUVs[seClusterVertex]: its place in the lightmap).
+// The vertex seClusterFetch read (seClusterExtras[seClusterVertex].lightUV: its place in the lightmap).
 uint seClusterVertex = 0u;
 
 // This vertex's: false for one of a triangle its cluster does not have (put it at gl_Position = seClusterNowhere()).
@@ -60,6 +67,18 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
     uv              = vec2(x.posU.w, x.normalV.w);
     normal          = x.normalV.xyz;
     tangent         = x.tangent.xyz;
+    // A skinned copy: the vertex moved by its bones, as the skinned shader moves it.
+    uint bones = seClusterCopies[copy].mesh.z >> 1u;
+    uvec2 skin = bones != 0u ? seClusterExtras[seClusterVertex].skin : uvec2(0u);
+    if (skin.y != 0u) {
+        uint b = bones - 1u;
+        vec4 w = unpackUnorm4x8(skin.y);
+        mat4 m = w.x * seClusterBones[b + (skin.x & 0xFFu)] + w.y * seClusterBones[b + ((skin.x >> 8u) & 0xFFu)] +
+                 w.z * seClusterBones[b + ((skin.x >> 16u) & 0xFFu)] + w.w * seClusterBones[b + (skin.x >> 24u)];
+        position = (m * vec4(position, 1.0)).xyz;
+        normal   = normalize(mat3(m) * normal);
+        tangent  = normalize(mat3(m) * tangent);
+    }
     bitangent       = cross(normal, tangent) * x.tangent.w;
     return corner < 3u * tris;
 }

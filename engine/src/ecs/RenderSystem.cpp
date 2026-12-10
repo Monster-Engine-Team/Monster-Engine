@@ -469,23 +469,82 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
 
     // The characters, for the shadow maps and the picture's depth: submitted here with everything
     // else; drawn in colour further down, once those maps are this frame's (RenderLightPasses).
+    // A mesh made cluster geometry (AutoClusters::SkinnedEnabled) is placed here instead, posed by
+    // its bones, and drawn in every pass with the rest of the cluster geometry (model.vert).
     {
+    const bool skinnedClusters = AutoClusters::SkinnedEnabled();
+    if (skinnedClusters) EnsureModelMaterial();
+    // Each pose shared by many (AnimatorComponent::sharedPose) handed over once: where it went, and
+    // its root bone's matrix the copies are placed by.
+    struct SharedPose {
+        uint32_t  pose;
+        glm::mat4 root;
+    };
+    static std::unordered_map<const void*, SharedPose> sharedPoses;
+    sharedPoses.clear();
     auto skinnedCasters = scene.GetAllEntitiesWith<TransformComponent, SkinnedModelComponent>();
     for (auto entity : skinnedCasters) {
         auto& transform   = skinnedCasters.get<TransformComponent>(entity);
         auto& skinnedComp = skinnedCasters.get<SkinnedModelComponent>(entity);
-        if (!skinnedComp.IsVisible || !skinnedComp.model || !skinnedComp.CastShadows) continue;
+        if (!skinnedComp.model) continue;
+        skinnedComp.AsClusters.assign(skinnedComp.model->GetMeshes().size(), 0);
+        if (!skinnedComp.IsVisible || (!skinnedComp.CastShadows && !skinnedClusters)) continue;
         AnimatorComponent* animComp = scene.GetRegistry().all_of<AnimatorComponent>(entity) ? &scene.GetRegistry().get<AnimatorComponent>(entity) : nullptr;
         const bool hasBones = animComp && animComp->HasBones();
-        std::vector<glm::mat4> bones;
-        if (hasBones) bones = animComp->GetBoneMatrices();
+        static const std::vector<glm::mat4> noBones;
+        const std::vector<glm::mat4>& bones = hasBones ? animComp->GetBoneMatrices() : noBones;
+        // As cluster geometry: the bind pose is in the source's own units and axes (a centimetre and
+        // z up, often) and the bones carry it into the character's. The copy is placed by its root
+        // bone's matrix (the bind pose to the pose, as near as the whole body goes) and the bones
+        // are handed over relative to it: the clusters' bounds and errors are then about where and
+        // how big the posed mesh is, which is what its levels are chosen and its copy culled by.
+        glm::vec4                      sphere(0.0f);
+        glm::mat4                      clusterWorld = transform.WorldMatrix;
+        static std::vector<glm::mat4>  clusterBones;
+        uint32_t    pose   = 0;  // (its bones handed to the cluster renderer once, for all its meshes)
+        const void* shared = animComp && animComp->sharedPose ? animComp->sharedPose.get() : nullptr;
+        auto        known  = shared ? sharedPoses.find(shared) : sharedPoses.end();
+        glm::mat4   rootPose(1.0f);
+        if (skinnedClusters && hasBones) {
+            if (known != sharedPoses.end()) {
+                pose = known->second.pose, rootPose = known->second.root;
+            } else {
+                const auto& data = skinnedComp.model->GetModelData();
+                size_t      root = 0;
+                if (data)
+                    for (size_t b = 0; b < data->Bones.size(); ++b)
+                        if (data->Bones[b].ParentIndex < 0) {
+                            root = b;
+                            break;
+                        }
+                if (root < bones.size() && std::abs(glm::determinant(glm::mat3(bones[root]))) > 1e-12f) rootPose = bones[root];
+                const glm::mat4 toRoot = glm::inverse(rootPose);
+                clusterBones.resize(std::min<size_t>(bones.size(), MAX_BONES));
+                for (size_t b = 0; b < clusterBones.size(); ++b) clusterBones[b] = toRoot * bones[b];
+            }
+            clusterWorld = transform.WorldMatrix * rootPose;
+            // The copy's sphere: the bind pose's box, half as wide again (an arm raised or a step out).
+            const BoundingBox& box = skinnedComp.model->GetBoundingBox();
+            const float        s   = std::max({glm::length(glm::vec3(clusterWorld[0])), glm::length(glm::vec3(clusterWorld[1])), glm::length(glm::vec3(clusterWorld[2]))});
+            sphere = glm::vec4(glm::vec3(clusterWorld * glm::vec4(box.GetCenter(), 1.0f)), 0.75f * glm::length(box.Max - box.Min) * s);
+        }
         size_t meshIndex = 0;
         for (const auto& mesh : skinnedComp.model->GetMeshes()) {
             // (The level its colour is drawn at below, chosen there: the same triangles cast the shadow.)
             const int level = meshIndex < skinnedComp.LodLevels.size() ? std::max(skinnedComp.LodLevels[meshIndex], 0) : 0;
             ++meshIndex;
-            sceneRenderer.SubmitSkinnedForShadow(mesh.GetVaoId(level), mesh.GetIndexCount(level), transform.WorldMatrix, bones, hasBones);
+            if (skinnedClusters && hasBones && mesh.ClusterSource()) {
+                const ClusterRenderer::Look look{modelMaterial_, mesh.GetMaterial(), glm::vec3(0.0f), 0.0f, skinnedComp.ReceiveShadows};
+                if (sceneRenderer.AutoClustering().PlaceSkinned(sceneRenderer.Clusters(), mesh.ClusterSource(), look, clusterWorld, clusterBones.data(),
+                                                                clusterBones.size(), pose, sphere, skinnedComp.CastShadows)) {
+                    skinnedComp.AsClusters[meshIndex - 1] = 1;
+                    continue;
+                }
+            }
+            if (skinnedComp.CastShadows) sceneRenderer.SubmitSkinnedForShadow(mesh.GetVaoId(level), mesh.GetIndexCount(level), transform.WorldMatrix, bones, hasBones);
         }
+        // The first figure on a shared pose hands its bones over; the others on it reuse them.
+        if (shared && pose != 0 && known == sharedPoses.end()) sharedPoses[shared] = {pose, rootPose};
     }
     }
 
@@ -581,6 +640,8 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
             skippedCount++;
             continue;
         }
+        // Every mesh of it placed as cluster geometry: nothing to draw here (no bones to set).
+        if (!skinnedComp.AsClusters.empty() && std::all_of(skinnedComp.AsClusters.begin(), skinnedComp.AsClusters.end(), [](uint8_t c) { return c != 0; })) continue;
 
         // Check for AnimatorComponent for bone matrices
         AnimatorComponent* animComp = nullptr;
@@ -694,6 +755,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
             int&   lodFrom  = skinnedComp.LodFrom[lodMesh];
             float& lodShare = skinnedComp.LodShare[lodMesh];
             ++lodMesh;
+            if (lodMesh - 1 < skinnedComp.AsClusters.size() && skinnedComp.AsClusters[lodMesh - 1]) continue;  // (placed as cluster geometry)
             // A hand-over under way is finished before another is begun: the level waits.
             if (lodFrom < 0) {
                 const int before = lodLevel;

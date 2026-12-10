@@ -3,6 +3,7 @@
 #include <glad/glad.h>
 
 #include "engine/Log.h"
+#include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/AutoLod.h"
 #include "engine/renderer/MeshLod.h"
 #include "engine/renderer/TextureMaterial.h"
@@ -96,6 +97,12 @@ void SkinnedMesh::Create(const SkinnedSubMeshData& data) {
     glBindVertexArray(0);
     
     indexCount_ = static_cast<uint32_t>(data.Indices.size());
+    clusterSource_.reset();
+    if (AutoClusters::SkinnedEnabled()) {
+        clusterSource_           = std::make_shared<SkinnedClusterSource>();
+        clusterSource_->vertices = data.Vertices;
+        clusterSource_->indices  = data.Indices;
+    }
 
     // The coarser levels: the same vertices (so the same skinning), fewer triangles each.
     FreeLods();
@@ -174,7 +181,8 @@ SkinnedMesh::SkinnedMesh(SkinnedMesh&& other) noexcept
       lodVaos_(std::move(other.lodVaos_)),
       lodEbos_(std::move(other.lodEbos_)),
       lodCounts_(std::move(other.lodCounts_)),
-      lodErrors_(std::move(other.lodErrors_)) {
+      lodErrors_(std::move(other.lodErrors_)),
+      clusterSource_(std::move(other.clusterSource_)) {
     other.vaoId_ = 0;
     other.vboId_ = 0;
     other.eboId_ = 0;
@@ -200,6 +208,7 @@ SkinnedMesh& SkinnedMesh::operator=(SkinnedMesh&& other) noexcept {
         lodEbos_    = std::move(other.lodEbos_);
         lodCounts_  = std::move(other.lodCounts_);
         lodErrors_  = std::move(other.lodErrors_);
+        clusterSource_ = std::move(other.clusterSource_);
         
         other.vaoId_ = 0;
         other.vboId_ = 0;

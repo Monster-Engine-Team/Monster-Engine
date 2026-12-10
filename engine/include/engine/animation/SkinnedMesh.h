@@ -11,6 +11,7 @@ namespace se {
 
 struct TextureMaterial;
 class MaterialInstance;
+struct SkinnedClusterSource;
 
 // A submesh with bone influences for skeletal animation
 class SkinnedMesh {
@@ -46,6 +47,9 @@ public:
     bool HasMaterialInstance() const { return materialInstance_ != nullptr; }
     
     const std::string& GetName() const { return name_; }
+    // Its bind pose for cluster geometry (AutoClusters::PlaceSkinned): kept when it is made while
+    // AutoClusters::SkinnedEnabled(), else null.
+    const std::shared_ptr<SkinnedClusterSource>& ClusterSource() const { return clusterSource_; }
     uint32_t GetIndexCount() const { return indexCount_; }
     uint32_t GetVaoId() const { return vaoId_; }
     
@@ -60,6 +64,7 @@ private:
     // One vertex array and index buffer a coarser level, over vboId_.
     std::vector<uint32_t> lodVaos_, lodEbos_, lodCounts_;
     std::vector<float>    lodErrors_{0.0f};
+    std::shared_ptr<SkinnedClusterSource> clusterSource_;
     void                  FreeLods();
 };
 

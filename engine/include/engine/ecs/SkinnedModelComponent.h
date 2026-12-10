@@ -26,6 +26,8 @@ struct SkinnedModelComponent {
     // how far the hand-over has got, 0 to 1.
     std::vector<int>   LodFrom;
     std::vector<float> LodShare;
+    // Each mesh placed as cluster geometry this frame (AutoClusters::PlaceSkinned): not drawn as before.
+    std::vector<uint8_t> AsClusters;
     
     // Transform corrections for imported models (e.g., FBX scale issues)
     glm::vec3 ModelScale{1.0f};

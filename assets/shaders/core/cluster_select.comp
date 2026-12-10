@@ -78,7 +78,8 @@ void main() {
     if (uStep == 1) {
         uint          ci   = uint(uCopyBase) + gl_WorkGroupID.x;
         SeClusterCopy copy = seClusterCopies[ci];
-        if ((uShadow == 1 && copy.mesh.z == 0u) || !seInView(copy.sphere.xyz, copy.sphere.w)) return;
+        if ((uShadow == 1 && (copy.mesh.z & 1u) == 0u) || !seInView(copy.sphere.xyz, copy.sphere.w)) return;
+        bool  skinned = (copy.mesh.z >> 1u) != 0u;  // (its clusters are where its pose puts them: only the copy is culled)
         mat4  world = copy.world;
         mat4  mv    = uView * world;
         vec3  s     = vec3(length(world[0].xyz), length(world[1].xyz), length(world[2].xyz));
@@ -93,7 +94,7 @@ void main() {
             precise vec3  oc = (mv * vec4(c.lodBounds.xyz, 1.0)).xyz;
             precise float oe = pixel * c.errors.x;
             if (!(seEdgeDepth(oc, c.lodBounds.w * maxS) > oe)) continue;        // its own error shows: finer ones are drawn
-            if (!seInView((world * vec4(c.bounds.xyz, 1.0)).xyz, c.bounds.w * maxS)) continue;
+            if (!skinned && !seInView((world * vec4(c.bounds.xyz, 1.0)).xyz, c.bounds.w * maxS)) continue;
             uint slot = atomicAdd(seVisibleCount, 1u);
             if (slot >= uint(uCapacity)) continue;
             seVisible[slot] = uvec2(ci, id);

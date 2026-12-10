@@ -61,7 +61,7 @@ void main() {
             gl_Position = seClusterNowhere();
             return;
         }
-        inLightUV    = seClusterLightUVs[seClusterVertex];
+        inLightUV    = seClusterExtras[seClusterVertex].lightUV;
         v_ClusterViz = seClusterViz;
     }
 
