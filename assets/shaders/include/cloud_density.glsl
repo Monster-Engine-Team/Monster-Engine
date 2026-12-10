@@ -51,11 +51,14 @@ vec4 shapeAt(vec3 q, float lod) {
     }
     return textureLod(uShape, q, lod);
 }
-float billows(vec3 q, float lod) {
+// (core > 0: only the strongest of the noise counts, its middles; 0.6 of it about the cores alone.)
+float billows(vec3 q, float lod, float core) {
     vec4  n   = shapeAt(q, lod);
     float fbm = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
-    return saturate(remap(remap(n.r, fbm - 1.0, 1.0, 0.0, 1.0), 0.60, 0.94, 0.0, 1.0));
+    float lo  = mix(0.60, 0.88, core);
+    return saturate(remap(remap(n.r, fbm - 1.0, 1.0, 0.0, 1.0), lo, max(0.94, lo + 0.05), 0.0, 1.0));
 }
+float billows(vec3 q, float lod) { return billows(q, lod, 0.0); }
 // The same noise as it is, without the cut that makes separate heaps of it: smoke is one body.
 float roil(vec3 q, float lod) {
     vec4  n   = shapeAt(q, lod);
@@ -83,13 +86,32 @@ float layerBase(vec3 p, float lod) {
     float patches = saturate((textureLod(uShape, vec3(q.xz * 0.31 + 0.37, 0.31), 0.0).r - 0.50) / 0.30);
     float cover   = smoothstep(1.0 - uCoverage - 0.16, 1.0 - uCoverage + 0.16, patches);
     if (cover <= 0.0) return 0.0;
+    // Flat underneath, where the rising air condenses, but not cut off by one plane. The base lies
+    // higher under one cloud than under the next (up to 5% of the layer), and under each it hangs
+    // in lobes a few hundred metres across (Worley cells: lowest in their middles, creased up
+    // between them, up to 12% of the layer); over it, through the lowest 15% of the cloud, only
+    // the middles of the billows reach down. (One plane for all of them sliced every cloud at the
+    // same height: seen far off, a ruled line along the bottom of each. A base seen from afar is
+    // its lowest point along the eye's ray, so a bowl as wide as the cloud still showed as a
+    // line: only lobes narrower than the cloud break it. Thinning the cloud to round it made holes.)
+    // (All of it goes as the clouds get far, lod 0.5..2, some tens of kilometres off: there a lobe
+    // is a pixel or two, and the gaps opened under every cloud showed far ones in white specks.)
+    float near  = 1.0 - smoothstep(0.5, 2.0, lod);
+    float lift  = 0.0;
+    if (near > 0.0) {
+        float lobes = smoothstep(0.35, 0.85, textureLod(uShape, vec3(q.xz * 1.6 + 0.19, 0.47), 0.0).g);
+        lift = near * (0.05 * saturate((textureLod(uShape, vec3(q.xz * 0.83 + 0.71, 0.63), 0.0).r - 0.50) / 0.30) + 0.12 * (1.0 - lobes));
+    }
+    float hb   = (h - lift) / (1.0 - lift);  // over this place's base: 0 there .. 1 the top
+    if (hb <= 0.0) return 0.0;
     // Less of the sky is cloud the higher one looks in the layer: a dome, not a slab. Where the
     // sky is more covered the domes stand taller.
-    float dome   = 1.0 - smoothstep(0.06, mix(0.45, 1.0, cover), h);
+    float dome   = 1.0 - smoothstep(0.06, mix(0.45, 1.0, cover), hb);
     float coverH = cover * pow(dome, 0.55);
     if (coverH <= 0.0) return 0.0;
-    // Flat underneath; thicker inside and higher up, where more has condensed.
-    return saturate(remap(billows(q, lod), 1.0 - coverH, 1.0, 0.0, 1.0)) * smoothstep(0.0, 0.06, h) * mix(0.75, 1.25, h);
+    float core   = near * (1.0 - smoothstep(0.0, 0.15, hb));
+    // Thicker inside and higher up, where more has condensed.
+    return saturate(remap(billows(q, lod, core), 1.0 - coverH, 1.0, 0.0, 1.0)) * smoothstep(0.0, 0.03, hb) * mix(0.75, 1.25, h);
 }
 float layerDensity(vec3 p, float lod) {
     float d = layerBase(p, lod);

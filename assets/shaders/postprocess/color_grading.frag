@@ -85,7 +85,10 @@ vec3 applySaturation(vec3 color, float saturation) {
 
 // Shadow/Highlight adjustment
 vec3 applyShadowsHighlights(vec3 color, float shadows, float highlights) {
-    float lum = getLuminance(color);
+    // The picture is still HDR here: a luminance past 1 counts as all highlight and no shadow.
+    // Left unbounded, (1 - lum)^2 and lum^2 grew without end on the sun's glint on water (lum in
+    // the hundreds) and turned it negative, black after the clamp below.
+    float lum = clamp(getLuminance(color), 0.0, 1.0);
     
     // Shadow adjustment (affects dark areas)
     float shadowFactor = 1.0 - lum;

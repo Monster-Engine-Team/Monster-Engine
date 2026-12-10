@@ -39,9 +39,31 @@ uniform vec3  uCameraPos;
 uniform vec3  uToSun;
 uniform vec3  uSunLight;      // the sun's colour times its strength
 uniform vec3  uAmbient;       // the sky's light where there is no sky map
+uniform float uSkyDim;        // 1 - the sky's light now as a share of what its map holds (0: the map as it is)
 
 uniform float uMaxDistance;   // m: the layer is marched no further than this
 uniform float uFade;          // m over which a far cloud takes the sky's colour
+// The air between the eye and the cloud (AtmospherePass's aerial table): when on, the cloud is
+// dimmed by the air before it and that air's own light laid over it; past that, far off, the
+// layer still fades to the sky drawn behind it (uFade), the air's own sky table then.
+#include "../include/atmosphere.glsl"
+layout(binding = 5) uniform sampler3D uAtmAerial;
+layout(binding = 6) uniform sampler2D uAtmSkyView;
+uniform int   uAtmAerialOn;
+uniform float uAtmAerialKm;
+uniform float uAtmCameraR;
+uniform vec3  uAtmToSun;
+
+vec4 airTo(float far, float weight) {
+    float km = far / weight * 0.001;
+    return textureLod(uAtmAerial, vec3(vTexCoord, sqrt(clamp(km / uAtmAerialKm, 0.0, 1.0))), 0.0);
+}
+vec3 atmSkyThere(vec3 rd) {
+    vec3  d  = vec3(rd.x, max(rd.y, 0.0), rd.z);
+    vec2  dh = d.xz, sh = uAtmToSun.xz;
+    float lv = dot(dh, dh) > 1e-10 && dot(sh, sh) > 1e-10 ? dot(normalize(dh), normalize(sh)) : 1.0;
+    return textureLod(uAtmSkyView, atmSkyViewUv(uAtmCameraR, normalize(d).y, lv, false), 0.0).rgb;
+}
 uniform float uSunGain;
 uniform int   uSteps, uLightSteps;
 uniform float uStep;          // the layer's first step, as a share of its thickness
@@ -73,7 +95,12 @@ void march(int v, vec2 s, vec3 ro, vec3 rd, float jit, float c, vec3 skyUp, vec3
     if (v < 0) {
         thick = uLayerY.y - uLayerY.x, sigmaMax = uDensity, scale = uScale, grow = uGrow, albedo = vec3(1.0);
         steps = uSteps;
-        base  = thick * uStep;
+        // Looked at from low near the horizon the ray crosses the layer over tens of kilometres:
+        // the first step made as long as it takes for the steps (each `grow` longer a metre) to
+        // reach the far end. Left short of it, a row of pixels that went through a gap in the
+        // first few kilometres showed the sky beside one that met cloud: holes along the horizon.
+        float span = s.y - s.x;
+        base  = max(thick * uStep, grow > 0.0 ? span * grow / (pow(1.0 + grow, float(steps)) - 1.0) : span / float(steps));
     } else {
         thick = uVolMax[v].y - uVolMin[v].y, sigmaMax = uVolMin[v].w, scale = uVolShape[v].x, grow = 0.0, albedo = uVolColor[v].rgb;
         steps = max(uSteps / 2, 16);
@@ -87,8 +114,10 @@ void march(int v, vec2 s, vec3 ro, vec3 rd, float jit, float c, vec3 skyUp, vec3
         if (dt <= 1e-4) break;
         float at  = t + dt * jit;
         vec3  p   = ro + rd * at;
-        // (A texel of the noise against what a pixel covers at this distance.)
-        float lod = clamp(log2(max(at * scale * 0.4, 1.0)), 0.0, 4.0);
+        // (A texel of the noise against what a pixel covers at this distance, and against the
+        // step: read at points further apart than its texels, the noise gives a different cloud
+        // to each pixel. The shape noise has 128 texels a period, a step is jittered over half.)
+        float lod = clamp(max(log2(max(at * scale * 0.4, 1.0)), log2(max(dt * scale * 64.0, 1.0))), 0.0, 4.0);
         float d   = densAt(v, p, lod);
         if (d > 0.002) {
             float sigma = d * sigmaMax;
@@ -161,6 +190,12 @@ void main() {
         skyDown  = textureLod(uSky, vec3(0.0, -1.0, 0.0), uSkyLod).rgb;
         skyThere = textureLod(uSky, vec3(rd.x, max(rd.y, 0.02), rd.z), max(uSkyLod - 3.0, 0.0)).rgb;
     }
+    // (A night sky drawn darker than its map: the clouds lit and faded by it as it is drawn.)
+    float skyGain = 1.0 - clamp(uSkyDim, 0.0, 1.0);
+    skyUp    *= skyGain;
+    skyDown  *= skyGain;
+    skyThere *= skyGain;
+    if (uAtmAerialOn == 1) skyThere = atmSkyThere(rd);  // (the sky the air draws there)
     float jit = dither(gl_FragCoord.xy);
     float c   = dot(rd, uToSun);
     Ray   ray = Ray(vec3(0.0), 1.0, 0.0, 0.0);
@@ -185,17 +220,35 @@ void main() {
         float TWas   = ray.T;
         march(-1, ls, ro, rd, jit, c, skyUp, skyDown, ray);
         // Far off, the air between takes the layer towards the sky's own colour (what is near, a
-        // bank or a body of smoke, keeps its own).
-        float w = ray.weight - weightWas;
-        if (w > 0.0 && uFade > 0.0) {
-            float seen  = exp(-((ray.far - farWas) / w) / uFade);
-            vec3  layer = ray.L - LWas;
-            ray.L       = LWas + mix(skyThere * (TWas - ray.T), layer, seen);
+        // bank or a body of smoke, keeps its own). The cloud stays as opaque as it is: made to let
+        // the picture behind it through instead, the stars and the sun's disc shone through it.
+        float w     = ray.weight - weightWas;
+        vec3  layer = ray.L - LWas;
+        // With the air worked out: each at its own distance (weighted by what it hides), its light
+        // dimmed by the air in front of it and that air's own light where it hides what lay
+        // behind (the sky drawn there held that light; the cloud took it away with the rest).
+        if (uAtmAerialOn == 1) {
+            if (weightWas > 0.0) {
+                vec4 air = airTo(farWas, weightWas);
+                LWas     = LWas * air.a + air.rgb * (1.0 - TWas);
+            }
+            if (w > 0.0) {
+                vec4 air = airTo(ray.far - farWas, w);
+                layer    = layer * air.a + air.rgb * (TWas - ray.T);
+            }
         }
-    } else if (layerWeight > 0.0 && uFade > 0.0) {
-        // (From over the layer or inside it the same fade, on the layer's own share of the light.)
-        float seen = exp(-(layerFar / layerWeight) / uFade);
-        ray.L      = mix(ray.L, mix(skyThere * (1.0 - ray.T), ray.L, seen), 0.999);
+        if (w > 0.0 && uFade > 0.0) layer = mix(skyThere * (TWas - ray.T), layer, exp(-((ray.far - farWas) / w) / uFade));
+        ray.L = LWas + layer;
+    } else {
+        if (uAtmAerialOn == 1 && ray.weight > 0.0) {
+            vec4 air = airTo(ray.far, ray.weight);
+            ray.L    = ray.L * air.a + air.rgb * (1.0 - ray.T);
+        }
+        if (layerWeight > 0.0 && uFade > 0.0) {
+            // (From over the layer or inside it the same fade, on the layer's own share of the light.)
+            float seen = exp(-(layerFar / layerWeight) / uFade);
+            ray.L      = mix(ray.L, mix(skyThere * (1.0 - ray.T), ray.L, seen), 0.999);
+        }
     }
     FragColor = vec4(ray.L, ray.T);
 }

@@ -1,4 +1,5 @@
 #include "engine/renderer/IBLProcessor.h"
+#include "DrawStateKeep.h"
 #include <algorithm>
 #include <map>
 #include <string>
@@ -626,9 +627,14 @@ IBLResult IBLProcessor::ProcessHDR(const std::filesystem::path& hdrPath, int cub
     return result;
 }
 
+// (The drawing state is kept and put back, DrawStateKeep.h: run in the middle of the game, a sky
+// made again as the sun moves, it left the viewport at its last mip's size and the next picture
+// was drawn into a corner of the screen, the rest black, one frame each time a sky came in.)
+
 IBLResult IBLProcessor::ProcessEquirect(const float* rgb, int width, int height, int cubemapSize) {
     IBLResult result;
     if (!rgb || width <= 0 || height <= 0) return result;
+    const DrawStateKeep keep;
     uint32_t texture = 0;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);
@@ -659,6 +665,247 @@ void IBLProcessor::Cleanup(IBLResult& result) {
     if (result.PrefilteredCubemap) glDeleteTextures(1, &result.PrefilteredCubemap);
     if (result.DfgLut) glDeleteTextures(1, &result.DfgLut);
     result = IBLResult{};
+}
+// -----------------------------------------------------------------------------
+// IBLRefresher
+// -----------------------------------------------------------------------------
+namespace {
+// Filtered importance sampling (Krivanek and Colbert, GPU Gems 3 ch. 20): each sample reads the
+// environment at the mip whose texels cover as much of the sphere as the sample stands for, so a
+// few dozen samples give what thousands do from the top level, without the noise.
+const char* kFisCommon = R"(
+const float PI = 3.14159265359;
+uniform samplerCube uEnvironmentMap;
+uniform float uTexelAngle;  // the solid angle of a texel at the top of uEnvironmentMap
+float RadicalInverse_VdC(uint bits) {
+    bits = (bits << 16u) | (bits >> 16u);
+    bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
+    bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
+    bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
+    bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
+    return float(bits) * 2.3283064365386963e-10;
+}
+vec3 Around(vec3 n, vec3 local) {
+    vec3 up = abs(n.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 t  = normalize(cross(up, n));
+    vec3 b  = cross(n, t);
+    return normalize(t * local.x + b * local.y + n * local.z);
+}
+// The mip a sample of probability density pdf (per steradian) reads, one of count.
+float LodFor(float pdf, uint count) {
+    return max(0.5 * log2(1.0 / (float(count) * max(pdf, 1e-6) * uTexelAngle)) + 1.0, 0.0);
+}
+)";
+
+// What a surface facing each way receives from the sky, over pi (as GenerateIrradianceCubemap
+// keeps it): the mean of cosine-weighted samples.
+const char* kIrradianceFisFrag = R"(
+#version 430 core
+out vec4 FragColor;
+in vec3 localPos;
+#include_fis
+void main() {
+    vec3 n = normalize(localPos);
+    const uint count = 128u;
+    vec3 sum = vec3(0.0);
+    for (uint i = 0u; i < count; ++i) {
+        vec2  xi   = vec2((float(i) + 0.5) / float(count), RadicalInverse_VdC(i));
+        float phi  = 2.0 * PI * xi.x;
+        float cosT = sqrt(1.0 - xi.y);
+        float sinT = sqrt(xi.y);
+        vec3  l    = Around(n, vec3(cos(phi) * sinT, sin(phi) * sinT, cosT));
+        sum += textureLod(uEnvironmentMap, l, LodFor(cosT / PI, count)).rgb;
+    }
+    FragColor = vec4(sum / float(count), 1.0);
+}
+)";
+
+// The sky as a surface of roughness uRoughness mirrors it (GGX, the view along the normal), as
+// GeneratePrefilteredCubemap makes it. Roughness 0 is the sky itself.
+const char* kPrefilteredFisFrag = R"(
+#version 430 core
+out vec4 FragColor;
+in vec3 localPos;
+uniform float uRoughness;
+uniform float uBaseLod;  // the environment's mip as fine as this map's top
+#include_fis
+void main() {
+    vec3 n = normalize(localPos);
+    if (uRoughness < 1e-3) {
+        FragColor = vec4(textureLod(uEnvironmentMap, n, uBaseLod).rgb, 1.0);
+        return;
+    }
+    const uint count = 96u;
+    float a  = uRoughness * uRoughness;
+    float a2 = a * a;
+    vec3  sum    = vec3(0.0);
+    float weight = 0.0;
+    for (uint i = 0u; i < count; ++i) {
+        vec2  xi    = vec2((float(i) + 0.5) / float(count), RadicalInverse_VdC(i));
+        float phi   = 2.0 * PI * xi.x;
+        float cosH  = sqrt((1.0 - xi.y) / (1.0 + (a2 - 1.0) * xi.y));
+        float sinH  = sqrt(1.0 - cosH * cosH);
+        vec3  h     = Around(n, vec3(cos(phi) * sinH, sin(phi) * sinH, cosH));
+        vec3  l     = normalize(2.0 * dot(n, h) * h - n);
+        float NoL   = dot(n, l);
+        if (NoL <= 0.0) continue;
+        float d     = cosH * cosH * (a2 - 1.0) + 1.0;
+        float D     = a2 / (PI * d * d);
+        // pdf of l: D(h) cos(h) / (4 (v.h)), with v = n: D / 4.
+        sum    += textureLod(uEnvironmentMap, l, LodFor(D * 0.25, count)).rgb * NoL;
+        weight += NoL;
+    }
+    FragColor = vec4(sum / max(weight, 1e-6), 1.0);
+}
+)";
+
+std::string WithFis(const char* frag) {
+    std::string s = frag;
+    const std::string mark = "#include_fis";
+    s.replace(s.find(mark), mark.size(), kFisCommon);
+    return s;
+}
+
+uint32_t NewCube(int size, bool mips) {
+    uint32_t cube = 0;
+    glGenTextures(1, &cube);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, cube);
+    for (int i = 0; i < 6; ++i) glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_RGB16F, size, size, 0, GL_RGB, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, mips ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if (mips) glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+    return cube;
+}
+
+const glm::mat4& FaceView(int face) {
+    static const glm::mat4 views[] = {
+        glm::lookAt(glm::vec3(0.0f), glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, -1.0f, 0.0f)),
+        glm::lookAt(glm::vec3(0.0f), glm::vec3(-1.0f, 0.0f, 0.0f), glm::vec3(0.0f, -1.0f, 0.0f)),
+        glm::lookAt(glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f)),
+        glm::lookAt(glm::vec3(0.0f), glm::vec3(0.0f, -1.0f, 0.0f), glm::vec3(0.0f, 0.0f, -1.0f)),
+        glm::lookAt(glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, 1.0f), glm::vec3(0.0f, -1.0f, 0.0f)),
+        glm::lookAt(glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(0.0f, -1.0f, 0.0f)),
+    };
+    return views[face];
+}
+}  // namespace
+
+bool IBLRefresher::Begin(const float* rgb, int width, int height, int cubemapSize) {
+    if (phase_ != 0 || !rgb || width <= 0 || height <= 0 || cubemapSize <= 0) return false;
+    const DrawStateKeep keep;
+    if (cubemapSize != cubemapSize_) {  // (a new size: both sets made again)
+        for (IBLResult& set : sets_) {
+            set.DfgLut = 0;
+            IBLProcessor::Cleanup(set);
+        }
+        cubemapSize_ = cubemapSize;
+    }
+    if (!equirect_ || width != equirectW_ || height != equirectH_) {
+        if (equirect_) glDeleteTextures(1, &equirect_);
+        glGenTextures(1, &equirect_);
+        glBindTexture(GL_TEXTURE_2D, equirect_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, width, height, 0, GL_RGB, GL_FLOAT, rgb);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        equirectW_ = width, equirectH_ = height;
+    } else {
+        glBindTexture(GL_TEXTURE_2D, equirect_);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGB, GL_FLOAT, rgb);
+    }
+    phase_ = 1;
+    return true;
+}
+
+bool IBLRefresher::Step() {
+    if (phase_ == 0) return false;
+    const DrawStateKeep keep;
+    glDisable(GL_DEPTH_TEST);  // (no depth attached: the cube seen from inside covers each face once)
+    glDepthMask(GL_FALSE);
+    IBLProcessor::InitCubeGeometry();
+    IBLResult& set = sets_[1 - front_];
+    if (!set.EnvironmentCubemap) {
+        set.EnvironmentCubemap = NewCube(cubemapSize_, true);
+        set.IrradianceCubemap  = NewCube(32, false);
+        set.PrefilteredCubemap = NewCube(128, true);
+    }
+    if (!fbo_) glGenFramebuffers(1, &fbo_);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+    const glm::mat4 projection = glm::perspective(glm::radians(90.0f), 1.0f, 0.1f, 10.0f);
+    const float     texelAngle = 4.0f * 3.14159265f / (6.0f * static_cast<float>(cubemapSize_) * static_cast<float>(cubemapSize_));
+    const auto      faces      = [&](uint32_t shader, uint32_t target, int size, int mip) {
+        glViewport(0, 0, size, size);
+        for (int face = 0; face < 6; ++face) {
+            glUniformMatrix4fv(glGetUniformLocation(shader, "uView"), 1, GL_FALSE, &FaceView(face)[0][0]);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, target, mip);
+            glBindVertexArray(IBLProcessor::cubemapVAO_);
+            glDrawArrays(GL_TRIANGLES, 0, 36);
+        }
+    };
+    const auto use = [&](uint32_t shader, GLenum kind, uint32_t source) {
+        glUseProgram(shader);
+        glUniformMatrix4fv(glGetUniformLocation(shader, "uProjection"), 1, GL_FALSE, &projection[0][0]);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(kind, source);
+    };
+    switch (phase_) {
+        case 1: {  // the panorama onto the cube, and its mips
+            const uint32_t shader = IBLProcessor::CreateCubemapShader(kCubemapVertexShader, kEquirectToCubemapFrag);
+            use(shader, GL_TEXTURE_2D, equirect_);
+            glUniform1i(glGetUniformLocation(shader, "uEquirectMap"), 0);
+            faces(shader, set.EnvironmentCubemap, cubemapSize_, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBindTexture(GL_TEXTURE_CUBE_MAP, set.EnvironmentCubemap);
+            glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+            phase_ = 2;
+            return false;
+        }
+        case 2: {  // what a surface receives
+            static const std::string frag   = WithFis(kIrradianceFisFrag);
+            const uint32_t           shader = IBLProcessor::CreateCubemapShader(kCubemapVertexShader, frag);
+            use(shader, GL_TEXTURE_CUBE_MAP, set.EnvironmentCubemap);
+            glUniform1i(glGetUniformLocation(shader, "uEnvironmentMap"), 0);
+            glUniform1f(glGetUniformLocation(shader, "uTexelAngle"), texelAngle);
+            faces(shader, set.IrradianceCubemap, 32, 0);
+            phase_ = 3;
+            return false;
+        }
+        default: {  // what a surface mirrors, rougher at each mip
+            static const std::string frag   = WithFis(kPrefilteredFisFrag);
+            const uint32_t           shader = IBLProcessor::CreateCubemapShader(kCubemapVertexShader, frag);
+            use(shader, GL_TEXTURE_CUBE_MAP, set.EnvironmentCubemap);
+            glUniform1i(glGetUniformLocation(shader, "uEnvironmentMap"), 0);
+            glUniform1f(glGetUniformLocation(shader, "uTexelAngle"), texelAngle);
+            glUniform1f(glGetUniformLocation(shader, "uBaseLod"), std::max(std::log2(static_cast<float>(cubemapSize_) / 128.0f), 0.0f));
+            const int levels = 5;
+            for (int mip = 0; mip < levels; ++mip) {
+                glUniform1f(glGetUniformLocation(shader, "uRoughness"), static_cast<float>(mip) / static_cast<float>(levels - 1));
+                faces(shader, set.PrefilteredCubemap, 128 >> mip, mip);
+            }
+            set.CubemapSize          = cubemapSize_;
+            set.PrefilteredMipLevels = levels;
+            set.DfgLut               = 0;
+            set.Valid                = true;
+            front_                   = 1 - front_;
+            phase_                   = 0;
+            return true;
+        }
+    }
+}
+
+void IBLRefresher::Release() {
+    for (IBLResult& set : sets_) {
+        set.DfgLut = 0;
+        IBLProcessor::Cleanup(set);
+    }
+    if (equirect_) glDeleteTextures(1, &equirect_);
+    if (fbo_) glDeleteFramebuffers(1, &fbo_);
+    equirect_ = fbo_ = 0;
+    front_ = phase_ = cubemapSize_ = equirectW_ = equirectH_ = 0;
 }
 
 }  // namespace se

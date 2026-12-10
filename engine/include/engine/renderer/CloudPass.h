@@ -23,6 +23,7 @@
 namespace se {
 
 class Shader;
+class AtmospherePass;
 
 // A body of cloud or of smoke in a box of its own.
 struct CloudVolume {
@@ -71,6 +72,10 @@ public:
         glm::vec3 SunLight{1.0f};
         GLuint    SkyCubemap = 0;
         float     SkyLod = 0.0f;
+        float     SkyGain = 1.0f;  // the sky's light now as a share of what the map holds (a night drawn darker)
+        // The air worked out (AtmospherePass, ready this frame): its aerial table over the clouds,
+        // and its sky for the far ones to fade to. Null: they fade to the sky map's colour.
+        const AtmospherePass* Atmosphere = nullptr;
     };
     // The shade maps as they were last made: what a lit surface needs to read them
     // (cloud_shade.glsl). Two squares of level planes, layers 0 and 1 of one texture: the sky's

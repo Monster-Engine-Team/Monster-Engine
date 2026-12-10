@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/renderer/AtmospherePass.h"
 #include "engine/renderer/CloudPass.h"
 #include "engine/renderer/LocalGiPass.h"
 #include <glm.hpp>
@@ -238,6 +239,11 @@ class SceneRenderer {
     };
     // Clouds as volumes (CloudPass.h): a layer over the sky or a bank in a box. Off unless Enabled.
     void SetClouds(const CloudSettings& clouds) { clouds_ = clouds; }
+    // The planet's air worked out on the GPU (AtmospherePass.h): the sky, the sun's disc and the
+    // air over the world and the clouds. Off unless Enabled; when on, the sky map is not drawn.
+    void SetAtmosphere(const AtmosphereSettings& air) { atmosphere_ = air; }
+    void UpdateAtmosphere();
+    const AtmosphereSettings& GetAtmosphere() const { return atmosphere_; }
     // Called once a frame, after the scene's own objects are submitted and before any pass draws:
     // the place for a caller that streams and picks its own meshes each frame (terrain tiles at
     // the level of detail their distance asks, instanced vegetation) to Submit them.
@@ -352,6 +358,11 @@ class SceneRenderer {
     // The light the ground in the open sends back up: what falls on it (sun and sky), times its
     // colour. Added, where no baked light covers a point, to what faces the ground (scene_light.glsl).
     void SetGroundBounce(const Vector3& light) { groundBounce_ = light; }
+    // The baked light (lightmap, probes) times `scale` (on), or as baked (off): light baked under
+    // one sun, as the day turns past it.
+    void SetBakedLightScale(const Vector3& scale, bool on) { bakedScale_ = on ? Vector4(scale, 1.0f) : Vector4(0.0f); }
+    // Stars over a sky the game makes (IBLData::SkyOpen above 0): a star's peak light (0: none).
+    void SetStars(float light) { stars_ = light; }
     // A lens in focus `focus` m away, sharp `range` m either side, the rest a blur up to
     // `maxBlur` of the picture's height wide (0: none; a portrait lens 0.012). For filmed scenes.
     void SetDepthOfField(float focus, float range, float maxBlur) { dofFocus_ = focus, dofRange_ = range, dofMaxBlur_ = maxBlur; }
@@ -632,6 +643,8 @@ class SceneRenderer {
     bool     screenReflections_ = true, historyValid_ = false;
     float    contactShadow_ = 0.0f, bounceReach_ = 0.0f;
     Vector3  groundBounce_{0.0f};
+    Vector4  bakedScale_{0.0f};
+    float    stars_ = 0.0f;
     void     BuildLightClusters();
     void     BuildDecalBuffers();  // the marks and their cells, once a frame
     uint32_t decalBuffer_ = 0, decalCellBuffer_ = 0;
@@ -745,6 +758,7 @@ class SceneRenderer {
     float    shadingTime_ = 0.0f;
     uint32_t glassBehind_ = 0;
     CloudSettings             clouds_;
+    AtmosphereSettings        atmosphere_;
     CloudPass::Shade          cloudShade_;
     std::vector<ParticleData> particles_;
     std::shared_ptr<Shader>   particleShader_;

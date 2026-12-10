@@ -1,4 +1,5 @@
 #include "engine/renderer/CloudPass.h"
+#include "engine/renderer/AtmospherePass.h"
 #include "engine/Shader.h"
 #include "engine/Log.h"
 
@@ -292,8 +293,15 @@ void CloudPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     shader_->setVec3("uToSun", frame_.ToSun);
     shader_->setVec3("uSunLight", frame_.SunLight);
     shader_->setVec3("uAmbient", s.Ambient);
+    shader_->setFloat("uSkyDim", 1.0f - std::clamp(frame_.SkyGain, 0.0f, 1.0f));
     shader_->setFloat("uMaxDistance", s.MaxDistance);
     shader_->setFloat("uFade", s.Fade);
+    if (frame_.Atmosphere) {
+        frame_.Atmosphere->BindAerial(*shader_, 5);
+        frame_.Atmosphere->BindSkyView(*shader_, 6);
+    } else {
+        shader_->setInt("uAtmAerialOn", 0);
+    }
     shader_->setFloat("uSunGain", s.SunGain);
     shader_->setInt("uSteps", s.Steps);
     shader_->setFloat("uStep", s.FirstStep);
@@ -323,6 +331,10 @@ void CloudPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     glBindTexture(GL_TEXTURE_3D, 0);
     glActiveTexture(GL_TEXTURE4);
     glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_3D, 0);
+    glActiveTexture(GL_TEXTURE6);
+    glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, inputTexture);
     RenderQuad();

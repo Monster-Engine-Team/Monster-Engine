@@ -427,6 +427,9 @@ void SceneRenderer::BeginFrame() {
         
         // Initialize post-process pipeline with passes
         if (postProcessPipeline_ && !postProcessPipeline_->IsInitialized()) {
+            // The planet's air over the world (off until SetAtmosphere): first, on the picture as
+            // the scene drew it; the local air, the clouds and the lens come after it.
+            postProcessPipeline_->AddPass<AtmospherePass>();
             postProcessPipeline_->AddPass<VolumetricPass>();  // Light scattered by the air (off until SetVolumetric)
             // Clouds as volumes (off until SetClouds). After the air, not before it: the air pass
             // takes a pixel of sky for something infinitely far and lays all its mist over it, and
@@ -774,6 +777,9 @@ void SceneRenderer::EndScene() {
         sceneSpan_.End();
     }
     
+    // Step 3.4: the air's tables for this frame (AtmospherePass), which the sky is drawn from.
+    UpdateAtmosphere();
+
     // Step 3.5: Render skybox (after scene, uses depth test LEQUAL trick)
     {
         SE_PROFILE_GPU_COLOR("Skybox", ProfilerColors::PeterRiver);
@@ -1012,6 +1018,9 @@ void SceneRenderer::FinishFrame() {
                 f.SunLight          = sceneData_.directional_light.Color * (sceneData_.directional_light.Active ? sceneData_.directional_light.Intensity : 0.0f);
                 f.SkyCubemap        = iblData_.HasCubemaps() ? iblData_.PrefilteredCubemap : 0;
                 f.SkyLod            = static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0));
+                f.SkyGain           = iblData_.SkyIntensity;  // (the sky as the skybox draws it)
+                const AtmospherePass* air = postProcessPipeline_->GetPass<AtmospherePass>();
+                f.Atmosphere = air && atmosphere_.Enabled && air->Ready() ? air : nullptr;
             }
         }
         if (auto* air = postProcessPipeline_->GetPass<VolumetricPass>()) {
@@ -1695,6 +1704,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
         if (decalCells_) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, decalCellBuffer_);
     }
     shader.setVec3("uGroundBounce", debugMode_ == 0 ? groundBounce_ : Vector3(0.0f));
+    shader.setVec4("uBakedScale", bakedScale_);
     // Light bounced off what is not baked (unit 30).
     const bool bounced = bounceReady_ && bouncePass_ && debugMode_ == 0;
     shader.setVec2("uBounceTexel", bounced ? glm::vec2(1.0f / static_cast<float>(screenWidth_), 1.0f / static_cast<float>(screenHeight_)) : glm::vec2(0.0f));
@@ -3407,6 +3417,28 @@ void SceneRenderer::InitSkybox() {
     SE_LOG_INFO("[Skybox] Initialized successfully");
 }
 
+// The air's tables for this frame, from where the eye is and where the sun is; and its pass over
+// the picture on or off with them. Without the post-process chain there is nothing to draw with.
+void SceneRenderer::UpdateAtmosphere() {
+    AtmospherePass* air = postProcessPipeline_ ? postProcessPipeline_->GetPass<AtmospherePass>() : nullptr;
+    if (!air) return;
+    const bool depthThere = gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0;
+    air->Settings()       = atmosphere_;
+    if (!atmosphere_.Enabled) {
+        air->Settings().Enabled = false;
+        air->Update();  // (marks it not ready)
+        air->SetEnabled(false);
+        return;
+    }
+    AtmospherePass::Frame& f = air->FrameData();
+    f.CameraPos              = sceneData_.CameraPosition;
+    f.InvViewProj            = glm::inverse(sceneData_.ProjectionMatrix * sceneData_.ViewMatrix);
+    f.InvViewRot             = glm::inverse(sceneData_.ProjectionMatrix * glm::mat4(glm::mat3(sceneData_.ViewMatrix)));
+    f.DepthTexture           = depthThere ? gbuffer_->GetDepthTexture() : 0;
+    air->Update();
+    air->SetEnabled(depthThere && air->Ready());
+}
+
 void SceneRenderer::RenderSkybox() {
     if (!skyboxInitialized_ || !iblData_.HasCubemaps()) return;
     
@@ -3430,7 +3462,17 @@ void SceneRenderer::RenderSkybox() {
     skyboxShader_->setFloat("uSkyLinear", postProcessEnabled_ && hdrFBO_ != 0 ? 1.0f : 0.0f);
     skyboxShader_->setVec3("uSunToward", -sceneData_.directional_light.Direction);
     skyboxShader_->setVec3("uSunLight", sceneData_.directional_light.Active ? sceneData_.directional_light.Color * sceneData_.directional_light.Intensity : Vector3(0.0f));
-    
+    skyboxShader_->setFloat("uStars", iblData_.SkyOpen > 0.0f ? stars_ : 0.0f);
+    // The air's own sky, when it was made this frame (texture units 1..3).
+    const AtmospherePass* air = postProcessPipeline_ ? postProcessPipeline_->GetPass<AtmospherePass>() : nullptr;
+    const bool            atm = air && atmosphere_.Enabled && air->Ready();
+    if (atm) {
+        air->BindSky(*skyboxShader_, 1);
+        skyboxShader_->setFloat("uStars", stars_);
+    } else {
+        skyboxShader_->setInt("uAtmOn", 0);
+    }
+
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_CUBE_MAP, iblData_.EnvironmentCubemap);  // Use original HDR env for skybox
     skyboxShader_->setInt("uSkybox", 0);
@@ -3438,6 +3480,13 @@ void SceneRenderer::RenderSkybox() {
     glBindVertexArray(skyboxVAO_);
     glDrawArrays(GL_TRIANGLES, 0, 36);
     glBindVertexArray(0);
+    if (atm) {
+        for (int u = 1; u <= 3; ++u) {
+            glActiveTexture(GL_TEXTURE0 + u);
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
+        glActiveTexture(GL_TEXTURE0);
+    }
     
     glDepthMask(GL_TRUE);
     glDepthFunc(GL_LESS);

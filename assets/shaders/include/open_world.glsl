@@ -319,6 +319,58 @@ vec4 owShadeWaterBelow(vec3 p, vec3 v, float dist, float fp) {
     return vec4(safeRadiance(col), 1.0);
 }
 
+// Sun glitter (the "glitter path" of the sun on rippled water): ripples finer than the waves
+// drawn, a few centimetres long, tilt little facets every way, and each one turned just so sends
+// the sun to the eye as a point of light; the glint is made of those points, more of them where it
+// is strong. The water is cut into cells a few pixels across (finer near, coarser far, two sizes
+// blended), each with a facet drawn from the ripples' slopes (a Gaussian of sigma) and drawn again
+// a few times a second; a cell whose facet lies within reach of the sun shows a round point. What
+// it returns multiplies the smooth glint: on average 1 (the light the same, gathered into points).
+uint owPcg(uint v) {
+    uint s = v * 747796405u + 2891336453u;
+    uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+float owCellHash(ivec2 c, uint k) {
+    return float(owPcg(uint(c.x) * 1597334677u ^ uint(c.y) * 3812015801u ^ owPcg(k))) * (1.0 / 4294967296.0);
+}
+float owGlitterAt(vec2 xz, vec2 need, float sigma, float cell, float t) {
+    const float reach = 0.4;   // how near a facet must be to the slope needed, in sigmas
+    const float spotR = 0.12;  // the point's radius (Gaussian), in cells
+    vec2  q   = xz / cell;
+    ivec2 c   = ivec2(floor(q));
+    // (Each cell's facet is drawn again 4 times a second, at its own moments, and fades in and out.)
+    float ph  = owCellHash(c, 11u);
+    float tt  = t * 4.0 + ph;
+    uint  k   = uint(int(floor(tt)) & 0x7fffffff);
+    float u1  = max(owCellHash(c, k * 3u + 1u), 1e-7), u2 = owCellHash(c, k * 3u + 2u);
+    vec2  s   = sigma * sqrt(-2.0 * log(u1)) * vec2(cos(6.2831853 * u2), sin(6.2831853 * u2));
+    float d   = length(s - need) / (reach * sigma);
+    float hit = 1.0 - smoothstep(0.6, 1.0, d);
+    if (hit <= 0.0) return 0.0;
+    vec2  at  = q - vec2(c) - 0.5 - 0.25 * (vec2(owCellHash(c, k * 3u + 3u), owCellHash(c, k * 3u + 5u)) - 0.5);
+    float spot  = exp(-dot(at, at) / (2.0 * spotR * spotR)) / (6.2831853 * spotR * spotR);
+    float twink = 1.5 * sin(3.14159265 * fract(tt));
+    // How often a cell's facet is within reach: the Gaussian's density at the slope needed times
+    // the reach's area (0.8 of it, for the soft edge), so that the mean of hit / often is 1.
+    float often = exp(-dot(need, need) / (2.0 * sigma * sigma)) * (0.8 * reach * 0.8 * reach) * 0.5;
+    return hit * spot * twink / max(often, 1e-4);
+}
+float owGlitter(vec3 p, vec3 n, vec3 h, float alpha, float fp, float t) {
+    float sigma = max(alpha * 0.7, 0.008);
+    float share = smoothstep(0.012, 0.03, sigma);  // (a calm mirror keeps the sun whole)
+    if (share <= 0.0) return 1.0;
+    // The slope a facet needs to face the sun's half-way vector, in the surface's own frame.
+    vec3  tx   = normalize(cross(n, vec3(0.0, 0.0, 1.0)));
+    vec3  tz   = cross(tx, n);
+    vec2  need = vec2(dot(h, tx), dot(h, tz)) / max(dot(h, n), 1e-3);
+    // Cells about three pixels across, never under 3 cm, in steps of two blended.
+    float lev  = max(log2(fp * 3.0 / 0.03), 0.0);
+    float c0   = 0.03 * exp2(floor(lev));
+    float g    = mix(owGlitterAt(p.xz, need, sigma, c0, t), owGlitterAt(p.xz + 17.3, need, sigma, c0 * 2.0, t + 0.37), fract(lev));
+    return mix(1.0, min(g, 400.0), share);
+}
+
 vec4 owShadeWater() {
     vec3  p     = v_FragPos;
     vec3  eye   = v_ViewPos;
@@ -423,10 +475,15 @@ vec4 owShadeWater() {
     // The sun's glint.
     vec3  h     = normalize(l + v);
     float NoL   = max(dot(n, l), 0.0);
-    float a     = max(rough * rough, 0.0015);
+    // Ripples finer than any drawn (the wind's capillary waves, centimetres) widen it into the
+    // glitter path, made of points (owGlitter): their slopes as the small waves' (open water with
+    // swells), a third as much on sheltered water (a pool: nearer a mirror).
+    float sc    = uShadingParams[2].x * (uWaveCount > 0 ? 1.4 : 0.5) / 0.7;
+    float a     = sqrt(max(rough * rough, 0.0015) * max(rough * rough, 0.0015) + sc * sc);
     float Fs    = 0.02 + 0.98 * pow(1.0 - max(dot(v, h), 0.0), 5.0);
     vec3  glint = sunLight * (D_GGX(max(dot(n, h), 0.0), a) * V_SmithGGXCorrelated(NoV, NoL, a) * Fs * NoL);
     glint       = min(glint, uLightColor * (uLightIntensity * 40.0));
+    if (max(glint.r, max(glint.g, glint.b)) > 1e-3 * uLightIntensity) glint *= owGlitter(p, n, h, a, fp, uShadingTime);  // (most of the water: no glint to break up)
 
     // Foam: where the water runs thin over sand and rock and round anything standing in it (the
     // swash coming and going with the swell), on a few crests, and what the game's map says goes on

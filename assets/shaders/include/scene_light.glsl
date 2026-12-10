@@ -449,6 +449,9 @@ layout(binding = 30) uniform sampler2D uBounce;
 // open sky is lit by the sky's upper half alone and comes out near black. Zero: none.
 uniform vec3 uGroundBounce;
 uniform vec2 uBounceTexel;  // one over the picture's size (0: none)
+// The baked light (lightmap, probes) times xyz where w is 1 (SceneRenderer::SetBakedLightScale):
+// light baked under one sun, dimmed and tinted as the day turns. 0 (not set): as baked.
+uniform vec4 uBakedScale;
 #include "local_gi.glsl"
 
 vec3 indirectWithProbes(vec3 skyDiffuse, vec3 skySpecular, vec3 worldPos, vec3 n, vec3 reflected, vec3 diffuseColor, vec3 specularColor, vec3 mirrored,
@@ -471,6 +474,11 @@ vec3 indirectWithProbes(vec3 skyDiffuse, vec3 skySpecular, vec3 worldPos, vec3 n
             seenR   = probeSeen(cs, reflected);
             seenAll = clamp(cs.x / max(uProbeSkyOpen.x, 1e-6), 0.0, 1.0);
         }
+    }
+    // (The light only: `ambient` still says how open the place is, for the sky's reflection.)
+    if (uBakedScale.w > 0.5) {
+        e  *= uBakedScale.xyz;
+        er *= uBakedScale.xyz;
     }
     vec3  room;
     float roomRef;

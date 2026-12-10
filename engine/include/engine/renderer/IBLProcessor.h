@@ -43,6 +43,35 @@ private:
     static bool initialized_;
     
     static void InitCubeGeometry();
+    friend class IBLRefresher;
+};
+
+// A sky's maps made again and again as the sky changes (the day going on) without a hitch: the
+// textures are made once and drawn into again, two sets in turn (the one in use is never drawn
+// into), the work is split over three frames, and each texel reads a few dozen samples from the
+// environment's mips (filtered importance sampling) in place of thousands from its top level.
+// The DFG table is the same for every sky and is not made here (DfgLut stays 0).
+class IBLRefresher {
+public:
+    IBLRefresher() = default;
+    IBLRefresher(const IBLRefresher&)            = delete;
+    IBLRefresher& operator=(const IBLRefresher&) = delete;
+    ~IBLRefresher() = default;  // (Release() first, with the graphics context current)
+
+    // Starts a set from a panorama as ProcessEquirect takes it; false while one is under way.
+    bool Begin(const float* rgb, int width, int height, int cubemapSize = 256);
+    // The next piece of the set under way, one a frame. True on the step that finishes it:
+    // Current() is that set from then on.
+    bool Step();
+    bool Busy() const { return phase_ != 0; }
+    // The last finished set (Valid false before the first).
+    const IBLResult& Current() const { return sets_[front_]; }
+    void Release();
+
+private:
+    IBLResult sets_[2]{};
+    int       front_ = 0, phase_ = 0, cubemapSize_ = 0, equirectW_ = 0, equirectH_ = 0;
+    uint32_t  equirect_ = 0, fbo_ = 0;
 };
 
 }  // namespace se
