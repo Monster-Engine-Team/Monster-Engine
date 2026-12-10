@@ -72,6 +72,12 @@ public:
     float&   FogFalloff() { return fogFalloff_; }
     float&   FogBase() { return fogBase_; }
     float&   FarDistance() { return farDistance_; }
+    // Over the sky only the stepped air near the eye (MaxDistance), not the far haze: for a sky
+    // that already holds the air out to space (AtmospherePass).
+    bool&    SkyNear() { return skyNear_; }
+    // The air laid over the picture this frame (rgb: what it scatters to the eye, a: what comes
+    // through it), at half resolution; 0 when the pass did not run.
+    GLuint   AirSeen() const { return airSeen_; }
     // Specks of dust that catch the light, drawn at full resolution over the picture (0: none; a
     // lived-in room 1). They run without haze or fog: the air pass is then skipped.
     float&   Dust() { return dust_; }
@@ -93,6 +99,8 @@ private:
     int     steps_ = 16;
     glm::vec3 ambient_{0.0f};
     float   fogDensity_ = 0.0f, fogFalloff_ = 0.2f, fogBase_ = 0.0f, farDistance_ = 600.0f;
+    bool    skyNear_ = false;
+    GLuint  airSeen_ = 0;
     // Worked out at half the resolution, then laid over the picture.
     std::shared_ptr<Shader> compositeShader_;
     GLuint  airFBO_ = 0, airTexture_ = 0;

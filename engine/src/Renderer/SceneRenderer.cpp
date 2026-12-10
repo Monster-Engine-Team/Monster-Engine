@@ -1026,6 +1026,12 @@ void SceneRenderer::FinishFrame() {
         if (auto* air = postProcessPipeline_->GetPass<VolumetricPass>()) {
             const bool on = (volumetricDensity_ > 0.0f || fogDensity_ > 0.0f || dust_ > 0.0f) && gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0;
             air->SetEnabled(on);
+            // Under the planet's air the sky already holds the haze out to space: this pass lays
+            // only its near air over it, and the same over the clouds (which come after it).
+            const AtmospherePass* planet = postProcessPipeline_->GetPass<AtmospherePass>();
+            const bool            atm    = planet && atmosphere_.Enabled && planet->Ready();
+            air->SkyNear()               = atm;
+            if (auto* clouds = postProcessPipeline_->GetPass<CloudPass>()) clouds->FrameData().LocalAir = on && atm ? air : nullptr;
             if (on) {
                 VolumetricPass::Frame& f = air->FrameData();
                 f.DepthTexture = gbuffer_->GetDepthTexture();

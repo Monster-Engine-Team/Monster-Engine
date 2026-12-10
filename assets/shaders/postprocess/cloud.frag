@@ -53,6 +53,10 @@ uniform int   uAtmAerialOn;
 uniform float uAtmAerialKm;
 uniform float uAtmCameraR;
 uniform vec3  uAtmToSun;
+// The near air (VolumetricPass's, rgb what it scatters, a what comes through), laid over the
+// cloud as it was over the sky beside it: a cloud and the gap next to it seen through the same air.
+layout(binding = 7) uniform sampler2D uLocalAir;
+uniform int uLocalAirOn;
 
 vec4 airTo(float far, float weight) {
     float km = far / weight * 0.001;
@@ -249,6 +253,10 @@ void main() {
             float seen = exp(-(layerFar / layerWeight) / uFade);
             ray.L      = mix(ray.L, mix(skyThere * (1.0 - ray.T), ray.L, seen), 0.999);
         }
+    }
+    if (uLocalAirOn == 1) {
+        vec4 near = textureLod(uLocalAir, vTexCoord, 0.0);
+        ray.L     = ray.L * near.a + near.rgb * (1.0 - ray.T);
     }
     FragColor = vec4(ray.L, ray.T);
 }

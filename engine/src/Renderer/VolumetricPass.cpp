@@ -120,6 +120,7 @@ void VolumetricPass::EnsureTarget() {
 // What the air pass and the dust share: the frame's matrices, the sun and its cascades, the lamps.
 void VolumetricPass::SetAirUniforms(Shader& shader, bool csm, int lights, int spots) {
     shader.bind();
+    shader.setInt("uSkyNear", skyNear_ ? 1 : 0);
     shader.setInt("uDepthTexture", 1);
     shader.setInt("uShadowCascades", 2);
     shader.setMat4("uInvViewProj", frame_.InvViewProj);
@@ -161,6 +162,7 @@ void VolumetricPass::SetAirUniforms(Shader& shader, bool csm, int lights, int sp
 }
 
 void VolumetricPass::Execute(GLuint inputTexture, GLuint outputFBO) {
+    airSeen_ = 0;
     if (!shader_ || !compositeShader_ || !enabled_) return;
     GLint viewport[4];
     glGetIntegerv(GL_VIEWPORT, viewport);
@@ -217,6 +219,8 @@ void VolumetricPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     } else {
         keptValid_ = false;
     }
+
+    airSeen_ = airSeen;
 
     // 2. Over the picture.
     glBindFramebuffer(GL_FRAMEBUFFER, outputFBO);

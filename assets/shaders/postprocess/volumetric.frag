@@ -18,6 +18,10 @@ out vec4 FragColor;
 
 #include "../include/air_light.glsl"
 
+// 1: over a pixel of sky only the stepped air near the eye. The sky drawn already holds the air
+// beyond (AtmospherePass), and the clouds over it are given this same near air (CloudPass).
+uniform int uSkyNear;
+
 void main() {
     float depth = texture(uDepthTexture, vTexCoord).r;
     vec4  wp    = uInvViewProj * vec4(vTexCoord * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
@@ -25,7 +29,7 @@ void main() {
     float len   = length(ray);
     vec3  dir   = ray / max(len, 1e-4);
     bool  sky   = depth >= 0.99999;
-    float whole = sky ? uFarDistance : min(len, uFarDistance);
+    float whole = sky ? (uSkyNear == 1 ? min(uMaxDistance, uFarDistance) : uFarDistance) : min(len, uFarDistance);
     float dist  = min(whole, uMaxDistance);
 
     int   steps   = clamp(uSteps, 4, 48);

@@ -1,5 +1,6 @@
 #include "engine/renderer/CloudPass.h"
 #include "engine/renderer/AtmospherePass.h"
+#include "engine/renderer/VolumetricPass.h"
 #include "engine/Shader.h"
 #include "engine/Log.h"
 
@@ -302,6 +303,11 @@ void CloudPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     } else {
         shader_->setInt("uAtmAerialOn", 0);
     }
+    const GLuint localAir = frame_.LocalAir ? frame_.LocalAir->AirSeen() : 0;
+    glActiveTexture(GL_TEXTURE7);
+    glBindTexture(GL_TEXTURE_2D, localAir);
+    glActiveTexture(GL_TEXTURE0);
+    shader_->setInt("uLocalAirOn", localAir != 0 ? 1 : 0);
     shader_->setFloat("uSunGain", s.SunGain);
     shader_->setInt("uSteps", s.Steps);
     shader_->setFloat("uStep", s.FirstStep);
@@ -334,6 +340,8 @@ void CloudPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     glActiveTexture(GL_TEXTURE5);
     glBindTexture(GL_TEXTURE_3D, 0);
     glActiveTexture(GL_TEXTURE6);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE7);
     glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, inputTexture);
