@@ -23,6 +23,8 @@ enum class TextureType {
 // picture goes to the GPU the first time the texture is used (Bind, GetId) or at FinishLoads,
 // whichever comes first. A loader calls FinishLoads at the end of its step so that nothing is left
 // for the first frame. SE_TEXTURE_ASYNC=0: each file read and sent when it is created, as before.
+// A .dds file (BC1 to BC5) goes to the GPU still compressed, with the levels it holds; its rows are
+// turned bottom first in the blocks themselves, as stb_image turns a PNG's.
 class Texture {
    public:
     Texture() = default;

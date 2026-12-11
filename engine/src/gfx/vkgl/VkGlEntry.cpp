@@ -468,6 +468,15 @@ void APIENTRY X_glTexSubImage3D(GLenum target, GLint level, GLint x, GLint y, GL
                                 GLenum format, GLenum type, const void* data) {
     if (Texture* t = BoundTexture(target)) TexSubImage(*t, target, level, x, y, z, w, h, d, format, type, data);
 }
+void APIENTRY X_glCompressedTexImage2D(GLenum target, GLint level, GLenum ifmt, GLsizei w, GLsizei h, GLint, GLsizei size,
+                                       const void* data) {
+    if (Texture* t = BoundTexture(target)) CompressedTexImage(*t, target, level, ifmt, w, h, size, data);
+}
+void APIENTRY X_glCompressedTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum,
+                                          GLsizei size, const void* data) {
+    if (g_pixelUnpackBuffer) LogOnce("compressed upload from a pixel unpack buffer");
+    if (Texture* t = BoundTexture(target)) CompressedTexSubImage(*t, target, level, x, y, w, h, size, data);
+}
 void APIENTRY X_glTexParameteri(GLenum target, GLenum pname, GLint v) { TexParam(target, pname, nullptr, &v); }
 void APIENTRY X_glTexParameterf(GLenum target, GLenum pname, GLfloat v) { TexParam(target, pname, &v, nullptr); }
 void APIENTRY X_glTexParameterfv(GLenum target, GLenum pname, const GLfloat* v) { TexParam(target, pname, v, nullptr); }
@@ -1016,7 +1025,8 @@ const FnEntry kFunctions[] = {
     SE_VKGL_FN(glDrawElementsInstancedBaseVertex), SE_VKGL_FN(glDispatchCompute), SE_VKGL_FN(glMemoryBarrier), SE_VKGL_FN(glDrawArraysIndirect),
     SE_VKGL_FN(glGenTextures), SE_VKGL_FN(glDeleteTextures), SE_VKGL_FN(glActiveTexture), SE_VKGL_FN(glBindTexture),
     SE_VKGL_FN(glBindSampler), SE_VKGL_FN(glTexImage2D), SE_VKGL_FN(glTexImage3D), SE_VKGL_FN(glTexStorage2D),
-    SE_VKGL_FN(glTexStorage3D), SE_VKGL_FN(glTexSubImage2D), SE_VKGL_FN(glTexSubImage3D), SE_VKGL_FN(glTexParameteri),
+    SE_VKGL_FN(glTexStorage3D), SE_VKGL_FN(glTexSubImage2D), SE_VKGL_FN(glTexSubImage3D),
+    SE_VKGL_FN(glCompressedTexImage2D), SE_VKGL_FN(glCompressedTexSubImage2D), SE_VKGL_FN(glTexParameteri),
     SE_VKGL_FN(glTexParameterf), SE_VKGL_FN(glTexParameterfv), SE_VKGL_FN(glTexParameteriv), SE_VKGL_FN(glGenerateMipmap),
     SE_VKGL_FN(glGetTexLevelParameteriv), SE_VKGL_FN(glGetTexImage), SE_VKGL_FN(glCopyImageSubData),
     SE_VKGL_FN(glBindImageTexture),

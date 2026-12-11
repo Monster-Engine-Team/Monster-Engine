@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <future>
 #include <map>
 #include <mutex>
@@ -15,6 +18,14 @@
 #include "engine/core/Jobs.h"
 #include "engine/core/LoadProfile.h"
 #include <stb_image.h>
+
+// S3TC (BC1 to BC3) is an extension's: glad's core header leaves its names out.
+#ifndef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
+#define GL_COMPRESSED_RGB_S3TC_DXT1_EXT 0x83F0
+#define GL_COMPRESSED_RGBA_S3TC_DXT1_EXT 0x83F1
+#define GL_COMPRESSED_RGBA_S3TC_DXT3_EXT 0x83F2
+#define GL_COMPRESSED_RGBA_S3TC_DXT5_EXT 0x83F3
+#endif
 
 namespace se {
 
@@ -204,6 +215,175 @@ uint32_t UploadPlain(const uint8_t* data, int w, int h, int channels) {
     return id;
 }
 
+// --- DDS: block-compressed pictures, sent as they are ----------------------------------------------
+
+// What a .dds file holds, from its header.
+struct DdsInfo {
+    int      width = 0, height = 0, levels = 1, channels = 0;
+    GLenum   format = 0;  // GL's compressed format
+    int      kind   = 0;  // 1 BC1, 2 BC2, 3 BC3, 4 BC4, 5 BC5
+    int      block  = 0;  // bytes of a 4x4 block
+    size_t   data   = 0;  // where the first level starts
+};
+
+bool IsDds(const std::string& path) {
+    if (path.size() < 4) return false;
+    std::string ext = path.substr(path.size() - 4);
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == ".dds";
+}
+
+uint32_t U32(const uint8_t* p) {
+    uint32_t v;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+
+// The header (the first 148 bytes, or 128 without a DX10 part). False: not a picture this reads.
+bool ParseDds(const uint8_t* h, size_t n, DdsInfo& out, std::string& why) {
+    if (n < 128 || std::memcmp(h, "DDS ", 4) != 0) return why = "not a DDS file", false;
+    out.height = static_cast<int>(U32(h + 12));
+    out.width  = static_cast<int>(U32(h + 16));
+    const uint32_t flags = U32(h + 8), mips = U32(h + 28), four = U32(h + 84);
+    out.levels = (flags & 0x20000u) && mips > 0 ? static_cast<int>(mips) : 1;  // DDSD_MIPMAPCOUNT
+    out.data   = 128;
+    auto set = [&](int kind) {
+        out.kind  = kind;
+        out.block = kind == 1 || kind == 4 ? 8 : 16;
+        switch (kind) {
+            case 1: out.format = GL_COMPRESSED_RGB_S3TC_DXT1_EXT, out.channels = 3; break;
+            case 2: out.format = GL_COMPRESSED_RGBA_S3TC_DXT3_EXT, out.channels = 4; break;
+            case 3: out.format = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, out.channels = 4; break;
+            case 4: out.format = GL_COMPRESSED_RED_RGTC1, out.channels = 1; break;
+            case 5: out.format = GL_COMPRESSED_RG_RGTC2, out.channels = 2; break;
+        }
+    };
+    auto fourcc = [](const char* s) { return static_cast<uint32_t>(s[0]) | static_cast<uint32_t>(s[1]) << 8 | static_cast<uint32_t>(s[2]) << 16 | static_cast<uint32_t>(s[3]) << 24; };
+    if (four == fourcc("DXT1")) set(1);
+    else if (four == fourcc("DXT2") || four == fourcc("DXT3")) set(2);
+    else if (four == fourcc("DXT4") || four == fourcc("DXT5")) set(3);
+    else if (four == fourcc("ATI1") || four == fourcc("BC4U")) set(4);
+    else if (four == fourcc("ATI2") || four == fourcc("BC5U")) set(5);
+    else if (four == fourcc("DX10")) {
+        if (n < 148) return why = "DX10 header cut short", false;
+        out.data = 148;
+        switch (U32(h + 128)) {  // DXGI_FORMAT
+            case 70: case 71: case 72: set(1); break;
+            case 73: case 74: case 75: set(2); break;
+            case 76: case 77: case 78: set(3); break;
+            case 79: case 80: set(4); break;
+            case 82: case 83: set(5); break;
+            default: return why = "DXGI format " + std::to_string(U32(h + 128)) + " not read (BC1 to BC5 only)", false;
+        }
+        if (U32(h + 140) > 1) return why = "texture arrays not read", false;
+    } else return why = "pixel format not block-compressed (BC1 to BC5 only)", false;
+    if (out.width < 1 || out.height < 1) return why = "empty picture", false;
+    // Turning the rows over moves whole blocks: a height of 4 or more must be blocks only.
+    for (int l = 0; l < out.levels; ++l) {
+        const int lh = std::max(out.height >> l, 1);
+        if (lh >= 4 && lh % 4 != 0) return why = "height " + std::to_string(lh) + " is not a multiple of 4", false;
+    }
+    return true;
+}
+
+size_t DdsLevelBytes(const DdsInfo& d, int level) {
+    const size_t bw = static_cast<size_t>(std::max((std::max(d.width >> level, 1) + 3) / 4, 1));
+    const size_t bh = static_cast<size_t>(std::max((std::max(d.height >> level, 1) + 3) / 4, 1));
+    return bw * bh * static_cast<size_t>(d.block);
+}
+
+// A block's first `rows` pixel rows in reverse order. Colour (BC1's, BC2's and BC3's second half):
+// one index byte a row. Alpha as BC4 (BC3's first half, each half of BC5): 12 bits a row. BC2's
+// alpha: two bytes a row.
+void FlipColour(uint8_t* b, int rows) { std::reverse(b + 4, b + 4 + rows); }
+void FlipBc4(uint8_t* b, int rows) {
+    uint64_t bits = 0;
+    for (int i = 0; i < 6; ++i) bits |= static_cast<uint64_t>(b[2 + i]) << (8 * i);
+    uint64_t r[4];
+    for (int k = 0; k < 4; ++k) r[k] = (bits >> (12 * k)) & 0xFFFu;
+    std::reverse(r, r + rows);
+    bits = 0;
+    for (int k = 0; k < 4; ++k) bits |= r[k] << (12 * k);
+    for (int i = 0; i < 6; ++i) b[2 + i] = static_cast<uint8_t>(bits >> (8 * i));
+}
+void FlipBc2Alpha(uint8_t* b, int rows) {
+    for (int k = 0; k < rows / 2; ++k) std::swap_ranges(b + 2 * k, b + 2 * k + 2, b + 2 * (rows - 1 - k));
+}
+void FlipBlock(uint8_t* b, int kind, int rows) {
+    switch (kind) {
+        case 1: FlipColour(b, rows); break;
+        case 2: FlipBc2Alpha(b, rows), FlipColour(b + 8, rows); break;
+        case 3: FlipBc4(b, rows), FlipColour(b + 8, rows); break;
+        case 4: FlipBc4(b, rows); break;
+        case 5: FlipBc4(b, rows), FlipBc4(b + 8, rows); break;
+    }
+}
+
+// One level turned bottom first: the rows of blocks in reverse order, and the pixel rows in each.
+void FlipDdsLevel(std::vector<uint8_t>& level, const DdsInfo& d, int l) {
+    const int    w = std::max(d.width >> l, 1), h = std::max(d.height >> l, 1);
+    const int    bw = std::max((w + 3) / 4, 1), bh = std::max((h + 3) / 4, 1);
+    const size_t row = static_cast<size_t>(bw) * d.block;
+    std::vector<uint8_t> tmp(row);
+    for (int y = 0; y < bh / 2; ++y) {
+        uint8_t* a = level.data() + static_cast<size_t>(y) * row;
+        uint8_t* b = level.data() + static_cast<size_t>(bh - 1 - y) * row;
+        std::memcpy(tmp.data(), a, row), std::memcpy(a, b, row), std::memcpy(b, tmp.data(), row);
+    }
+    const int rows = std::min(h, 4);
+    for (size_t i = 0; i < level.size(); i += static_cast<size_t>(d.block)) FlipBlock(level.data() + i, d.kind, rows);
+}
+
+bool ReadDdsHeader(const std::string& path, DdsInfo& out, std::string& why) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return why = "cannot open", false;
+    uint8_t h[148] = {};
+    f.read(reinterpret_cast<char*>(h), sizeof h);
+    return ParseDds(h, static_cast<size_t>(f.gcount()), out, why);
+}
+
+// Every level the file holds, bottom first.
+bool ReadDds(const std::string& path, DdsInfo& d, std::vector<std::vector<uint8_t>>& levels, std::string& why) {
+    if (!ReadDdsHeader(path, d, why)) return false;
+    std::ifstream f(path, std::ios::binary);
+    f.seekg(static_cast<std::streamoff>(d.data));
+    levels.clear();
+    for (int l = 0; l < d.levels; ++l) {
+        std::vector<uint8_t> level(DdsLevelBytes(d, l));
+        f.read(reinterpret_cast<char*>(level.data()), static_cast<std::streamsize>(level.size()));
+        if (static_cast<size_t>(f.gcount()) != level.size()) {
+            if (l == 0) return why = "file cut short", false;
+            break;  // (the levels read so far still make a picture)
+        }
+        FlipDdsLevel(level, d, l);
+        levels.push_back(std::move(level));
+    }
+    d.levels = static_cast<int>(levels.size());
+    return true;
+}
+
+uint32_t UploadCompressed(const std::vector<std::vector<uint8_t>>& levels, int w, int h, GLenum format) {
+    uint32_t id = 0;
+    glGenTextures(1, &id);
+    if (id == 0) return 0;
+    glBindTexture(GL_TEXTURE_2D, id);
+    {
+        SE_LOAD_SCOPE("texture: gpu upload");
+        const GLsizei n = static_cast<GLsizei>(levels.size());
+        glTexStorage2D(GL_TEXTURE_2D, n, format, w, h);
+        for (GLsizei l = 0; l < n; ++l)
+            glCompressedTexSubImage2D(GL_TEXTURE_2D, l, 0, 0, std::max(w >> l, 1), std::max(h >> l, 1), format,
+                                      static_cast<GLsizei>(levels[l].size()), levels[l].data());
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, levels.size() > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    Anisotropy(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return id;
+}
+
 }  // namespace
 
 // A picture being read on a worker: what the worker leaves for the GPU.
@@ -216,7 +396,8 @@ struct Texture::Pending {
     // A plain picture: as decoded (the GPU makes its mip levels).
     std::unique_ptr<unsigned char, void (*)(void*)> raw{nullptr, stbi_image_free};
     int                                             w = 0, h = 0, channels = 0;
-    // A cut-out: every level, RGBA.
+    // A cut-out: every level, RGBA. A .dds file: every level as its blocks (compressed: GL's format).
+    GLenum                            compressed = 0;
     bool                              cutout   = false;
     float                             coverage = 0.0f;
     std::vector<std::vector<uint8_t>> levels;
@@ -227,6 +408,18 @@ struct Texture::Pending {
         unsigned char* d = stbi_load(path.c_str(), &w, &h, &channels, 0);
         raw.reset(d);
         ok = d != nullptr;
+    }
+
+    void DecodeDds(const std::string& path) {
+        SE_LOAD_SCOPE("texture: read dds");
+        DdsInfo     d;
+        std::string why;
+        ok = ReadDds(path, d, levels, why);
+        if (!ok) {
+            SE_LOG_ERROR("Texture: '{}': {}", path, why);
+            return;
+        }
+        w = d.width, h = d.height, channels = d.channels, compressed = d.format;
     }
 
     void DecodeCutout(const std::string& colourPath, const std::string& alphaPath, float cutoff, bool onWorker) {
@@ -322,6 +515,35 @@ bool Texture::LoadFromFile(const std::string& path) {
     SE_LOAD_SCOPE("texture: file");
     path_ = path;
     auto p = std::make_shared<Pending>();
+    if (IsDds(path)) {
+        DdsInfo     d;
+        std::string why;
+        if (!ReadDdsHeader(path, d, why)) {
+            SE_LOG_ERROR("Texture: '{}': {}", path, why);
+            return false;
+        }
+        width_ = d.width, height_ = d.height, channels_ = d.channels;
+        if (!AsyncLoads()) {
+            p->DecodeDds(path);
+            p->done.set_value();
+            if (!p->ok) return false;
+            pending_ = std::move(p);
+            Register(this);
+            Complete();
+            return id_ != 0;
+        }
+        LoadJobs().Submit([p, path] {
+            try {
+                p->DecodeDds(path);
+            } catch (...) {
+                p->ok = false;
+            }
+            p->done.set_value();
+        });
+        pending_ = std::move(p);
+        Register(this);
+        return true;
+    }
     if (!AsyncLoads()) {
         p->DecodePlain(path, false);
         p->done.set_value();
@@ -374,7 +596,10 @@ void Texture::Complete() const {
     // use is left as it was.)
     GLint bound = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
-    if (p->cutout) {
+    if (p->compressed) {
+        id_ = UploadCompressed(p->levels, p->w, p->h, p->compressed);
+        SE_LOG_INFO("Texture: Loaded '{}' ({}x{}, {} channels, compressed, {} levels)", path_, p->w, p->h, p->channels, p->levels.size());
+    } else if (p->cutout) {
         id_ = UploadLevels(p->levels, p->w, p->h, true);
         SE_LOG_INFO("Texture: cut-out '{}' ({}x{}, {:.0f}% kept, {} levels)", path_, p->w, p->h, p->coverage * 100.0f, p->levels.size());
     } else {

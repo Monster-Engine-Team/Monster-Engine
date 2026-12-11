@@ -42,6 +42,13 @@ FormatInfo FormatFor(GLenum f) {
         case GL_DEPTH_COMPONENT32F: case GL_DEPTH_COMPONENT32: return {VK_FORMAT_D32_SFLOAT, 4, D, true, false, 1, 0};
         case GL_DEPTH24_STENCIL8: case GL_DEPTH_STENCIL: return {VK_FORMAT_D24_UNORM_S8_UINT, 4, D | S, true, true, 2, 0};
         case GL_DEPTH32F_STENCIL8: return {VK_FORMAT_D32_SFLOAT_S8_UINT, 8, D | S, true, true, 2, 0};
+        case GL_COMPRESSED_RGB_S3TC_DXT1_EXT: return {VK_FORMAT_BC1_RGB_UNORM_BLOCK, 0, C, false, false, 3, 0, 8};
+        case GL_COMPRESSED_RGBA_S3TC_DXT1_EXT: return {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, 0, C, false, false, 4, 0, 8};
+        case GL_COMPRESSED_RGBA_S3TC_DXT3_EXT: return {VK_FORMAT_BC2_UNORM_BLOCK, 0, C, false, false, 4, 0, 16};
+        case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT: return {VK_FORMAT_BC3_UNORM_BLOCK, 0, C, false, false, 4, 0, 16};
+        case GL_COMPRESSED_RED_RGTC1: return {VK_FORMAT_BC4_UNORM_BLOCK, 0, C, false, false, 1, 0, 8};
+        case GL_COMPRESSED_RG_RGTC2: return {VK_FORMAT_BC5_UNORM_BLOCK, 0, C, false, false, 2, 0, 16};
+        case GL_COMPRESSED_RGBA_BPTC_UNORM: return {VK_FORMAT_BC7_UNORM_BLOCK, 0, C, false, false, 4, 0, 16};
         default: return {};
     }
 }
@@ -428,6 +435,10 @@ void Upload(Texture& t, uint32_t level, uint32_t layer, int32_t x, int32_t y, in
         LogOnce("upload into a depth-stencil texture skipped");
         return;
     }
+    if (t.fmt.block) {
+        LogOnce("plain texels into a compressed texture skipped");
+        return;
+    }
     const uint32_t rows  = h * d * layerCount;
     const size_t   bytes = static_cast<size_t>(w) * rows * t.fmt.texelBytes;
     Slice          s     = RingAlloc(bytes, 16);
@@ -583,9 +594,73 @@ void TexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLint
     else Upload(t, level, 0, x, y, 0, w, h, 1, 1, format, type, data);
 }
 
+namespace {
+
+// The blocks of one level as they are, into the image (rows of blocks packed, as GL's).
+void UploadBlocks(Texture& t, uint32_t level, int32_t x, int32_t y, uint32_t w, uint32_t h, size_t size, const void* data) {
+    if (!data || !t.image || w == 0 || h == 0 || size == 0) return;
+    const size_t need = static_cast<size_t>((w + 3) / 4) * ((h + 3) / 4) * t.fmt.block;
+    if (size < need) {
+        LogOnce("compressed upload smaller than its blocks skipped");
+        return;
+    }
+    Slice s = RingAlloc(need, 16);
+    if (!s.ptr) return;
+    std::memcpy(s.ptr, data, need);
+    EndScope();
+    Barrier();
+    VkBufferImageCopy bc{};
+    bc.bufferOffset     = s.offset;
+    bc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+    bc.imageOffset      = {x, y, 0};
+    bc.imageExtent      = {w, h, 1};
+    vkCmdCopyBufferToImage(Cmd(), s.buf, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &bc);
+    MarkWritten();
+}
+
+}  // namespace
+
+void CompressedTexImage(Texture& t, GLenum target, GLint level, GLenum internalFormat, GLsizei w, GLsizei h, GLsizei size,
+                        const void* data) {
+    const GLenum base = BaseTarget(target);
+    if (base != GL_TEXTURE_2D) {
+        LogOnce("compressed texture target " + std::to_string(target) + " not supported");
+        return;
+    }
+    if (t.immutable) {
+        LogOnce("glCompressedTexImage on an immutable texture");
+        return;
+    }
+    const FormatInfo fmt = FormatFor(internalFormat);
+    if (!fmt.block) {
+        LogOnce("compressed format " + std::to_string(internalFormat) + " not supported");
+        return;
+    }
+    const uint32_t bw = level == 0 ? w : t.width, bh = level == 0 ? h : t.height;
+    t.internalFormat = internalFormat;
+    const bool same = t.image && t.fmt.vk == fmt.vk && t.width == bw && t.height == bh;
+    if (!same || static_cast<uint32_t>(level) >= t.levels) {
+        const uint32_t levels = level > 0 || same ? std::max(static_cast<uint32_t>(level) + 1, FullChain(bw, bh, 1)) : 1u;
+        if (!CreateImage(t, base, fmt, bw, bh, 1, 1, levels)) return;
+    }
+    t.target = base;
+    UploadBlocks(t, static_cast<uint32_t>(level), 0, 0, std::max(t.width >> level, 1u), std::max(t.height >> level, 1u),
+                 static_cast<size_t>(size), data);
+}
+
+void CompressedTexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLsizei size,
+                           const void* data) {
+    if (BaseTarget(target) != GL_TEXTURE_2D || !t.image || !t.fmt.block || static_cast<uint32_t>(level) >= t.levels) return;
+    UploadBlocks(t, static_cast<uint32_t>(level), x, y, static_cast<uint32_t>(w), static_cast<uint32_t>(h), static_cast<size_t>(size), data);
+}
+
 void GenerateMips(Texture& t) {
     if (g->tracing) Trace("mips %s", TexDesc(NameOf(t)).c_str());
     if (!t.image) return;
+    if (t.fmt.block) {
+        LogOnce("glGenerateMipmap on a compressed texture (its file must hold the levels)");
+        return;
+    }
     const uint32_t chain  = FullChain(t.width, t.height, t.depth);
     const uint32_t wanted = std::min(chain, static_cast<uint32_t>(std::max(t.maxLevel, 0)) + 1);
     if (t.levels < wanted) {

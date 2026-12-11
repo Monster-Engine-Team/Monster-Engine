@@ -17,6 +17,14 @@
 #include <unordered_map>
 #include <vector>
 
+// S3TC (BC1 to BC3) is an extension's: glad's core header leaves its names out.
+#ifndef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
+#define GL_COMPRESSED_RGB_S3TC_DXT1_EXT 0x83F0
+#define GL_COMPRESSED_RGBA_S3TC_DXT1_EXT 0x83F1
+#define GL_COMPRESSED_RGBA_S3TC_DXT3_EXT 0x83F2
+#define GL_COMPRESSED_RGBA_S3TC_DXT5_EXT 0x83F3
+#endif
+
 namespace se::vkgl {
 
 constexpr int kFrames         = 2;
@@ -41,6 +49,7 @@ struct FormatInfo {
     bool               depth = false, stencil = false;
     uint8_t            channels = 0;  // components stored
     uint8_t            kind     = 0;  // 0 unorm/float, 1 sint, 2 uint
+    uint8_t            block    = 0;  // compressed: the bytes of a 4x4 block (texelBytes is 0)
 };
 FormatInfo FormatFor(GLenum internalFormat);
 
@@ -397,6 +406,11 @@ void        TexStorage(Texture& t, GLenum target, GLsizei levels, GLenum interna
 void        TexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h,
                         GLsizei d, GLenum format, GLenum type, const void* data);
 void        GenerateMips(Texture& t);
+// Compressed pictures (BC1 to BC5, BC7): the blocks as they are, `size` bytes, one level.
+void        CompressedTexImage(Texture& t, GLenum target, GLint level, GLenum internalFormat, GLsizei w, GLsizei h,
+                               GLsizei size, const void* data);
+void        CompressedTexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h,
+                                  GLsizei size, const void* data);
 void        DestroyTexture(GLuint name);
 VkImageView View(Texture& t, VkImageViewType type, uint32_t baseLevel, uint32_t levelCount, uint32_t baseLayer,
                  uint32_t layerCount, VkFormat format = VK_FORMAT_UNDEFINED, VkImageAspectFlags aspect = 0);
