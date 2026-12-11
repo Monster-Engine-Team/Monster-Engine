@@ -2,7 +2,7 @@
 
 ## Overview
 
-Refactoring completo do sistema de materiais para uma arquitetura escalável e centralizada.
+Full refactor of the material system into a scalable, centralised design.
 
 **Current State**: 7 material types, 50+ uniform calls per mesh, no centralized cache  
 **Target State**: 2 core types, UBO-based binding, centralized MaterialLibrary

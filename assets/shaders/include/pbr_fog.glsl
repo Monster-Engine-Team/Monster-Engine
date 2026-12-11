@@ -1,6 +1,6 @@
 // =============================================================================
 // PBR Fog - Atmospheric Effects
-// Based on Google Filament - See docs/renderer/PbrPipeline.md PARTE 6
+// Based on Google Filament - See docs/notes/PbrPipelineStudy.md, part 6
 // =============================================================================
 
 #ifndef PBR_FOG_GLSL

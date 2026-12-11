@@ -1,211 +1,110 @@
-# Application
+# Application and layers
 
-The `Application` class is the core entry point of MonsterEngine. It manages the main loop, window, renderer, event system, and layer stack.
+`se::Application` owns window, renderer, event bus, layer stack. One per process: `Application::Get()`.
 
----
-
-## Overview
-
-Every MonsterEngine application follows this pattern:
+## Spec
 
 ```cpp
-#include <Engine.h>
-
-int main() {
-    se::ApplicationSpecification spec;
-    spec.Name = "MyGame";
-    spec.WindowWidth = 1920;
-    spec.WindowHeight = 1080;
-    spec.VSync = true;
-    
-    se::Application app(spec);
-    app.PushLayer<MyGameLayer>();
-    return app.Run();
-}
+se::ApplicationSpecification spec;
+spec.Name           = "My Game";   // window title, also names the ImGui layout file
+spec.WindowWidth    = 1600;
+spec.WindowHeight   = 900;
+spec.VSync          = true;
+spec.StartMaximized = false;
+spec.Fullscreen     = false;
+spec.EnableImGui    = true;
+se::Application app(spec);
 ```
 
----
+## Layers
 
-## ApplicationSpecification
-
-Configure your application before construction:
-
-| Property | Type | Default | Description |
-|----------|------|---------|-------------|
-| `Name` | `string` | `"Simple-Engine"` | Window title |
-| `WindowWidth` | `uint32_t` | `800` | Initial window width |
-| `WindowHeight` | `uint32_t` | `600` | Initial window height |
-| `WindowDecorated` | `bool` | `false` | Show window decorations (title bar, borders) |
-| `Fullscreen` | `bool` | `false` | Launch in fullscreen mode |
-| `VSync` | `bool` | `true` | Enable vertical sync |
-| `StartMaximized` | `bool` | `true` | Start window maximized |
-| `Resizable` | `bool` | `true` | Allow window resize |
-| `EnableImGui` | `bool` | `true` | Enable ImGui debug UI |
-| `WorkingDirectory` | `string` | `""` | Set working directory |
-| `IconPath` | `path` | `""` | Window icon path |
-
----
-
-## Application Lifecycle
-
-```mermaid
-sequenceDiagram
-    participant Main
-    participant App as Application
-    participant Layer as Layers
-    
-    Main->>App: Construct(spec)
-    Note right of App: Create Window, Renderer, EventBus
-    
-    Main->>App: PushLayer<T>()
-    App->>Layer: OnAttach()
-    
-    Main->>App: Run()
-    
-    loop Game Loop
-        App->>App: Poll Events
-        App->>Layer: OnUpdate(deltaTime)
-        App->>Layer: OnRender()
-        App->>Layer: OnImGuiRender()
-        App->>App: Swap Buffers
-    end
-    
-    App->>Layer: OnDetach()
-    Main->>App: Destructor
-```
-
----
-
-## Layer System
-
-Layers are the primary way to organize game logic. The engine maintains a stack of layers:
+A layer is one slice of the app: game, HUD, debug tools. Override what you need.
 
 ```cpp
-class MyGameLayer : public se::Layer {
+class GameLayer : public se::Layer {
 public:
-    MyGameLayer() : Layer("MyGameLayer") {}
-    
-    void OnAttach() override {
-        // Called when layer is added to the stack
-        scene_ = std::make_unique<se::Scene>("MainScene");
-        // Initialize resources...
-    }
-    
-    void OnDetach() override {
-        // Called when layer is removed
-        // Cleanup resources...
-    }
-    
-    void OnUpdate(float deltaTime) override {
-        // Called every frame
-        scene_->OnUpdate(deltaTime);
-    }
-    
-    void OnRender() override {
-        // Called after all OnUpdate calls
-        scene_->OnRender();
-    }
-    
-    void OnImGuiRender() override {
-        // Called during ImGui frame
-        ImGui::Begin("Debug");
-        ImGui::Text("FPS: %.1f", 1.0f / deltaTime);
-        ImGui::End();
-    }
-    
-    void OnEvent(se::Event& event) override {
-        // Handle input events
-    }
-    
-private:
-    std::unique_ptr<se::Scene> scene_;
+    GameLayer() : Layer("Game") {}
+    void OnAttach() override {}            // pushed: load things
+    void OnDetach() override {}            // removed: free things
+    void OnUpdate(float dt) override {}    // every frame, dt in seconds
+    void OnRender() override {}            // every frame, after all updates
+    void OnImGuiRender() override {}       // debug windows
 };
+
+app.PushLayer<GameLayer>();     // below overlays
+app.PushOverlay<HudLayer>();    // always on top
+app.Run();
 ```
 
-### Layer vs Overlay
+Order: all `OnUpdate` bottom to top, then all `OnRender` bottom to top.
 
-- **Layers** are inserted at the bottom of the stack (processed first)
-- **Overlays** are added at the top (processed last, rendered on top)
+## Getting things
 
 ```cpp
-app.PushLayer<GameLayer>();    // Game logic
-app.PushOverlay<DebugLayer>(); // Debug overlay on top
+auto& app      = se::Application::Get();
+auto& window   = app.GetWindow();                          // GetWidth(), GetHeight()
+auto& renderer = app.GetRenderer().GetSceneRenderer();     // see Renderer page
+auto& bus      = app.GetEventBus();                        // see Events page
+app.Close();                                               // quit after this frame
 ```
 
----
-
-## Accessing Application Systems
-
-From anywhere in your code:
+## Time
 
 ```cpp
-// Get the singleton instance
-se::Application& app = se::Application::Get();
+#include "engine/core/Time.h"
 
-// Access window
-se::Window& window = app.GetWindow();
-uint32_t width = window.GetWidth();
-uint32_t height = window.GetHeight();
-
-// Access renderer
-se::Renderer& renderer = app.GetRenderer();
-
-// Access event bus
-se::EventBus& events = app.GetEventBus();
-
-// Access active scene
-se::Scene* scene = app.GetActiveScene();
+float dt   = se::Time::DeltaTime();        // scaled
+float now  = se::Time::GetTime();          // seconds since start, scaled
+se::Time::SetTimeScale(0.5f);              // slow motion; 0 = paused
+uint64_t f = se::Time::FrameCount();
 ```
 
----
+`Time::FixedDeltaTime()` is 1/60 s (physics step).
 
-## Active Scene
-
-The application can track an "active scene" for systems that need it:
+## Threads
 
 ```cpp
-// In your layer
-void OnAttach() override {
-    scene_ = std::make_unique<se::Scene>("Main");
-    se::Application::Get().SetActiveScene(scene_.get());
+#include "engine/core/ThreadPool.h"
+#include "engine/core/Jobs.h"
+
+se::ThreadPool pool;                                   // one thread per core
+auto sum = pool.Submit([] { return 2 + 2; });          // std::future<int>
+int four = sum.get();
+
+pool.ParallelFor(0, items.size(), [&](size_t i) { Process(items[i]); });
+
+se::LoadJobs().Submit([] { /* decode, build */ });    // engine's shared loading pool
+```
+
+A job on `LoadJobs()` must not wait for another job on it: the pool fills with waiters and stops.
+
+## Disk cache
+
+Work done once from a source file (decoded textures, mesh LODs, shader programs) goes to `cache/derived`.
+Key = hash of everything the result depends on. Change the source, get a new key.
+
+```cpp
+#include "engine/core/DiskCache.h"
+
+uint64_t key = se::Hasher().Str(path).Pod(options).Value();
+std::vector<uint8_t> bytes;
+if (!se::DiskCache::Read("mydata", 1, key, bytes)) {
+    bytes = Build(path, options);
+    se::DiskCache::Write("mydata", 1, key, bytes.data(), bytes.size());
 }
 ```
 
----
+`SE_CACHE=0` off, `SE_CACHE=refresh` rebuild all, `SE_CACHE_DIR=<folder>` move it.
 
-## Closing the Application
-
-```cpp
-// From anywhere
-se::Application::Get().Close();
-```
-
-The close request is processed at the end of the current frame.
-
----
-
-## Event Handling
-
-The application forwards all window/input events to layers in reverse order (top to bottom). If a layer handles an event, it can mark it as handled to stop propagation:
+## Log
 
 ```cpp
-void OnEvent(se::Event& event) override {
-    se::EventDispatcher dispatcher(event);
-    
-    dispatcher.Dispatch<se::KeyPressedEvent>([this](se::KeyPressedEvent& e) {
-        if (e.GetKeyCode() == se::Key::Escape) {
-            se::Application::Get().Close();
-            return true; // Event handled
-        }
-        return false;
-    });
-}
+#include "engine/Log.h"
+SE_LOG_INFO("loaded {} meshes", count);   // Debug builds only
+SE_LOG_WARN("missing {}", path);          // always
+SE_LOG_ERROR("failed: {}", why);          // always
 ```
 
----
+fmt-style `{}` placeholders (spdlog).
 
-## See Also
-
-- [Layer System](../tutorials/CreatingALayer.md)
-- [Window](Window.md)
-- [Event System](../events/EventBus.md)
+Headers: `engine/Application.h`, `engine/Layer.h`, `engine/core/*.h`.

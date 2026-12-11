@@ -1,303 +1,303 @@
-# Prompt Técnico: Sistema de Animação Procedural AAA
+# Technical brief: procedural animation system
 
-## Objetivo Central
-Desenvolver sistema de animação procedural comparável a títulos AAA (GTA V, The Last of Us, Arc Raiders) com foco em fluidez, naturalidade e performance, preparado para expansão futura com IK e motion matching.
+## Goal
+Build a procedural animation system on par with AAA titles (GTA V, The Last of Us, Arc Raiders), aimed at smooth, natural motion and good performance, and ready to grow into IK and motion matching.
 
-## Fundamentos Teóricos Essenciais
+## Theory
 
-### 1. Teoria de State Machines Hierárquicas
-- **Conceito de Sub-State Machines**: Estados complexos contêm suas próprias máquinas de estado internas
-- **Herança de Contexto**: Estados filhos herdam propriedades e transições do estado pai
-- **Prioridade de Transições**: Sistema de override onde transições mais específicas têm precedência
-- **State Layering**: Múltiplas máquinas de estado operando simultaneamente em diferentes níveis de abstração
+### 1. Hierarchical state machines
+- **Sub-state machines**: complex states hold their own inner state machines
+- **Context inheritance**: child states inherit properties and transitions from the parent state
+- **Transition priority**: more specific transitions override general ones
+- **State layering**: several state machines run at once at different levels of abstraction
 
-### 2. Matemática de Interpolação e Blending
+### 2. Interpolation and blending maths
 
-#### Quaternion Slerp (Spherical Linear Interpolation)
-- **Fundamento**: Interpolação na superfície de uma hiperesfera 4D para rotações suaves
-- **Vantagem sobre Euler**: Elimina gimbal lock e produz caminhos mais curtos
-- **Otimização**: Usar Nlerp (normalized lerp) quando ângulo < 10° para performance
-- **Double Cover Problem**: Sempre escolher o caminho mais curto entre quaternions (dot product check)
+#### Quaternion slerp (spherical linear interpolation)
+- **Basis**: interpolation on the surface of a 4D hypersphere gives smooth rotations
+- **Over Euler**: no gimbal lock, shorter paths
+- **Optimisation**: use nlerp (normalised lerp) when the angle is under 10 degrees
+- **Double cover**: always take the shorter path between quaternions (dot product check)
 
-#### Blend Space Triangulation (Delaunay)
-- **Conceito**: Dividir espaço 2D em triângulos para interpolação baricêntrica
-- **Algoritmo**: Dado ponto P dentro de triângulo ABC, calcular pesos (α, β, γ) onde α+β+γ=1
-- **Extrapolação**: Quando ponto está fora dos samples, projetar no triângulo mais próximo
-- **Caching**: Manter último triângulo usado como hint para próxima busca (coerência temporal)
+#### Blend space triangulation (Delaunay)
+- **Idea**: split the 2D space into triangles for barycentric interpolation
+- **Algorithm**: for a point P inside triangle ABC, compute weights (α, β, γ) with α+β+γ=1
+- **Extrapolation**: a point outside the samples is projected onto the nearest triangle
+- **Caching**: keep the last triangle used as a hint for the next search (temporal coherence)
 
-#### Cross-fade Quality
-- **Linear Blending**: Simples mas pode causar "dead zones" (perda de energia)
-- **Synchronized Blending**: Alinhar fases de animações cíclicas antes de interpolar
-- **Inertial Blending**: Manter velocidade angular/linear durante transição (evita pops)
-- **Ease Functions**: Usar curvas sigmoidais (smoothstep, smootherstep) para transições naturais
+#### Cross-fade quality
+- **Linear blending**: simple, but can cause "dead zones" (lost energy)
+- **Synchronised blending**: align the phases of cyclic animations before interpolating
+- **Inertial blending**: keep angular and linear velocity through the transition (no pops)
+- **Ease functions**: sigmoid curves (smoothstep, smootherstep) for natural transitions
 
-### 3. Sistemas de Máscaras de Bones
+### 3. Bone masks
 
-#### Representações Eficientes
-- **Bitset Representation**: Cada bone é um bit, operações são AND/OR bitwise
-- **Hierarchical Masks**: Máscaras se propagam na hierarquia do esqueleto
-- **Soft Masks**: Pesos graduais (0-1) ao invés de binário para borders suaves
-- **Precomputed Masks**: Calcular máscaras comuns em tempo de inicialização
+#### Efficient representations
+- **Bitset**: one bit per bone, operations are bitwise AND/OR
+- **Hierarchical masks**: masks propagate down the skeleton hierarchy
+- **Soft masks**: graded weights (0-1) instead of binary, for soft borders
+- **Precomputed masks**: build common masks at start-up
 
-#### Blending Multi-Layer
-- **Override Mode**: Substituição completa (peso 1.0 = 100% nova pose)
-- **Additive Mode**: Delta aplicado sobre base (pose_final = base + delta * weight)
-- **Blend Mode**: Interpolação linear (pose_final = lerp(base, overlay, weight))
-- **Order of Operations**: Aplicar layers em ordem de prioridade crescente
+#### Multi-layer blending
+- **Override mode**: full replacement (weight 1.0 = 100% new pose)
+- **Additive mode**: delta applied on the base (final = base + delta * weight)
+- **Blend mode**: linear interpolation (final = lerp(base, overlay, weight))
+- **Order of operations**: apply layers in increasing priority
 
-### 4. Look At e Aim Offset
+### 4. Look-at and aim offset
 
-#### Distributed Rotation Algorithm
-- **Princípio**: Distribuir rotação total por múltiplos bones para naturalidade
-- **Peso por Bone**: Baseado em mobilidade anatômica real (cervical > torácica > lombar)
-- **Constraint Cone**: Cada bone tem cone de rotação máxima permitida
-- **Damping**: Aplicar força restauradora proporcional ao desvio do centro
+#### Distributed rotation
+- **Principle**: spread the total rotation over several bones so it looks natural
+- **Weight per bone**: from real anatomical mobility (cervical > thoracic > lumbar)
+- **Constraint cone**: each bone has a cone of maximum rotation
+- **Damping**: a restoring force proportional to the deviation from the centre
 
-#### Aim Offset como Pose Correction
-- **Conceito**: Aim offset é delta aditivo, não pose absoluta
-- **Reference Pose**: Sempre partir de pose neutra (olhando para frente)
-- **Decomposição**: Separar rotação horizontal e vertical para interpolação independente
-- **Clamping Strategies**: Limitar no espaço de entrada (ângulos) vs espaço de saída (rotações)
+#### Aim offset as a pose correction
+- **Idea**: an aim offset is an additive delta, not an absolute pose
+- **Reference pose**: always start from a neutral pose (looking forward)
+- **Decomposition**: split horizontal and vertical rotation and interpolate them separately
+- **Clamping**: limit in input space (angles) or in output space (rotations)
 
-### 5. Torso Rotation e Body Orientation
+### 5. Torso rotation and body orientation
 
-#### Hysteresis Pattern
-- **Conceito**: Ter thresholds diferentes para ativar/desativar comportamento (evita flickering)
-- **Deadzone**: Região onde não há mudança (estabilidade)
-- **Attack/Release**: Velocidades diferentes para iniciar vs terminar rotação
+#### Hysteresis
+- **Idea**: different thresholds to switch a behaviour on and off (no flicker)
+- **Dead zone**: a region with no change (stability)
+- **Attack/release**: different speeds to start and to end a rotation
 
-#### Lazy Follow Algorithm
-- **Spring-Damper System**: Torso segue câmera como massa-mola
-- **Stiffness**: Quão rápido corpo reage à mudança de direção
-- **Damping**: Prevenir overshooting e oscilações
-- **Max Angular Velocity**: Limitar velocidade de rotação para realismo
+#### Lazy follow
+- **Spring-damper**: the torso follows the camera like a mass on a spring
+- **Stiffness**: how fast the body reacts to a change of direction
+- **Damping**: prevents overshoot and oscillation
+- **Max angular velocity**: caps rotation speed for realism
 
-#### Foot Pivot Detection
-- **Heurística**: Se ângulo > threshold e velocidade < epsilon, disparar pivô
-- **Transition Timing**: Sincronizar com foot plant na animação para suavidade
-- **Blend Out**: Misturar gradualmente nova orientação enquanto pé está plantado
+#### Foot pivot detection
+- **Heuristic**: if the angle is above a threshold and the speed below epsilon, trigger a pivot
+- **Timing**: sync with the foot plant in the animation
+- **Blend out**: blend in the new orientation while the foot stays planted
 
-### 6. Strafe e Directional Movement
+### 6. Strafe and directional movement
 
-#### 8-Directional Blending
-- **Input Mapping**: Converter input analógico para espaço (forward/right) normalizado
-- **Radial Blending**: Usar ângulo como parâmetro principal, magnitude como secundário
-- **Diagonal Synthesis**: Interpolar entre cardinais adjacentes ao invés de ter animações diagonais explícitas
-- **Speed Warping**: Ajustar playback rate para match entre velocidade de animação e movimento real
+#### 8-direction blending
+- **Input mapping**: map analogue input to a normalised (forward/right) space
+- **Radial blending**: angle as the main parameter, magnitude second
+- **Diagonal synthesis**: interpolate between adjacent cardinal directions instead of separate diagonal clips
+- **Speed warping**: adjust the playback rate so animation speed matches real movement
 
-#### Camera-Relative Strafe
-- **Reference Frame**: Movimento sempre relativo à câmera, não ao personagem
-- **Decoupling**: Separar direção de movimento de direção que personagem olha
-- **Smooth Transitions**: Quando sair de strafe, blender gradualmente para orientação de movimento
-- **Maintained Momentum**: Preservar velocidade vetorial durante mudança de modo
+#### Camera-relative strafe
+- **Reference frame**: movement relative to the camera, not to the character
+- **Decoupling**: movement direction separate from where the character looks
+- **Smooth transitions**: leaving strafe, blend back to the movement orientation
+- **Momentum**: keep the velocity vector through the change of mode
 
-### 7. Animation Layering Architecture
+### 7. Animation layering
 
-#### Additive Animation Theory
-- **Conceito**: Animação aditiva = diferença entre pose animada e pose de referência
-- **Extraction**: ref_pose (geralmente T-pose ou primeiro frame) armazenada separadamente
+#### Additive animation
+- **Idea**: an additive animation = the difference between an animated pose and a reference pose
+- **Extraction**: ref_pose (usually the T-pose or the first frame) stored separately
 - **Application**: final_pose = base_pose + (additive_pose - ref_pose) * weight
-- **Advantages**: Permite combinar múltiplas correções pequenas
+- **Advantage**: several small corrections can be combined
 
-#### Layer Composition Order
-- **Bottom-Up Evaluation**: Processar layers da base para o topo
-- **Early-Out Optimization**: Se layer tem peso 0, skip completamente
-- **Partial Skeleton Updates**: Só computar bones afetados por cada layer
-- **Deferred Blending**: Acumular operações e executar uma vez ao final
+#### Layer order
+- **Bottom-up**: process layers from the base up
+- **Early out**: skip a layer with weight 0
+- **Partial skeleton updates**: compute only the bones a layer touches
+- **Deferred blending**: accumulate operations and run them once at the end
 
-### 8. Performance e Otimização
+### 8. Performance
 
-#### Pose Caching Strategy
-- **Conceito**: Poses intermediárias podem ser reutilizadas em múltiplos frames
-- **Invalidation**: Detectar quando cache precisa ser limpo (mudança de estado, input)
-- **Granularity**: Cachear por layer, por blend space, por state
-- **Memory vs Speed Trade-off**: Mais cache = menos CPU mas mais RAM
+#### Pose caching
+- **Idea**: intermediate poses can be reused across frames
+- **Invalidation**: detect when the cache must be cleared (state change, input)
+- **Granularity**: cache per layer, per blend space, per state
+- **Memory vs speed**: more cache = less CPU, more RAM
 
-#### LOD (Level of Detail) Heuristics
-- **Distance-based**: Quanto mais longe, menor update rate e menos bones
-- **Importance Scoring**: Personagem principal sempre high LOD, NPCs variam
-- **Bone Reduction**: Remover bones não essenciais (fingers, toes) em LODs baixos
-- **Update Rate Throttling**: High LOD = 60fps, Medium = 30fps, Low = 15fps
+#### LOD heuristics
+- **Distance**: the farther away, the lower the update rate and the fewer bones
+- **Importance**: the main character always high LOD, NPCs vary
+- **Bone reduction**: drop non-essential bones (fingers, toes) at low LODs
+- **Update rate**: high LOD = 60 fps, medium = 30 fps, low = 15 fps
 
-#### SIMD Vectorization
-- **Batch Processing**: Processar 4 quaternions simultâneos (SSE/AVX)
-- **Structure of Arrays**: Separar x,y,z,w em arrays paralelos para vectorização
-- **Aligned Memory**: Garantir alinhamento de 16 bytes para SIMD
-- **Horizontal Operations**: Minimizar soma/redução cross-lane (são lentas)
+#### SIMD
+- **Batches**: process 4 quaternions at once (SSE/AVX)
+- **Structure of arrays**: x, y, z, w in parallel arrays for vectorisation
+- **Alignment**: 16-byte alignment for SIMD
+- **Horizontal operations**: keep cross-lane sums and reductions to a minimum (they are slow)
 
-#### Multi-threading Patterns
-- **Phase Separation**: Input gathering → State update → Pose blending → Application
-- **Job System**: Dividir skeleton updates entre workers (character = job unit)
-- **Lock-free Design**: Usar atomic operations e double buffering ao invés de mutexes
-- **Temporal Coherence**: Usar resultado do frame anterior como hint
+#### Multi-threading
+- **Phases**: input gathering, state update, pose blending, application
+- **Job system**: split skeleton updates across workers (one character = one job)
+- **Lock-free**: atomics and double buffering instead of mutexes
+- **Temporal coherence**: use the previous frame's result as a hint
 
-### 9. Transition Quality
+### 9. Transition quality
 
-#### Motion Matching Lite
-- **Conceito**: Encontrar melhor ponto de entrada na animação target baseado em pose atual
-- **Feature Vector**: Posição de joints chave + velocidades como assinatura de pose
-- **Distance Metric**: Weighted sum de diferenças de posição/rotação
-- **Search Window**: Limitar busca a intervalos válidos da animação (não no meio de keyframes críticos)
+#### Motion matching lite
+- **Idea**: find the best entry point into the target animation from the current pose
+- **Feature vector**: key joint positions + velocities as the pose signature
+- **Distance metric**: weighted sum of position and rotation differences
+- **Search window**: search only valid ranges of the animation (not in the middle of critical keyframes)
 
-#### Inertial Blending
-- **Problema**: Transições abruptas criam "pops" visíveis
-- **Solução**: Calcular velocidade de cada joint e mantê-la durante blend
+#### Inertial blending
+- **Problem**: abrupt transitions cause visible pops
+- **Fix**: compute each joint's velocity and keep it through the blend
 - **Implementation**: velocity = (current_pos - previous_pos) / dt
-- **Decay**: Aplicar damping gradual para convergir suavemente à nova animação
+- **Decay**: damp it gradually to converge on the new animation
 
-#### Synchronized Transitions
-- **Phase Matching**: Alinhar walk cycles pela fase (heel strike to heel strike)
-- **Time Warping**: Acelerar/desacelerar sutilmente para sincronizar momentos chave
-- **Event-Based Triggers**: Esperar por "notification" na animação (foot plant, hand reach, etc)
-- **Predictive Blending**: Começar transição antes do trigger para compensar blend time
+#### Synchronised transitions
+- **Phase matching**: align walk cycles by phase (heel strike to heel strike)
+- **Time warping**: speed up or slow down slightly to line up key moments
+- **Event triggers**: wait for a notify in the animation (foot plant, hand reach, etc.)
+- **Predictive blending**: start the transition before the trigger to cover the blend time
 
-### 10. Root Motion
+### 10. Root motion
 
-#### Extraction Methods
-- **In-place vs Locomotion**: Animações podem ter movimento no root bone ou não
-- **Velocity Extraction**: Derivar velocidade a partir de deltas de posição frame-a-frame
-- **Rotation Extraction**: Extrair yaw do root para steering, manter pitch/roll na animação
-- **Gravity Separation**: Separar movimento Y (gravidade) de movimento XZ (locomoção)
+#### Extraction
+- **In place vs locomotion**: animations may or may not move the root bone
+- **Velocity**: derive velocity from frame-to-frame position deltas
+- **Rotation**: take the root's yaw for steering, keep pitch and roll in the animation
+- **Gravity**: separate Y movement (gravity) from XZ movement (locomotion)
 
-#### Application Strategies
-- **Full Root Motion**: Movimento vem 100% da animação (cinemático)
-- **Partial Root Motion**: Blend entre animação e input physics (mais controle)
-- **Warping**: Ajustar root motion para match destino desejado sem alterar animação
-- **Prediction**: Extrapolar trajetória futura para sistemas de pathfinding
+#### Application
+- **Full root motion**: movement comes 100% from the animation (cinematic)
+- **Partial root motion**: blend between animation and physics input (more control)
+- **Warping**: adjust root motion to reach a target without changing the animation
+- **Prediction**: extrapolate the future path for pathfinding
 
-### 11. Preparação para IK
+### 11. Groundwork for IK
 
-#### Forward Kinematics Foundation
-- **Conceito**: Propagar transformações do root até end effectors
-- **Local vs World Space**: Cada bone tem transform local ao parent
-- **Accumulation**: World transform = parent_world * local
-- **Dirty Flag Propagation**: Marcar hierarquia como "needs update" eficientemente
+#### Forward kinematics
+- **Idea**: propagate transforms from the root to the end effectors
+- **Local vs world space**: each bone's transform is local to its parent
+- **Accumulation**: world transform = parent_world * local
+- **Dirty flags**: mark the hierarchy as needing an update, cheaply
 
-#### Two-Bone IK (FABRIK simplificado)
-- **Use Case**: Braços, pernas (shoulder-elbow-hand, hip-knee-foot)
-- **Law of Cosines**: Resolver triângulo formado por upper bone, lower bone, distance to target
-- **Pole Vector**: Definir plano onde cotovelo/joelho deve ficar (evita twist)
-- **Constraints**: Limitar ângulos para evitar hiperextensão
+#### Two-bone IK (simplified FABRIK)
+- **Use**: arms and legs (shoulder-elbow-hand, hip-knee-foot)
+- **Law of cosines**: solve the triangle of upper bone, lower bone and distance to target
+- **Pole vector**: the plane the elbow or knee stays in (no twist)
+- **Constraints**: limit angles to avoid hyperextension
 
-#### Full-Body IK Considerations
-- **Chain Definition**: Identificar cadeias cinemáticas (spine, arms, legs)
-- **Priority System**: Alguns effectors têm prioridade sobre outros (hands > elbows)
-- **Iterative Refinement**: Múltiplas passadas para convergir solução
-- **Soft Constraints**: Permitir desvio se constraint impossível (graceful degradation)
+#### Full-body IK
+- **Chains**: identify the kinematic chains (spine, arms, legs)
+- **Priority**: some effectors outrank others (hands > elbows)
+- **Iteration**: several passes to converge
+- **Soft constraints**: allow deviation when a constraint cannot be met (graceful degradation)
 
-### 12. Data-Driven Configuration
+### 12. Data-driven configuration
 
-#### Serialization Requirements
-- **Human-Readable**: JSON/YAML para designers editarem sem programar
-- **Hot-Reload**: Detectar mudanças em arquivo e recarregar em runtime
-- **Validation**: Checar consistência (references válidas, ranges corretos)
-- **Versioning**: Suportar múltiplas versões do schema para compatibilidade
+#### Serialisation
+- **Human readable**: JSON/YAML that designers can edit without code
+- **Hot reload**: detect file changes and reload at run time
+- **Validation**: check consistency (valid references, correct ranges)
+- **Versioning**: support several schema versions for compatibility
 
-#### Parametrization Philosophy
-- **Exposed Parameters**: O que designers precisam tunar (blend times, thresholds, weights)
-- **Hidden Complexity**: Algoritmos complexos ficam em código, não em config
-- **Sensible Defaults**: Sistema funciona razoavelmente sem configuração
-- **Override Hierarchy**: Defaults globais < per-character < per-instance
+#### Parameters
+- **Exposed**: what designers need to tune (blend times, thresholds, weights)
+- **Hidden**: complex algorithms stay in code, not in config
+- **Defaults**: the system works reasonably with no configuration
+- **Override order**: global defaults < per character < per instance
 
-### 13. Debug e Visualization
+### 13. Debugging and visualisation
 
-#### Essential Debug Features
-- **Skeleton Rendering**: Desenhar bones e joints como linhas/esferas
-- **State Visualization**: Mostrar estado atual, transições ativas, blend weights
-- **Blend Space Debug**: Plotar posição atual em 2D grid
-- **Bone Highlighting**: Colorir bones por layer, mask, ou modificação
-- **Trajectory Prediction**: Desenhar caminho futuro baseado em velocidade atual
+#### Debug features
+- **Skeleton**: draw bones and joints as lines and spheres
+- **State**: show the current state, active transitions, blend weights
+- **Blend space**: plot the current position on a 2D grid
+- **Bone highlighting**: colour bones by layer, mask or change
+- **Trajectory**: draw the future path from the current velocity
 
-#### Profiling Strategies
-- **Per-Character Timing**: Quanto tempo cada character consome em animation
-- **Per-Layer Breakdown**: Identificar layers mais caros
-- **Cache Hit Rate**: Quantas vezes poses cacheadas são reutilizadas
-- **LOD Distribution**: Quantos characters em cada nível de LOD
+#### Profiling
+- **Per character**: animation time per character
+- **Per layer**: find the most expensive layers
+- **Cache hit rate**: how often cached poses are reused
+- **LOD distribution**: how many characters at each LOD level
 
-## Heurísticas Críticas para Qualidade AAA
+## Rules for AAA quality
 
-### Naturalidade
-1. **Nenhuma rotação deve ser instantânea**: Sempre interpolar, mesmo que rápido
-2. **Distribuir movimento**: Nunca rotacionar apenas um bone, envolver vizinhos
-3. **Respeitar física**: Momentum deve ser preservado, não violado
-4. **Variação sutil**: Adicionar noise procedural leve para evitar robótica
+### Natural motion
+1. **No rotation is instant**: always interpolate, even if fast
+2. **Spread movement**: never rotate one bone alone, involve its neighbours
+3. **Respect physics**: keep momentum
+4. **Subtle variation**: add light procedural noise so it does not look robotic
 
-### Responsividade
-1. **Input buffering**: Aceitar input durante transição, executar quando possível
-2. **Canceling**: Permitir cancelar animações longas com animações de alta prioridade
-3. **Predictive blending**: Antecipar intenção do jogador baseado em input recente
-4. **Latency hiding**: Começar feedback visual imediatamente, mesmo se gameplay atrasado
+### Responsiveness
+1. **Input buffering**: accept input during a transition, act on it when possible
+2. **Cancelling**: high-priority animations can cancel long ones
+3. **Predictive blending**: anticipate the player's intent from recent input
+4. **Latency hiding**: start visual feedback at once, even if gameplay lags
 
 ### Performance
-1. **Coerência temporal**: Frame N+1 é similar a frame N, use isso para optimizar
-2. **Culling agressivo**: Se não está visível, não calcular
-3. **Batch processing**: Agrupar operações similares para melhor cache usage
-4. **Lazy evaluation**: Só computar quando resultado é efetivamente usado
+1. **Temporal coherence**: frame N+1 is like frame N, use that
+2. **Aggressive culling**: if it is not visible, do not compute it
+3. **Batching**: group similar operations for better cache use
+4. **Lazy evaluation**: compute only what is used
 
-### Escalabilidade
-1. **Modularidade**: Cada sistema deve funcionar independentemente
-2. **Graceful degradation**: Se recurso não disponível, ter fallback razoável
-3. **Data-driven**: Lógica em código, parâmetros em dados
-4. **Extensibility points**: Permitir injetar comportamento customizado sem modificar core
+### Scalability
+1. **Modularity**: each system works on its own
+2. **Graceful degradation**: a reasonable fallback when a resource is missing
+3. **Data driven**: logic in code, parameters in data
+4. **Extension points**: inject custom behaviour without changing the core
 
-## Conceitos de Engines Comerciais para Integrar
+## Ideas from commercial engines
 
 ### Unreal Engine Anim Blueprint
-- **Node Graph Paradigm**: Fluxo de dados visual, não código imperativo
-- **Cached Poses**: Reutilizar resultado de sub-graphs caros
-- **State Machine Aliasing**: Múltiplos estados podem compartilhar mesma animação
-- **Anim Notify System**: Eventos sincronizados com timeline de animação
+- **Node graph**: visual data flow, not imperative code
+- **Cached poses**: reuse the result of expensive sub-graphs
+- **State machine aliasing**: several states can share one animation
+- **Anim notifies**: events synced with the animation timeline
 
 ### Unity Animator
-- **Any State Transitions**: Estado especial que pode transitar de qualquer lugar
-- **Sub-State Machines**: Encapsular complexidade, expor só interface necessária
-- **Blend Trees**: Estrutura hierárquica de blend spaces (trees dentro de trees)
-- **Avatar Masking**: Retargeting de animações entre rigs diferentes
+- **Any State transitions**: a special state that can transition from anywhere
+- **Sub-state machines**: hide complexity, expose only the needed interface
+- **Blend trees**: blend spaces nested in a hierarchy
+- **Avatar masks**: animation retargeting between different rigs
 
-### RAGE Engine (GTA/RDR)
-- **Context-Aware Transitions**: Detectar ambiente e escolher transição apropriada
-- **Partial Body IK**: Aplicar IK só em membros necessários
-- **Dynamic Reachability**: Calcular se personagem consegue alcançar alvo antes de iniciar animação
-- **Procedural Overlays**: Adicionar reações (stumble, flinch) sobre animação base
+### RAGE engine (GTA/RDR)
+- **Context-aware transitions**: read the surroundings and pick a fitting transition
+- **Partial body IK**: IK only on the limbs that need it
+- **Dynamic reachability**: check that the character can reach a target before starting the animation
+- **Procedural overlays**: add reactions (stumble, flinch) over the base animation
 
-### Naughty Dog (The Last Of Us)
-- **Motion Matching Database**: Buscar melhor animação baseado em contexto completo
-- **Trajectory Prediction**: Planejar caminho futuro e escolher animações que facilitam
-- **Dynamic Obstacles**: Ajustar movimento proceduralmente para evitar colisões
-- **Emotional States**: Modular animações baseado em estado emocional do personagem
+### Naughty Dog (The Last of Us)
+- **Motion matching database**: pick the best animation from the full context
+- **Trajectory prediction**: plan the future path and choose animations that fit it
+- **Dynamic obstacles**: adjust movement procedurally to avoid collisions
+- **Emotional states**: modulate animations by the character's emotional state
 
-## Ordem de Implementação Sugerida
+## Suggested order
 
-### Fundação (Mais Importante)
-1. Sistema de Quaternion robusto com todas operações necessárias
-2. State Machine genérica com suporte a hierarquia e transições
-3. Skeleton e Pose como estruturas de dados fundamentais
-4. Sistema de blending básico (linear interpolation)
+### Foundation (most important)
+1. Complete quaternion type with every operation needed
+2. Generic state machine with hierarchy and transitions
+3. Skeleton and Pose as the core data structures
+4. Basic blending (linear interpolation)
 
-### Camada Intermediária
-5. Blend Spaces 1D e 2D com triangulação
-6. Sistema de máscaras de bones e layers
-7. Animation clip playback com sampling correto
-8. Root motion extraction e application
+### Middle layer
+5. 1D and 2D blend spaces with triangulation
+6. Bone masks and layers
+7. Clip playback with correct sampling
+8. Root motion extraction and application
 
-### Features Avançadas
-9. Look At controller com distribuição de rotação
-10. Torso rotation com hysteresis
-11. Strafe blending com camera-relative
+### Advanced features
+9. Look-at controller with distributed rotation
+10. Torso rotation with hysteresis
+11. Camera-relative strafe blending
 12. Transition quality (phase matching, inertial blending)
 
-### Polish e Otimização
-13. LOD system com distance-based switching
-14. Multi-threading do pipeline de animação
-15. Debug visualization e profiling tools
-16. Preparação arquitetural para IK futuro
+### Polish and optimisation
+13. Distance-based LOD
+14. Multi-threaded animation pipeline
+15. Debug visualisation and profiling tools
+16. Architectural groundwork for IK
 
-## Métricas de Sucesso
+## Success criteria
 
-- **Fluidez Visual**: Nenhum "pop" ou descontinuidade visível em transições
-- **Responsividade**: Input refletido em animação em < 100ms
-- **Performance**: Manter 60fps com 10+ personagens animados em high LOD
-- **Naturalidade**: Animações indistinguíveis de motion capture real
-- **Configurabilidade**: Designers podem ajustar comportamento sem tocar código
+- **Smoothness**: no visible pop or discontinuity in transitions
+- **Responsiveness**: input shows in the animation in < 100 ms
+- **Performance**: 60 fps with 10+ animated characters at high LOD
+- **Natural look**: animations that cannot be told from real motion capture
+- **Configurability**: designers can tune behaviour without touching code
 
-Este sistema deve ser a fundação para um character controller de qualidade AAA, comparável aos melhores jogos da indústria.
+This system is meant as the base for a character controller of AAA quality.

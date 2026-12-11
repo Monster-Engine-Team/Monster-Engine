@@ -1,0 +1,27 @@
+# Tools
+
+All build with the engine (`cmake --build build --config RelWithDebInfo --target <name>`). Run from `build\tools\<name>` so the copied `assets/` folder is found.
+
+| Target | What it edits | Files |
+|--------|---------------|-------|
+| `map_editor` | Levels: place meshes and models, materials, colliders, sun, player start. | `.mstmap`, `.mstmat` |
+| `ui_editor` | RmlUi screens. | `.rml`, `.rcss` |
+| `animation_editor` | Animator assets: states, clips, transitions. | `.json` |
+| `se_lod_tool` | Prints the LOD levels of a model, writes them as `.obj`. Not built by default. | see [Level of detail](renderer/LevelOfDetail.md) |
+
+Load a map in a game with `MapLoader::Load(scene, path)` ([Resources](systems/Resources.md)).
+
+## Samples
+
+| Target | Shows |
+|--------|-------|
+| `third_person_game` | Character, camera, AI enemy on a nav grid, HUD, map loading. |
+| `animation_test` | Blend spaces, aim offsets, IK, props on bones. |
+| `ssgi_test` | Screen-space GI. |
+
+## Scripts
+
+| Script | Does |
+|--------|------|
+| `scripts/publish_wiki.py --out <wiki clone> [--push]` | Builds the GitHub wiki from `docs/`. |
+| `scripts/format-all-project.bat` | clang-format on every source file. |

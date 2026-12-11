@@ -1,68 +1,68 @@
-# Sistema de Animação para Personagem Jogável - Documento Técnico
+# Animation system for a playable character - technical document
 
 ================================================================================
 OBJETIVO
 ================================================================================
 
-Implementar sistema completo de animação para personagem jogável utilizando 
-todos os assets disponíveis na pasta de animações, criando uma experiência 
-fluida e responsiva comparável a jogos AAA.
+Build a complete animation system for a playable character from every
+asset in the animations folder, with motion as smooth and responsive as
+in AAA games.
 
 
 ================================================================================
-INVENTÁRIO DE ANIMAÇÕES DISPONÍVEIS
+AVAILABLE ANIMATIONS
 ================================================================================
 
-Análise dos Assets:
--------------------
+Assets:
+-------
 YBot_Idle.fbx                      → Idle base
-YBot_Jog_Forward.fbx              → Corrida/Jog para frente
-YBot_JogForward.fbx               → Variante de corrida
-YBot_Left_Strafe_Walking.fbx      → Strafe esquerda (walking)
-YBot_Rifle_Aim_To_Down.fbx        → Transição aim para baixo
-YBot_Rifle_Aiming_Idle.fbx        → Idle com rifle (aim mode)
-YBot_Rifle_Down_To_Aim.fbx        → Transição de baixo para aim
-YBot_Rifle_Run.fbx                → Corrida com rifle
-YBot_Right_Strafe_Walking.fbx     → Strafe direita (walking)
-YBot_Run_Backwards.fbx            → Corrida para trás
-YBot_Running_Backward.fbx         → Variante corrida para trás
-YBot_Strafe_left.fbx              → Strafe esquerda
-YBot_Strafe_right.fbx             → Strafe direita
-YBot_Walking_Backward.fbx         → Caminhada para trás
-YBot_Walking.fbx                  → Caminhada para frente
+YBot_Jog_Forward.fbx              → Jog forward
+YBot_JogForward.fbx               → Jog variant
+YBot_Left_Strafe_Walking.fbx      → Strafe left (walking)
+YBot_Rifle_Aim_To_Down.fbx        → Aim to lowered
+YBot_Rifle_Aiming_Idle.fbx        → Rifle idle (aim mode)
+YBot_Rifle_Down_To_Aim.fbx        → Lowered to aim
+YBot_Rifle_Run.fbx                → Rifle run
+YBot_Right_Strafe_Walking.fbx     → Strafe right (walking)
+YBot_Run_Backwards.fbx            → Run backward
+YBot_Running_Backward.fbx         → Run backward variant
+YBot_Strafe_left.fbx              → Strafe left
+YBot_Strafe_right.fbx             → Strafe right
+YBot_Walking_Backward.fbx         → Walk backward
+YBot_Walking.fbx                  → Walk forward
 
 
-Categorização por Modo:
-------------------------
+By mode:
+--------
 
 ### LOCOMOTION NORMAL (STANDING)
 - Idle: YBot_Idle.fbx
 - Walk Forward: YBot_Walking.fbx
 - Walk Backward: YBot_Walking_Backward.fbx
-- Jog/Run Forward: YBot_Jog_Forward.fbx ou YBot_JogForward.fbx
-- Run Backward: YBot_Run_Backwards.fbx ou YBot_Running_Backward.fbx
+- Jog/Run Forward: YBot_Jog_Forward.fbx or YBot_JogForward.fbx
+- Run Backward: YBot_Run_Backwards.fbx or YBot_Running_Backward.fbx
 
 ### STRAFE MODE (AIM/COMBAT)
 - Aim Idle: YBot_Rifle_Aiming_Idle.fbx
-- Strafe Left: YBot_Strafe_left.fbx ou YBot_Left_Strafe_Walking.fbx
-- Strafe Right: YBot_Strafe_right.fbx ou YBot_Right_Strafe_Walking.fbx
+- Strafe Left: YBot_Strafe_left.fbx or YBot_Left_Strafe_Walking.fbx
+- Strafe Right: YBot_Strafe_right.fbx or YBot_Right_Strafe_Walking.fbx
 - Rifle Run: YBot_Rifle_Run.fbx
 
-### TRANSIÇÕES ESPECIAIS
+### SPECIAL TRANSITIONS
 - Aim Down: YBot_Rifle_Aim_To_Down.fbx
 - Down to Aim: YBot_Rifle_Down_To_Aim.fbx
 
 
 ================================================================================
-ARQUITETURA DE ESTADOS
+STATE ARCHITECTURE
 ================================================================================
 
-STATE MACHINE PRINCIPAL
------------------------
+MAIN STATE MACHINE
+------------------
 
 Root State Machine
 │
-├── Standing Mode (Locomotion Livre)
+├── Standing Mode (free locomotion)
 │   │
 │   ├── Idle State
 │   │   └── Animation: YBot_Idle.fbx
@@ -80,7 +80,7 @@ Root State Machine
 │   │
 │   └── Walking Backward State
 │       └── Animation: YBot_Walking_Backward.fbx
-│       └── Speed modulation: baseado em input magnitude
+│       └── Speed modulation: from input magnitude
 │
 └── Aiming Mode (Strafe/Combat)
     │
@@ -95,18 +95,18 @@ Root State Machine
     │   ├── Left (-1, 0): YBot_Left_Strafe_Walking.fbx
     │   ├── Right (1, 0): YBot_Right_Strafe_Walking.fbx
     │   │
-    │   └── Diagonals (interpolação automática)
-    │       ├── Forward-Left (-0.7, 0.7): blend de Left + Forward
-    │       ├── Forward-Right (0.7, 0.7): blend de Right + Forward
-    │       ├── Back-Left (-0.7, -0.7): blend de Left + Backward
-    │       └── Back-Right (0.7, -0.7): blend de Right + Backward
+    │   └── Diagonals (interpolated)
+    │       ├── Forward-Left (-0.7, 0.7): blend of Left + Forward
+    │       ├── Forward-Right (0.7, 0.7): blend of Right + Forward
+    │       ├── Back-Left (-0.7, -0.7): blend of Left + Backward
+    │       └── Back-Right (0.7, -0.7): blend of Right + Backward
     │
-    └── Aim Offset Layer (Aditivo sobre base)
-        └── [Implementado posteriormente com look-at procedural]
+    └── Aim Offset Layer (additive over the base)
+        └── [added later with procedural look-at]
 
 
 ================================================================================
-TRANSIÇÕES ENTRE ESTADOS
+STATE TRANSITIONS
 ================================================================================
 
 STANDING ↔ AIMING
@@ -114,59 +114,59 @@ STANDING ↔ AIMING
 
 Standing → Aiming:
   - Trigger: RMB (Right Mouse Button) pressed
-  - Condition: Pode transitar de qualquer estado Standing
-  - Blend Duration: 0.25 segundos
+  - Condition: from any Standing state
+  - Blend Duration: 0.25 seconds
   - Blend Mode: EaseInOut
-  - Special: Usar YBot_Rifle_Down_To_Aim.fbx se houver tempo
+  - Special: use YBot_Rifle_Down_To_Aim.fbx if there is time
 
 Aiming → Standing:
   - Trigger: RMB released
-  - Blend Duration: 0.3 segundos
+  - Blend Duration: 0.3 seconds
   - Blend Mode: EaseOut
-  - Special: Usar YBot_Rifle_Aim_To_Down.fbx se houver tempo
+  - Special: use YBot_Rifle_Aim_To_Down.fbx if there is time
 
 
-DENTRO DE STANDING MODE
-------------------------
+INSIDE STANDING MODE
+--------------------
 
 Idle → Walking:
   - Condition: velocity > 0.1 m/s
-  - Blend Duration: 0.2 segundos
+  - Blend Duration: 0.2 seconds
   - Blend Mode: Linear
 
 Walking → Running:
   - Condition: velocity > 2.5 m/s AND shift key pressed
-  - Blend Duration: 0.3 segundos
+  - Blend Duration: 0.3 seconds
   - Blend Mode: EaseIn
 
 Running → Walking:
   - Condition: velocity < 2.5 m/s OR shift key released
-  - Blend Duration: 0.25 segundos
+  - Blend Duration: 0.25 seconds
   - Blend Mode: EaseOut
 
 Walking/Running → Idle:
   - Condition: velocity < 0.1 m/s
-  - Blend Duration: 0.3 segundos
-  - Blend Mode: EaseOut (importante para deceleration natural)
+  - Blend Duration: 0.3 seconds
+  - Blend Mode: EaseOut (needed for natural deceleration)
 
 
-DENTRO DE AIMING MODE
-----------------------
+INSIDE AIMING MODE
+------------------
 
 Aim Idle ↔ Strafe Movement:
   - Condition: magnitude(input) > 0.1
-  - Blend Duration: 0.15 segundos (rápido para responsividade)
+  - Blend Duration: 0.15 seconds (fast, for responsiveness)
   - Blend Mode: Linear
 
 
 ================================================================================
-SISTEMA DE BLEND SPACES
+BLEND SPACES
 ================================================================================
 
 BLEND SPACE 1D: WALKING TO RUNNING
 -----------------------------------
 
-Configuração:
+Setup:
   Type: 1D Blend Space
   Parameter Name: "movementSpeed"
   Parameter Range: 0.0 → 6.0 m/s
@@ -174,29 +174,29 @@ Configuração:
 
 Sample Points:
   Position 0.0:  YBot_Idle.fbx
-      └── Weight quando speed = 0
+      └── Weight when speed = 0
       
   Position 1.5:  YBot_Walking.fbx
-      └── Walking speed ótima
+      └── Best walking speed
       
   Position 2.5:  YBot_Walking.fbx (fast walk)
-      └── Transição para run
+      └── Transition to run
       
   Position 6.0:  YBot_Jog_Forward.fbx
       └── Full run speed
 
-Algoritmo de Blending:
-  1. Calcular velocidade atual (magnitude do velocity vector)
-  2. Mapear velocidade para range 0-6
-  3. Encontrar dois samples adjacentes ao valor atual
-  4. Calcular peso: t = (speed - sample1.pos) / (sample2.pos - sample1.pos)
+Blending algorithm:
+  1. Compute the current speed (magnitude of the velocity vector)
+  2. Map the speed to the 0-6 range
+  3. Find the two samples around the current value
+  4. Weight: t = (speed - sample1.pos) / (sample2.pos - sample1.pos)
   5. Blend = lerp(sample1.animation, sample2.animation, t)
 
 
 BLEND SPACE 2D: STRAFE MOVEMENT
 --------------------------------
 
-Configuração:
+Setup:
   Type: 2D Blend Space
   Parameter X: "strafeX" (range: -1.0 to 1.0)
   Parameter Y: "strafeY" (range: -1.0 to 1.0)
@@ -216,23 +216,23 @@ _Walking.fbx                      _Walking.fbx
                     Backward (0, -1)
                     YBot_Running_Backward.fbx
 
-Triangulação (Delaunay):
-  Dividir espaço em 8 triângulos a partir do centro:
+Triangulation (Delaunay):
+  Split the space into 8 triangles around the centre:
   - Triangle 1: Center → Forward → Right
   - Triangle 2: Center → Right → Backward
   - Triangle 3: Center → Backward → Left
   - Triangle 4: Center → Left → Forward
-  - (4 triângulos adicionais se houver samples intermediários)
+  - (4 more triangles if there are in-between samples)
 
-Algoritmo de Blending 2D:
-  1. Receber input do jogador (horizontal, vertical)
-  2. Normalizar se magnitude > 1.0
-  3. Encontrar triângulo que contém o ponto (strafeX, strafeY)
-  4. Calcular coordenadas baricêntricas (α, β, γ) onde α+β+γ=1
+2D blending algorithm:
+  1. Read the player input (horizontal, vertical)
+  2. Normalise if magnitude > 1.0
+  3. Find the triangle that holds the point (strafeX, strafeY)
+  4. Compute barycentric coordinates (α, β, γ) with α+β+γ=1
   5. Blend = α*AnimA + β*AnimB + γ*AnimC
 
-Cálculo de Coordenadas Baricêntricas:
-  Dado triângulo ABC e ponto P:
+Barycentric coordinates:
+  Given triangle ABC and point P:
   
   v0 = C - A
   v1 = B - A
@@ -254,7 +254,7 @@ Cálculo de Coordenadas Baricêntricas:
 
 
 ================================================================================
-SISTEMA DE INPUT E CONTROLE
+INPUT AND CONTROL
 ================================================================================
 
 INPUT MAPPING
@@ -317,48 +317,48 @@ Aiming Mode:
 
 
 ================================================================================
-SISTEMA DE LOOK AT (AIM OFFSET)
+LOOK AT (AIM OFFSET)
 ================================================================================
 
-CONCEITO FUNDAMENTAL
---------------------
+IDEA
+----
 
-O sistema Look At permite que o personagem rotacione o tronco superior 
-(spine, neck, head) para olhar na direção da câmera sem rotacionar todo 
-o corpo. Essencial para aim natural em modo strafe.
+Look At turns the upper body (spine, neck, head) towards the camera
+direction without turning the whole body. Needed for natural aiming
+in strafe mode.
 
-CADEIA DE BONES
----------------
+BONE CHAIN
+----------
 
-Distribuição de Rotação (Total 100%):
-  Spine1:  15% da rotação total
-  Spine2:  20% da rotação total
-  Spine3:  25% da rotação total
-  Neck:    25% da rotação total
-  Head:    15% da rotação total
+Rotation split (100% in total):
+  Spine1:  15% of the total rotation
+  Spine2:  20% of the total rotation
+  Spine3:  25% of the total rotation
+  Neck:    25% of the total rotation
+  Head:    15% of the total rotation
 
-Limites Anatômicos:
-  Horizontal: ±90 graus (total 180° de range)
-  Vertical:   ±60 graus (total 120° de range)
+Anatomical limits:
+  Horizontal: ±90 degrees (180° range)
+  Vertical:   ±60 degrees (120° range)
   
-  Se exceder limites, iniciar rotação de corpo completo
+  Past the limits, start a full-body rotation
 
-ALGORITMO LOOK AT
+LOOK AT ALGORITHM
 -----------------
 
-A cada frame:
+Every frame:
 
-1. Calcular diferença angular entre forward do personagem e câmera:
+1. Angle between the character's forward and the camera's:
    
    horizontalDelta = angle(character.forward, camera.forward)
    verticalDelta = camera.pitch
 
-2. Aplicar limites (clamp):
+2. Clamp to the limits:
    
    horizontalDelta = clamp(horizontalDelta, -90°, +90°)
    verticalDelta = clamp(verticalDelta, -60°, +60°)
 
-3. Distribuir rotação pela cadeia de bones:
+3. Spread the rotation along the bone chain:
    
    for each bone in lookAtChain:
        targetRotation = quaternion(
@@ -373,60 +373,60 @@ A cada frame:
            smoothSpeed * deltaTime
        )
 
-4. Se rotação exceder threshold, iniciar Body Rotation
+4. If the rotation passes the threshold, start Body Rotation
 
-PARÂMETROS DE TUNING
---------------------
+TUNING PARAMETERS
+-----------------
 
 smoothSpeed: 10.0
-  └── Velocidade de interpolação (maior = mais rápido)
+  └── Interpolation speed (higher = faster)
 
 horizontalThreshold: 75°
-  └── Ângulo onde inicia rotação de corpo
+  └── Angle where body rotation starts
 
 verticalThreshold: 50°
-  └── Ângulo vertical onde inicia compensação
+  └── Vertical angle where compensation starts
 
 deadzone: 5°
-  └── Zona onde não aplica rotação (estabilidade)
+  └── Zone with no rotation (stability)
 
 
 ================================================================================
-SISTEMA DE BODY ROTATION (TORSO TWIST)
+BODY ROTATION (TORSO TWIST)
 ================================================================================
 
-CONCEITO FUNDAMENTAL
---------------------
+IDEA
+----
 
-Quando a câmera ultrapassa certo ângulo em relação ao personagem, o corpo 
-inteiro deve rotacionar gradualmente para evitar torção não natural. 
-Inspirado em GTA V e The Last of Us.
+When the camera passes a set angle from the character, the whole body
+turns gradually so the torso does not twist unnaturally.
+Inspired by GTA V and The Last of Us.
 
 HYSTERESIS PATTERN
 ------------------
 
-Thresholds diferentes para ativar/desativar evitam flickering:
+Separate on and off thresholds prevent flicker:
 
-Ativar rotação: |angle| > 45°
-Desativar rotação: |angle| < 30°
+Start rotating: |angle| > 45°
+Stop rotating:  |angle| < 30°
 
-Deadzone: ±10° (zona de não-mudança)
+Deadzone: ±10° (no change)
 
-ALGORITMO
+ALGORITHM
 ---------
 
-A cada frame:
+Every frame:
 
-1. Calcular diferença angular:
+1. Angle difference:
    
    angleDiff = cameraYaw - characterYaw
 
-2. Verificar se deve iniciar rotação:
+2. Check whether to start rotating:
    
    if (abs(angleDiff) > activationThreshold):
        startBodyRotation = true
 
-3. Aplicar rotação suave (spring-damper):
+3. Rotate smoothly (spring-damper):
    
    if (startBodyRotation):
        targetYaw = cameraYaw
@@ -440,7 +440,7 @@ A cada frame:
            deltaTime: dt
        )
 
-4. Sincronizar com foot plant:
+4. Sync with the foot plant:
    
    if (inTransition && footPlanted):
        playFootPivotAnimation()
@@ -448,43 +448,43 @@ A cada frame:
 SPRING-DAMPER IMPLEMENTATION
 -----------------------------
 
-Fórmula física (Mass-Spring-Damper):
+Physics (mass-spring-damper):
 
 acceleration = -stiffness * (current - target) - damping * velocity
 
 velocity += acceleration * deltaTime
 current += velocity * deltaTime
 
-Parâmetros típicos:
-  stiffness: 5.0 (rigidez da mola)
-  damping: 0.7 (amortecimento)
+Typical values:
+  stiffness: 5.0
+  damping: 0.7
   maxAngularVelocity: 360°/s
 
 
 ================================================================================
-SISTEMA DE ANIMATION LAYERS
+ANIMATION LAYERS
 ================================================================================
 
-CONCEITO
---------
+IDEA
+----
 
-Layers permitem combinar múltiplas animações sobre diferentes partes do 
-esqueleto. Essencial para ter upper body fazendo aim enquanto lower body anda.
+Layers combine several animations on different parts of the skeleton,
+so the upper body can aim while the lower body walks.
 
 LAYER ARCHITECTURE
 ------------------
 
-Layer 0 - Base Locomotion (Prioridade: 0)
+Layer 0 - Base Locomotion (Priority: 0)
   Weight: 1.0
   Blend Mode: Override
   Bone Mask: Full Body
-  Description: Locomotion principal (idle, walk, run, strafe)
+  Description: Main locomotion (idle, walk, run, strafe)
 
-Layer 1 - Upper Body Aim (Prioridade: 1)
-  Weight: aimWeight (0.0 quando não aiming, 1.0 quando aiming)
+Layer 1 - Upper Body Aim (Priority: 1)
+  Weight: aimWeight (0.0 when not aiming, 1.0 when aiming)
   Blend Mode: Blend
   Bone Mask: Upper Body
-  Bones Afetados:
+  Bones affected:
     - Spine1
     - Spine2
     - Spine3
@@ -492,19 +492,19 @@ Layer 1 - Upper Body Aim (Prioridade: 1)
     - Head
     - LeftShoulder, LeftArm, LeftForearm, LeftHand
     - RightShoulder, RightArm, RightForearm, RightHand
-  Description: Pose de aim rifle
+  Description: Rifle aim pose
 
-Layer 2 - Look At Additive (Prioridade: 2)
+Layer 2 - Look At Additive (Priority: 2)
   Weight: 1.0
   Blend Mode: Additive
   Bone Mask: Spine + Neck + Head
-  Bones Afetados:
+  Bones affected:
     - Spine1, Spine2, Spine3
     - Neck
     - Head
-  Description: Rotação procedural para olhar câmera
+  Description: Procedural rotation to look at the camera
 
-Layer 3 - Procedural Adjustments (Prioridade: 3) [FUTURO]
+Layer 3 - Procedural Adjustments (Priority: 3) [FUTURE]
   Weight: Variable
   Blend Mode: Additive
   Bone Mask: Custom per adjustment
@@ -515,36 +515,36 @@ BLEND MODES
 
 Override Mode:
   finalPose = layerPose
-  └── Substitui completamente a pose base
+  └── Replaces the base pose completely
 
 Blend Mode:
   finalPose = lerp(basePose, layerPose, weight)
-  └── Interpolação linear entre poses
+  └── Linear interpolation between poses
 
 Additive Mode:
   delta = layerPose - referencePose
   finalPose = basePose + (delta * weight)
-  └── Aplica diferença como offset
+  └── Adds the difference as an offset
 
 BONE MASK IMPLEMENTATION
 -------------------------
 
-Usar bitset para eficiência:
+Use a bitset:
 
 mask = 0b0000000000000000
 
-Para cada bone no skeleton:
+For each bone in the skeleton:
   if (bone in maskBones):
       mask |= (1 << boneIndex)
 
-Durante blending:
+While blending:
   for each bone:
       if (mask & (1 << boneIndex)):
           apply blend
       else:
           skip bone
 
-Máscaras pré-computadas:
+Precomputed masks:
   FULL_BODY_MASK
   UPPER_BODY_MASK
   LOWER_BODY_MASK
@@ -554,27 +554,27 @@ Máscaras pré-computadas:
 
 
 ================================================================================
-ALGORITMOS DE BLENDING
+BLENDING ALGORITHMS
 ================================================================================
 
 QUATERNION SLERP
 ----------------
 
-Spherical Linear Interpolation para rotações suaves:
+Spherical linear interpolation for smooth rotations:
 
 slerp(q1, q2, t):
-    // Garantir caminho mais curto
+    // Take the shorter path
     dot = q1.x*q2.x + q1.y*q2.y + q1.z*q2.z + q1.w*q2.w
     
     if (dot < 0):
         q2 = -q2
         dot = -dot
     
-    // Se muito próximos, usar lerp (otimização)
+    // Very close: lerp is enough (faster)
     if (dot > 0.9995):
         return normalize(lerp(q1, q2, t))
     
-    // Slerp padrão
+    // Standard slerp
     theta = acos(dot)
     sinTheta = sin(theta)
     
@@ -586,7 +586,7 @@ slerp(q1, q2, t):
 EASE FUNCTIONS
 --------------
 
-Para transições mais naturais:
+For more natural transitions:
 
 smoothstep(t):
     return t * t * (3 - 2*t)
@@ -603,36 +603,36 @@ easeInOut(t):
 INERTIAL BLENDING
 -----------------
 
-Prevenir "pops" durante transições mantendo velocidade:
+Prevent pops in transitions by keeping velocity:
 
 inertialBlend(currentPose, targetPose, t, deltaTime):
-    // Calcular velocidade atual de cada bone
+    // Current velocity of each bone
     for each bone:
         velocity = (bone.position - bone.previousPosition) / deltaTime
         
-        // Blend posição
+        // Blend position
         blendedPos = lerp(bone.position, targetPose.position, t)
         
-        // Aplicar momentum
+        // Apply momentum
         finalPos = blendedPos + velocity * (1-t) * deltaTime * dampingFactor
         
-        // Atualizar bone
+        // Update the bone
         bone.position = finalPos
         bone.previousPosition = bone.position
 
 SYNCHRONIZED BLENDING
 ---------------------
 
-Alinhar fases de animações cíclicas:
+Align the phases of cyclic animations:
 
 syncedBlend(anim1, anim2, t):
-    // Detectar fase de anim1 (0-1 no ciclo)
+    // Phase of anim1 (0-1 in the cycle)
     phase1 = (anim1.currentTime % anim1.cycleDuration) / anim1.cycleDuration
     
-    // Sincronizar anim2 à mesma fase
+    // Put anim2 at the same phase
     anim2.currentTime = phase1 * anim2.cycleDuration
     
-    // Agora fazer blend normal
+    // Then blend as usual
     return blend(
         anim1.sample(anim1.currentTime),
         anim2.sample(anim2.currentTime),
@@ -641,13 +641,13 @@ syncedBlend(anim1, anim2, t):
 
 
 ================================================================================
-OTIMIZAÇÕES DE PERFORMANCE
+PERFORMANCE
 ================================================================================
 
 LEVEL OF DETAIL (LOD)
 ---------------------
 
-Ajustar qualidade baseado em distância da câmera:
+Scale quality with distance from the camera:
 
 LOD 0 (High) - Distance < 10m:
   - Update Rate: 60 FPS
@@ -679,7 +679,7 @@ LOD 3 (Minimal) - Distance > 60m:
 POSE CACHING
 ------------
 
-Reutilizar poses calculadas:
+Reuse computed poses:
 
 cache = {}
 
@@ -689,7 +689,7 @@ getPose(state, parameters):
     if (cacheKey in cache && !cache[cacheKey].dirty):
         return cache[cacheKey].pose
     
-    // Calcular pose
+    // Compute the pose
     pose = evaluateState(state, parameters)
     
     cache[cacheKey] = {
@@ -700,39 +700,39 @@ getPose(state, parameters):
     
     return pose
 
-Invalidação:
-  - Mudança de estado → marcar cache como dirty
-  - Timeout (1 frame) → limpar cache antigo
+Invalidation:
+  - State change: mark the cache dirty
+  - Timeout (1 frame): clear old entries
 
 EARLY-OUT OPTIMIZATION
 ----------------------
 
-Pular cálculos desnecessários:
+Skip work that is not needed:
 
 evaluateLayer(layer):
-    // Se weight é zero, skip
+    // Zero weight: skip
     if (layer.weight < 0.001):
         return null
     
-    // Se layer não afeta bones visíveis, skip
+    // Layer touches no visible bone: skip
     if (!layer.mask.intersects(visibleBones)):
         return null
     
-    // Continuar avaliação normal
+    // Otherwise evaluate as usual
     return evaluateLayerFull(layer)
 
 SIMD VECTORIZATION
 ------------------
 
-Processar múltiplos quaternions simultaneamente:
+Process several quaternions at once:
 
-// Processar 4 bones de uma vez usando SSE
+// 4 bones at once with SSE
 __m128 qx = _mm_load_ps(&quaternions[i].x)
 __m128 qy = _mm_load_ps(&quaternions[i].y)
 __m128 qz = _mm_load_ps(&quaternions[i].z)
 __m128 qw = _mm_load_ps(&quaternions[i].w)
 
-// Operações vetorizadas
+// Vectorised operations
 __m128 dot = _mm_add_ps(
     _mm_mul_ps(qx, qx),
     _mm_add_ps(
@@ -747,21 +747,21 @@ __m128 dot = _mm_add_ps(
 MULTI-THREADING
 ---------------
 
-Pipeline em fases:
+Pipeline in phases:
 
-Thread Principal (Frame N):
-  1. Coletar inputs
-  2. Atualizar state machines
-  3. Enfileirar jobs de blending
+Main thread (frame N):
+  1. Gather input
+  2. Update state machines
+  3. Queue blending jobs
 
 Worker Threads (Frame N):
-  4. Processar blend spaces
-  5. Calcular blending de layers
-  6. Aplicar look at procedural
+  4. Evaluate blend spaces
+  5. Blend layers
+  6. Apply procedural look-at
 
-Thread Principal (Frame N+1):
-  7. Aplicar poses finais ao skeleton
-  8. Atualizar transforms
+Main thread (frame N+1):
+  7. Apply the final poses to the skeleton
+  8. Update transforms
   9. Render
 
 Job System:
@@ -777,13 +777,13 @@ Job System:
 
 
 ================================================================================
-DEBUG E VISUALIZATION
+DEBUG AND VISUALISATION
 ================================================================================
 
 SKELETON RENDERING
 ------------------
 
-Desenhar bones como linhas conectadas:
+Draw bones as connected lines:
 
 drawSkeleton(skeleton):
     for each bone in skeleton:
@@ -811,7 +811,7 @@ Color Coding:
 STATE MACHINE VISUALIZATION
 ----------------------------
 
-Overlay na tela:
+On-screen overlay:
 
 Current State: Standing > Walking
 Next State: Standing > Running
@@ -831,13 +831,13 @@ Parameters:
 BLEND SPACE DEBUG
 -----------------
 
-Visualizar posição em 2D grid:
+Show the position on a 2D grid:
 
 drawBlendSpace2D(blendSpace):
-    // Desenhar grid
+    // Grid
     drawGrid(bounds: -1 to 1, -1 to 1)
     
-    // Desenhar samples
+    // Samples
     for each sample in blendSpace.samples:
         drawCircle(
             sample.position,
@@ -846,14 +846,14 @@ drawBlendSpace2D(blendSpace):
         )
         drawText(sample.animationName)
     
-    // Desenhar posição atual
+    // Current position
     drawCross(
         currentPosition,
         size: 0.15,
         color: red
     )
     
-    // Desenhar triângulo ativo
+    // Active triangle
     drawTriangle(
         activeTriangle.vertices,
         color: yellow,
@@ -863,7 +863,7 @@ drawBlendSpace2D(blendSpace):
 PERFORMANCE PROFILER
 --------------------
 
-Métricas a coletar:
+Metrics to collect:
 
 Per-Character:
   - Total animation time (ms)
@@ -896,11 +896,11 @@ Display:
 
 
 ================================================================================
-CONFIGURAÇÃO E TUNING
+CONFIGURATION AND TUNING
 ================================================================================
 
-PARÂMETROS PRINCIPAIS
----------------------
+MAIN PARAMETERS
+---------------
 
 Locomotion:
   walkSpeed: 2.5 m/s
@@ -943,8 +943,8 @@ Performance:
   lod2UpdateRate: 15 FPS
   lod3UpdateRate: 5 FPS
 
-EXEMPLO DE ARQUIVO JSON
-------------------------
+EXAMPLE JSON FILE
+-----------------
 
 {
   "animationController": {
@@ -1014,292 +1014,292 @@ EXEMPLO DE ARQUIVO JSON
 
 
 ================================================================================
-ORDEM DE IMPLEMENTAÇÃO
+IMPLEMENTATION ORDER
 ================================================================================
 
-FASE 1: FUNDAÇÃO (Dias 1-2)
----------------------------
+PHASE 1: FOUNDATION
+-------------------
 
-Prioridade Máxima:
+Top priority:
 
-1. Estrutura de dados básica:
+1. Basic data structures:
    - Skeleton class
    - Bone class
-   - Pose class (array de transforms)
+   - Pose class (array of transforms)
    - AnimationClip class
 
-2. Sistema de Quaternions:
-   - Operações básicas (multiply, inverse, conjugate)
+2. Quaternions:
+   - Basic operations (multiply, inverse, conjugate)
    - Slerp implementation
-   - Conversão Euler ↔ Quaternion
+   - Euler ↔ quaternion conversion
 
-3. Animation Playback básico:
-   - Carregar .fbx animations
-   - Sample pose em tempo T
+3. Basic animation playback:
+   - Load .fbx animations
+   - Sample the pose at time T
    - Apply pose to skeleton
 
-4. State Machine simples:
-   - Estados: Idle, Walk, Run
-   - Transições com blend linear
-   - Teste com 3 animações básicas
+4. Simple state machine:
+   - States: Idle, Walk, Run
+   - Transitions with a linear blend
+   - Test with 3 basic animations
 
-Resultado Esperado:
-  Personagem transita entre idle, walk e run com blending básico
+Expected result:
+  The character moves between idle, walk and run with basic blending
 
 
-FASE 2: BLEND SPACES (Dias 3-4)
---------------------------------
+PHASE 2: BLEND SPACES
+---------------------
 
-Prioridade Alta:
+High priority:
 
 5. Blend Space 1D:
-   - Implementar interpolação linear entre samples
-   - Testar com idle → walk → run baseado em velocity
+   - Linear interpolation between samples
+   - Test idle → walk → run driven by velocity
 
 6. Blend Space 2D:
-   - Implementar triangulação Delaunay
-   - Calcular coordenadas baricêntricas
-   - Testar com 4 samples (forward, back, left, right)
+   - Delaunay triangulation
+   - Barycentric coordinates
+   - Test with 4 samples (forward, back, left, right)
 
-7. Melhorar Input System:
-   - Capturar WASD smooth (com aceleração)
-   - Calcular velocity vector
-   - Feed para blend spaces
+7. Better input:
+   - Smooth WASD (with acceleration)
+   - Compute the velocity vector
+   - Feed it to the blend spaces
 
-Resultado Esperado:
-  Movimento em 8 direções fluído com interpolação suave
+Expected result:
+  Smooth movement in 8 directions
 
 
-FASE 3: AIM MODE E STRAFE (Dias 5-6)
--------------------------------------
+PHASE 3: AIM MODE AND STRAFE
+----------------------------
 
-Prioridade Alta:
+High priority:
 
-8. Implementar Aim Mode:
-   - Toggle com RMB
-   - State: Aiming com sub-states
-   - Usar YBot_Rifle_Aiming_Idle
+8. Aim mode:
+   - Toggled with RMB
+   - State: Aiming with sub-states
+   - Use YBot_Rifle_Aiming_Idle
 
 9. Strafe Blend Space:
-   - 2D blend space com animações strafe
+   - 2D blend space with strafe animations
    - Camera-relative movement
-   - Testar 8 direções
+   - Test 8 directions
 
-10. Transições Standing ↔ Aiming:
-    - Usar animações Down_To_Aim e Aim_To_Down
-    - Blend suave (0.25s)
+10. Standing ↔ Aiming transitions:
+    - Use the Down_To_Aim and Aim_To_Down animations
+    - Smooth blend (0.25 s)
 
-Resultado Esperado:
-  Entrar/sair de aim mode fluido, movimento strafe em todas direções
+Expected result:
+  Smooth entry and exit of aim mode, strafing in every direction
 
 
-FASE 4: LOOK AT SYSTEM (Dias 7-8)
-----------------------------------
+PHASE 4: LOOK AT
+----------------
 
-Prioridade Alta:
+High priority:
 
-11. Identificar bones no skeleton:
-    - Mapear Spine1, Spine2, Spine3, Neck, Head
-    - Criar cadeia de Look At
+11. Find the bones in the skeleton:
+    - Map Spine1, Spine2, Spine3, Neck, Head
+    - Build the Look At chain
 
-12. Implementar Distributed Rotation:
-    - Calcular ângulo câmera vs personagem
-    - Distribuir rotação por pesos (15/20/25/25/15)
-    - Aplicar limites (±90° horizontal, ±60° vertical)
+12. Distributed rotation:
+    - Angle between camera and character
+    - Spread the rotation by weight (15/20/25/25/15)
+    - Apply limits (±90° horizontal, ±60° vertical)
 
-13. Integrar Look At com Aim Mode:
-    - Ativar durante aim
+13. Combine Look At with aim mode:
+    - On while aiming
     - Smooth interpolation (10.0 speed)
-    - Testar olhar em todas direções
+    - Test looking in every direction
 
-Resultado Esperado:
-  Personagem olha para direção da câmera naturalmente durante aim
+Expected result:
+  The character looks where the camera looks while aiming
 
 
-FASE 5: BODY ROTATION (Dias 9-10)
-----------------------------------
+PHASE 5: BODY ROTATION
+----------------------
 
-Prioridade Média:
+Medium priority:
 
 14. Hysteresis Pattern:
-    - Implementar thresholds (45° ativa, 30° desativa)
-    - Deadzone de ±10°
+    - Thresholds (on at 45°, off at 30°)
+    - ±10° deadzone
 
 15. Spring-Damper System:
-    - Rotação suave do corpo
-    - Parâmetros: stiffness 5.0, damping 0.7
+    - Smooth body rotation
+    - Values: stiffness 5.0, damping 0.7
     - Max angular velocity 360°/s
 
 16. Foot Pivot Detection:
-    - Detectar quando disparar pivot
-    - Sincronizar com foot plant
+    - Detect when to pivot
+    - Sync with the foot plant
 
-Resultado Esperado:
-  Corpo rotaciona naturalmente quando câmera ultrapassa limites
+Expected result:
+  The body turns naturally when the camera passes the limits
 
 
-FASE 6: ANIMATION LAYERS (Dias 11-12)
---------------------------------------
+PHASE 6: ANIMATION LAYERS
+-------------------------
 
-Prioridade Média:
+Medium priority:
 
-17. Sistema de Bone Masks:
-    - Implementar bitset para máscaras
-    - Criar máscaras: FullBody, UpperBody, LowerBody
+17. Bone masks:
+    - Bitset masks
+    - Masks: FullBody, UpperBody, LowerBody
 
 18. Layer Blending:
     - Override mode
     - Blend mode
     - Additive mode
 
-19. Configurar Layers:
+19. Layer setup:
     - Layer 0: Base Locomotion
-    - Layer 1: Upper Body Aim (quando aiming)
+    - Layer 1: Upper Body Aim (while aiming)
     - Layer 2: Look At Additive
 
-Resultado Esperado:
-  Upper body pode aim enquanto lower body faz locomotion diferente
+Expected result:
+  The upper body aims while the lower body runs its own locomotion
 
 
-FASE 7: POLISH E OTIMIZAÇÃO (Dias 13-14)
------------------------------------------
+PHASE 7: POLISH AND OPTIMISATION
+--------------------------------
 
-Prioridade Média-Baixa:
+Medium-low priority:
 
 20. Inertial Blending:
-    - Manter velocidade durante transições
-    - Eliminar "pops" visíveis
+    - Keep velocity through transitions
+    - No visible pops
 
 21. Synchronized Blending:
-    - Phase matching para walk cycles
-    - Smooth transitions entre velocidades
+    - Phase matching for walk cycles
+    - Smooth transitions between speeds
 
 22. LOD System:
     - Distance-based LOD
     - Throttle update rates
 
-Resultado Esperado:
-  Transições imperceptíveis, performance otimizada
+Expected result:
+  Transitions that cannot be seen, optimised performance
 
 
-FASE 8: DEBUG TOOLS (Dias 15-16)
----------------------------------
+PHASE 8: DEBUG TOOLS
+--------------------
 
-Prioridade Baixa mas Importante:
+Low priority, still needed:
 
 23. Skeleton Visualization:
-    - Desenhar bones e joints
-    - Color coding por layer
+    - Draw bones and joints
+    - Colour by layer
 
 24. State Machine Debug:
-    - Overlay com estado atual
-    - Blend weights visuais
+    - Overlay with the current state
+    - Blend weights on screen
 
 25. Profiling:
-    - Timers por sistema
+    - Timers per system
     - LOD distribution
     - Cache hit rate
 
-Resultado Esperado:
-  Ferramentas para diagnosticar e tunar sistema
+Expected result:
+  Tools to diagnose and tune the system
 
 
 ================================================================================
-CHECKLIST DE QUALIDADE
+QUALITY CHECKLIST
 ================================================================================
 
-FLUIDEZ VISUAL
+SMOOTHNESS
+----------
+[ ] No visible pop in transitions
+[ ] Cycles loop without breaks
+[ ] Blends between states cannot be seen
+[ ] Animation speed matches the character's real speed
+[ ] Feet do not slide on the ground (foot sliding)
+
+RESPONSIVENESS
 --------------
-[ ] Nenhum "pop" visível em transições
-[ ] Animações ciclo sem quebras
-[ ] Blend entre estados imperceptível
-[ ] Velocidade de animação match velocidade real do personagem
-[ ] Pés não deslizam no chão (foot sliding)
+[ ] Input shows in < 100 ms
+[ ] Long animations can be cancelled
+[ ] Aim mode transition is quick (< 0.25 s)
+[ ] Direction changes are smooth but responsive
+[ ] Input is buffered during transitions
 
-RESPONSIVIDADE
----------------
-[ ] Input refletido em < 100ms
-[ ] Pode cancelar animações longas
-[ ] Transição para aim mode instantânea (< 0.25s)
-[ ] Mudança de direção suave mas responsiva
-[ ] Buffer de input durante transições
-
-NATURALIDADE
--------------
-[ ] Rotações distribuídas (não só head/neck)
-[ ] Momentum preservado em transições
-[ ] Corpo rotaciona naturalmente com câmera
-[ ] Look at limits respeitam anatomia
-[ ] Variação sutil (breathing, idle sway)
+NATURAL MOTION
+--------------
+[ ] Rotations spread out (not only head/neck)
+[ ] Momentum kept in transitions
+[ ] Body turns naturally with the camera
+[ ] Look-at limits respect anatomy
+[ ] Subtle variation (breathing, idle sway)
 
 PERFORMANCE
 -----------
-[ ] 60 FPS com 1 personagem high LOD
-[ ] 60 FPS com 10 personagens (mix de LODs)
-[ ] LOD system funcionando (< 30m = medium LOD)
+[ ] 60 FPS with 1 character at high LOD
+[ ] 60 FPS with 10 characters (mixed LODs)
+[ ] LOD system working (< 30 m = medium LOD)
 [ ] Cache hit rate > 80%
-[ ] Multi-threading sem race conditions
+[ ] Multi-threading without race conditions
 
-CONFIGURABILIDADE
------------------
-[ ] Parâmetros em arquivo JSON
-[ ] Hot-reload de configuração
-[ ] Designers podem tunar sem código
-[ ] Debug tools funcionais
-[ ] Profiling disponível
+CONFIGURATION
+-------------
+[ ] Parameters in a JSON file
+[ ] Config hot reload
+[ ] Designers can tune without code
+[ ] Debug tools work
+[ ] Profiling available
 
-PREPARAÇÃO FUTURA
-------------------
-[ ] Arquitetura suporta IK (bones, chains)
-[ ] Sistema de layers extensível
-[ ] Additive animations funcionando
-[ ] Skeleton hierarquia correta
-[ ] Forward kinematics implementado
+GROUNDWORK
+----------
+[ ] Architecture supports IK (bones, chains)
+[ ] Layer system can be extended
+[ ] Additive animations work
+[ ] Skeleton hierarchy correct
+[ ] Forward kinematics done
 
 
 ================================================================================
-MÉTRICAS DE SUCESSO
+SUCCESS METRICS
 ================================================================================
 
-Objetivos Mensuráveis:
+Measurable goals:
 
-1. Fluidez: 
-   - Zero frames com descontinuidade de pose > 10cm
-   - Transition blend time < 0.3s para 95% das transições
+1. Smoothness:
+   - No frame with a pose jump > 10 cm
+   - Blend time < 0.3 s for 95% of transitions
 
-2. Responsividade:
+2. Responsiveness:
    - Input latency < 100ms (3-6 frames @ 60fps)
    - State change reflection < 2 frames
 
 3. Performance:
-   - 60 FPS estável com 1 character high LOD
+   - Steady 60 FPS with 1 character at high LOD
    - < 2.5ms total animation system time
    - LOD 0: < 1.5ms per character
    - LOD 1: < 0.8ms per character
    - LOD 2: < 0.3ms per character
 
-4. Qualidade Visual:
-   - Look at rotation imperceptível em movimento
-   - Body rotation triggers não visíveis
-   - Foot planting 100% do tempo
-   - Nenhum gimbal lock visível
+4. Visual quality:
+   - Look-at rotation unnoticeable while moving
+   - Body rotation triggers not visible
+   - Feet planted 100% of the time
+   - No visible gimbal lock
 
-5. Extensibilidade:
-   - Adicionar novo estado em < 30 min
-   - Adicionar nova animação em < 5 min
-   - Configurar novo layer em < 15 min
-   - Adicionar IK solver sem refactor
+5. Extensibility:
+   - Add a new state without changing the core
+   - Add a new animation through data only
+   - Set up a new layer through data only
+   - Add an IK solver without a refactor
 
 
 ================================================================================
-RECURSOS ADICIONAIS
+MORE
 ================================================================================
 
-REFERÊNCIAS TÉCNICAS
----------------------
+TECHNICAL REFERENCES
+--------------------
 
 GTA V (RAGE Engine):
-  - Transition matching com phase synchronization
+  - Transition matching with phase synchronization
   - Multi-layer body part blending
   - Lazy follow camera system
   - Context-aware animation selection
@@ -1322,8 +1322,8 @@ Unity:
   - Avatar Masking
   - Humanoid retargeting
 
-PAPERS E ARTIGOS
-----------------
+PAPERS AND ARTICLES
+-------------------
 
 "Motion Matching and The Road to Next-Gen Animation" - Ubisoft (2016)
 "Learned Motion Matching" - Holden et al. (2020)
@@ -1333,27 +1333,25 @@ PAPERS E ARTIGOS
 
 
 ================================================================================
-NOTAS FINAIS
+CLOSING NOTES
 ================================================================================
 
-Este documento fornece uma base sólida para implementar um sistema de 
-animação de nível AAA. A ordem de implementação é sugerida para obter 
-resultados visíveis rapidamente enquanto constrói fundação sólida.
+The order above is meant to give visible results early while the
+foundation is built.
 
-Lembre-se:
-- Começar simples, iterar para complexidade
-- Testar cada fase antes de avançar
-- Manter código modular e extensível
-- Priorizar qualidade visual sobre features
-- Otimizar apenas quando necessário (profile first)
+Keep in mind:
+- Start simple, add complexity step by step
+- Test each phase before moving on
+- Keep the code modular
+- Visual quality before features
+- Optimise only when needed (profile first)
 
-O sistema está preparado para expansão futura com:
+The system is ready to grow with:
 - IK (Inverse Kinematics)
 - Motion Matching
 - Procedural Adjustments
 - Hit Reactions
 - Contextual Animations
 
-Boa implementação!
 
 ================================================================================

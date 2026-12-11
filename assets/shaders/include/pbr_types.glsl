@@ -1,6 +1,6 @@
 // =============================================================================
 // PBR Types - Core Data Structures
-// Based on Google Filament - See docs/renderer/PbrPipeline.md for reference
+// Based on Google Filament - See docs/notes/PbrPipelineStudy.md for reference
 // =============================================================================
 
 #ifndef PBR_TYPES_GLSL

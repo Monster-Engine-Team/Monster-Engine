@@ -1,120 +1,66 @@
 # Materials
 
-MonsterEngine features a PBR (Physically Based Rendering) material system with multiple levels of abstraction.
+Physically based shading (metal/roughness, Filament-style BRDF). A surface gets its look one of three ways.
 
----
+## 1. Plain primitive: color only
 
-## Material Hierarchy
-
-```mermaid
-graph TB
-    SHADER[Shader] --> MAT[Material]
-    MAT --> DEF[MaterialDefinition]
-    DEF --> INST[MaterialInstance]
-    
-    INST --> MESH[MeshRenderComponent]
-```
-
----
-
-## Quick Start
-
-### Simple Material
+`MeshRenderComponent` without textures. Drawn instanced: all copies of one mesh + material go in one draw.
 
 ```cpp
-// Create basic material with shader
-auto material = std::make_shared<se::Material>();
-material->SetShader(pbrShader);
-
-// Use on mesh
-mesh.material = material;
+auto& mesh = crate.AddComponent<MeshRenderComponent>(MeshManager::GetPrimitive(PrimitiveMeshType::Cube),
+                                                     MaterialManager::GetDefaultMaterial());
+mesh.Color          = {0.8f, 0.1f, 0.1f, 1.0f};   // linear RGB
+mesh.EmissiveColor  = {1.0f, 0.6f, 0.2f};
+mesh.EmissiveFactor = 0.0f;                        // > 0 glows
 ```
 
-### PBR Properties
+- Roughness and metalness are fixed on this path.
+- Emissive is per batch (mesh + material): the first entity's value wins. Give glowing things their own material: `MaterialManager::CreateMaterial(shader)`.
+
+## 2. Textured primitive: full PBR
+
+Set `customTextureMaterial` with at least one texture.
 
 ```cpp
-// Direct PBR values on component
-mesh.UseCustomPBR = true;
-mesh.Metallic = 0.0f;    // 0 = dielectric, 1 = metal
-mesh.Roughness = 0.5f;   // 0 = smooth, 1 = rough
-mesh.Reflectance = 0.5f; // F0 for dielectrics
-mesh.AO = 1.0f;          // Ambient occlusion
+#include "engine/renderer/TextureMaterial.h"
+#include "engine/resources/TextureManager.h"
+
+auto gold = std::make_shared<TextureMaterial>();
+const std::string dir = "assets/textures/samples/fancy-scaled-gold-unity/";
+gold->Albedo          = TextureManager::Load(dir + "fancy-scaled-gold_albedo.png");
+gold->Normal          = TextureManager::Load(dir + "fancy-scaled-gold_normal-ogl.png");
+gold->AO              = TextureManager::Load(dir + "fancy-scaled-gold_ao.png");
+gold->MetallicFactor  = 1.0f;
+gold->RoughnessFactor = 0.35f;
+
+mesh.customTextureMaterial = gold;
 ```
 
----
+`TextureMaterial` fields worth knowing:
 
-## MaterialDefinition
+| Field | Range | Look |
+|-------|-------|------|
+| `Albedo`, `Normal`, `Roughness`, `Metallic`, `AO`, `Emissive` | texture | The usual maps. |
+| `MetallicFactor`, `RoughnessFactor` | 0..1 | Used where no map is set. |
+| `Reflectance` | 0..1 | Non-metal F0. 0.5 = 4%. |
+| `ClearCoat`, `ClearCoatRoughness` | 0..1 | Car paint, lacquer. |
+| `Anisotropy` | -1..1 | Brushed metal. |
+| `Glass` | 0..1 | Share of the background let through (window glass ~0.9). Drawn last, blended, casts no shadow. |
+| `AlphaCutoff` | 0..1 | Cut where albedo alpha is below it: leaves, grass, fences. Shadows cut too. |
+| `Translucency` | 0..1 | Sun through the back face: leaves, paper. |
 
-Templates for materials:
+`TextureMaterial` is marked `[[deprecated]]` (a `MaterialInstance` system will replace it), so using it raises warning C4996. It is still what the renderer reads for primitives and models.
 
-```cpp
-se::MaterialDefinition def;
-def.name = "Gold";
-def.shaderPath = "assets/shaders/pbr";
+## 3. Model files
 
-// Properties
-def.SetFloat("metallic", 1.0f);
-def.SetFloat("roughness", 0.3f);
-def.SetVec3("baseColor", {1.0f, 0.84f, 0.0f});
+`ModelManager::Load("model.glb")` builds materials from the file (glTF, FBX, OBJ through assimp). See [Resources](../systems/Resources.md).
 
-// Textures
-def.AddTexture("albedo", "assets/textures/gold_albedo.png");
-def.AddTexture("normal", "assets/textures/gold_normal.png");
-def.AddTexture("roughness", "assets/textures/gold_roughness.png");
-```
+## Ground: layered material
 
----
+`LayeredMaterial` stacks layers (sand, grass, rock) by height, slope and noise, each with color, height, normal and ARM maps. Tiles are laid in random rotated hexagons so no repeat shows. Header: `engine/renderer/LayeredMaterial.h`.
 
-## MaterialInstance
+## Not read by the renderer
 
-Instances from definitions:
+`MeshRenderComponent::Metallic`, `Roughness`, `Reflectance`, `AO`, `UseCustomPBR`: the map loader fills them, nothing draws with them. Use path 2.
 
-```cpp
-auto* library = se::MaterialLibrary::Get();
-
-// Register definition
-library->RegisterDefinition(goldDef);
-
-// Create instance
-auto* goldMaterial = library->CreateInstance("Gold");
-
-// Override properties per-instance
-goldMaterial->SetFloat("roughness", 0.5f);
-
-// Use on mesh
-mesh.materialInstance = goldMaterial;
-```
-
----
-
-## PBR Textures
-
-Standard PBR texture channels:
-
-| Texture | Description |
-|---------|-------------|
-| Albedo | Base color (sRGB) |
-| Normal | Tangent-space normals |
-| Metallic | Metalness (linear, grayscale) |
-| Roughness | Roughness (linear, grayscale) |
-| AO | Ambient occlusion |
-| Emissive | Emission color |
-
----
-
-## Emissive Materials
-
-Make objects glow:
-
-```cpp
-mesh.EmissiveColor = {1.0f, 0.5f, 0.0f};  // Orange
-mesh.EmissiveFactor = 5.0f;  // Bright!
-```
-
----
-
-## See Also
-
-- [SceneRenderer](SceneRenderer.md)
-- [MaterialLibrary](../resources/MaterialLibrary.md)
-- [Renderer Overview](Overview.md)
+Headers: `engine/renderer/TextureMaterial.h`, `engine/resources/MaterialManager.h`, `engine/resources/TextureManager.h`.

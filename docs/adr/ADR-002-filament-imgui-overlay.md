@@ -1,5 +1,5 @@
 ## ADR-002: Dear ImGui Integration as a Native Filament Overlay
-**Status**: Accepted
+**Status**: Superseded (2026-12-01). The Filament renderer was dropped; the engine renders with OpenGL 4.3 and Vulkan (vkgl), and ImGui draws through `imgui_impl_opengl3`, which vkgl runs on Vulkan. See [Backends](../renderer/Backends.md).
 
 **Context**:
 The runtime migrated to a Filament-first renderer (Metal/Vulkan) and no longer owns an OpenGL swapchain.
