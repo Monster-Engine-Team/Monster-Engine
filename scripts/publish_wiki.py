@@ -114,7 +114,17 @@ def fix(m, page, names, repo_root, docs_rel, broken):
     return m.group(0)
 
 
-def sidebar(pages, names):
+def heading(text):
+    """The page's leading '# Title', or None."""
+    first = text.split("\n", 1)[0].rstrip("\r")
+    return first[2:].strip() if first.startswith("# ") else None
+
+
+def same_title(a, b):
+    return a.replace("-", " ").lower() == b.replace("-", " ").lower()
+
+
+def sidebar(pages, names, titles):
     groups = {}
     for p in pages:
         folder = posixpath.dirname(p)
@@ -123,12 +133,12 @@ def sidebar(pages, names):
     top = sorted(groups.get("", []), key=lambda p: (FIRST.index(p) if p in FIRST else len(FIRST), p.lower()))
     for p in top:
         if p != "Wiki.md":
-            lines.append(f"- [{names[p].replace('-', ' ')}]({names[p]})")
+            lines.append(f"- [{titles.get(p) or names[p].replace('-', ' ')}]({names[p]})")
     for folder in sorted(k for k in groups if k):
         lines += ["", f"**{FOLDER_TITLES.get(folder, folder.title())}**", ""]
         items = sorted(groups[folder], key=lambda p: (not p.endswith("/Overview.md"), p.lower()))
         for p in items:
-            title = words(posixpath.splitext(posixpath.basename(p))[0]).replace("-", " ")
+            title = titles.get(p) or words(posixpath.splitext(posixpath.basename(p))[0]).replace("-", " ")
             lines.append(f"- [{title}]({names[p]})")
     return "\n".join(lines) + "\n"
 
@@ -154,15 +164,19 @@ def main():
         if f.endswith(".md"):
             os.remove(os.path.join(out, f))
 
-    broken = []
+    broken, titles = [], {}
     for p in pages:
         with open(os.path.join(docs, p), encoding="utf-8") as fh:
             text = fh.read()
+        titles[p] = heading(text)
+        # GitHub shows the page name as the title: drop a first heading that only repeats it.
+        if titles[p] and same_title(titles[p], names[p]):
+            text = text.split("\n", 1)[1].lstrip("\r\n") if "\n" in text else ""
         text = rewrite(text, p, names, repo_root, "docs", broken)
         with open(os.path.join(out, names[p] + ".md"), "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
     with open(os.path.join(out, "_Sidebar.md"), "w", encoding="utf-8", newline="") as fh:
-        fh.write(sidebar(pages, names))
+        fh.write(sidebar(pages, names, titles))
     with open(os.path.join(out, "_Footer.md"), "w", encoding="utf-8", newline="") as fh:
         fh.write(f"Generated from [`docs/`]({REPO_URL}/tree/{BRANCH}/docs) at {commit}. "
                  f"Edit the files there; changes made here are overwritten.\n")
