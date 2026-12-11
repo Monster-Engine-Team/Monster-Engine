@@ -21,6 +21,7 @@
 #include "engine/renderer/Material.h"
 #include "engine/renderer/MaterialInstance.h"
 #include "engine/renderer/PBRMaterial.h"
+#include "engine/renderer/PreExposure.h"
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/Texture.h"
 #include "engine/renderer/TextureMaterial.h"
@@ -819,7 +820,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
                     shader->setVec4("uBaseColor", texMat->BaseColor);
                     shader->setFloat("uMetallicFactor", texMat->MetallicFactor);
                     shader->setFloat("uRoughnessFactor", texMat->RoughnessFactor);
-                    shader->setVec3("uEmissiveColor", texMat->EmissiveColor);
+                    shader->setVec3("uEmissiveColor", texMat->EmissiveColor * PreExposure());
                     // Cloth's soft glow at grazing angles, and light under the skin.
                     shader->setVec3("uSheenColor", texMat->SheenColor);
                     shader->setFloat("uSheenRoughness", texMat->SheenRoughness);

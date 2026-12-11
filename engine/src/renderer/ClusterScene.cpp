@@ -94,7 +94,13 @@ std::shared_ptr<TextureMaterial> ClusterScene::Look(const ImportedMaterial& m) {
         }
     }
     look->Emissive      = Tex(m.emissive);
-    look->EmissiveColor = m.emissiveColor * m.emissiveStrength * options_.glow;
+    float kind = 1.0f;
+    for (const auto& [prefix, k] : options_.materialGlow)
+        if (m.name.rfind(prefix, 0) == 0) {
+            kind = k;
+            break;
+        }
+    look->EmissiveColor = m.emissiveColor * m.emissiveStrength * options_.glow * kind;
     look->AlphaCutoff   = m.alphaCutoff;
     look->TwoSided      = m.twoSided;
     return look;

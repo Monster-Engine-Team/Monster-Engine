@@ -273,7 +273,7 @@ bool AtmospherePass::Update() {
     glViewport(0, 0, kSkyW, kSkyH);
     skyShader_->bind();
     SetAir(*skyShader_);
-    SetLights(*skyShader_, skyGain_);
+    SetLights(*skyShader_, skyGain_ * lightScale_);
     skyShader_->setInt("uAtmTransmittance", 0);
     skyShader_->setInt("uAtmMultiScatter", 1);
     RenderQuad();
@@ -281,7 +281,7 @@ bool AtmospherePass::Update() {
     glViewport(0, 0, kAerial, kAerial);
     aerialShader_->bind();
     SetAir(*aerialShader_);
-    SetLights(*aerialShader_, skyGain_);
+    SetLights(*aerialShader_, skyGain_ * lightScale_);
     aerialShader_->setInt("uAtmTransmittance", 0);
     aerialShader_->setInt("uAtmMultiScatter", 1);
     aerialShader_->setMat4("uInvViewRot", frame_.InvViewRot);
@@ -316,7 +316,7 @@ bool AtmospherePass::Update() {
 
 void AtmospherePass::BindSky(const Shader& shader, int unit) const {
     SetAir(shader);
-    SetLights(shader, 1.0f);  // (the sun's disc: its own light)
+    SetLights(shader, lightScale_);  // (the sun's disc: its own light)
     shader.setFloat("uAtmSunRadius", settings_.SunRadius);
     shader.setInt("uAtmOn", ready_ ? 1 : 0);
     glActiveTexture(GL_TEXTURE0 + unit);

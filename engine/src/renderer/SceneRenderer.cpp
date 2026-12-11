@@ -1,4 +1,5 @@
 #include "engine/renderer/SceneRenderer.h"
+#include "engine/renderer/PreExposure.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1018,7 +1019,7 @@ void SceneRenderer::FinishFrame() {
                 f.SunLight          = sceneData_.directional_light.Color * (sceneData_.directional_light.Active ? sceneData_.directional_light.Intensity : 0.0f);
                 f.SkyCubemap        = iblData_.HasCubemaps() ? iblData_.PrefilteredCubemap : 0;
                 f.SkyLod            = static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0));
-                f.SkyGain           = iblData_.SkyIntensity;  // (the sky as the skybox draws it)
+                f.SkyGain           = iblGiven_.SkyIntensity;  // (the sky as the skybox draws it: how dim, not how bright)
                 const AtmospherePass* air = postProcessPipeline_->GetPass<AtmospherePass>();
                 f.Atmosphere = air && atmosphere_.Enabled && air->Ready() ? air : nullptr;
             }
@@ -1469,7 +1470,8 @@ void SceneRenderer::SetDirectionalLight(const DirectionalLightData& light) {
             glm::normalize(sceneData_.directional_light.Direction);
     }
 
-    sceneData_.directional_light.Intensity = glm::max(light.Intensity, 0.0f);
+    sunGiven_                              = glm::max(light.Intensity, 0.0f);
+    sceneData_.directional_light.Intensity = sunGiven_ * preExposure_;
 }
 
 void SceneRenderer::ClearDirectionalLight() {
@@ -1530,12 +1532,41 @@ void SceneRenderer::SetAORadius(float radius) {
     sceneData_.AORadius = glm::max(radius, 0.1f);
 }
 
+namespace {
+float gPreExposure = 1.0f;
+}
+
+float PreExposure() { return gPreExposure; }
+
 void SceneRenderer::SetEnvironmentLighting(const IBLData& ibl) {
-    iblData_ = ibl;
+    iblGiven_   = ibl;
+    const float k = preExposure_ / (ibl.PreExposed > 0.0f ? ibl.PreExposed : 1.0f);
+    iblData_      = ibl;
+    iblData_.Intensity *= k;
+    for (auto& sh : iblData_.SphericalHarmonics) sh *= k;
+    iblData_.SkyColor *= k;
+    iblData_.GroundColor *= k;
+    iblData_.SkyIntensity *= k;
+    iblData_.SkyZenith *= k;
+    iblData_.SkyHorizon *= k;
+    iblData_.SkyBelow *= k;
+    iblData_.PreExposed = preExposure_;
 }
 
 void SceneRenderer::SetPointLights(const std::vector<PointLightData>& lights) {
-    pointLights_.assign(lights.begin(), lights.begin() + std::min<size_t>(lights.size(), kMaxPointLights));
+    lampsGiven_.assign(lights.begin(), lights.begin() + std::min<size_t>(lights.size(), kMaxPointLights));
+    pointLights_ = lampsGiven_;
+    for (PointLightData& l : pointLights_) l.Intensity *= preExposure_;
+}
+
+void SceneRenderer::SetPreExposure(float p) {
+    p = std::max(p, 1e-12f);
+    if (p == preExposure_) return;
+    preExposure_ = gPreExposure = p;
+    SetEnvironmentLighting(iblGiven_);
+    pointLights_ = lampsGiven_;
+    for (PointLightData& l : pointLights_) l.Intensity *= preExposure_;
+    sceneData_.directional_light.Intensity = sunGiven_ * preExposure_;
 }
 
 // Which lamps reach which cell of the view (point_lights.glsl): 16 x 9 tiles by 16 slices in
@@ -1794,6 +1825,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
 
 void SceneRenderer::SetLocalGi(const std::vector<LocalGiPatch>& patches, const Vector3& center, float dt) {
     localGiPatches_ = patches;
+    for (LocalGiPatch& p : localGiPatches_) p.Intensity *= preExposure_;
     localGiCenter_  = center;
     localGiDt_      = dt;
     localGiSet_     = true;
@@ -2367,7 +2399,7 @@ void SceneRenderer::RenderGBufferPass() {
             shader.setVec4("uShadingParams[1]", submission.textureMaterial->ShadingParams[1]);
         }
         shader.setVec3("uEmissiveColor", submission.EmissiveColor);
-        shader.setFloat("uEmissiveFactor", submission.EmissiveFactor);
+        shader.setFloat("uEmissiveFactor", submission.EmissiveFactor * preExposure_);
         // The surface's colour, and how much of a mirror it is, as the scene pass will take them
         // (the same order: the override for all, the object's own, its material's).
         Vector4 base(1.0f);
@@ -2436,7 +2468,7 @@ void SceneRenderer::RenderGBufferPass() {
         
         // Use per-submission emissive values
         gbufferInstancedShader_->setVec3("uEmissiveColor", instanced.EmissiveColor);
-        gbufferInstancedShader_->setFloat("uEmissiveFactor", instanced.EmissiveFactor);
+        gbufferInstancedShader_->setFloat("uEmissiveFactor", instanced.EmissiveFactor * preExposure_);
         instanced.instancedMesh->DrawWithoutMaterial();
     }
 
@@ -2706,7 +2738,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setFloat("uReflectance", 0.5f);
         shader->setFloat("uAOFactor", 1.0f);
         shader->setVec3("uEmissiveColor", texMat->EmissiveColor);
-        shader->setFloat("uEmissiveFactor", 1.0f);
+        shader->setFloat("uEmissiveFactor", preExposure_);
         shader->setFloat("uNormalScale", 1.0f);
         shader->setFloat("uShininess", texMat->Shininess);
     } else {
@@ -2759,7 +2791,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setFloat("uReflectance", globalMaterialOverride_->Reflectance);
         shader->setFloat("uAOFactor", globalMaterialOverride_->AO);
         shader->setVec3("uEmissiveColor", globalMaterialOverride_->EmissiveColor);
-        shader->setFloat("uEmissiveFactor", globalMaterialOverride_->EmissiveFactor);
+        shader->setFloat("uEmissiveFactor", globalMaterialOverride_->EmissiveFactor * preExposure_);
         shader->setFloat("uNormalScale", globalMaterialOverride_->NormalScale);
         // Advanced PBR
         shader->setFloat("uClearCoat", globalMaterialOverride_->ClearCoat);
@@ -2789,7 +2821,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setFloat("uReflectance", submission.Reflectance);
         shader->setFloat("uAOFactor", submission.AO);
         shader->setVec3("uEmissiveColor", submission.EmissiveColor);
-        shader->setFloat("uEmissiveFactor", submission.EmissiveFactor);
+        shader->setFloat("uEmissiveFactor", submission.EmissiveFactor * preExposure_);
         shader->setFloat("uNormalScale", 1.0f);
         
         // Default advanced PBR for per-object
@@ -3431,6 +3463,7 @@ void SceneRenderer::UpdateAtmosphere() {
     if (!air) return;
     const bool depthThere = gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0;
     air->Settings()       = atmosphere_;
+    air->SetLightScale(preExposure_);
     if (!atmosphere_.Enabled) {
         air->Settings().Enabled = false;
         air->Update();  // (marks it not ready)
@@ -3469,13 +3502,13 @@ void SceneRenderer::RenderSkybox() {
     skyboxShader_->setFloat("uSkyLinear", postProcessEnabled_ && hdrFBO_ != 0 ? 1.0f : 0.0f);
     skyboxShader_->setVec3("uSunToward", -sceneData_.directional_light.Direction);
     skyboxShader_->setVec3("uSunLight", sceneData_.directional_light.Active ? sceneData_.directional_light.Color * sceneData_.directional_light.Intensity : Vector3(0.0f));
-    skyboxShader_->setFloat("uStars", iblData_.SkyOpen > 0.0f ? stars_ : 0.0f);
+    skyboxShader_->setFloat("uStars", iblData_.SkyOpen > 0.0f ? stars_ * preExposure_ : 0.0f);
     // The air's own sky, when it was made this frame (texture units 1..3).
     const AtmospherePass* air = postProcessPipeline_ ? postProcessPipeline_->GetPass<AtmospherePass>() : nullptr;
     const bool            atm = air && atmosphere_.Enabled && air->Ready();
     if (atm) {
         air->BindSky(*skyboxShader_, 1);
-        skyboxShader_->setFloat("uStars", stars_);
+        skyboxShader_->setFloat("uStars", stars_ * preExposure_);
     } else {
         skyboxShader_->setInt("uAtmOn", 0);
     }

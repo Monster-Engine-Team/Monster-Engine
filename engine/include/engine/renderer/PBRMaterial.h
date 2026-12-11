@@ -58,6 +58,9 @@ struct IBLData {
     Vector3 SkyColor{0.5f, 0.7f, 1.0f};         // Fallback sky color
     Vector3 GroundColor{0.2f, 0.15f, 0.1f};     // Fallback ground color
     float SkyIntensity = 1.0f;                   // Skybox brightness (lower for a night sky)
+    // The pre-exposure its maps and numbers were made at (SceneRenderer::SetPreExposure): they are
+    // scaled by the renderer's over this one. 1: made in the lights' own units.
+    float PreExposed = 1.0f;
     float AmbientFloorCut = 0.0f;                // 0 keeps the shaders' fills (minimum ambient, all-round ambient, rim light), 1 removes them
     // A plain sky drawn in place of the panorama (1), down to a level horizon: for a view where
     // the panorama's own horizon (hills, trees) does not belong. Colours are linear, HDR.

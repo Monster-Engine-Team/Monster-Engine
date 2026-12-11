@@ -2,6 +2,7 @@
 
 #include "engine/Log.h"
 #include "engine/renderer/TextureMaterial.h"
+#include "engine/renderer/PreExposure.h"
 #include "engine/renderer/Texture.h"
 
 namespace se {
@@ -47,7 +48,7 @@ void PBRMaterial::BindPBR() const {
     shader->setFloat("uReflectance", params_.Reflectance);
     shader->setFloat("uAOFactor", params_.AO);
     shader->setVec3("uEmissiveColor", params_.EmissiveColor);
-    shader->setFloat("uEmissiveFactor", params_.EmissiveFactor);
+    shader->setFloat("uEmissiveFactor", params_.EmissiveFactor * PreExposure());
     shader->setFloat("uNormalScale", params_.NormalScale);
     
     // Clear Coat

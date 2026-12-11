@@ -92,6 +92,9 @@ public:
     float  CameraR() const;
     // What the scattered light is scaled by (MatchSkyLight), and the sky's own light it measured.
     float SkyGain() const { return skyGain_; }
+    // The renderer's pre-exposure: the sun's and the moon's light scaled by it where the sky and
+    // the air are drawn (never where the sky's light is measured to match MatchSkyLight).
+    void SetLightScale(float s) { lightScale_ = s; }
     float MeasuredSkyLight() const { return measured_; }
 
 private:
@@ -107,7 +110,7 @@ private:
     GLuint             transmittance_ = 0, multi_ = 0, sky_ = 0, aerial_ = 0;
     bool               ready_ = false, stillMade_ = false;
     int                updates_ = 0;
-    float              skyGain_ = 1.0f, measured_ = 0.0f;
+    float              skyGain_ = 1.0f, measured_ = 0.0f, lightScale_ = 1.0f;
     bool               matched_ = false;
     AtmosphereSettings matchedFor_;
     AtmosphereSettings settings_, madeFor_;

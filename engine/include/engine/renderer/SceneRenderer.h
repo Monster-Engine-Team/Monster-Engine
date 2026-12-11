@@ -203,6 +203,14 @@ class SceneRenderer {
     // everything that casts a shadow has been submitted).
     void RenderLightPasses();
     void SetPointLights(const std::vector<PointLightData>& lights);
+    // Pre-exposure: every light given to this renderer (the sun, the lamps and what they bounce,
+    // the sky's maps and numbers, the stars, the air's sun and moon, what glows) is multiplied by
+    // it on the way in, so what the picture holds stays near 1 whatever the scene's light is. Its
+    // targets are half floats (11 bits): in lux, noon's sun would pass their largest number and a
+    // moonlit street sit among their smallest. The camera's exposure is applied after, as before.
+    // Lights may then be given in their own units (lux, candela, nits over a fixed unit); 1: as given.
+    void  SetPreExposure(float p);
+    float GetPreExposure() const { return preExposure_; }
     // Marks laid over what stands still (include/decals.glsl): each a flat box, its z the way
     // it faces. The scenery inside it takes the mark's colour and roughness in the mark's
     // shape. The first kMaxDecals are drawn: send the ones in view. They are kept in a buffer
@@ -620,8 +628,13 @@ class SceneRenderer {
         std::vector<Submission> Submissions;
     };
     
-    IBLData iblData_;
-    std::vector<PointLightData> pointLights_;
+    IBLData iblData_;  // as drawn with: iblGiven_ at the pre-exposure
+    std::vector<PointLightData> pointLights_;  // as drawn with: lampsGiven_ at the pre-exposure
+    // What was given, before the pre-exposure (each set again from these when it changes).
+    float                       preExposure_ = 1.0f;
+    IBLData                     iblGiven_;
+    std::vector<PointLightData> lampsGiven_;
+    float                       sunGiven_ = 0.0f;  // the sun's intensity as given
     float    shadowStrength_ = 0.0f;
     bool     physical_ = false;
     // Light probes: one 3D texture on unit 15, the probes' red, green, blue (and, for a world

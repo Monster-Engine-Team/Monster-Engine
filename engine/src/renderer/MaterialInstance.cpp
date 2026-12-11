@@ -4,6 +4,7 @@
 
 #include "engine/Log.h"
 #include "engine/Shader.h"
+#include "engine/renderer/PreExposure.h"
 #include "engine/renderer/Texture.h"
 
 namespace se {
@@ -183,7 +184,7 @@ void MaterialInstance::BindUniforms(Shader* shader) const {
     shader->setFloat("uReflectance", def.reflectance);
     shader->setFloat("uAOFactor", def.ao);
     shader->setVec3("uEmissiveColor", def.emissiveColor);
-    shader->setFloat("uEmissiveFactor", def.emissiveFactor);
+    shader->setFloat("uEmissiveFactor", def.emissiveFactor * PreExposure());
     shader->setFloat("uNormalScale", def.normalScale);
     
     shader->setFloat("uClearCoat", def.clearCoat);

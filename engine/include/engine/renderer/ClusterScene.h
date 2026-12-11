@@ -32,6 +32,9 @@ class ClusterScene {
         SceneImportOptions import;
         bool     normalGreenDown = false;  // the normal maps are DirectX's (green down the picture)
         float    glow            = 1.0f;   // times what the materials give off
+        // Each material whose name starts with the first: its glow also times the second (a file
+        // that gives every lamp the same glow, set to what each kind of lamp gives off).
+        std::vector<std::pair<std::string, float>> materialGlow;
         uint32_t pieceTriangles  = 65536;  // a piece's size: whole meshes, put together by place
     };
     struct Piece {
