@@ -6,7 +6,7 @@
 
 namespace se {
 
-class SkinnedModelData;
+struct SkinnedModelData;
 class Animator;
 class Entity;
 

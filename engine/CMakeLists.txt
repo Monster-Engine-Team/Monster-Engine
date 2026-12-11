@@ -277,6 +277,9 @@ target_precompile_headers(simple_engine
 if (MSVC)
     target_compile_options(simple_engine PUBLIC
             /MP)
+    # C4099: a type declared `class` in one header and `struct` in another mangles to two names, and
+    # programs that include the headers in another order fail to link.
+    target_compile_options(simple_engine PRIVATE /we4099)
 endif ()
 
 # se_lod_tool: builds and reports the levels of detail of a model file (tools/lod_tool/main.cpp).

@@ -14,7 +14,7 @@
 
 namespace se {
 
-class SkinnedModelData;
+struct SkinnedModelData;
 class Animator;
 
 namespace anim {

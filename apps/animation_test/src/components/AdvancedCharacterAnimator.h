@@ -16,8 +16,8 @@
 #include <vector>
 
 namespace se {
-class SkinnedModelData;
-class AnimatorComponent;
+struct SkinnedModelData;
+struct AnimatorComponent;
 class SkinnedModel;
 }
 

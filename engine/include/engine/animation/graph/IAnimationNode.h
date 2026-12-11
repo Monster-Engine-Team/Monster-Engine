@@ -5,7 +5,7 @@
 
 namespace se {
 
-class SkinnedModelData;
+struct SkinnedModelData;
 
 namespace anim {
 

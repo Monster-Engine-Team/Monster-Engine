@@ -13,7 +13,7 @@
 
 namespace se {
 
-class SkinnedModelData;
+struct SkinnedModelData;
 class AnimationClip;
 
 namespace anim {
