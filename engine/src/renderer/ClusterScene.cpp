@@ -169,7 +169,9 @@ bool ClusterScene::Load(const std::string& path, const Options& options, std::st
         in.Indices        = indices.data();
         in.IndexCount     = indices.size();
         in.Materials      = materials.data();
+        const auto t0     = Clock::now();
         piece.mesh        = ClusterMesh::Build(in);
+        piece.seconds     = Since(t0);
     };
     // The biggest first: they take longest.
     std::vector<size_t> order(pieces_.size());
@@ -195,6 +197,13 @@ bool ClusterScene::Load(const std::string& path, const Options& options, std::st
     pieces_.erase(std::remove_if(pieces_.begin(), pieces_.end(),
                                  [](const Piece& p) { return p.mesh.Empty(); }),
                   pieces_.end());
+
+    const Piece* slowest = nullptr;
+    for (const Piece& p : pieces_)
+        if (!slowest || p.seconds > slowest->seconds) slowest = &p;
+    if (slowest)
+        SE_LOG_INFO("ClusterScene: slowest piece {:.1f} s, {} triangles, {} vertices", slowest->seconds,
+                    slowest->triangles, slowest->vertices.size());
 
     // The meshes are in the pieces now.
     scene_.meshes.clear();

@@ -42,6 +42,7 @@ class ClusterScene {
         glm::vec3        lo{0.0f}, hi{0.0f};
         uint64_t         triangles = 0;
         int              id        = -1;  // in the renderer
+        double           seconds   = 0.0;  // its clusters' build (or read from the disk cache)
     };
 
     ClusterScene() = default;

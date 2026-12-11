@@ -18,7 +18,7 @@ namespace {
 
 // Raise when what BuildUncached makes changes for the same input. The meshoptimizer version is in
 // the key on its own.
-constexpr uint32_t kCacheVersion = 1;
+constexpr uint32_t kCacheVersion = 2;
 constexpr int      kMeshopt      = MESHOPTIMIZER_VERSION;
 
 constexpr uint32_t kClusterMin = 124, kClusterMax = ClusterMesh::kMaxTriangles;
@@ -40,6 +40,7 @@ struct Mesh {
     std::vector<uint32_t>   wedge;     // the vertex that stands for it when simplifying (itself, or a copy of it in all but rounding)
 
     explicit Mesh(const ClusterMeshInput& input) : in(input) {
+        SE_LOAD_SCOPE("ClusterMesh: weld");
         struct Key {
             uint32_t x, y, z;
             bool     operator==(const Key& o) const { return x == o.x && y == o.y && z == o.z; }
@@ -537,11 +538,12 @@ struct Builder {
         float                 error = 0.0f;
         uint32_t              made  = 0;
         std::vector<uint32_t> newClusters;
-        for (;;) {
+        for (int attempt = 1;; ++attempt) {
             const size_t target = size_t(parents) * perCluster;
             size_t       count  = local.size();
             error               = 0.0f;
             if (target < triangles) {
+                SE_LOAD_SCOPE("ClusterMesh: simplify");
                 count = perVertex ? meshopt_simplifyWithAttributes(simplified.data(), local.data(), local.size(), &positions[0].x, vertices, sizeof(glm::vec3),
                                                                    attributes.data(), perVertex * sizeof(float), weights.data(), perVertex, lock.data(), 3 * target,
                                                                    FLT_MAX, meshopt_SimplifyErrorAbsolute, &error)
@@ -559,9 +561,19 @@ struct Builder {
                 generatedBy.resize(newClusters[0]);
             }
             newClusters.clear();
-            made = AddClusters(tris, level + 1, &newClusters);
+            {
+                SE_LOAD_SCOPE("ClusterMesh: recut a group");
+                made = AddClusters(tris, level + 1, &newClusters);
+            }
             if (made <= parents || perCluster - 2 <= kClusterMax / 2) break;
-            perCluster -= 2;  // too many: simplify further, from the children again
+            // A group of many materials cuts into more clusters than its share (each material's
+            // remainder is a cluster of its own) and may never come down to it: fewer clusters than
+            // its children is enough after a second try.
+            if (attempt >= 2 && made < children.size()) break;
+            // Too many: simplify further, from the children again, aimed at the share at once (two
+            // triangles less a cluster each try took up to 31 tries: 85% of the Bistro's build).
+            const uint32_t cut = std::max<uint32_t>(2u, perCluster * (made - parents) / made);
+            perCluster         = std::max<uint32_t>(kClusterMax / 2, perCluster - cut);
         }
         group.ParentError = std::max(group.ParentError, error);
         group.Parents     = made;
@@ -578,7 +590,10 @@ struct Builder {
         // Level 0: the original's triangles.
         std::vector<uint32_t> all(mesh.in.Indices, mesh.in.Indices + mesh.in.IndexCount - mesh.in.IndexCount % 3);
         std::vector<uint32_t> level;
-        AddClusters(all, 0, &level);
+        {
+            SE_LOAD_SCOPE("ClusterMesh: level 0 clusters");
+            AddClusters(all, 0, &level);
+        }
         for (uint32_t depth = 0;; ++depth) {
             ClusterMeshLevel stats;
             for (uint32_t c : level) {
@@ -590,8 +605,12 @@ struct Builder {
             if (level.size() < 2 || depth + 1 >= kMaxLevels) break;
 
             const size_t clustersBefore = out.Clusters.size(), indicesBefore = out.Indices.size(), groupsBefore = out.Groups.size();
-            std::vector<std::pair<uint64_t, uint32_t>> edges  = LevelEdges(level);
-            const std::vector<std::vector<uint32_t>>   groups = Groups(level, edges);
+            std::vector<std::pair<uint64_t, uint32_t>> edges = LevelEdges(level);
+            std::vector<std::vector<uint32_t>>         groups;
+            {
+                SE_LOAD_SCOPE("ClusterMesh: groups");
+                groups = Groups(level, edges);
+            }
             // The places on edges between groups: held still when each is simplified.
             std::vector<uint32_t> groupOf(level.size());
             for (uint32_t g = 0; g < groups.size(); ++g)
