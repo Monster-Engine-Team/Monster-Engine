@@ -16,13 +16,13 @@
 |--------|-------------|--------|---------|
 | **Core** | `engine/include/engine/core/` | [ ] Pendente | PerformanceProfiler.h, ThreadPool.h, ServiceLocator.h, Time.h |
 | **ECS** | `engine/include/engine/ecs/` + `engine/src/ecs/` | [ ] Pendente | RenderSystem (575 linhas), Scene, Entity, Components |
-| **Renderer** | `engine/src/Renderer/` | [ ] Pendente | SceneRenderer (1032 linhas), GI passes, Instancing |
+| **Renderer** | `engine/src/renderer/` | [ ] Pendente | SceneRenderer (1032 linhas), GI passes, Instancing |
 | **Resources** | `engine/src/resources/` | [ ] Pendente | ModelManager, TextureManager, MaterialManager, MapLoader |
 | **Physics** | `engine/src/physics/` | [ ] Pendente | PhysicsSystem (514 linhas), PhysicsDebugDraw, Bullet integration |
 | **Animation** | `engine/src/animation/` | [ ] Pendente | Animator, SkinnedModel, AnimationLoader |
 | **Events** | `engine/include/engine/events/` | [ ] Pendente | EventBus, EventChannel (std::function allocations) |
 | **Input** | `engine/include/engine/input/` | [ ] Pendente | InputManager |
-| **UI** | `engine/src/engine/ui/` | [ ] Pendente | RmlUI integration, Canvas |
+| **UI** | `engine/src/ui/` | [ ] Pendente | RmlUI integration, Canvas |
 | **Application** | `engine/src/Application.cpp` | [ ] Pendente | Main loop (216 linhas) |
 
 ---
@@ -37,7 +37,7 @@
 - **Problema C**: Busca linear por material/VA em cada batch (linhas 505-513)
 - **Problema D**: `std::make_shared<InstancedMesh>` dentro do frame loop (linhas 531, 541)
 
-#### 2. SceneRenderer::EndScene() — `engine/src/Renderer/SceneRenderer.cpp:173-301`
+#### 2. SceneRenderer::EndScene() — `engine/src/renderer/SceneRenderer.cpp:173-301`
 - **Problema**: Submissions vector manipulation, shader state changes
 
 #### 3. PhysicsSystem::Update() — `engine/src/physics/PhysicsSystem.cpp:182-256`

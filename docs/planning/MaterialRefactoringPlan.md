@@ -33,7 +33,7 @@ Refactoring completo do sistema de materiais para uma arquitetura escalável e c
   - GetOrCreate from definition
   - CreateFromTextureMaterial helper
 
-- [x] Add implementations in `engine/src/Renderer/` and `engine/src/resources/`
+- [x] Add implementations in `engine/src/renderer/` and `engine/src/resources/`
 
 - [x] Build compiles without errors
 

@@ -17,3 +17,10 @@ engine/third_party/filament/
 
 # macOS
 .DS_Store
+
+# Written at run or configure time
+*.log
+build_log.txt
+build_errors.txt
+assets/imgui*.ini
+engine/include/Version.h

@@ -60,7 +60,7 @@ private:
 
 ## Step 2: Create the Implementation
 
-Create `engine/src/Renderer/VignettePass.cpp`:
+Create `engine/src/renderer/VignettePass.cpp`:
 
 ```cpp
 #include "engine/renderer/VignettePass.h"
@@ -199,7 +199,7 @@ In your CMakeLists.txt:
 ```cmake
 set(RENDERER_SOURCES
     ${RENDERER_SOURCES}
-    src/Renderer/VignettePass.cpp
+    src/renderer/VignettePass.cpp
 )
 ```
 

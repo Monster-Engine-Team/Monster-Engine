@@ -208,7 +208,7 @@ Add the new files to your CMakeLists.txt:
 ```cmake
 set(RENDERER_SOURCES
     # ... existing sources
-    src/Renderer/MyCustomPass.cpp
+    src/renderer/MyCustomPass.cpp
 )
 
 set(RENDERER_HEADERS

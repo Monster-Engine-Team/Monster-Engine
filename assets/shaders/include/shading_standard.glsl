@@ -1,6 +1,6 @@
 // =============================================================================
 // PBR Shading Standard - Main Shading Pipeline
-// Based on Google Filament - See pbr_document.md PARTE 3
+// Based on Google Filament - See docs/renderer/PbrPipeline.md PARTE 3
 // =============================================================================
 
 #ifndef PBR_SHADING_STANDARD_GLSL

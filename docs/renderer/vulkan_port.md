@@ -6,7 +6,7 @@ against it from its own worktree `C:\dev\gta-vulkan`, build dir `C:\dev\_build\g
 ## Starting point (2026-12-07)
 
 - 2266 direct `gl*` calls in 54 files of `engine/src`, 106 distinct GL functions. 496 of them in
-  `Renderer/SceneRenderer.cpp`. `IRenderBackend` exists but no pass uses it.
+  `renderer/SceneRenderer.cpp`. `IRenderBackend` exists but no pass uses it.
 - 55 top-level GLSL programs in `assets/shaders` (+ 23 includes) and about 40 more embedded in C++.
   All 55 compile to Vulkan SPIR-V unchanged with glslang's relaxed Vulkan rules (`-R`), which put
   loose uniforms in a default uniform block.
