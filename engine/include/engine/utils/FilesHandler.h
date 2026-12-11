@@ -14,9 +14,9 @@ static std::optional<fs::path> findAssetsFolder() {
     fs::path cwd_assets = fs::current_path() / "assets";
     if (fs::exists(cwd_assets)) return cwd_assets;
 
-    // 3) exe_dir/assets (assets colocados ao lado do binário)
-    // obter exe path (simplificado: use argv[0] no main e converta para
-    // canonical) aqui assumimos que 'exePath' será fornecido (veja nota abaixo)
+    // 3) exe_dir/assets (assets placed beside the binary)
+    // needs the exe path (simplest: take argv[0] in main and make it canonical);
+    // not done yet, see the example below
     // exemplo: fs::path exe_dir = fs::canonical(exePath).parent_path();
     // fs::path exe_assets = exe_dir / "assets";
     // if (fs::exists(exe_assets)) return exe_assets;

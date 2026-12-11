@@ -29,14 +29,14 @@ void MeshManager::Shutdown() {
 }
 
 std::shared_ptr<VertexArray> MeshManager::CreateVertexArrayFromMesh(const Mesh& mesh) {
-    // COPIE os dados para garantir que eles persistem
+    // Copy the data so it outlives the mesh
     std::vector<float>        vertices = mesh.getVertices();
     std::vector<unsigned int> indices  = mesh.getIndices();
 
     SE_LOG_INFO("Creating VertexArray from mesh: {} vertices, {} indices", vertices.size() / 8,
                 indices.size());
 
-    // Create vertex buffer - os dados agora estão em variáveis locais
+    // Create the vertex buffer from the local copies
     auto vertexBuffer = std::make_shared<VertexBuffer>(
         vertices.data(), static_cast<uint32_t>(vertices.size() * sizeof(float)));
 

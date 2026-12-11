@@ -147,10 +147,8 @@ target_include_directories(simple_engine PUBLIC
         ${third_party_dir}/legit-profiler
 )
 
-# --- LIGAÇÃO DAS DEPENDÊNCIAS DA ENGINE ---
+# --- Engine dependencies ---
 
-# Liga a sua engine às suas dependências.
-# Agora voltamos a ligar explicitamente ao ALVO 'glad'.
 target_link_libraries(simple_engine PUBLIC
         mmath
         glad
@@ -182,7 +180,7 @@ function(se_copy_audio_runtime target)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:OpenAL> $<TARGET_FILE_DIR:${target}>)
 endfunction()
 
-# Adiciona definições de compilação necessárias
+# Compile definitions every user of the engine needs
 target_compile_definitions(simple_engine PUBLIC
         GLFW_INCLUDE_NONE
         GLM_ENABLE_EXPERIMENTAL

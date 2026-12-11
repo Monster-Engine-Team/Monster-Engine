@@ -1,9 +1,9 @@
 #!/bin/bash
 
-# Diretório de build
+# Build folder
 BUILD_DIR="build"
 
-# Navega para a raiz do projeto (três níveis acima da pasta scripts)
+# Go to the project root (three levels above the scripts folder)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 cd "$PROJECT_ROOT"
@@ -14,12 +14,12 @@ echo "========================================"
 echo "Project root: $PROJECT_ROOT"
 echo
 
-# Se não existir, cria
+# Create it if missing
 if [ ! -d "$BUILD_DIR" ]; then
     mkdir $BUILD_DIR
 fi
 
-# Gera os arquivos de build com CMake usando clang-17 e libc++
+# Generate the build files with CMake, clang-17 and libc++
 cmake -S . -B $BUILD_DIR -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -G Ninja \
     -DCMAKE_C_COMPILER=clang-17 \
     -DCMAKE_CXX_COMPILER=clang++-17 \
@@ -31,7 +31,7 @@ if [ $? -ne 0 ]; then
     exit 1
 fi
 
-# Compila o projeto (apenas map_editor)
+# Build the project (map_editor only)
 cmake --build $BUILD_DIR --target map_editor
 
 if [ $? -ne 0 ]; then
@@ -48,5 +48,5 @@ echo
 echo "Executable: $BUILD_DIR/tools/map_editor/map_editor"
 echo
 
-# Executa o binário
+# Run the binary
 ./$BUILD_DIR/tools/map_editor/map_editor

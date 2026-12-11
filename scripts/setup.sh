@@ -39,8 +39,8 @@ install_macos_deps() {
     # cmake + ninja (build tools)
     brew install cmake ninja
 
-    # Todas as outras dependências (GLFW, Bullet, etc.) são compiladas do source
-    # O macOS já vem com Metal, Cocoa, IOKit, CoreVideo frameworks
+    # Every other dependency (GLFW, Bullet, etc.) is built from source
+    # macOS ships Metal, Cocoa, IOKit and CoreVideo
 
     echo "macOS dependencies installed."
 }
@@ -56,13 +56,13 @@ install_linux_deps() {
         cmake \
         ninja-build
 
-    # Clang 17 + libc++ (para C++23 sem bugs do libstdc++)
+    # Clang 17 + libc++ (C++23 without libstdc++ bugs)
     sudo apt install -y \
         clang-17 \
         libc++-17-dev \
         libc++abi-17-dev
 
-    # X11 core + extensions (necessário para GLFW)
+    # X11 core + extensions (needed by GLFW)
     sudo apt install -y \
         libx11-dev \
         libxrandr-dev \
@@ -72,12 +72,12 @@ install_linux_deps() {
         libxext-dev \
         libxkbcommon-dev
 
-    # Wayland (necessário para GLFW Wayland backend)
+    # Wayland (needed by the GLFW Wayland backend)
     sudo apt install -y \
         libwayland-dev \
         wayland-protocols
 
-    # OpenGL / Mesa (necessário para GLAD/ImGui)
+    # OpenGL / Mesa (needed by GLAD/ImGui)
     sudo apt install -y \
         mesa-common-dev \
         libgl1-mesa-dev \
@@ -91,7 +91,7 @@ install_linux_deps() {
         vulkan-tools \
         vulkan-validationlayers
 
-    # zlib (necessário para Assimp)
+    # zlib (needed by Assimp)
     sudo apt install -y \
         zlib1g-dev
 
@@ -121,7 +121,7 @@ is_filament_ready() {
 }
 
 download_filament() {
-    # Determina o asset correto baseado na plataforma
+    # Pick the release asset for this platform
     case "$OS" in
         Darwin) FILAMENT_ASSET="filament-${FILAMENT_VERSION}-mac.tgz" ;;
         Linux)  FILAMENT_ASSET="filament-${FILAMENT_VERSION}-linux.tgz" ;;
@@ -133,7 +133,7 @@ download_filament() {
     echo ">>> Downloading Filament SDK ${FILAMENT_VERSION}..."
     echo "    URL: $FILAMENT_URL"
 
-    # Cria diretório temporário para download
+    # Temporary folder for the download
     TEMP_DIR=$(mktemp -d)
     trap "rm -rf $TEMP_DIR" EXIT
 
@@ -147,13 +147,13 @@ download_filament() {
         exit 1
     fi
 
-    # Remove diretório existente (se houver)
+    # Remove the old folder, if any
     if [ -d "$FILAMENT_DIR" ]; then
         echo "    Removing existing Filament SDK..."
         rm -rf "$FILAMENT_DIR"
     fi
 
-    # Extrai o SDK
+    # Extract the SDK
     echo "    Extracting to $FILAMENT_DIR..."
     mkdir -p "$FILAMENT_DIR"
     tar -xzf "$TEMP_DIR/$FILAMENT_ASSET" -C "$FILAMENT_DIR" --strip-components=1
@@ -161,7 +161,7 @@ download_filament() {
     echo "    Filament SDK ${FILAMENT_VERSION} installed successfully."
 }
 
-# Verifica se o Filament já está instalado
+# Check whether Filament is already installed
 if is_filament_ready; then
     echo ""
     echo ">>> Filament SDK already present at $FILAMENT_DIR"
@@ -182,7 +182,7 @@ echo ""
 echo "=== Setup Complete ==="
 echo ""
 
-# Verifica se o Filament tem as libs para a arquitetura correta
+# Check that Filament has the libraries for this architecture
 if [ "$OS" = "Darwin" ]; then
     if [ "$ARCH" = "arm64" ] && [ -d "$FILAMENT_DIR/lib/arm64" ]; then
         echo "  ✓ Filament SDK (arm64)"

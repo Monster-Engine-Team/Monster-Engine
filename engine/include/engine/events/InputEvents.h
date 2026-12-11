@@ -18,7 +18,7 @@ struct KeyReleasedEvent : public KeyEvent {
     KeyReleasedEvent(KeyCode k) : KeyEvent(k) {}
 };
 
-// Base para eventos de Mouse
+// Base for mouse events
 struct MouseMovedEvent {
     float x, y;
     MouseMovedEvent(float x, float y) : x(x), y(y) {}

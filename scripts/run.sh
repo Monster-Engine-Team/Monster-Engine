@@ -1,36 +1,36 @@
 #!/bin/bash
 set -e
 
-# Diretório de build
+# Build folder
 BUILD_DIR="build"
 
-# Se não existir, cria
+# Create it if missing
 if [ ! -d "$BUILD_DIR" ]; then
     mkdir "$BUILD_DIR"
 fi
 
-# Detecta a plataforma e configura o compilador apropriado
+# Detect the platform and pick the compiler
 CMAKE_EXTRA_FLAGS=""
 BUILD_TYPE="${BUILD_TYPE:-RelWithDebInfo}"
 
 if [[ "$(uname)" == "Darwin" ]]; then
-    # macOS — usa o Clang do sistema (Xcode) com libc++ (padrão no Mac)
+    # macOS: system Clang (Xcode) with libc++ (the Mac default)
     echo "Detected macOS — using system Clang"
     CMAKE_EXTRA_FLAGS="-DCMAKE_BUILD_TYPE=${BUILD_TYPE}"
 else
-    # Linux — usa clang-17 com libc++ (instalado via setup.sh)
+    # Linux: clang-17 with libc++ (installed by setup.sh)
     echo "Detected Linux — using clang-17 with libc++"
     CMAKE_EXTRA_FLAGS="-DCMAKE_BUILD_TYPE=${BUILD_TYPE} -DCMAKE_C_COMPILER=clang-17 -DCMAKE_CXX_COMPILER=clang++-17 -DCMAKE_CXX_FLAGS=-stdlib=libc++"
 fi
 
-# Gera os arquivos de build com CMake
+# Generate the build files with CMake
 cmake -S . -B "$BUILD_DIR" \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -G Ninja \
     $CMAKE_EXTRA_FLAGS
 
-# Compila o projeto
+# Build the project
 cmake --build "$BUILD_DIR"
 
-# Executa o binário
+# Run the binary
 "./$BUILD_DIR/apps/sandbox/sandbox"
