@@ -2691,6 +2691,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         // Texture presence flags
         shader->setInt("uHasAlbedo", hasAlbedo);
         shader->setInt("uHasNormal", hasNormal);
+        shader->setInt("uNormalFormat", hasNormal ? texMat->NormalFormat : 0);
         shader->setInt("uHasSpecular", hasSpecular);
         shader->setInt("uHasAO", hasAO);
         shader->setInt("uHasMetallic", hasMetallic);

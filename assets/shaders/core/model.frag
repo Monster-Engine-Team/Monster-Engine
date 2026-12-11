@@ -94,6 +94,9 @@ uniform sampler2D uMetallicRoughnessMap;
 // Texture Presence Flags
 uniform int uHasAlbedo;
 uniform int uHasNormal;
+// How the normal map is stored (bits): 1 two channels, x and y (BC5): z made from them; 2 green
+// pointing down the picture (DirectX's). 0: three channels, green up, as before.
+uniform int uNormalFormat;
 uniform int uHasSpecular;
 uniform int uHasAO;
 uniform int uHasMetallic;
@@ -330,6 +333,8 @@ void main() {
         bool hasTangent = length(v_TBN[0]) > 0.1 && length(v_TBN[1]) > 0.1;
         
         vec3 normalMapValue = seMap(uNormalMap).rgb * 2.0 - 1.0;
+        if ((uNormalFormat & 2) != 0) normalMapValue.y = -normalMapValue.y;
+        if ((uNormalFormat & 1) != 0) normalMapValue.z = sqrt(max(1.0 - dot(normalMapValue.xy, normalMapValue.xy), 0.0));
         normalMapValue.xy *= uNormalScale;
         
         if (hasTangent) {

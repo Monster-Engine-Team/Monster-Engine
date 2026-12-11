@@ -445,6 +445,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
                     
                     shader->setInt("uHasAlbedo", hasAlbedo);
                     shader->setInt("uHasNormal", hasNormal);
+                    shader->setInt("uNormalFormat", 0);
                     shader->setInt("uHasSpecular", hasSpecular);
                     shader->setInt("uHasAO", hasAO);
                     
@@ -714,6 +715,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         // Set default texture uniforms
         shader->setInt("uHasAlbedo", 0);
         shader->setInt("uHasNormal", 0);
+        shader->setInt("uNormalFormat", 0);
         shader->setInt("uHasSpecular", 0);
         shader->setInt("uHasAO", 0);
         shader->setInt("uHasMetallic", 0);
@@ -838,6 +840,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
                 // Set texture presence flags
                 shader->setInt("uHasAlbedo", hasAlbedo);
                 shader->setInt("uHasNormal", hasNormal);
+                shader->setInt("uNormalFormat", 0);
                 shader->setInt("uHasSpecular", hasSpecular);
                 shader->setInt("uHasAO", hasAO);
                 shader->setInt("uHasRoughness", hasRoughness);
