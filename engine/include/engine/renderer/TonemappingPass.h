@@ -50,6 +50,11 @@ public:
         maxExposure_  = maxExposure;
     }
     bool IsAutoExposure() const { return autoExposure_; }
+    // Local exposure (bilateral, as Unreal's): the light of each part of the view (edges kept)
+    // brought closer to middle grey, its distance in stops scaled by highlights (over middle grey)
+    // and shadows (under it), the detail on it kept. 1 1: off. Needs the auto exposure.
+    void SetLocalExposure(float highlights, float shadows) { localContrast_ = glm::vec2(highlights, shadows); }
+    glm::vec2 GetLocalExposure() const { return localContrast_; }
 
 private:
     void RenderQuad();
@@ -65,6 +70,9 @@ private:
 
     bool  autoExposure_ = false;
     float key_ = 0.18f, minExposure_ = 0.5f, maxExposure_ = 3.0f;
+    glm::vec2 localContrast_{1.0f, 1.0f};
+    std::shared_ptr<Shader> gridShader_;
+    GLuint gridFBO_ = 0, gridTex_ = 0;
     // The scene's log luminance at 64 x 64 with mips, and the adapted luminance (two 1 x 1
     // textures, one read while the other is written).
     GLuint luminanceFBO_ = 0, luminanceTex_ = 0;

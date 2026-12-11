@@ -15,6 +15,18 @@ uniform float uAutoExposure;
 uniform float uKey;
 uniform float uMinExposure;
 uniform float uMaxExposure;
+// Local exposure, as an eye adapts to the part of the view it looks at (a lit sign at night is read,
+// not a white blot): the picture split into a base (the light of its neighbourhood, edges kept)
+// and the detail on it; the base's distance from middle grey scaled by uLocalContrast (x over
+// middle grey, y under it; 1 1: off), the detail kept. The base is the bilateral grid's mean for
+// the pixel's own brightness, blended with the plain blurred luminance (uBlurredShare).
+uniform sampler2D uLogLuminance;  // the auto exposure's 64 x 64 log luminance (natural log x weight, weight)
+uniform sampler2D uLumGrid;       // (cells x bins) x cells, sum and weight of log2 luminance
+uniform int uGridCells;
+uniform int uGridBins;
+uniform float uGridRange;
+uniform vec2 uLocalContrast;
+uniform float uBlurredShare;
 
 // ACES Filmic Tone Mapping
 vec3 ACESFilm(vec3 x) {
@@ -134,9 +146,26 @@ void main() {
     vec3 hdr = texture(uHDRTexture, vTexCoord).rgb;
     if (any(isnan(hdr)) || any(isinf(hdr))) hdr = vec3(0.0);
     float exposure = uExposure;
+    float seen     = 1.0;
     if (uAutoExposure > 0.5) {
-        float seen = max(texelFetch(uAdaptedLuminance, ivec2(0), 0).r, 1e-3);
+        seen = max(texelFetch(uAdaptedLuminance, ivec2(0), 0).r, 1e-3);
         exposure *= clamp(uKey / seen, uMinExposure, uMaxExposure);
+    }
+    if (uAutoExposure > 0.5 && any(notEqual(uLocalContrast, vec2(1.0)))) {
+        float logLum  = log2(max(dot(hdr, vec3(0.2126, 0.7152, 0.0722)), 1e-6));
+        float at      = clamp((logLum - log2(seen)) / uGridRange + 0.5, 0.0, 1.0) * float(uGridBins - 1);
+        float bin     = min(floor(at), float(uGridBins - 2));
+        vec2  inCell  = clamp(vTexCoord * float(uGridCells), vec2(0.5), vec2(float(uGridCells) - 0.5));
+        vec2  atlas   = vec2(float(uGridCells * uGridBins), float(uGridCells));
+        vec2  g0      = texture(uLumGrid, (vec2(bin * float(uGridCells), 0.0) + inCell) / atlas).rg;
+        vec2  g1      = texture(uLumGrid, (vec2((bin + 1.0) * float(uGridCells), 0.0) + inCell) / atlas).rg;
+        vec2  grid    = mix(g0, g1, clamp(at - bin, 0.0, 1.0));
+        vec2  wide    = textureLod(uLogLuminance, vTexCoord, 2.0).rg;
+        float blurred = wide.r / max(wide.g, 1e-4) * 1.442695;
+        float near    = grid.g > 1e-3 ? grid.r / grid.g : blurred;
+        float base    = mix(near, blurred, uBlurredShare) + log2(exposure);
+        float centred = base - log2(max(uKey, 1e-4));
+        exposure *= exp2(centred * ((centred > 0.0 ? uLocalContrast.x : uLocalContrast.y) - 1.0));
     }
     hdr *= exposure;
     

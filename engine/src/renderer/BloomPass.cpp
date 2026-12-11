@@ -3,6 +3,9 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+#include <cmath>
+
 namespace se {
 
 void BloomPass::Init(uint32_t width, uint32_t height) {
@@ -22,6 +25,10 @@ void BloomPass::Init(uint32_t width, uint32_t height) {
     upsampleShader_ = Shader::CreateFromFiles(
         "assets/shaders/postprocess/fullscreen_quad.vert",
         "assets/shaders/postprocess/bloom_upsample.frag"
+    );
+    upsampleAddShader_ = Shader::CreateFromFiles(
+        "assets/shaders/postprocess/fullscreen_quad.vert",
+        "assets/shaders/postprocess/bloom_upsample_add.frag"
     );
     compositeShader_ = Shader::CreateFromFiles(
         "assets/shaders/postprocess/fullscreen_quad.vert",
@@ -68,6 +75,7 @@ void BloomPass::Shutdown() {
     thresholdShader_.reset();
     downsampleShader_.reset();
     upsampleShader_.reset();
+    upsampleAddShader_.reset();
     compositeShader_.reset();
 }
 
@@ -81,8 +89,35 @@ void BloomPass::Resize(uint32_t width, uint32_t height) {
     CreateMipChain();
 }
 
+// The weight of each level of the scattered bloom. Unreal's six gaussians (size in % of the
+// screen's width, times its size scale 4, is the kernel's diameter; its gaussian is
+// exp(-16.7 (x / radius)^2), a sigma of radius / 5.78) laid on the levels here: level j's blur,
+// carried up through the 13-tap downsamples, the bilinear upsamples and the tents, has a sigma of
+// about 1.37 * 2^j full-resolution pixels (its variance summed filter by filter). A gaussian
+// between two levels is shared between them in stops.
+std::vector<float> BloomPass::ScatterWeights(uint32_t width, int levels, float intensity) {
+    struct Stage { float size, tint; };
+    constexpr Stage kStages[] = {{0.3f, 0.3465f}, {1.0f, 0.138f}, {2.0f, 0.1176f},
+                                 {10.0f, 0.066f}, {30.0f, 0.066f}, {64.0f, 0.061f}};
+    std::vector<float> w(static_cast<size_t>(levels), 0.0f);
+    for (const Stage& s : kStages) {
+        const float radius = static_cast<float>(width) * s.size * 4.0f * 0.01f * 0.5f;
+        const float level  = std::clamp(std::log2(radius / 5.78f / 1.37f), 0.0f, static_cast<float>(levels - 1));
+        const int   lo     = std::min(static_cast<int>(level), levels - 1);
+        const int   hi     = std::min(lo + 1, levels - 1);
+        const float f      = level - static_cast<float>(lo);
+        const float weight = s.tint * intensity / 6.0f;
+        w[lo] += weight * (1.0f - f);
+        w[hi] += weight * f;
+    }
+    return w;
+}
+
 void BloomPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     if (mipChain_.empty()) return;
+    const int levels = scatter_ && upChain_.size() + 1 >= mipChain_.size()
+                           ? static_cast<int>(mipChain_.size())
+                           : std::min(kClassicLevels, static_cast<int>(mipChain_.size()));
 
     glDisable(GL_DEPTH_TEST);
 
@@ -92,7 +127,7 @@ void BloomPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     
     thresholdShader_->bind();
     thresholdShader_->setInt("uTexture", 0);
-    thresholdShader_->setFloat("uThreshold", threshold_);
+    thresholdShader_->setFloat("uThreshold", scatter_ ? -1.0f : threshold_);
     thresholdShader_->setFloat("uSoftKnee", softKnee_);
     
     glActiveTexture(GL_TEXTURE0);
@@ -103,7 +138,7 @@ void BloomPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     downsampleShader_->bind();
     downsampleShader_->setInt("uTexture", 0);
     
-    for (size_t i = 1; i < mipChain_.size(); ++i) {
+    for (int i = 1; i < levels; ++i) {
         glBindFramebuffer(GL_FRAMEBUFFER, mipChain_[i].fbo);
         glViewport(0, 0, mipChain_[i].width, mipChain_[i].height);
         
@@ -117,6 +152,29 @@ void BloomPass::Execute(GLuint inputTexture, GLuint outputFBO) {
         RenderQuad();
     }
 
+    GLuint bloomTexture = mipChain_[0].texture;
+    if (scatter_ && levels > 1) {
+        // 3. Each level's weighted picture plus the blur carried up from the coarser ones.
+        const std::vector<float> w = ScatterWeights(width_, levels, scatterIntensity_);
+        upsampleAddShader_->bind();
+        upsampleAddShader_->setInt("uTexture", 0);
+        upsampleAddShader_->setInt("uLevel", 1);
+        upsampleAddShader_->setFloat("uFilterRadius", filterRadius_);
+        for (int i = levels - 2; i >= 0; --i) {
+            glBindFramebuffer(GL_FRAMEBUFFER, upChain_[i].fbo);
+            glViewport(0, 0, upChain_[i].width, upChain_[i].height);
+            const bool top = i == levels - 2;
+            upsampleAddShader_->setFloat("uCarry", top ? w[levels - 1] : 1.0f);
+            upsampleAddShader_->setFloat("uWeight", w[i]);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, top ? mipChain_[levels - 1].texture : upChain_[i + 1].texture);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, mipChain_[i].texture);
+            RenderQuad();
+        }
+        glActiveTexture(GL_TEXTURE0);
+        bloomTexture = upChain_[0].texture;
+    } else {
     // 3. Upsample chain with additive blend
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE);
@@ -125,7 +183,7 @@ void BloomPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     upsampleShader_->setInt("uTexture", 0);
     upsampleShader_->setFloat("uFilterRadius", filterRadius_);
     
-    for (int i = static_cast<int>(mipChain_.size()) - 2; i >= 0; --i) {
+    for (int i = levels - 2; i >= 0; --i) {
         glBindFramebuffer(GL_FRAMEBUFFER, mipChain_[i].fbo);
         glViewport(0, 0, mipChain_[i].width, mipChain_[i].height);
         
@@ -135,6 +193,7 @@ void BloomPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     }
     
     glDisable(GL_BLEND);
+    }
 
     // 4. Composite bloom with original
     glBindFramebuffer(GL_FRAMEBUFFER, outputFBO);
@@ -147,18 +206,19 @@ void BloomPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     compositeShader_->bind();
     compositeShader_->setInt("uSceneTexture", 0);
     compositeShader_->setInt("uBloomTexture", 1);
-    compositeShader_->setFloat("uIntensity", intensity_);
+    compositeShader_->setFloat("uIntensity", scatter_ ? 1.0f : intensity_);
     
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, inputTexture);
     glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, mipChain_[0].texture);
+    glBindTexture(GL_TEXTURE_2D, bloomTexture);
     RenderQuad();
 
     glEnable(GL_DEPTH_TEST);
 }
 
 void BloomPass::RenderUI() {
+    ImGui::Checkbox("Scattered (no threshold, six gaussians)##bloom", &scatter_);
     ImGui::SliderFloat("Threshold", &threshold_, 0.0f, 5.0f);
     ImGui::SliderFloat("Soft Knee", &softKnee_, 0.0f, 1.0f);
     ImGui::SliderFloat("Intensity", &intensity_, 0.0f, 2.0f);
@@ -192,6 +252,23 @@ void BloomPass::CreateMipChain() {
         mipHeight /= 2;
     }
 
+    upChain_.resize(MIP_COUNT - 1);
+    for (int i = 0; i < MIP_COUNT - 1; ++i) {
+        BloomMip& up = upChain_[i];
+        up.width     = mipChain_[i].width;
+        up.height    = mipChain_[i].height;
+        glGenFramebuffers(1, &up.fbo);
+        glGenTextures(1, &up.texture);
+        glBindTexture(GL_TEXTURE_2D, up.texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R11F_G11F_B10F, up.width, up.height, 0, GL_RGB, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER, up.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, up.texture, 0);
+    }
+
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
@@ -201,6 +278,11 @@ void BloomPass::DestroyMipChain() {
         if (mip.texture) glDeleteTextures(1, &mip.texture);
     }
     mipChain_.clear();
+    for (auto& up : upChain_) {
+        if (up.fbo) glDeleteFramebuffers(1, &up.fbo);
+        if (up.texture) glDeleteTextures(1, &up.texture);
+    }
+    upChain_.clear();
 }
 
 void BloomPass::RenderQuad() {

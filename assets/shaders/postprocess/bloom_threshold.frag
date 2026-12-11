@@ -4,7 +4,7 @@ out vec4 FragColor;
 in vec2 vTexCoord;
 
 uniform sampler2D uTexture;
-uniform float uThreshold;
+uniform float uThreshold;  // below 0: no threshold, the whole picture is spread
 uniform float uSoftKnee;
 
 vec3 prefilter(vec3 c) {
@@ -24,5 +24,5 @@ void main() {
     // white spark by the blur that follows.
     if (any(isnan(color)) || any(isinf(color))) color = vec3(0.0);
     color = min(max(color, vec3(0.0)), vec3(24.0));
-    FragColor = vec4(prefilter(color), 1.0);
+    FragColor = vec4(uThreshold < 0.0 ? color : prefilter(color), 1.0);
 }

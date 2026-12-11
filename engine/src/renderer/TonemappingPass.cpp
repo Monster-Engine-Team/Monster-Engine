@@ -10,6 +10,11 @@ namespace se {
 
 namespace {
 constexpr int kLuminanceSize = 64, kLuminanceLastMip = 6;
+// The local exposure's grid: 16 x 16 cells over the screen, 32 steps of brightness over 24 stops
+// round the adapted luminance (0.75 stop a step), and the blurred luminance's share of the base
+// (Unreal's defaults: 32 steps, a 0.6 share).
+constexpr int   kGridCells = 16, kGridBins = 32;
+constexpr float kGridRange = 24.0f, kBlurredShare = 0.6f;
 }
 
 void TonemappingPass::Init(uint32_t width, uint32_t height) {
@@ -68,6 +73,17 @@ void TonemappingPass::Init(uint32_t width, uint32_t height) {
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, adaptTex_[i], 0);
         glClearBufferfv(GL_COLOR, 0, start);
     }
+    gridShader_ = Shader::CreateFromFiles("assets/shaders/postprocess/fullscreen_quad.vert", "assets/shaders/postprocess/local_exposure_grid.frag");
+    glGenTextures(1, &gridTex_);
+    glBindTexture(GL_TEXTURE_2D, gridTex_);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RG16F, kGridCells * kGridBins, kGridCells);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers(1, &gridFBO_);
+    glBindFramebuffer(GL_FRAMEBUFFER, gridFBO_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gridTex_, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glBindTexture(GL_TEXTURE_2D, 0);
 }
@@ -106,6 +122,22 @@ void TonemappingPass::Adapt(GLuint inputTexture) {
     glBindTexture(GL_TEXTURE_2D, adaptTex_[adaptNow_]);
     RenderQuad();
     adaptNow_ = to;
+
+    if (localContrast_ != glm::vec2(1.0f) && gridShader_ && gridFBO_) {
+        glBindFramebuffer(GL_FRAMEBUFFER, gridFBO_);
+        glViewport(0, 0, kGridCells * kGridBins, kGridCells);
+        gridShader_->bind();
+        gridShader_->setInt("uLogLuminance", 0);
+        gridShader_->setInt("uAdapted", 1);
+        gridShader_->setInt("uCells", kGridCells);
+        gridShader_->setInt("uBins", kGridBins);
+        gridShader_->setFloat("uRange", kGridRange);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, luminanceTex_);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, adaptTex_[adaptNow_]);
+        RenderQuad();
+    }
     glActiveTexture(GL_TEXTURE0);
     glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
 }
@@ -122,6 +154,10 @@ void TonemappingPass::Shutdown() {
     tonemapShader_.reset();
     luminanceShader_.reset();
     adaptShader_.reset();
+    gridShader_.reset();
+    if (gridFBO_) glDeleteFramebuffers(1, &gridFBO_);
+    if (gridTex_) glDeleteTextures(1, &gridTex_);
+    gridFBO_ = gridTex_ = 0;
     if (luminanceFBO_) glDeleteFramebuffers(1, &luminanceFBO_);
     if (luminanceTex_) glDeleteTextures(1, &luminanceTex_);
     glDeleteFramebuffers(2, adaptFBO_);
@@ -154,6 +190,17 @@ void TonemappingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     tonemapShader_->setFloat("uKey", key_);
     tonemapShader_->setFloat("uMinExposure", minExposure_);
     tonemapShader_->setFloat("uMaxExposure", maxExposure_);
+    tonemapShader_->setVec2("uLocalContrast", autoExposure_ ? localContrast_ : glm::vec2(1.0f));
+    tonemapShader_->setInt("uLogLuminance", 2);
+    tonemapShader_->setInt("uLumGrid", 3);
+    tonemapShader_->setInt("uGridCells", kGridCells);
+    tonemapShader_->setInt("uGridBins", kGridBins);
+    tonemapShader_->setFloat("uGridRange", kGridRange);
+    tonemapShader_->setFloat("uBlurredShare", kBlurredShare);
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, gridTex_);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, luminanceTex_);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, adaptTex_[adaptNow_]);
 
@@ -168,6 +215,7 @@ void TonemappingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
 void TonemappingPass::RenderUI() {
     ImGui::SliderFloat("Exposure##tonemap", &exposure_, 0.1f, 5.0f);
     ImGui::SliderFloat("Gamma", &gamma_, 1.0f, 3.0f);
+    ImGui::SliderFloat2("Local exposure (highlights, shadows)##tonemap", &localContrast_.x, 0.2f, 1.0f);
     ImGui::Checkbox("sRGB output", &outputSrgb_);
 
     const char* operators[] = { "ACES", "Reinhard", "Uncharted2", "Neutral", "AgX", "Uchimura (GT)", "PBR Neutral" };
