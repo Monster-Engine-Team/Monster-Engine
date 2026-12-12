@@ -33,6 +33,7 @@ InstancedMesh::InstancedMesh(const std::shared_ptr<VertexArray>& baseVA, uint32_
 void InstancedMesh::SetInstances(const std::vector<InstanceData>& instances) {
     if (instances.empty()) {
         currentInstanceCount_ = 0;
+        instances_.clear();
         return;
     }
 
@@ -44,6 +45,7 @@ void InstancedMesh::SetInstances(const std::vector<InstanceData>& instances) {
 
     instanceBuffer_->SetData(instances.data(), count * InstanceData::GetStride(), count);
     currentInstanceCount_ = count;
+    instances_.assign(instances.begin(), instances.begin() + count);
 }
 
 void InstancedMesh::UpdateInstance(uint32_t index, const InstanceData& data) {

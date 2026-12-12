@@ -131,6 +131,20 @@ class ClusterRenderer {
     // A vertex array that stands for a list in a submission (it draws nothing of its own).
     const std::shared_ptr<VertexArray>& Stub();
 
+    // The geometry on the GPU, for passes that read it themselves (the GI's voxels): the buffers of
+    // the meshes' vertices (three vec4 each: position and u, normal and v, tangent), indices (into
+    // the vertices), clusters (as cluster_select.comp reads them) and this frame's copies (a
+    // matrix; first cluster, clusters, bones << 1 | shadow, first list; a sphere), in the order
+    // they were placed.
+    struct GpuBuffers {
+        uint32_t Vertices = 0, Indices = 0, Clusters = 0, Copies = 0;
+    };
+    GpuBuffers Buffers() const { return {vertexBuf_, indexBuf_, clusterBuf_, copyBuf_}; }
+    // The clusters of original triangles (level 0) of this frame's copies that are not skinned and
+    // whose sphere reaches the box lo..hi: (copy, cluster) pairs.
+    void   LeafClustersIn(const glm::vec3& lo, const glm::vec3& hi, std::vector<glm::uvec2>& out) const;
+    size_t BucketCount() const { return buckets_.size(); }
+
     Stats ReadStats();  // waits for the GPU: for tools and tests
     // The next Select reads its lists back (waiting for the GPU) and checks them on the CPU;
     // TakeReport then hands the numbers over, once.

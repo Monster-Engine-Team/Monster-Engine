@@ -22,6 +22,28 @@ out vec4 FragColor;
 // beyond (AtmospherePass), and the clouds over it are given this same near air (CloudPass).
 uniform int uSkyNear;
 
+// The light from round about, where the air is: the screen probes' voxels seen from a grid fixed to
+// the view (gi::FogGiVolume, Lumen's translucency volume), in place of one ambient colour everywhere.
+// Two bands of spherical harmonics: the ambient band, and the directional one weighed over the three
+// colours by it (Lumen's GetTranslucencyGIVolumeLighting). What comes towards the eye along `way` (from
+// the eye to the point) by the air's phase: the harmonics against the phase's own, 1 and its
+// anisotropy times the way (VolumetricFog.usf's RotatedHGZonalHarmonic), none below zero.
+layout(binding = 6) uniform sampler3D uFogGi;
+layout(binding = 7) uniform sampler3D uFogGiDirectional;
+uniform int  uFogGiOn;
+uniform mat4 uFogGiViewProj;
+uniform vec2 uFogGiRange;  // near, far (m ahead of the eye)
+vec3 ambientAt(vec3 p, vec3 way) {
+    if (uFogGiOn == 0) return uAmbient;
+    vec4 c = uFogGiViewProj * vec4(p, 1.0);
+    if (c.w <= 0.0 || c.w >= uFogGiRange.y) return uAmbient;
+    vec3 at      = clamp(vec3(c.xy / c.w * 0.5 + 0.5, log(max(c.w, uFogGiRange.x) / uFogGiRange.x) / log(uFogGiRange.y / uFogGiRange.x)), vec3(0.0), vec3(1.0));
+    vec3 ambient = textureLod(uFogGi, at, 0.0).rgb;
+    vec3 towards = textureLod(uFogGiDirectional, at, 0.0).rgb;  // y, z, x
+    vec3 tint    = ambient / (dot(ambient, vec3(0.3, 0.59, 0.11)) + 1e-5);
+    return max(ambient + tint * (uAnisotropy * (towards.x * way.y + towards.y * way.z + towards.z * way.x)), vec3(0.0));
+}
+
 void main() {
     float depth = texture(uDepthTexture, vTexCoord).r;
     vec4  wp    = uInvViewProj * vec4(vTexCoord * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
@@ -48,7 +70,7 @@ void main() {
         vec3  p   = uCameraPos + dir * ((float(i) + jitter) * stepLen);
         float air = airAt(p.y);
         if (air <= 0.0) continue;
-        vec3  in1 = uAmbient;
+        vec3  in1 = ambientAt(p, dir);
         // (Under a cloud the air is in its shade too: the sun comes down between them in shafts.)
         if (uSunIntensity > 0.0) in1 += sun * sunVisible(p) * cloudShadeAir(p);
         float through = exp(-air * stepLen);

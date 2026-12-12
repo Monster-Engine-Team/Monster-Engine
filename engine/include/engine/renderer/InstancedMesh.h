@@ -66,12 +66,15 @@ class InstancedMesh {
     const std::shared_ptr<VertexArray>& GetVertexArray() const {
         return instancedVA_;
     }
+    // The copies last set (for what reads them on the CPU: the GI's voxels).
+    const std::vector<InstanceData>& Instances() const { return instances_; }
 
    private:
     std::shared_ptr<VertexArray>     instancedVA_;
     std::shared_ptr<IInstanceBuffer> instanceBuffer_;
     uint32_t                         maxInstances_         = 0;
     uint32_t                         currentInstanceCount_ = 0;
+    std::vector<InstanceData>        instances_;
 };
 
 }  // namespace se

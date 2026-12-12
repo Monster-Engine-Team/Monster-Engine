@@ -1,12 +1,14 @@
 #version 430 core
 
 // G-Buffer vertex shader for instanced geometry
-// Layout matches MeshManager: Position(0), Color(1), Normal(2)
+// The layout of the meshes that come here, as instanced.vert reads them: position 0, normal 1,
+// texture coordinate 2. (This read a colour at 1 and the normal at 2: every normal written to the
+// G-buffer was a texture coordinate, and not a number for a mesh without them, which then got no
+// light from the screen probes.)
 // Instance buffer starts at location 3 (sequentially after base attributes)
 
 layout(location = 0) in vec3 a_Position;
-layout(location = 1) in vec3 a_Color;
-layout(location = 2) in vec3 a_Normal;
+layout(location = 1) in vec3 a_Normal;
 
 // Instance attributes - Mat4 uses 4 slots (3, 4, 5, 6), then Color at 7
 layout(location = 3) in mat4 a_InstanceTransform;

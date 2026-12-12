@@ -15,10 +15,13 @@ uniform bool uHasAlbedoTex;
 uniform bool uHasEmissiveTex;
 uniform vec3 uEmissiveColor;
 uniform float uEmissiveFactor;
+// How far the mesh went since the last frame (m). Kept as minus that in the normal's alpha (a mesh
+// that stands still writes 1 or more there): the screen probes tell what moves by it.
+uniform float uSpeed;
 
 void main() {
     gPosition = vec4(v_WorldPos, 1.0);
-    gNormal = vec4(normalize(v_Normal), 0.0);
+    gNormal = vec4(normalize(v_Normal), -max(uSpeed, 0.0));
     
     if (uHasAlbedoTex) {
         gAlbedo = texture(uAlbedoTex, v_TexCoord);

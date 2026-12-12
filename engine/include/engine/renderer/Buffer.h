@@ -91,6 +91,7 @@ class VertexBuffer {
     // Whether its vertices change after it is made (made by size, or given new data since): what
     // changes is never made cluster geometry (AutoClusters.h).
     bool IsDynamic() const { return dynamic_; }
+    uint32_t GetId() const { return rendererId_; }  // the GPU buffer's name
     uint32_t GetSize() const { return size_; }
     // A copy of the vertices it was made with, kept while AutoClusters may still want them (null:
     // none, or let go). ReleaseCpuCopy lets it go.
@@ -117,6 +118,7 @@ class IndexBuffer {
     uint32_t GetCount() const {
         return count_;
     }
+    uint32_t GetId() const { return rendererId_; }  // the GPU buffer's name
     // The indices it was made with, kept as VertexBuffer::CpuCopy is (null: none, or let go).
     const std::vector<uint32_t>* CpuCopy() const { return cpu_.empty() ? nullptr : &cpu_; }
     void ReleaseCpuCopy() { std::vector<uint32_t>().swap(cpu_); }

@@ -1,0 +1,136 @@
+#pragma once
+// Light kept in voxels around the eye, for the GI's rays to find what the screen does not show
+// (Lumen's surface cache, kept in voxel clipmaps as Unreal 5.0 lit its voxels).
+//
+// Levels of 128^3 voxels around the eye, each twice as coarse as the one before (0.25 m to 2 m:
+// from 16 to 128 m each way; Lumen's global distance field has 252 a side, 0.2 m to 25 m). With 64
+// a side the voxels were 1 m wide from 16 m on, and the light there changed as the eye came near.
+// Each voxel keeps its six sides apart (a wall's two faces are not one surface): which sides it
+// has, each side's colour, normal and place in the voxel (from the clusters' original triangles,
+// with the material's mean colour), and the light each side sends back. That light is the sun and
+// the lamps on it at the surface's own place, each shadowed by a ray through the voxels, sent on by
+// a matt surface (colour / pi), plus what the voxel gives off itself.
+//
+// A level is filled again when the eye has gone RefillMoved of its voxels from where it was last
+// filled, and lit again in the same frame; otherwise the levels are lit again one a frame, in turn.
+// Skinned meshes are left out (they move): the screen's rays see them.
+//
+// Meshes that are not cluster geometry go in as well (SetPlain): each from its own vertex and index
+// buffers, with one colour for the whole mesh. The renderer hands over those that stand still; when
+// that set changes every level is filled again, no more often than every 30 updates.
+#include <cstdint>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+#include <glm.hpp>
+
+namespace se {
+class ClusterRenderer;
+class ComputeShader;
+namespace gi {
+
+struct VoxelLightingConfig {
+    int   Resolution  = 128;   // voxels along a level's side
+    int   Levels      = 4;     // at most kMaxLevels
+    float FinestVoxel = 0.25f; // m, the first level's voxel; each next level's is twice
+    int   RefillMoved = 4;     // voxels the eye goes before a level is filled again around it
+    bool  Mips        = true;  // each level's voxels inside the finer one hold its mean light
+};
+
+class VoxelLighting {
+   public:
+    static constexpr int kMaxLevels = 4;
+    // A lamp as point_lights.glsl reads it (pre-exposed): position and range; colour and
+    // intensity; the way it points and 2 + its cone's cosine (w 0: all round); its kind and core.
+    struct Lamp {
+        glm::vec4 PosRange, ColorIntensity, DirCone, Extra;
+    };
+
+    VoxelLighting();
+    ~VoxelLighting();
+    VoxelLighting(const VoxelLighting&)            = delete;
+    VoxelLighting& operator=(const VoxelLighting&) = delete;
+
+    // A mesh that is not cluster geometry: its buffers' GPU names (the vertices as floats, Stride of
+    // them each, the position first and the normal at NormalAt; 32-bit indices), where it stands, its
+    // colour and glow, and a sphere round it (w < 0: not known).
+    struct PlainMesh {
+        uint32_t  Vertices = 0, Indices = 0, Stride = 8, NormalAt = 3, IndexCount = 0;
+        glm::mat4 World{1.0f};
+        glm::vec3 Albedo{0.5f}, Glow{0.0f};
+        glm::vec4 Sphere{0.0f, 0.0f, 0.0f, -1.0f};
+    };
+    // The plain meshes for the next Update (kept by pointer until then; null: none) and a number
+    // that changes when the set does.
+    void SetPlain(const std::vector<PlainMesh>* meshes, uint64_t signature) { plain_ = meshes, plainWanted_ = signature; }
+    // A texture's mean colour, linear (its last mip level): read back from the GPU the first time.
+    glm::vec3 MeanColour(uint32_t texture);
+    size_t    LastPlain() const { return lastPlain_; }  // plain meshes put into the levels filled by the last update
+
+    bool Init(const VoxelLightingConfig& config = {});
+    void Shutdown();
+    // Fills the levels the eye has left and lights a level: after ClusterRenderer::Select (this
+    // frame's copies are on the GPU then). sunDir: towards the sun; sunLight: its colour times its
+    // intensity, pre-exposed (zero: no sun); preExposure: what the materials' glow is multiplied by.
+    void Update(ClusterRenderer& clusters, const glm::vec3& eye, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps,
+                float preExposure);
+    // The voxels for a shader that has TraceGlsl() in it: its uniforms, and its two textures at
+    // units firstUnit and firstUnit + 1.
+    void Bind(ComputeShader& shader, int firstUnit) const;
+    // GLSL: voxMarch (the first voxel a ray meets), voxRadiance (the light it sends back along the
+    // ray), voxLevelAt and voxSize. Put after #version and before the shader's own code.
+    static const char* TraceGlsl();
+    // Only voxMarch, voxLevelAt and voxSize (the mask, unit firstUnit): for a pass that writes the light.
+    static const char* MarchGlsl();
+
+    bool  Ready() const { return ready_; }
+    // What glows sends its own light (on by default). Off where a lamp already stands for each
+    // glowing thing (lamps made from what glows): its light would be counted twice.
+    void SetGlow(bool on) { glowOn_ = on; }
+    float VoxelSize(int level) const { return config_.FinestVoxel * static_cast<float>(1 << level); }
+    // The level that holds p well inside (a voxel from its sides), -1: none.
+    int                        LevelAt(const glm::vec3& p) const;
+    const VoxelLightingConfig& Config() const { return config_; }
+    uint32_t                   AlbedoTexture() const { return albedo_; }  // RGBA8, side by side as the light
+    int                        Fills() const { return fills_; }  // levels filled since Init
+    // The last update's triangles' clusters (filled levels only) and lamps lit by.
+    size_t LastClusters() const { return lastClusters_; }
+    // Frozen: once every level is filled, nothing is filled or lit again (the voxels and their light
+    // stay as they are): to tell what trembles because of them from what trembles without.
+    void SetFrozen(bool on) { frozen_ = on; }
+    bool Frozen() const { return frozen_; }
+    // The last update: the levels filled again (bit k: level k) and the level lit alone (-1: none).
+    int LastRefilled() const { return lastRefilled_; }
+    int LastLit() const { return lastLit_; }
+
+   private:
+    void Fill(ClusterRenderer& clusters, int level);
+    void FillPlain(int level);
+    void Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, int lampCount);
+    void Materials(ClusterRenderer& clusters);
+    void BindMarch(ComputeShader& shader, int unit) const;
+
+    VoxelLightingConfig config_;
+    bool                ready_ = false, glowOn_ = true, frozen_ = false;
+    int                 lastRefilled_ = 0, lastLit_ = -1;
+    uint32_t            mask_ = 0, albedo_ = 0, normal_ = 0, light_ = 0, glow_ = 0;  // 3D textures
+    uint32_t            workBuf_ = 0, matBuf_ = 0, lampBuf_ = 0;
+    size_t              workCapacity_ = 0, matCount_ = 0, lampCapacity_ = 0;
+    glm::ivec3          centre_[kMaxLevels]{};  // the voxel each level was filled around
+    glm::vec3           lowest_[kMaxLevels]{};  // each level's lowest corner
+    bool                filled_[kMaxLevels]{};
+    int                 nextLight_ = 0, fills_ = 0;
+    size_t              lastClusters_ = 0;
+    std::vector<glm::uvec2> work_;
+    std::shared_ptr<ComputeShader> clear_, voxelize_, voxelizePlain_, shade_, down_, mean_;
+    const std::vector<PlainMesh>*  plain_ = nullptr;
+    uint64_t                       plainWanted_ = 0, plainSignature_ = 0;
+    int                            plainAge_ = 1000;  // updates since the levels were filled again for the plain meshes
+    size_t                         lastPlain_ = 0;
+    uint32_t                       meanBuf_ = 0;
+    std::unordered_map<uint32_t, glm::vec3> means_;
+};
+
+}  // namespace gi
+}  // namespace se

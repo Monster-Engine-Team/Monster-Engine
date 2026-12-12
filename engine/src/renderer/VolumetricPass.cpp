@@ -146,6 +146,14 @@ void VolumetricPass::SetAirUniforms(Shader& shader, bool csm, int lights, int sp
     shader.setFloat("uFarDistance", farDistance_ > maxDistance_ ? farDistance_ : maxDistance_);
     shader.setInt("uSteps", steps_);
     shader.setVec3("uAmbient", ambient_);
+    shader.setInt("uFogGiOn", frame_.FogGi ? 1 : 0);
+    shader.setMat4("uFogGiViewProj", frame_.FogGiViewProj);
+    shader.setVec2("uFogGiRange", frame_.FogGiRange);
+    glActiveTexture(GL_TEXTURE6);
+    glBindTexture(GL_TEXTURE_3D, frame_.FogGi);
+    glActiveTexture(GL_TEXTURE7);
+    glBindTexture(GL_TEXTURE_3D, frame_.FogGiDirectional);
+    glActiveTexture(GL_TEXTURE0);
     shader.setFloat("uTime", time_);
     shader.setInt("uLightCount", lights);
     if (lights > 0) {

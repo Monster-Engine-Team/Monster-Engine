@@ -49,6 +49,11 @@ public:
         GLuint    OccluderNodes = 0, OccluderShapes = 0;
         int       OccluderCount = 0;
         glm::vec2 Screen{1.0f};
+        // The light from round about where the air is (gi::FogGiVolume): its texture (0: one ambient
+        // colour everywhere), the matrix its cells were laid out with, and how near and far they go.
+        GLuint    FogGi = 0, FogGiDirectional = 0;  // its ambient band, and its directional one
+        glm::mat4 FogGiViewProj{1.0f};
+        glm::vec2 FogGiRange{0.5f, 80.0f};
     };
 
     VolumetricPass() { enabled_ = false; }

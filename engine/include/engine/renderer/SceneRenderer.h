@@ -20,6 +20,8 @@
 #include "engine/renderer/SceneVoxelizer.h"
 #include "engine/renderer/SparseRadianceCascades.h"
 #include "engine/renderer/SSGIPass.h"
+#include "engine/renderer/ScreenProbeGather.h"
+#include "engine/renderer/gi/VoxelLighting.h"
 #include "engine/renderer/SSAOPass.h"
 #include "engine/renderer/CascadedShadowMap.h"
 #include "engine/renderer/LensPass.h"
@@ -27,6 +29,9 @@
 #include "engine/renderer/VertexArray.h"
 
 namespace se {
+namespace gi {
+class FogGiVolume;
+}
 
 // Forward declaration
 struct TextureMaterial;
@@ -184,7 +189,7 @@ class SceneRenderer {
     // side of walls.)
     static constexpr int kMaxOmniShadows = 8;
     static constexpr int kOmniShadowSize = 256;
-    static constexpr int kMaxPointLights = 96;
+    static constexpr int kMaxPointLights = 256;  // (point_lights.glsl: MAX_POINT_LIGHTS)
     // The lamps sorted into the cells of the view each frame, so that a pixel works out only
     // those that reach it (on by default; off: every lamp for every pixel, as before).
     void SetLightClusters(bool on, int fromLamps = 24) { lightClusters_ = on, clusterFrom_ = fromLamps; }
@@ -496,6 +501,36 @@ class SceneRenderer {
     SSGIConfig& GetSSGIConfig();
     const SSGIConfig& GetSSGIConfig() const;
     SSGIPass* GetSSGIPass() { return ssgiPass_.get(); }
+    // The diffuse GI of screen probes traced on the screen and through lit voxels (Lumen's Screen
+    // Probe Gather: ScreenProbeGather.h, gi/VoxelLighting.h). When on it takes the place of the
+    // sky's diffuse light and the fills (its rays that meet nothing see the sky), and of SSGI.
+    void SetScreenProbeGi(bool on) { screenProbeGi_ = on; }
+    bool IsScreenProbeGi() const { return screenProbeGi_; }
+    // The voxels' own glow (gi::VoxelLighting::SetGlow): off where the lamps stand for what glows.
+    void SetScreenProbeGlow(bool on) { screenProbeGlow_ = on; }
+    bool ScreenProbeGiDrawn() const { return screenProbeReady_; }  // this frame
+    ScreenProbeGather& ScreenProbes() {  // (made the first time it is asked for, to set it up)
+        if (!screenProbes_) screenProbes_ = std::make_unique<ScreenProbeGather>();
+        return *screenProbes_;
+    }
+    gi::VoxelLighting*  GetVoxelLighting() { return voxelLighting_.get(); }
+    // The screen probes' light steadied from frame to frame before it is used (TemporalResolve.h):
+    // what hides the noise they leave where they cut their history short.
+    void SetTemporalResolve(bool on) { temporalResolveOn_ = on; }
+    // The fog lit by the light from round about where it is (gi/FogGiVolume.h), with the screen probes.
+    void SetFogGi(bool on) { fogGiOn_ = on; }
+    bool IsFogGi() const { return fogGiOn_; }
+    // Temporal anti-aliasing of the whole picture: drawn a fraction of a pixel aside each frame (8 places
+    // in turn) and mixed with what it was (Unreal's TAA: its jitter and its 4 % of the new frame).
+    // Off by default: it softens the picture while the eye moves.
+    void SetTaa(bool on) { taaOn_ = on; }
+    bool IsTaa() const { return taaOn_; }
+    bool IsTemporalResolve() const { return temporalResolveOn_; }
+    // The voxels' finest size (m) and how many a level has along a side: made again with them at the
+    // next frame (0: as they are by default, or by SE_GI_VOXEL and SE_GI_VOXEL_RES).
+    void  SetGiVoxels(float finest, int resolution) { giVoxelSize_ = finest, giVoxelRes_ = resolution; }
+    float GiVoxelSize() const { return giVoxelSize_; }
+    int   GiVoxelRes() const { return giVoxelRes_; }
     
     // Screen size management (needed for GBuffer and RC)
     void SetScreenSize(int width, int height);
@@ -674,6 +709,21 @@ class SceneRenderer {
     std::vector<Decal> decals_;
     bool     bounceReady_ = false;
     bool     ssgiReady_   = false;  // SSGI traced this frame (it needs last frame's picture)
+    bool     screenProbeGi_ = false, screenProbeReady_ = false, screenProbeGlow_ = true;
+    float    historyPreExposure_ = 1.0f;  // the pre-exposure the history picture was drawn at
+    std::unique_ptr<ScreenProbeGather>  screenProbes_;
+    std::unique_ptr<gi::VoxelLighting>  voxelLighting_;
+    std::unique_ptr<gi::FogGiVolume>    fogGi_;
+    bool                                fogGiOn_ = true, fogGiReady_ = false;
+    std::unique_ptr<class TemporalResolve> temporalResolve_, temporalResolveSpec_, taaResolve_;
+    bool                                taaOn_    = false;
+    uint32_t                            taaFrame_ = 0;
+    Matrix4                             taaPlainProjection_{1.0f};  // this frame's projection without the jitter
+    bool                                temporalResolveOn_ = true;
+    uint32_t                            probeGiTexture_    = 0;  // what the shaders read as the probes' light this frame
+    uint32_t                            probeGiSpecTexture_ = 0; // ... and as their light along the mirrored way
+    float                               giVoxelSize_ = 0.0f;  // 0: the default
+    int                                 giVoxelRes_  = 0;
     std::unique_ptr<class BouncePass> bouncePass_;
     uint32_t historyTexture_ = 0;
     int      historyWidth_ = 0, historyHeight_ = 0, historyFormat_ = 0;

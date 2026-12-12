@@ -9,7 +9,7 @@
 #include "traced_shadow.glsl"
 #include "contact_shadow.glsl"
 
-#define MAX_POINT_LIGHTS 96
+#define MAX_POINT_LIGHTS 256  // (SceneRenderer::kMaxPointLights)
 // Which lamps reach which part of the view (SceneRenderer::BuildLightClusters): the view cut
 // into 16 x 9 tiles and 16 slices in depth, each cell with the list of the lamps whose range
 // touches it. A pixel then works out the lamps of its own cell only: a street of lamps costs

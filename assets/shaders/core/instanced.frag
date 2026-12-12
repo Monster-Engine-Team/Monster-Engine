@@ -91,6 +91,10 @@ uniform float uMaxPrefilteredLod;
 // GI Uniforms
 uniform sampler2D uGIMap;
 uniform int uHasGI;
+// 1: uGIMap is all the diffuse light that comes from round about (the screen probes: their rays
+// see the sky where they meet nothing), so the sky's own diffuse light and the fills give way.
+uniform int uGIFull;
+uniform sampler2D uGISpecMap;  // the probes' light along the mirrored way (rough reflections)
 uniform float uGIIntensity;
 
 // CSM (Cascaded Shadow Maps) Uniforms
@@ -332,11 +336,20 @@ void main() {
         skyDiffuse = pixel.diffuseColor * ambientColor * uAmbientStrength;
     }
     // Baked light probes take the sky's place where a volume covers the point.
+    // Rough surfaces mirror the screen probes' light (Lumen: above MaxRoughnessToTraceReflections,
+    // 0.4, over RoughnessFadeLength, 0.1, the reflection is the probes' light along the mirrored
+    // way, times the surface's own share of what it mirrors).
+    if (uHasGI == 1 && uGIFull == 1) {
+        vec2  giUv   = clamp(gl_FragCoord.xy / vec2(textureSize(uGISpecMap, 0)), vec2(0.001), vec2(0.999));
+        vec2  giDfg  = prefilteredDFG_Karis(shading.NoV, pixel.perceptualRoughness);
+        float traced = saturate((0.4 - pixel.perceptualRoughness) / 0.1);
+        skySpecular  = mix(texture(uGISpecMap, giUv).rgb * (pixel.f0 * giDfg.x + vec3(pixel.f90 * giDfg.y)), skySpecular, traced);
+    }
     float skyOpen;
     vec3  roomMirror    = mix(pixel.f0, vec3(pixel.f90), pow(1.0 - saturate(shading.NoV), 5.0)) * (1.0 - pixel.roughness);
     // (A room's own reflection, where there is one: by the share of its surroundings the surface mirrors.)
     vec3  mirrored      = ((uReflCount > 0 || uSsrOn == 1) && uHasIBLCubemaps == 1) ? iblMirrored(uDfgLut, pixel.f0, pixel.f90, shading.NoV, pixel.perceptualRoughness) : roomMirror;
-    vec3  indirectLight = indirectWithProbes(skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, pixel.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, vec4(0.0), skyOpen);
+    vec3  indirectLight = indirectWithProbes(uHasGI == 1 && uGIFull == 1 ? vec3(0.0) : skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, pixel.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, uHasGI == 1 && uGIFull == 1 ? vec4(0.0) : vec4(0.0), skyOpen);
 
     // Apply AO
     vec3 aoColor = multiBounceAO(ao, pixel.diffuseColor);
@@ -344,7 +357,7 @@ void main() {
 
     // Ambient and rim lighting (reduced for better shadow contrast). Fills, not light that is
     // there: uAmbientFloorCut takes them away, and under a roof they go with the sky.
-    float fills = (1.0 - saturate(uAmbientFloorCut)) * skyOpen;
+    float fills = (1.0 - saturate(uAmbientFloorCut)) * skyOpen * (uHasGI == 1 && uGIFull == 1 ? 0.0 : 1.0);
     vec3 omniAmbient = pixel.diffuseColor * uSH[0] * 0.05 * fills;
     float rimFactor = pow(1.0 - saturate(dot(normal, shading.view)), 3.0) * 0.15;
     vec3 rimLight = uSkyColor * rimFactor * (1.0 - material.metallic) * fills;
@@ -355,14 +368,18 @@ void main() {
     if (uHasGI == 1) {
         ivec2 texSize = textureSize(uGIMap, 0);
         vec2 screenUV = clamp(gl_FragCoord.xy / vec2(texSize), vec2(0.001), vec2(0.999));
-        vec3 giContribution = texture(uGIMap, screenUV).rgb;
+        vec4 giSample       = texture(uGIMap, screenUV);
+        vec3 giContribution = giSample.rgb;
         
         if (uGIIntensity > 4.0) {
-            color = vec4(giContribution, 1.0);
+            color = vec4(uGIIntensity > 6.5 ? giContribution * giSample.a : uGIIntensity > 5.5 ? vec3(giSample.a) : giContribution, 1.0);
             return;
         }
         
-        indirectLight += giContribution * uGIIntensity * mix(pixel.diffuseColor, vec3(0.04), material.metallic);
+        // (The screen probes' alpha: their short range AO, its bounces as Lumen takes them, from
+        // a colour no lighter than 0.5: r.Lumen.ScreenProbeGather.ShortRangeAO.MaxMultibounceAlbedo.)
+        if (uGIFull == 1) indirectLight += giContribution * pixel.diffuseColor * aoColor * multiBounceAO(giSample.a, min(pixel.diffuseColor, vec3(0.5)));
+        else indirectLight += giContribution * uGIIntensity * mix(pixel.diffuseColor, vec3(0.04), material.metallic);
     }
     
     // Combine and tone map with dithering
