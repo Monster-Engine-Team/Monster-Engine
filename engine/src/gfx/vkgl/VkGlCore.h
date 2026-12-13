@@ -454,7 +454,9 @@ void        Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, cons
 // glDrawArraysIndirect: one command (count, instances, first, first instance) read by the GPU from
 // `commands` (the bound GL_DRAW_INDIRECT_BUFFER) at byte `offset`.
 void        DrawArraysIndirect(GLenum mode, Buffer* commands, GLintptr offset);
-void        Dispatch(GLuint x, GLuint y, GLuint z);
+// With `commands` (the bound GL_DISPATCH_INDIRECT_BUFFER): the groups' counts read by the GPU from it
+// at byte `offset`, not x, y, z.
+void        Dispatch(GLuint x, GLuint y, GLuint z, Buffer* commands = nullptr, GLintptr offset = 0);
 void        Clear(GLbitfield mask);
 void        ClearBuffer(GLenum buffer, GLint drawbuffer, const GLfloat* value);
 void        ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void* dst);

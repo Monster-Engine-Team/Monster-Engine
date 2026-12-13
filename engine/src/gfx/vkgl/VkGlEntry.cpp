@@ -407,6 +407,11 @@ void APIENTRY X_glDrawElementsInstancedBaseVertex(GLenum mode, GLsizei count, GL
     Draw(mode, 0, count, type, idx, n, base, true);
 }
 void APIENTRY X_glDispatchCompute(GLuint x, GLuint y, GLuint z) { Dispatch(x, y, z); }
+void APIENTRY X_glDispatchComputeIndirect(GLintptr indirect) {
+    Buffer* b = BoundBuffer(GL_DISPATCH_INDIRECT_BUFFER);
+    if (b && b->cur.buf) Dispatch(0, 0, 0, b, indirect);
+    else LogOnce("indirect dispatch without a GL_DISPATCH_INDIRECT_BUFFER skipped");
+}
 void APIENTRY X_glDrawArraysIndirect(GLenum mode, const void* indirect) {
     DrawArraysIndirect(mode, BoundBuffer(GL_DRAW_INDIRECT_BUFFER), reinterpret_cast<GLintptr>(indirect));
 }
@@ -1022,7 +1027,7 @@ const FnEntry kFunctions[] = {
     SE_VKGL_FN(glStencilOp), SE_VKGL_FN(glPixelStorei), SE_VKGL_FN(glClipControl),
     SE_VKGL_FN(glClear), SE_VKGL_FN(glClearBufferfv), SE_VKGL_FN(glDrawArrays), SE_VKGL_FN(glDrawArraysInstanced),
     SE_VKGL_FN(glDrawElements), SE_VKGL_FN(glDrawElementsInstanced), SE_VKGL_FN(glDrawElementsBaseVertex),
-    SE_VKGL_FN(glDrawElementsInstancedBaseVertex), SE_VKGL_FN(glDispatchCompute), SE_VKGL_FN(glMemoryBarrier), SE_VKGL_FN(glDrawArraysIndirect),
+    SE_VKGL_FN(glDrawElementsInstancedBaseVertex), SE_VKGL_FN(glDispatchCompute), SE_VKGL_FN(glDispatchComputeIndirect), SE_VKGL_FN(glMemoryBarrier), SE_VKGL_FN(glDrawArraysIndirect),
     SE_VKGL_FN(glGenTextures), SE_VKGL_FN(glDeleteTextures), SE_VKGL_FN(glActiveTexture), SE_VKGL_FN(glBindTexture),
     SE_VKGL_FN(glBindSampler), SE_VKGL_FN(glTexImage2D), SE_VKGL_FN(glTexImage3D), SE_VKGL_FN(glTexStorage2D),
     SE_VKGL_FN(glTexStorage3D), SE_VKGL_FN(glTexSubImage2D), SE_VKGL_FN(glTexSubImage3D),

@@ -850,12 +850,13 @@ void DrawArraysIndirect(GLenum mode, Buffer* cmd, GLintptr offset) {
     vkCmdDrawIndirect(c, cmd->cur.buf, cmd->cur.offset + static_cast<VkDeviceSize>(offset), 1, 4 * sizeof(uint32_t));
 }
 
-void Dispatch(GLuint x, GLuint y, GLuint z) {
+void Dispatch(GLuint x, GLuint y, GLuint z, Buffer* cmd, GLintptr offset) {
     auto pit = g->programs.find(g->st.program);
     if (pit == g->programs.end() || !pit->second->linked || !pit->second->compute) return;
     Program& p = *pit->second;
     if (g->skipProgram == g->st.program) return;
     Prepare(p);
+    if (cmd) UseBuffer(*cmd);
     EndScope();
     Barrier();
     if (g->tracing) {
@@ -877,7 +878,8 @@ void Dispatch(GLuint x, GLuint y, GLuint z) {
         g->boundCompute = &p;
     }
     if (!BindDescriptors(p, VK_PIPELINE_BIND_POINT_COMPUTE)) return;
-    vkCmdDispatch(c, x, y, z);
+    if (cmd) vkCmdDispatchIndirect(c, cmd->cur.buf, cmd->cur.offset + static_cast<VkDeviceSize>(offset));
+    else vkCmdDispatch(c, x, y, z);
     MarkWritten();
 }
 
