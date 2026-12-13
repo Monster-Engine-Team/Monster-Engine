@@ -34,14 +34,54 @@ uint pcg(uint v) {
     uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
     return (w >> 22u) ^ w;
 }
-// Where in its texel each ray of a probe goes this frame: one of 8 Hammersley points in turn, the set
-// scrambled by the probe's place (Lumen: r.Lumen.ScreenProbeGather.Temporal.MaxRayDirections 8,
-// Hammersley16 with a random seed per tile). Over 8 frames every texel is covered evenly and the
-// history settles on their mean, where fresh white noise each frame never settles.
+// 32 x 32 pairs in 0..1 (four bytes an entry: two pairs), each value once, near places far apart in
+// value, both round a torus: blue noise, made by swapping pairs until the sum over near places of
+// exp(-distance^2) exp(-difference) was least (Georgiev and Fajardo 2016).
+const uint kBlue[512] = uint[512](
+    3567002708u, 2901687492u, 2361136380u, 1144261820u, 2761184444u, 619484228u, 3698111724u, 3572249748u, 3434368236u, 3437515956u, 1679080572u, 3572802716u, 213142644u, 3433333844u, 2096921780u, 1285823516u,
+    2755953884u, 343172220u, 1015856236u, 3833377812u, 4231791868u, 1413784772u, 1544314052u, 2498538604u, 3023332460u, 2085356604u, 2767987964u, 620033140u, 2362752052u, 1278495924u, 2222771244u, 3437022300u,
+    3831235804u, 1693723676u, 1548543212u, 2089051388u, 2214863996u, 3694404788u, 344775860u, 3829142764u, 79443004u, 4101801172u, 607403132u, 3837568084u, 3295951948u, 82115620u, 4239162412u, 1549552860u,
+    2900126764u, 2224352428u, 3300189236u, 3430685948u, 1425855740u, 741647476u, 2494868532u, 1555328052u, 872735876u, 4109661316u, 615294124u, 1685351628u, 3303824628u, 2628525172u, 3168552108u, 3962313828u,
+    753167532u, 2887003236u, 2352229564u, 1287392316u, 3569120316u, 3967577244u, 1283255548u, 3707544700u, 3032259644u, 1946481724u, 3169104940u, 3692313604u, 749003924u, 741123116u, 754756700u, 3030162452u,
+    3841256564u, 1009036388u, 2360609924u, 1416936700u, 201636924u, 1828465796u, 2633768148u, 477912316u, 2885952708u, 3028038788u, 2353804356u, 2357988468u, 351560764u, 1819569332u, 3965512868u, 749497476u,
+    1817996300u, 1686926572u, 3698652396u, 76295412u, 875857100u, 3028595724u, 70026332u, 1546968188u, 738501812u, 4240733252u, 885292228u, 3159155916u, 3693909196u, 2767514732u, 1827990772u, 3961285692u,
+    607956092u, 3694980284u, 1952754916u, 2895410196u, 3964468428u, 3033281740u, 883700812u, 1551684812u, 1555878980u, 4093963396u, 3699702852u, 1014260740u, 3568061668u, 616320044u, 745843828u, 2898064596u,
+    1824271508u, 753706044u, 1825842284u, 743765012u, 1821158476u, 3959712836u, 2362235980u, 1424794700u, 608492548u, 2223270916u, 1682220036u, 2625954820u, 1554783276u, 1813804140u, 1956441148u, 2887527444u,
+    4228676828u, 2897540228u, 3563344924u, 3034852532u, 1962685676u, 1690100876u, 2350658812u, 604775540u, 2760158412u, 612635836u, 1287922692u, 3154435244u, 2619610284u, 4103924772u, 2752818372u, 4099169364u,
+    1949588620u, 1955376140u, 3022320828u, 2896450660u, 473705612u, 214211692u, 3298581620u, 4238660652u, 1417968708u, 3426522116u, 2623841468u, 1680141380u, 2493783132u, 1692198108u, 752100444u, 3704413332u,
+    2894867468u, 742141124u, 1958540540u, 873264228u, 3020207164u, 3695490244u, 1545919724u, 1153727652u, 4244438092u, 3565440004u, 482626628u, 1960074372u, 886879324u, 3562296412u, 203199572u, 2890163212u,
+    744271100u, 2899635300u, 1949084756u, 2095381732u, 884767884u, 1558993980u, 3563854956u, 1145881604u, 1959052492u, 3422846076u, 470555780u, 4108098564u, 3034381444u, 1419523092u, 4240217300u, 613184660u,
+    4108604636u, 1961128996u, 880604324u, 4231310468u, 3700178020u, 2626481164u, 2497979548u, 2087470316u, 3024419964u, 4106497092u, 2622778588u, 2090130588u, 2216430636u, 345291924u, 2350185476u, 3301237828u,
+    2086976604u, 1553789988u, 3168025620u, 3154918620u, 2757522444u, 2618039524u, 335834196u, 4097098884u, 2499548372u, 4098116756u, 1144822996u, 1275907100u, 3294381236u, 2086454292u, 2493256796u, 740582492u,
+    2230060212u, 3432776820u, 3697064988u, 605320284u, 1688994972u, 3031702580u, 3704941652u, 2081703028u, 3432268820u, 1154774092u, 482133116u, 73702556u, 1147454684u, 3973334244u, 752645340u, 1688528028u,
+    1282159860u, 350000268u, 1557937244u, 3163307156u, 610575580u, 481598508u, 3291767988u, 211061956u, 3423898772u, 3304856724u, 3293332564u, 2218556428u, 2360087780u, 1546441876u, 3827088468u, 3035921444u,
+    3707032692u, 1544858684u, 3705445596u, 1680661532u, 3828098276u, 2624904388u, 1022649396u, 216796260u, 204770364u, 1141687484u, 4242308300u, 4229711004u, 3156479140u, 1017910340u, 1150071980u, 2490694740u,
+    1018975292u, 1150555188u, 73176156u, 3836509356u, 1693230188u, 2632735852u, 3567522852u, 2364312684u, 1288451188u, 1686424652u, 2085944468u, 2497494180u, 2357476436u, 217877756u, 875336748u, 1962153116u,
+    2092758220u, 3558130860u, 618458260u, 605834332u, 480027684u, 3832290548u, 1420563620u, 3429158132u, 2629061692u, 2080701652u, 4233948180u, 1020542004u, 1157413988u, 3564917884u, 3971249324u, 4229209276u,
+    3561780340u, 1414818836u, 2766429396u, 1016906892u, 609002700u, 2485427364u, 1416420388u, 3703327988u, 2620660900u, 2491161684u, 3162782972u, 2217000172u, 3570664572u, 347341876u, 3560230140u, 2621723852u,
+    2630620236u, 471073940u, 2354371684u, 4094452764u, 1556919372u, 1684333796u, 2630116580u, 2625377364u, 886309924u, 1149547772u, 3157064884u, 67910836u, 2227471476u, 1412203564u, 746359932u, 483152972u,
+    1553224724u, 2619141356u, 3972820116u, 2090601548u, 4234937540u, 3701748772u, 215798876u, 3290713124u, 1954317564u, 4243899556u, 1011121364u, 72647860u, 3425961124u, 3433843884u, 72107252u, 3569650932u,
+    3026979860u, 3029611628u, 3289134260u, 2229595276u, 2489613340u, 1420078316u, 614763556u, 1822733476u, 1141113988u, 2084357204u, 3161781324u, 2219574476u, 1010599156u, 4235461876u, 214744308u, 2492775492u,
+    484215820u, 1276421356u, 1145359428u, 1818510556u, 485291052u, 2762222700u, 3825998884u, 2219066460u, 3302231284u, 1154237548u, 1007473884u, 1015331860u, 3027549388u, 2622260396u, 1819032620u, 210523332u,
+    1951669316u, 1824846940u, 2353319108u, 3294926020u, 2225341612u, 3838094372u, 1690629228u, 3972318276u, 2096368724u, 2359084060u, 1688009868u, 3164341276u, 3841735884u, 748434524u, 202161348u, 3557610636u,
+    882676924u, 4095536284u, 348408964u, 3705932868u, 208421924u, 883190820u, 1548000484u, 2633245908u, 1151634548u, 203736212u, 2363261972u, 3428076620u, 4103363612u, 1959572508u, 2349130828u, 1409569932u,
+    3026513116u, 2484352028u, 1543818356u, 1017418996u, 1558482020u, 3431783436u, 2758024196u, 478975148u, 2351694868u, 215237676u, 207391836u, 3839106220u, 2488034508u, 1816925212u, 2491684044u, 2486965380u,
+    1826942004u, 216296572u, 1280609444u, 3029079052u, 3560748244u, 1550081188u, 3571768404u, 2888573996u, 4104961196u, 209482916u, 1021625588u, 3558644884u, 2896964684u, 3435932876u, 3557039180u, 3434888220u,
+    3831784524u, 342148324u, 4105487404u, 4234449972u, 878982372u, 1411703972u, 1419007204u, 1022162060u, 2095856748u, 3025468460u, 3837027540u, 1410098260u, 2752263308u, 1284301940u, 3431238884u, 1285311700u,
+    2224817364u, 1425280156u, 1153219764u, 1827423356u, 2484923620u, 3559163068u, 2483868852u, 3423380620u, 82609204u, 2765388916u, 2754884692u, 3436504148u, 2223817836u, 1291584516u, 1281662044u, 1948044324u,
+    1142727708u, 2490164260u, 339508276u, 3166487612u, 338461796u, 342625452u, 336888940u, 1957975092u, 3429631084u, 613698588u, 617407508u, 606364820u, 2215400660u, 3438019652u, 4243330172u, 2895969436u);
+vec2 blueNoise(ivec2 p) {
+    uint i = uint(p.x & 31) + 32u * uint(p.y & 31), two = kBlue[i >> 1u] >> ((i & 1u) * 16u);
+    return (vec2(float(two & 255u), float((two >> 8u) & 255u)) + 0.5) / 256.0;
+}
+// Where in its texel each ray of a probe goes this frame: the probe's blue noise (Lumen's
+// BlueNoiseVec2 of the tile), moved each frame by the R2 sequence (Roberts 2018), which covers the
+// texel evenly over any run of frames. Moved by white noise probes side by side erred the same way,
+// and with 8 directions in turn the error stood still: where a lamp is seen thin along a ceiling the
+// wall had blotches three probes wide. Neighbours now err against one another, so the filter between
+// probes takes it out, and what is left changes and goes into the history's mean.
 vec2 rayJitter(ivec2 probe) {
-    uint i = uFrame % 8u;
-    uint h = pcg(uint(probe.x) + pcg(uint(probe.y)));
-    return vec2(fract(float(i) / 8.0 + float(h & 0xFFFFu) / 65536.0), float((bitfieldReverse(i) >> 16u) ^ (h >> 16u)) / 65536.0);
+    return fract(blueNoise(probe) + float(uFrame % 1024u) * vec2(0.7548776662, 0.5698402910));
 }
 vec3 rayDir(ivec2 probe, ivec2 texel) { return octDir((vec2(texel) + rayJitter(probe)) / 8.0); }
 // A ray of the importance sampling: a texel of the 8 x 8 map (level 1) or of the 16 x 16 one under it
@@ -86,7 +126,7 @@ layout(rgba32f, binding = 0) uniform writeonly image2D uProbePos;     // world p
 layout(rgba16f, binding = 1) uniform writeonly image2D uProbeNormal;
 layout(rg32f, binding = 2) uniform writeonly image2D uProbeScreen;  // the pixel it stands on
 layout(r32ui, binding = 3) uniform writeonly uimage2D uTileHeader;  // how many adaptive probes a tile has
-uniform sampler2D uDepth, uNormal;
+uniform sampler2D uDepth, uNormal, uMoved;
 uniform mat4  uInvViewProj;
 uniform vec2  uProj;  // the projection's [2][2] and [3][2]
 uniform ivec2 uScreen, uProbes, uTotal;  // uProbes: the grid; uTotal: with the rows of adaptive probes under it
@@ -115,7 +155,7 @@ void main() {
     vec4 w = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
     imageStore(uProbePos, p, vec4(w.xyz / w.w, uProj.y / (depth * 2.0 - 1.0 + uProj.x)));
     // (w: how far its surface went since the last frame, m: a skinned mesh's; else 0)
-    imageStore(uProbeNormal, p, vec4(normalize(n), max(-nw.w, 0.0)));
+    imageStore(uProbeNormal, p, vec4(normalize(n), length(textureLod(uMoved, uv, 0.0).xyz)));
 }
 )";
 
@@ -176,7 +216,7 @@ layout(r32ui, binding = 3) uniform uimage2D uTileHeader;
 layout(r32ui, binding = 4) uniform writeonly uimage2D uTileList;
 layout(std430, binding = 7) buffer AdaptiveCount { uint uAdaptiveCount; };
 uniform usampler2D uMask;
-uniform sampler2D  uDepth, uNormal;
+uniform sampler2D  uDepth, uNormal, uMoved;
 uniform mat4  uInvViewProj;
 uniform vec2  uProj;
 uniform ivec2 uScreen, uProbes;
@@ -216,7 +256,7 @@ void main() {
     if (idx >= uint(uCapacity)) return;
     ivec2 at = ivec2(int(idx % uint(uProbes.x)), uProbes.y + int(idx / uint(uProbes.x)));
     imageStore(uProbePos, at, vec4(p, ahead));
-    imageStore(uProbeNormal, at, vec4(n, max(-nw.w, 0.0)));
+    imageStore(uProbeNormal, at, vec4(n, length(textureLod(uMoved, uv, 0.0).xyz)));
     imageStore(uProbeScreen, at, vec4(vec2(px), 0.0, 0.0));
     uint slot = imageAtomicAdd(uTileHeader, probe, 1u);
     if (slot < 8u) imageStore(uTileList, probe * ivec2(4, 2) + ivec2(int(slot % 4u), int(slot / 4u)), uvec4(idx));
@@ -233,6 +273,7 @@ const char* kGenerate = R"(
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(r32ui, binding = 0) uniform writeonly uimage2D uRayInfo;
 uniform sampler2D uProbePos, uProbeNormal, uDepth, uNormal, uHistPos, uHistRays, uProbeScreen;
+uniform sampler2D uMoved;
 uniform mat4  uInvViewProj, uPrevViewProj;
 uniform ivec2 uScreen, uProbes;
 uniform int   uTile, uHasHistory, uImportance;
@@ -274,7 +315,8 @@ void main() {
 
     float light = 1.0;
     if (uHasHistory == 1) {
-        vec4 was = uPrevViewProj * vec4(pp.xyz, 1.0);
+        vec3 then = pp.xyz - texelFetch(uMoved, ppx, 0).xyz;
+        vec4 was = uPrevViewProj * vec4(then, 1.0);
         vec2 huv = was.xy / max(was.w, 1e-6) * 0.5 + 0.5;
         if (was.w > 0.0 && all(greaterThanEqual(huv, vec2(0.0))) && all(lessThanEqual(huv, vec2(1.0)))) {
             uint  pf = uPrevFrame % 8u;
@@ -286,7 +328,7 @@ void main() {
                 ivec2 q  = clamp(b + ivec2(k & 1, k >> 1), ivec2(0), uProbes - 1);
                 vec4  hp = texelFetch(uHistPos, q, 0);
                 if (hp.w <= 0.0) continue;
-                float rel = abs(dot(hp.xyz - pp.xyz, pn)) / pp.w;
+                float rel = abs(dot(hp.xyz - then, pn)) / pp.w;
                 if (exp2(-10000.0 * rel * rel) <= 0.1) continue;
                 l += texelFetch(uHistRays, q * 8 + t, 0).rgb * uHistoryScale;
                 ws += 1.0;
@@ -354,7 +396,10 @@ layout(r8, binding = 1) uniform writeonly image2D uMovingOut;
 // Where the ray's light came from, in quarters: 1 the screen, 2 a voxel, 3 the world probes, 4 the sky
 // (0: no ray). For the debug views and the counts.
 layout(r8, binding = 2) uniform writeonly image2D uSourceOut;
-uniform sampler2D   uProbePos, uProbeNormal, uDepth, uHistory, uSceneNormal;
+uniform sampler2D   uProbePos, uProbeNormal, uDepth, uHistory, uMoved, uHistoryGeo;
+uniform float uHistoryDepth;
+// How sure a hit near the screen's edge is (Unreal's ComputeHitVignetteFromScreenPos).
+float edgeFade(vec2 uv) { vec2 v = clamp(abs(uv * 2.0 - 1.0) * 5.0 - 4.0, 0.0, 1.0); return clamp(1.0 - dot(v, v), 0.0, 1.0); }
 // What makes a ray's light one that is changing (Lumen's IsTraceMoving): it meets, on the screen,
 // something that moves at another speed than its probe, by more than uMovingSpeed of the probe's
 // depth a frame (r.Lumen.ScreenProbeGather.Temporal.RelativeSpeedDifferenceToConsiderLightingMoving);
@@ -374,7 +419,7 @@ bool lampMoved(vec3 p) {
 }
 uniform usampler2D  uRayInfo;
 uniform samplerCube uSky;
-uniform int   uHasSky, uSteps, uCone, uRcOn;
+uniform int   uHasSky, uSteps, uCone, uRcOn, uNear;
 uniform float uSkyLod, uSkyScale, uHistoryScale, uFraction, uThickness, uMaxDistance, uMaxRay, uPixelScale;
 uniform mat4  uViewProj, uPrevViewProj;
 uniform vec2  uProj;
@@ -431,14 +476,22 @@ void main() {
             if (1.0 / mix(w0, w1, m) - sceneAhead(mix(s0, s1, m)) > 0.0) b = m; else a = m;
         }
         float th  = DIST_AT(b);
-        vec4  was = uPrevViewProj * vec4(o + d * th, 1.0);
+        // Where what is there was last frame, and whether that is what the last picture shows there
+        // (its depth then against the one expected: r.Lumen.ScreenProbeGather.ScreenTraces.
+        // HistoryDepthTestRelativeThickness): of what something stood in front of there is no picture,
+        // and the light comes from the voxels. Near the screen's edges fewer and fewer rays count.
+        vec2  hit = mix(s0, s1, b);
+        vec3  by  = textureLod(uMoved, hit, 0.0).xyz;
+        vec4  was = uPrevViewProj * vec4(o + d * th - by, 1.0);
         vec2  old = was.xy / max(was.w, 1e-4) * 0.5 + 0.5;
-        if (was.w > 0.05 && all(greaterThan(old, vec2(0.002))) && all(lessThan(old, vec2(0.998)))) {
-            light = textureLod(uHistory, old, 0.0).rgb * uHistoryScale;
-            dist  = th;
-            done  = !any(isnan(light)) && !any(isinf(light));
-            float hitSpeed = max(-textureLod(uSceneNormal, mix(s0, s1, b), 0.0).w, 0.0);
-            moving = abs(pn.w - hitSpeed) / max(pp.w, 1.0) > uMovingSpeed || lampMoved(o + d * th);
+        if (was.w > 0.05 && min(edgeFade(hit), edgeFade(old)) >= max(grain, 1e-3)) {
+            float then = textureLod(uHistoryGeo, old, 0.0).w;
+            if (then > 0.0 && abs(1.0 / then - 1.0 / was.w) < uHistoryDepth * mix(0.5, 2.0, grain)) {
+                light = textureLod(uHistory, old, 0.0).rgb * uHistoryScale;
+                dist  = th;
+                done  = !any(isnan(light)) && !any(isinf(light));
+                moving = abs(pn.w - length(by)) / max(pp.w, 1.0) > uMovingSpeed || lampMoved(o + d * th);
+            }
         }
         break;
     }
@@ -454,13 +507,16 @@ void main() {
         vec3  cached;
         float reach;
         bool  cache = uRcOn == 1 && rcSample(pp.xyz, d, cached, reach);
-        float from  = max(vs, DIST_AT(seen) - 2.0 * vs);
+        // (From the surface itself, what it meets told by its plane; NearPlanes off: from a voxel out
+        // and a voxel on, whole voxels, as before.)
+        float from  = max(uNear == 1 ? 0.0 : vs, DIST_AT(seen) - 2.0 * vs);
+        vec3  off   = pp.xyz + n * (uNear == 1 ? bias : vs);
         if (cache && from >= reach) {
             light = cached, dist = uMaxDistance, done = true, src = 3;
-        } else if (voxMarch(pp.xyz + n * vs, d, from, cache ? reach : uMaxDistance, lv, cell, th)) {
+        } else if (voxMarchNear(off, d, uNear == 1 ? 1.0e6 : 0.0, from, cache ? reach : uMaxDistance, lv, cell, th)) {
             // (the cone's half angle: each of the mip's texels as much of the sphere, as Lumen's)
             float tanHalf = sqrt(max(2.0 * mip * mip - 1.0, 0.0)) / max(mip * mip - 1.0, 1e-3);
-            vec3  inside  = pp.xyz + n * vs + d * (th + 0.05 * voxSize(lv));
+            vec3  inside  = off + d * (th + 0.05 * voxSize(lv));
             light = uCone == 1 ? voxRadianceCone(lv, cell, inside, d, tanHalf * th) : voxRadiance(lv, cell, d);
             dist  = th;
             done  = true, src = 2;
@@ -514,11 +570,8 @@ void main() {
         float mip;
         rayInfo(texelFetch(uRayInfo, probe * 8 + t, 0).r, texel, mip);
         vec2  g   = (texel + rayJitter(probe)) * (8.0 / mip) - 0.5;
-        // (the dither's own 8 points in turn, half a cycle on from the rays': Lumen's
-        // BlueNoiseVec2(tile, RayDirectionFrameIndex + half the noise's depth))
-        uint  i   = (uFrame + 4u) % 8u;
-        uint  h   = pcg(uint(probe.x) * 9781u + pcg(uint(probe.y) + 0x5bd1e995u));
-        vec2  rnd = vec2(fract(float(i) / 8.0 + float(h & 0xFFFFu) / 65536.0), float((bitfieldReverse(i) >> 16u) ^ (h >> 16u)) / 65536.0);
+        // (the dither: another place of the noise and other steps, so that it does not go with the rays')
+        vec2  rnd = fract(blueNoise(probe + ivec2(17, 11)) + float(uFrame % 1024u) * vec2(0.6180339887, 0.4142135624));
         ivec2 q   = octWrap(ivec2(floor(g)) + ivec2(greaterThanEqual(fract(g), rnd)));
         uint  k   = uint(q.y * 8 + q.x);
         vec3  l   = r.rgb * (8.0 / mip) * (8.0 / mip);
@@ -570,6 +623,7 @@ layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
 uniform sampler2D uRaysIn, uProbePos, uProbeMoving, uProbeScreen;
 uniform ivec2 uProbes;
 uniform int   uTile;
+uniform float uFilterAngle;
 void main() {
     ivec2 probe = ivec2(gl_WorkGroupID.xy), t = ivec2(gl_LocalInvocationID.xy), at = probe * 8 + t;
     vec4  me    = texelFetch(uRaysIn, at, 0);
@@ -597,7 +651,7 @@ void main() {
             vec3  hit  = qp.xyz + d * (has ? min(other.a, me.a) : other.a);
             vec3  to   = hit - pp.xyz;
             float cosA = dot(to, d) / max(length(to), 1e-6);
-            w *= clamp(1.0 - acos(clamp(cosA, -1.0, 1.0)) / radians(10.0), 0.0, 1.0);
+            w *= clamp(1.0 - acos(clamp(cosA, -1.0, 1.0)) / radians(uFilterAngle), 0.0, 1.0);
         }
         sum += other.rgb * w;
         ws += w;
@@ -822,10 +876,11 @@ layout(rgba16f, binding = 1) uniform writeonly image2D uOutGeo;
 layout(r16f, binding = 2) uniform writeonly image2D uOutFrames;
 layout(rgba16f, binding = 3) uniform writeonly image2D uOutSpec;
 // r: how much the light shown changed from the history, of the history; g: the frames kept, of
-// uMaxFrames; b: the fast update amount; a: 1 where the history was lost.
+// uMaxFrames; b: the fast update amount; a: 1 where the history was lost (0.75: and begun from its surroundings').
 layout(rgba16f, binding = 4) uniform writeonly image2D uOutDebug;
-uniform sampler2D uNow, uHistory, uHistoryGeo, uDepth, uNormal, uAo, uFrames, uNowSpec, uHistorySpec;
-uniform mat4  uInvViewProj, uPrevViewProj;
+uniform sampler2D uNow, uHistory, uHistoryGeo, uDepth, uNormal, uAo, uFrames, uNowSpec, uHistorySpec, uMoved;
+uniform mat4  uInvViewProj, uPrevViewProj, uPrevInvViewProj;
+uniform int   uBorrow;
 uniform vec2  uProj;
 uniform ivec2 uScreen;
 uniform float uHistoryScale, uHistoryDistance, uFastFraction, uMaxFast;
@@ -860,11 +915,13 @@ void main() {
     float fast = clamp(nowM.a / uFastFraction, 0.0, 1.0);
     fast = clamp(min((fast - 0.2) / 0.8, uMaxFast), 0.0, 1.0);
     float fastNow = fast;
+    bool  lost = false, borrowed = false;
     if (uHistoryValid == 1) {
-        vec4 was = uPrevViewProj * vec4(p, 1.0);
+        // (where the surface was: what moved by itself is followed)
+        vec4 was = uPrevViewProj * vec4(p - texelFetch(uMoved, px, 0).xyz, 1.0);
         vec2 old = was.xy / max(was.w, 1e-4) * 0.5 + 0.5;
+        float noise = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))) + float(uFrame % 64u) * 0.618034);
         if (was.w > 0.05 && all(greaterThan(old, vec2(0.0))) && all(lessThan(old, vec2(1.0)))) {
-            float noise = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))) + float(uFrame % 64u) * 0.618034);
             float limit = uHistoryDistance * mix(0.5, 1.5, noise) / clamp(dot(normalize(uEye - p), n), 0.1, 1.0);
             vec2  at = old * vec2(uScreen) - 0.5;
             ivec2 b  = ivec2(floor(at));
@@ -881,6 +938,42 @@ void main() {
                     hadS += texelFetch(uHistorySpec, q, 0).rgb * k;
                     had += h.rgb * k, aoHad += h.a * k, frames += (v - 32.0 * fa) * k, fastHad += fa / 15.0 * k, ws += k;
                 }
+        }
+        lost = ws <= 1e-3;
+        if (lost && uBorrow == 1 && was.w > 0.05) {
+            // Something stood in front of it, or it was off the screen: there is no history of it, and one
+            // frame's light is off by a third in patches. Begun from that alone, each strip a moving body
+            // uncovered stood out beside the wall it belongs to: its outline, again and again behind it.
+            // It is begun from the light the same surface had round about (the same plane and normal),
+            // the nearest and the longest gathered counting most, on five rings of up to 96 pixels.
+            vec3 then = p - texelFetch(uMoved, px, 0).xyz;
+            vec2 mid  = old * vec2(uScreen);
+            float sum = 0.0;
+            for (int r = 0; r < 5; ++r) {
+                float reach = 6.0 * float(1 << r) * mix(0.75, 1.25, fract(noise * 7.31 + 0.37 * float(r)));
+                for (int k = 0; k < 12; ++k) {  // (turned and stretched by chance: the rings do not show)
+                    float a = 6.2831853 * (float(k) + noise + 0.5 * float(r & 1)) / 12.0;
+                    ivec2 q = ivec2(floor(mid + reach * vec2(cos(a), sin(a))));
+                    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uScreen))) continue;
+                    vec4 g = texelFetch(uHistoryGeo, q, 0);
+                    if (g.w <= 0.0 || dot(g.xyz, n) < 0.95) continue;
+                    vec4 h = uPrevInvViewProj * vec4((vec2(q) + 0.5) / vec2(uScreen) * 2.0 - 1.0, uProj.y / g.w - uProj.x, 1.0);
+                    if (abs(dot(h.xyz / h.w - then, n)) > 0.01 * was.w) continue;
+                    float v = texelFetch(uFrames, q, 0).r, kf = v - 32.0 * floor(v / 32.0);
+                    float by = kf * kf / (reach * reach);
+                    had += texelFetch(uHistory, q, 0).rgb * by, hadS += texelFetch(uHistorySpec, q, 0).rgb * by;
+                    frames += kf * by, sum += by;
+                }
+            }
+            if (sum > 1e-5) {
+                // One surface, but not one light: the ground goes on through a door, and what came into
+                // view outside had the room's light on it. The more it differs from this frame's own (off by
+                // a third at most, but for that) the less of it is kept.
+                vec3  a   = had / sum * uHistoryScale, d = abs(a - now);
+                float off = max(max(d.r, d.g), d.b) / max(max(max(max(a.r, a.g), a.b), max(max(now.r, now.g), now.b)), 1e-5);
+                had /= sum, hadS /= sum, ws = 1.0, borrowed = true;
+                frames = min(frames / sum, 0.6 * float(uMaxFrames)) * (1.0 - smoothstep(0.3, 0.6, off));
+            }
         }
     }
     vec3  result = now;
@@ -903,7 +996,7 @@ void main() {
             }
         m1 /= 9.0, m2 /= 9.0;
         float dev = sqrt(max(m2 - m1 * m1, 0.0));
-        ao = mix(clamp(aoHad / ws, m1 - dev, m1 + dev), aoNow, 1.0 / (1.0 + kept));
+        if (!borrowed) ao = mix(clamp(aoHad / ws, m1 - dev, m1 + dev), aoNow, 1.0 / (1.0 + kept));
         if (uStatsOn == 1) {
             // (Sums, read as one over the other: the change for the light there is, not for the dark.)
             float h = spLum(had * uHistoryScale);
@@ -918,10 +1011,10 @@ void main() {
         atomicAdd(uStats[0], 1u);
         atomicAdd(uStats[8], uint(clamp(ao, 0.0, 1.0) * 1000.0 + 0.5));
         atomicAdd(uStats[9], uint(clamp(aoNow, 0.0, 1.0) * 1000.0 + 0.5));
-        if (uHistoryValid == 1 && ws <= 1e-3) atomicAdd(uStats[1], 1u);
+        if (lost) atomicAdd(uStats[1], 1u);
         if (fast > 0.0) atomicAdd(uStats[15], 1u);
     }
-    imageStore(uOutDebug, px, vec4(changed, kept / float(uMaxFrames), fast, uHistoryValid == 1 && ws <= 1e-3 ? 1.0 : 0.0));
+    imageStore(uOutDebug, px, vec4(changed, kept / float(uMaxFrames), fast, lost ? (borrowed ? 0.75 : 1.0) : 0.0));
     imageStore(uOut, px, vec4(result, ao));
     imageStore(uOutSpec, px, vec4(nowS, 1.0));
     imageStore(uOutGeo, px, vec4(n, ahead));
@@ -1007,15 +1100,23 @@ void main() {
 const char* kGatherView = R"(
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
-uniform sampler2D uDepth, uSource, uDebug, uNormal;
+uniform sampler2D uDepth, uSource, uDebug, uNormal, uPicture, uGi, uMoved, uVoxels, uAge;
 uniform ivec2 uScreen, uProbes;
+uniform vec2  uProj;
 uniform int   uView, uTile;
+float spLum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+float aheadAt(ivec2 q) { return uProj.y / (texelFetch(uDepth, q, 0).r * 2.0 - 1.0 + uProj.x); }
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(px, uScreen))) return;
-    if (texelFetch(uDepth, px, 0).r >= 0.99999) { imageStore(uOut, px, vec4(0.0)); return; }
+    if (texelFetch(uDepth, px, 0).r >= 0.99999) { imageStore(uOut, px, vec4(texelFetch(uPicture, px, 0).rgb, 1.0)); return; }
     vec3 shown = vec3(0.0);
-    if (uView == 10) {
+    vec4 gi    = texelFetch(uGi, px, 0), d = texelFetch(uDebug, px, 0);
+    if (uView == 1) shown = gi.rgb;
+    else if (uView == 4) shown = vec3(gi.a);
+    else if (uView == 5) shown = gi.rgb * gi.a;
+    else if (uView == 2 || uView == 3 || uView == 6) shown = texelFetch(uVoxels, px, 0).rgb;
+    else if (uView == 10) {
         vec3 n = texelFetch(uNormal, px, 0).xyz;
         shown  = any(isnan(n)) ? vec3(1.0, 0.0, 1.0) : dot(n, n) < 1e-4 ? vec3(1.0, 0.0, 0.0) : normalize(n) * 0.5 + 0.5;
     } else if (uView == 7) {
@@ -1027,13 +1128,32 @@ void main() {
                 if (s > 0) from[s - 1] += 1.0;
             }
         shown = vec3(from.x, from.y + from.z, from.w) / max(from.x + from.y + from.z + from.w, 1.0);
-    } else {
-        vec4 d = texelFetch(uDebug, px, 0);
-        if (uView == 8) {
-            float h = clamp(d.r * 5.0, 0.0, 1.0);
-            shown = vec3(min(h * 2.0, 1.0), max(h * 2.0 - 1.0, 0.0), 0.0);
-        } else shown = d.a > 0.5 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, d.g, d.b);
-    }
+    } else if (uView == 11) {
+        // What was uncovered in the last 32 frames, against the same surface round it that was not: the
+        // rest is plain grey, so that only a trail has a colour.
+        float ahead = aheadAt(px), sum = 0.0, w = 0.0;
+        vec3  mine  = normalize(texelFetch(uNormal, px, 0).xyz);
+        shown = vec3(0.10 + 0.10 * abs(mine.y) + 0.05 * abs(mine.x));
+        if (texelFetch(uAge, px, 0).g < 32.0) {
+            for (int r = 0; r < 6; ++r)
+                for (int k = 0; k < 16; ++k) {
+                    float a = 6.2831853 * (float(k) + 0.5 * float(r & 1)) / 16.0, reach = 6.0 * float(1 << r);
+                    ivec2 q = px + ivec2(reach * vec2(cos(a), sin(a)));
+                    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uScreen)) || texelFetch(uAge, q, 0).g < 32.0) continue;
+                    if (dot(texelFetch(uNormal, q, 0).xyz, mine) < 0.95 || abs(aheadAt(q) - ahead) > 0.002 * reach * ahead) continue;
+                    sum += spLum(texelFetch(uGi, q, 0).rgb) / (reach * reach), w += 1.0 / (reach * reach);
+                }
+            float off = w > 0.0 ? clamp((spLum(gi.rgb) * w / max(sum, 1e-6) - 1.0) / 0.2, -1.0, 1.0) : 0.0;
+            shown += off > 0.0 ? vec3(off, 0.0, 0.0) : vec3(0.0, -0.4 * off, -off);
+        }
+    } else if (uView == 12) {
+        float by = length(texelFetch(uMoved, px, 0).xyz);
+        shown = d.a > 0.9 ? vec3(1.0, 0.0, 0.0) : d.a > 0.5 ? vec3(1.0, 0.35, 0.0) : vec3(0.9, 0.7, 0.0) * (1.0 - clamp(d.g, 0.0, 1.0));
+        shown += vec3(0.0, 0.0, clamp(sqrt(by * 50.0), 0.0, 1.0));
+    } else if (uView == 8) {
+        float h = clamp(d.r * 5.0, 0.0, 1.0);
+        shown = vec3(min(h * 2.0, 1.0), max(h * 2.0 - 1.0, 0.0), 0.0);
+    } else shown = d.a > 0.5 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, d.g, d.b);
     imageStore(uOut, px, vec4(shown, 1.0));
 }
 )";
@@ -1076,7 +1196,7 @@ bool ScreenProbeGather::Init() {
     mark_      = Make(common + kMark, "adaptive mark");
     spawn_     = Make(common + kSpawn, "adaptive spawn");
     generate_  = Make(common + kGenerate, "rays");
-    trace_     = Make("#define SE_VOXELS\n" + std::string(gi::VoxelLighting::TraceGlsl()) + gi::RadianceCache::SampleGlsl() + common + kTrace, "trace");
+    trace_     = Make("#define SE_VOXELS\n" + std::string(gi::VoxelLighting::TraceGlsl()) + gi::VoxelLighting::NearGlsl() + gi::RadianceCache::SampleGlsl() + common + kTrace, "trace");
     traceScreen_ = Make(common + kTrace, "screen trace");
     composite_ = Make(common + kComposite, "composite");
     filter_    = Make(common + kFilter, "filter");
@@ -1094,7 +1214,7 @@ bool ScreenProbeGather::Init() {
 void ScreenProbeGather::Destroy() {
     if (statsBuffer_) glDeleteBuffers(1, &statsBuffer_), statsBuffer_ = 0;
     if (adaptiveBuffer_) glDeleteBuffers(1, &adaptiveBuffer_), adaptiveBuffer_ = 0;
-    for (uint32_t* t : {&probePos_[0], &probePos_[1], &probeNormal_, &rayInfo_, &rays_[0], &rays_[1], &rays_[2], &rays_[3], &sh_, &now_, &history_[0], &history_[1], &geo_[0], &geo_[1], &aoNow_, &frames_[0], &frames_[1], &moving_, &probeMoving_, &specNow_, &spec_[0], &spec_[1], &probeScreen_, &tileHeader_, &tileList_, &placeMask_, &source_, &debug_, &view_})
+    for (uint32_t* t : {&probePos_[0], &probePos_[1], &probeNormal_, &rayInfo_, &rays_[0], &rays_[1], &rays_[2], &rays_[3], &sh_, &now_, &history_[0], &history_[1], &geo_[0], &geo_[1], &aoNow_, &frames_[0], &frames_[1], &moving_, &probeMoving_, &specNow_, &spec_[0], &spec_[1], &probeScreen_, &tileHeader_, &tileList_, &placeMask_, &source_, &debug_, &view_, &viewOut_})
         if (*t) glDeleteTextures(1, t), *t = 0;
     width_ = height_ = 0;
     historyValid_ = probeHistory_ = false;
@@ -1131,7 +1251,8 @@ void ScreenProbeGather::Resize(int width, int height) {
     moving_ = Make2D(GL_R8, probesX_ * 8, totalY_ * 8);
     source_ = Make2D(GL_R8, probesX_ * 8, totalY_ * 8);
     debug_  = Make2D(GL_RGBA16F, width, height);
-    view_   = Make2D(GL_RGBA16F, width, height);
+    view_    = Make2D(GL_RGBA16F, width, height);
+    viewOut_ = Make2D(GL_RGBA16F, width, height);
     probeMoving_ = Make2D(GL_R16F, probesX_, totalY_);
     specNow_ = Make2D(GL_RGBA16F, width, height);
     for (uint32_t& s : spec_) s = Make2D(GL_RGBA16F, width, height);
@@ -1139,11 +1260,10 @@ void ScreenProbeGather::Resize(int width, int height) {
 }
 
 bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const gi::VoxelLighting* voxels) {
-    if (width <= 0 || height <= 0 || !in.Depth || !in.Normal || !in.History) return false;
+    if (width <= 0 || height <= 0 || !in.Depth || !in.Normal || !in.History || !in.Moved) return false;
     if (!ready_ && !Init()) return false;
     Resize(width, height);
     ++frame_;
-    overlay_ = false;
     const uint32_t jitterFrame = config_.Jitter ? frame_ : 0u;
     if (!statsBuffer_) {
         const uint32_t zero[20] = {};
@@ -1168,8 +1288,8 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     glBindImageTexture(2, probeScreen_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RG32F);
     glBindImageTexture(3, tileHeader_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32UI);
     glUniform2i(glGetUniformLocation(place_->GetID(), "uTotal"), probesX_, totalY_);
-    Bind2D(0, in.Depth), Bind2D(1, in.Normal);
-    place_->SetInt("uDepth", 0), place_->SetInt("uNormal", 1);
+    Bind2D(0, in.Depth), Bind2D(1, in.Normal), Bind2D(2, in.Moved);
+    place_->SetInt("uDepth", 0), place_->SetInt("uNormal", 1), place_->SetInt("uMoved", 2);
     place_->SetMat4("uInvViewProj", inv);
     place_->SetVec2("uProj", proj);
     place_->SetInt("uTile", tile);
@@ -1211,8 +1331,8 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
                 glBindImageTexture(3, tileHeader_, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
                 glBindImageTexture(4, tileList_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32UI);
                 glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, adaptiveBuffer_);
-                Bind2D(0, in.Depth), Bind2D(1, in.Normal), Bind2D(2, placeMask_);
-                s->SetInt("uDepth", 0), s->SetInt("uNormal", 1), s->SetInt("uMask", 2);
+                Bind2D(0, in.Depth), Bind2D(1, in.Normal), Bind2D(2, placeMask_), Bind2D(3, in.Moved);
+                s->SetInt("uDepth", 0), s->SetInt("uNormal", 1), s->SetInt("uMask", 2), s->SetInt("uMoved", 3);
                 s->SetInt("uCapacity", probesX_ * (totalY_ - probesY_));
             }
             s->Dispatch(probesX_, probesY_, 1);
@@ -1225,6 +1345,8 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     Bind2D(0, probePos), Bind2D(1, probeNormal_), Bind2D(2, in.Depth), Bind2D(3, in.Normal);
     Bind2D(4, probePos_[1 - pos_]), Bind2D(5, rays_[finalRays_]), Bind2D(6, probeScreen_);
     generate_->SetInt("uProbeScreen", 6);
+    Bind2D(7, in.Moved);
+    generate_->SetInt("uMoved", 7);
     generate_->SetInt("uProbePos", 0), generate_->SetInt("uProbeNormal", 1), generate_->SetInt("uDepth", 2);
     generate_->SetInt("uNormal", 3), generate_->SetInt("uHistPos", 4), generate_->SetInt("uHistRays", 5);
     generate_->SetMat4("uInvViewProj", inv);
@@ -1258,6 +1380,8 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     trace.Bind();
     if (&trace == trace_.get()) {
         voxels->Bind(trace, 6);
+        voxels->BindNear(trace, 14);
+        trace.SetInt("uNear", config_.NearPlanes ? 1 : 0);
         trace.SetInt("uRcOn", cacheOn ? 1 : 0);
         if (cache_) cache_->Bind(trace, 8);
     }
@@ -1265,16 +1389,17 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     glBindImageTexture(1, moving_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);
     glBindImageTexture(2, source_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);
     trace.SetInt("uStatsOn", config_.Stats ? 1 : 0);
-    Bind2D(12, in.Normal);
-    trace.SetInt("uSceneNormal", 12);
+    Bind2D(12, in.Moved), Bind2D(13, geo_[cur_]);  // (geo_: the last frame's still)
+    trace.SetInt("uMoved", 12), trace.SetInt("uHistoryGeo", 13);
+    trace.SetFloat("uHistoryDepth", config_.HistoryDepth);
     trace.SetFloat("uMovingSpeed", config_.MovingSpeed);
     const int moved = config_.FastUpdate ? std::clamp(in.MovedCount, 0, 8) : 0;
     trace.SetInt("uMovedCount", moved);
     for (int i = 0; i < moved; ++i) {
         const std::string at = "[" + std::to_string(i) + "]";
-        trace.SetVec4("uMovedPos" + at, in.Moved[i].PosRange);
-        trace.SetVec4("uMovedDir" + at, in.Moved[i].DirCone);
-        trace.SetVec4("uMovedBy" + at, in.Moved[i].By);
+        trace.SetVec4("uMovedPos" + at, in.MovedLamps[i].PosRange);
+        trace.SetVec4("uMovedDir" + at, in.MovedLamps[i].DirCone);
+        trace.SetVec4("uMovedBy" + at, in.MovedLamps[i].By);
     }
     Bind2D(0, probePos), Bind2D(1, probeNormal_), Bind2D(2, in.Depth), Bind2D(3, in.History), Bind2D(5, rayInfo_);
     trace.SetInt("uProbePos", 0), trace.SetInt("uProbeNormal", 1), trace.SetInt("uDepth", 2), trace.SetInt("uHistory", 3);
@@ -1326,6 +1451,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     Bind2D(2, probeMoving_), Bind2D(3, probeScreen_);
     filter_->SetInt("uProbeScreen", 3);
     filter_->SetInt("uTile", tile);
+    filter_->SetFloat("uFilterAngle", std::max(1.0f, config_.FilterAngle));
     glUniform2i(glGetUniformLocation(filter_->GetID(), "uProbes"), probesX_, probesY_);
     glUniform1ui(glGetUniformLocation(filter_->GetID(), "uFrame"), jitterFrame);
     Bind2D(1, probePos);
@@ -1396,9 +1522,12 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     Bind2D(0, now_), Bind2D(1, history_[prev]), Bind2D(2, geo_[prev]), Bind2D(3, in.Depth), Bind2D(4, in.Normal);
     Bind2D(5, aoNow_), Bind2D(6, frames_[prev]);
     temporal_->SetInt("uNow", 0), temporal_->SetInt("uHistory", 1), temporal_->SetInt("uHistoryGeo", 2), temporal_->SetInt("uDepth", 3), temporal_->SetInt("uNormal", 4);
-    temporal_->SetInt("uAo", 5), temporal_->SetInt("uFrames", 6);
+    Bind2D(9, in.Moved);
+    temporal_->SetInt("uAo", 5), temporal_->SetInt("uFrames", 6), temporal_->SetInt("uMoved", 9);
     temporal_->SetMat4("uInvViewProj", inv);
     temporal_->SetMat4("uPrevViewProj", in.PrevViewProj);
+    temporal_->SetMat4("uPrevInvViewProj", glm::inverse(in.PrevViewProj));
+    temporal_->SetInt("uBorrow", config_.Borrow ? 1 : 0);
     temporal_->SetVec2("uProj", proj);
     temporal_->SetFloat("uHistoryScale", in.HistoryScale);
     temporal_->SetInt("uMaxFrames", std::max(1, config_.MaxFrames));
@@ -1432,20 +1561,6 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
         glUniform2i(glGetUniformLocation(surface_->GetID(), "uScreen"), width, height);
         surface_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
         glMemoryBarrier(wrote | GL_BUFFER_UPDATE_BARRIER_BIT);
-        overlay_ = voxelView;
-    }
-    if (view >= 7 && view <= 10 && gatherView_) {
-        gatherView_->Bind();
-        glBindImageTexture(0, view_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-        Bind2D(0, in.Depth), Bind2D(1, source_), Bind2D(2, debug_), Bind2D(3, in.Normal);
-        gatherView_->SetInt("uDepth", 0), gatherView_->SetInt("uSource", 1), gatherView_->SetInt("uDebug", 2), gatherView_->SetInt("uNormal", 3);
-        gatherView_->SetInt("uView", view);
-        gatherView_->SetInt("uTile", tile);
-        glUniform2i(glGetUniformLocation(gatherView_->GetID(), "uScreen"), width, height);
-        glUniform2i(glGetUniformLocation(gatherView_->GetID(), "uProbes"), probesX_, probesY_);
-        gatherView_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-        glMemoryBarrier(wrote);
-        overlay_ = true;
     }
     if (config_.Stats) {
         uint32_t       c[20] = {};
@@ -1481,6 +1596,24 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     glActiveTexture(GL_TEXTURE0);
     historyValid_ = true;
     return true;
+}
+
+uint32_t ScreenProbeGather::DrawView(const Inputs& in, uint32_t picture, uint32_t gi, uint32_t age) {
+    if (config_.DebugView <= 0 || !gatherView_ || !ready_ || !picture || !gi) return 0;
+    gatherView_->Bind();
+    glBindImageTexture(0, viewOut_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    const char*    names[] = {"uDepth", "uSource", "uDebug", "uNormal", "uPicture", "uGi", "uMoved", "uVoxels", "uAge"};
+    const uint32_t maps[]  = {in.Depth, source_, debug_, in.Normal, picture, gi, in.Moved, view_, age ? age : frames_[cur_]};
+    for (int i = 0; i < 9; ++i) Bind2D(i, maps[i]), gatherView_->SetInt(names[i], i);
+    gatherView_->SetInt("uView", config_.DebugView);
+    gatherView_->SetInt("uTile", std::max(4, config_.TileSize));
+    gatherView_->SetVec2("uProj", glm::vec2(in.Projection[2][2], in.Projection[3][2]));
+    glUniform2i(glGetUniformLocation(gatherView_->GetID(), "uScreen"), width_, height_);
+    glUniform2i(glGetUniformLocation(gatherView_->GetID(), "uProbes"), probesX_, probesY_);
+    gatherView_->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
+    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+    glActiveTexture(GL_TEXTURE0);
+    return viewOut_;
 }
 
 }  // namespace se

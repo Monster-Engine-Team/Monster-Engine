@@ -4,10 +4,12 @@ layout(location = 0) out vec4 gPosition;
 layout(location = 1) out vec4 gNormal;
 layout(location = 2) out vec4 gAlbedo;
 layout(location = 3) out vec4 gEmissive;
+layout(location = 4) out vec4 gMoved;  // how far the surface went since the last frame (m, world space)
 
 in vec3 v_WorldPos;
 in vec3 v_Normal;
 in vec2 v_TexCoord;
+in vec3 v_Moved;
 
 uniform sampler2D uAlbedoTex;
 uniform sampler2D uEmissiveTex;
@@ -20,6 +22,7 @@ uniform float uEmissiveFactor;
 uniform float uSpeed;
 
 void main() {
+    gMoved = vec4(v_Moved, 1.0);
     gPosition = vec4(v_WorldPos, 1.0);
     gNormal = vec4(normalize(v_Normal), -max(uSpeed, 0.0));
     

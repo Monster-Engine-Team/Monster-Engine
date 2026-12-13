@@ -4,8 +4,10 @@
 // renderer runs it on the screen probes' light before the surfaces' colours are on it. Lumen counts
 // on TSR, after it, for this: where the probes cut their own history short (what moves) and where
 // each pixel takes one probe at random, the noise left is a pixel wide, and here it is averaged away.
-// Each pixel: where its surface was last frame (from its depth, the nearest of the nine round it;
-// what moves by itself is not followed, the clamp below lets go of it), the history there (read by a
+// Each pixel: where its surface was last frame (from its depth, and
+// how far it moved by itself: the G-buffer's movement), the history there, with Surfaces only if
+// that was the same surface (as far ahead as it should have been; else something stood in front of it and the history
+// begins again, with an even share of each frame until CurrentWeight is less) (read by a
 // Catmull-Rom curve), held within the nine pixels round it now (their mean and 1.25 deviations each
 // way, in YCoCg, and no further than their least and greatest), and CurrentWeight of the new
 // picture, both weighed by 1 / (1 + luminance) so a spark does not stay. Alpha is passed through.
@@ -25,20 +27,26 @@ class TemporalResolve {
     TemporalResolve& operator=(const TemporalResolve&) = delete;
 
     // color: this frame's picture (rgba16f, pre-exposed); depth: its depth buffer; preExposure: what
-    // the picture is multiplied by. False: nothing was made (GetTexture is not this frame's).
-    bool     Execute(int width, int height, uint32_t color, uint32_t depth, const glm::mat4& viewProj, float preExposure);
+    // the picture is multiplied by; moved: how far each pixel's surface went since the last frame
+    // (GBufferPass::GetMovedTexture). False: nothing was made (GetTexture is not this frame's).
+    bool     Execute(int width, int height, uint32_t color, uint32_t depth, uint32_t moved, const glm::mat4& viewProj, float preExposure);
     uint32_t GetTexture() const { return texture_[cur_]; }
+    // Red: how far ahead each surface is (m); green: for how many frames it has been in sight (to 64).
+    uint32_t GetMemory() const { return memory_[cur_]; }
     void     Reset() { valid_ = false; }
     void     Shutdown();
     float&   CurrentWeight() { return currentWeight_; }
     // The new picture's share where a pixel moves 40 px a frame or more (0: CurrentWeight everywhere).
     float&   MovingWeight() { return movingWeight_; }
+    // The picture is light gathered by chance, not a finished one: only pixels of the same surface are
+    // read from the history, and one that lost its own begins from its neighbours' mean.
+    bool&    Surfaces() { return surfaces_; }
 
    private:
     std::shared_ptr<ComputeShader> shader_;
-    uint32_t  texture_[2] = {0, 0};
+    uint32_t  texture_[2] = {0, 0}, memory_[2] = {0, 0};
     int       width_ = 0, height_ = 0, cur_ = 0;
-    bool      valid_ = false, failed_ = false;
+    bool      valid_ = false, failed_ = false, surfaces_ = false;
     float     currentWeight_ = 0.1f, movingWeight_ = 0.0f, wasPreExposure_ = 1.0f;
     glm::mat4 wasViewProj_{1.0f};
 };

@@ -314,6 +314,7 @@ void SceneRenderer::Shutdown() {
         if (v->buffer != 0) glDeleteBuffers(1, &v->buffer), v->buffer = 0;
     depthSpan_.Release(), sceneSpan_.Release(), afterSpan_.Release(), prepassSpan_.Release(), localGiSpan_.Release();
     if (particleVbo_ != 0) glDeleteBuffers(1, &particleVbo_), particleVbo_ = 0;
+    if (lastBoneBuffer_ != 0) glDeleteBuffers(1, &lastBoneBuffer_), lastBoneBuffer_ = 0;
     if (particleVao_ != 0) glDeleteVertexArrays(1, &particleVao_), particleVao_ = 0;
     if (depthCopyVao_ != 0) glDeleteVertexArrays(1, &depthCopyVao_), depthCopyVao_ = 0;
     depthCopyShader_.reset();
@@ -686,6 +687,7 @@ void SceneRenderer::RenderLightPasses() {
                 // side: for checks of what the voxels' size does. SetGiVoxels over both.)
                 gi::VoxelLightingConfig voxelConfig;
                 if (const char* v = std::getenv("SE_GI_VOXEL")) voxelConfig.FinestVoxel = std::max(0.02f, static_cast<float>(std::atof(v)));
+                if (const char* v = std::getenv("SE_GI_BOUNCE")) voxelConfig.Bounce = v[0] != '0';  // (0: no light from surface to surface)
                 if (const char* v = std::getenv("SE_GI_VOXEL_RES")) voxelConfig.Resolution = std::clamp(std::atoi(v), 16, 256);
                 if (giVoxelSize_ > 0.0f) voxelConfig.FinestVoxel = std::max(0.02f, giVoxelSize_);
                 if (giVoxelRes_ > 0) voxelConfig.Resolution = std::clamp(giVoxelRes_, 16, 256);
@@ -740,6 +742,13 @@ void SceneRenderer::RenderLightPasses() {
                             std::memcpy(&bits, &world[c][r], sizeof bits);
                             h = (h ^ bits) * 1099511628211ull;
                         }
+                    // (and its colour and glow: changed in place, the voxels kept sending the old light)
+                    for (const glm::vec3& of : {m.Albedo, m.Glow})
+                        for (int c = 0; c < 3; ++c) {
+                            uint32_t bits;
+                            std::memcpy(&bits, &of[c], sizeof bits);
+                            h = (h ^ bits) * 1099511628211ull;
+                        }
                     plainSignature += h;
                 };
                 const glm::vec4 unknown(0.0f, 0.0f, 0.0f, -1.0f);
@@ -775,6 +784,7 @@ void SceneRenderer::RenderLightPasses() {
                 static thread_local std::vector<gi::VoxelLighting::Lamp> lamps;
                 lamps.clear();
                 for (const PointLightData& l : pointLights_) {
+                    if (!l.Gi) continue;
                     const float len = glm::length(l.Direction);
                     lamps.push_back({glm::vec4(l.Position, l.Range), glm::vec4(l.Color, l.Intensity),
                                      l.ConeCos <= -1.0f || len < 1e-5f ? glm::vec4(0.0f) : glm::vec4(l.Direction / len, 2.0f + std::min(l.ConeCos, 0.9999f)),
@@ -783,11 +793,13 @@ void SceneRenderer::RenderLightPasses() {
                 const auto& sun = sceneData_.directional_light;
                 voxelLighting_->SetGlow(screenProbeGlow_);
                 voxelLighting_->SetPlain(&plain, plainSignature);
+                voxelLighting_->SetSky(iblData_.PrefilteredCubemap, 0.35f * static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0)), iblData_.Intensity);
                 voxelLighting_->Update(Clusters(), glm::vec3(glm::inverse(sceneData_.ViewMatrix)[3]), -sun.Direction, sun.Color * sun.Intensity, lamps, preExposure_);
             }
             ScreenProbeGather::Inputs in;
             in.Depth        = gbuffer_->GetDepthTexture();
             in.Normal       = gbuffer_->GetNormalTexture();
+            in.Moved        = gbuffer_->GetMovedTexture();
             in.History      = historyTexture_;
             in.HistoryScale = preExposure_ / std::max(historyPreExposure_, 1e-12f);
             in.Sky          = iblData_.PrefilteredCubemap;
@@ -811,8 +823,8 @@ void SceneRenderer::RenderLightPasses() {
                         const float           turn = std::acos(std::clamp(glm::dot(dir, before[i].dir), -1.0f, 1.0f));
                         if ((by < 1e-4f && (len < 1e-5f || turn < 1e-4f)) || std::abs(BeamKind(l) - 1.0f) < 0.5f) continue;
                         const float cone = l.ConeCos <= -1.0f || len < 1e-5f ? -2.0f : std::min(l.ConeCos, 0.9999f);
-                        in.Moved[in.MovedCount++] = {glm::vec4(l.Position, l.Range), glm::vec4(dir, cone), glm::vec4(by, turn, 0.0f, 0.0f)};
-                        in.Moved[in.MovedCount++] = {glm::vec4(before[i].at, l.Range), glm::vec4(before[i].dir, cone), glm::vec4(by, turn, 0.0f, 0.0f)};
+                        in.MovedLamps[in.MovedCount++] = {glm::vec4(l.Position, l.Range), glm::vec4(dir, cone), glm::vec4(by, turn, 0.0f, 0.0f)};
+                        in.MovedLamps[in.MovedCount++] = {glm::vec4(before[i].at, l.Range), glm::vec4(before[i].dir, cone), glm::vec4(by, turn, 0.0f, 0.0f)};
                     }
                 }
                 before.resize(pointLights_.size());
@@ -836,12 +848,13 @@ void SceneRenderer::RenderLightPasses() {
             // finished picture the same resolve took a third of its detail while the eye moved).
             probeGiTexture_     = screenProbeReady_ ? screenProbes_->GetTexture() : 0;
             probeGiSpecTexture_ = screenProbeReady_ ? screenProbes_->GetSpecularTexture() : 0;
-            if (temporalResolveOn_ && screenProbeReady_ && !screenProbes_->Overlay()) {
+            if (temporalResolveOn_ && screenProbeReady_) {
                 if (!temporalResolve_) temporalResolve_ = std::make_unique<TemporalResolve>();
                 if (!temporalResolveSpec_) temporalResolveSpec_ = std::make_unique<TemporalResolve>();
+                temporalResolve_->Surfaces() = temporalResolveSpec_->Surfaces() = true;
                 const glm::mat4 viewProj = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
-                if (temporalResolve_->Execute(screenWidth_, screenHeight_, probeGiTexture_, gbuffer_->GetDepthTexture(), viewProj, preExposure_)) probeGiTexture_ = temporalResolve_->GetTexture();
-                if (temporalResolveSpec_->Execute(screenWidth_, screenHeight_, probeGiSpecTexture_, gbuffer_->GetDepthTexture(), viewProj, preExposure_))
+                if (temporalResolve_->Execute(screenWidth_, screenHeight_, probeGiTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), viewProj, preExposure_)) probeGiTexture_ = temporalResolve_->GetTexture();
+                if (temporalResolveSpec_->Execute(screenWidth_, screenHeight_, probeGiSpecTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), viewProj, preExposure_))
                     probeGiSpecTexture_ = temporalResolveSpec_->GetTexture();
             } else {
                 if (temporalResolve_) temporalResolve_->Reset();
@@ -1287,7 +1300,7 @@ void SceneRenderer::FinishFrame() {
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
             // (Where each pixel was is worked out without the jitter: with the eye still the history is
             // read at the same pixel, not between pixels, and stays sharp as it gathers the 8 places.)
-            if (taaResolve_->Execute(screenWidth_, screenHeight_, hdrColorTexture_, gbuffer_->GetDepthTexture(), taaPlainProjection_ * sceneData_.ViewMatrix, preExposure_))
+            if (taaResolve_->Execute(screenWidth_, screenHeight_, hdrColorTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), taaPlainProjection_ * sceneData_.ViewMatrix, preExposure_))
                 glCopyImageSubData(taaResolve_->GetTexture(), GL_TEXTURE_2D, 0, 0, 0, 0, hdrColorTexture_, GL_TEXTURE_2D, 0, 0, 0, 0, screenWidth_, screenHeight_, 1);
             glActiveTexture(GL_TEXTURE0);
         } else if (taaResolve_) {
@@ -1326,10 +1339,38 @@ void SceneRenderer::FinishFrame() {
             glBindTexture(GL_TEXTURE_2D, 0);
         }
 
+        // A debug view of the probes' light, over the finished picture and after that was kept for the
+        // next frame: the probes' rays read the kept one as light, and the surfaces are lit as always, so
+        // looking at the light does not change it. Steadied as the picture is.
+        if (screenProbeReady_ && screenProbes_ && screenProbes_->Config().DebugView > 0 && hdrColorTexture_ != 0) {
+            ScreenProbeGather::Inputs in;
+            in.Depth = gbuffer_->GetDepthTexture(), in.Normal = gbuffer_->GetNormalTexture(), in.Moved = gbuffer_->GetMovedTexture();
+            in.Projection = sceneData_.ProjectionMatrix;
+            if (uint32_t view = screenProbes_->DrawView(in, hdrColorTexture_, probeGiTexture_, temporalResolveOn_ && temporalResolve_ ? temporalResolve_->GetMemory() : 0)) {
+                const int kind = screenProbes_->Config().DebugView;
+                if (taaOn_ && (kind == 1 || kind == 4 || kind == 5)) {
+                    if (!viewResolve_) viewResolve_ = std::make_unique<TemporalResolve>();
+                    viewResolve_->CurrentWeight() = 0.04f;
+                    viewResolve_->MovingWeight()  = 0.2f;
+                    if (viewResolve_->Execute(screenWidth_, screenHeight_, view, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), taaPlainProjection_ * sceneData_.ViewMatrix, preExposure_))
+                        view = viewResolve_->GetTexture();
+                }
+                glCopyImageSubData(view, GL_TEXTURE_2D, 0, 0, 0, 0, hdrColorTexture_, GL_TEXTURE_2D, 0, 0, 0, 0, screenWidth_, screenHeight_, 1);
+            }
+            glActiveTexture(GL_TEXTURE0);
+        } else if (viewResolve_) {
+            viewResolve_->Reset();
+        }
+
         // Temporarily disable Bloom when debug mode is active
         auto* bloomPass = postProcessPipeline_->GetPass<BloomPass>();
         bool bloomWasEnabled = bloomPass ? bloomPass->IsEnabled() : false;
-        if (bloomPass && debugMode_ > 0) {
+        // (The probes' views that are colours, not light: the same from frame to frame, whatever the
+        // exposure does.)
+        const int  giView  = screenProbeReady_ && screenProbes_ ? screenProbes_->Config().DebugView : 0;
+        const bool colours = giView == 3 || giView == 4 || giView >= 6;
+        if (auto* tone = postProcessPipeline_->GetPass<TonemappingPass>()) tone->SetFixedExposure(colours ? 1.0f : 0.0f);
+        if (bloomPass && (debugMode_ > 0 || colours)) {
             bloomPass->SetEnabled(false);
         }
         
@@ -1899,7 +1940,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
         glActiveTexture(GL_TEXTURE0);
         shader.setInt("uGIMap", 8);
         shader.setInt("uGISpecMap", 37);
-        shader.setFloat("uGIIntensity", screenProbes_->Config().DebugView == 5 ? 7.0f : screenProbes_->Config().DebugView == 4 ? 6.0f : screenProbes_->Config().DebugView > 0 ? 5.0f : 1.0f);
+        shader.setFloat("uGIIntensity", 1.0f);
     }
     shader.setInt("uHasGI", probeGi ? 1 : 0);
     shader.setInt("uGIFull", probeGi ? 1 : 0);
@@ -2621,7 +2662,20 @@ void SceneRenderer::RenderGBufferPass() {
     // Render regular submissions with per-object emissive values; what is cut out or fading
     // after, with the shader's SE_CUTOUT variant (the plain one has no discard in it).
     std::shared_ptr<Shader> cutoutShader = gbufferShader_->Variant("SE_CUTOUT");
+    // Where each submission was last frame (not the batches' and the clusters': the batches' copies
+    // are taken to stand still, the clusters' tell for themselves).
+    submissionMotion_.Begin();
+    for (const Submission& s : sceneData_.Submissions) {
+        static const Matrix4 identity(1.0f);
+        const bool           own = s.Batch < 0 && s.Cluster < 0;
+        submissionMotion_.Add(own ? reinterpret_cast<uint64_t>(s.vertex_array.get()) : 0u, own ? s.Transform : identity);
+    }
+    submissionMotion_.Match();
     auto drawInto = [&](Shader& shader, const Submission& submission) {
+        const size_t index = static_cast<size_t>(&submission - sceneData_.Submissions.data());
+        const bool   moved = submissionMotion_.Moved(index);
+        shader.setInt("uMoved", moved ? 1 : 0);
+        if (moved) shader.setMat4("uWasModel", submissionMotion_.LastWorld(submissionMotion_.Was(index)));
         // An impostor's card is placed by the vertex shader (gbuffer.vert, as model.vert).
         const bool impostor = submission.textureMaterial && submission.textureMaterial->Shading == TextureMaterial::kShadingImpostor;
         const bool foliage  = submission.textureMaterial && submission.textureMaterial->Shading == TextureMaterial::kShadingFoliage;
@@ -2656,6 +2710,7 @@ void SceneRenderer::RenderGBufferPass() {
     gbufferShader_->setMat4("uView", sceneData_.ViewMatrix);
     gbufferShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
     gbufferShader_->setFloat("uShadingTime", shadingTime_);  // (the wind in the foliage)
+    gbufferShader_->setFloat("uWasShadingTime", lastShadingTime_);
     OceanSurface::Off(*gbufferShader_);
     // (What is off the screen is left out here as in the scene pass: SetFrustumCullingEnabled.)
     Frustum view;
@@ -2676,6 +2731,7 @@ void SceneRenderer::RenderGBufferPass() {
         cutoutShader->setMat4("uView", sceneData_.ViewMatrix);
         cutoutShader->setMat4("uProj", sceneData_.ProjectionMatrix);
         cutoutShader->setFloat("uShadingTime", shadingTime_);
+        cutoutShader->setFloat("uWasShadingTime", lastShadingTime_);
         OceanSurface::Off(*cutoutShader);
         for (const auto& submission : sceneData_.Submissions) {
             if (!submission.vertex_array || !submission.Seen || IsGlass(submission) || !IsCutout(submission)) continue;
@@ -2709,19 +2765,38 @@ void SceneRenderer::RenderGBufferPass() {
         gbufferSkinnedShader_->bind();
         gbufferSkinnedShader_->setMat4("uView", sceneData_.ViewMatrix);
         gbufferSkinnedShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
-        // How far each went since the last frame (its first bone's place; the same mesh drawn more
-        // than once: in the order drawn), for the screen probes to tell what moves.
-        static thread_local std::unordered_map<uint64_t, Vector3> was, is;
-        static thread_local std::unordered_map<uint32_t, uint32_t> drawn;
-        is.clear(), drawn.clear();
+        // Where each was last frame (told by its first bone's place: MotionTracker), with its bones then.
+        skinnedMotion_.Begin();
         for (const auto& skinned : skinnedSubmissions_) {
             if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
-            const Matrix4  placed = skinned.hasBones && !skinned.boneMatrices.empty() ? skinned.transform * skinned.boneMatrices[0] : skinned.transform;
-            const uint64_t key    = (static_cast<uint64_t>(skinned.vaoId) << 32) | drawn[skinned.vaoId]++;
-            const Vector3  at     = Vector3(placed[3]);
-            const auto     before = was.find(key);
-            is[key] = at;
-            gbufferSkinnedShader_->setFloat("uSpeed", before == was.end() ? 0.0f : glm::length(at - before->second));
+            skinnedMotion_.Add(skinned.vaoId, skinned.hasBones && !skinned.boneMatrices.empty() ? skinned.transform * skinned.boneMatrices[0] : skinned.transform);
+        }
+        skinnedMotion_.Match();
+        if (!lastBoneBuffer_) glGenBuffers(1, &lastBoneBuffer_);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, lastBoneBuffer_);
+        static const Matrix4 identity(1.0f);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(lastBones_.size(), 1) * sizeof(Matrix4)), lastBones_.empty() ? &identity : lastBones_.data(), GL_STREAM_DRAW);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, lastBoneBuffer_);
+        std::vector<SkinnedPose> poses;
+        std::vector<Matrix4>     bones;
+        size_t                   index = 0;
+        for (const auto& skinned : skinnedSubmissions_) {
+            if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
+            SkinnedPose pose{skinned.transform, static_cast<uint32_t>(bones.size()), skinned.hasBones ? static_cast<uint32_t>(skinned.boneMatrices.size()) : 0u};
+            const int   before = skinnedMotion_.Was(index);
+            const bool  known  = before >= 0 && static_cast<size_t>(before) < lastPoses_.size() && lastPoses_[static_cast<size_t>(before)].count == pose.count;
+            gbufferSkinnedShader_->setInt("uMoved", known ? 1 : 0);
+            if (known) {
+                gbufferSkinnedShader_->setMat4("uWasModel", lastPoses_[static_cast<size_t>(before)].transform);
+                gbufferSkinnedShader_->setInt("uWasBones", static_cast<int>(lastPoses_[static_cast<size_t>(before)].first));
+            }
+            if (pose.count > 0) bones.insert(bones.end(), skinned.boneMatrices.begin(), skinned.boneMatrices.end());
+            poses.push_back(pose);
+            // (How far its first bone went: kept in the normal's alpha, which tells the passes that only
+            // ask whether a surface is a body's.)
+            const Matrix4 placed = skinned.hasBones && !skinned.boneMatrices.empty() ? skinned.transform * skinned.boneMatrices[0] : skinned.transform;
+            gbufferSkinnedShader_->setFloat("uSpeed", before < 0 ? 0.0f : glm::length(Vector3(placed[3]) - Vector3(skinnedMotion_.LastWorld(before)[3])));
+            ++index;
             gbufferSkinnedShader_->setMat4("uModel", skinned.transform);
             gbufferSkinnedShader_->setInt("uHasBones", skinned.hasBones ? 1 : 0);
             if (skinned.hasBones && !skinned.boneMatrices.empty()) {
@@ -2734,9 +2809,13 @@ void SceneRenderer::RenderGBufferPass() {
             glBindVertexArray(skinned.vaoId);
             glDrawElements(GL_TRIANGLES, skinned.indexCount, GL_UNSIGNED_INT, nullptr);
         }
-        was.swap(is);
+        lastPoses_.swap(poses), lastBones_.swap(bones);
         glBindVertexArray(0);
+    } else {
+        skinnedMotion_.Begin();
+        lastPoses_.clear(), lastBones_.clear();
     }
+    lastShadingTime_ = shadingTime_;
     
     // Unbind FBO and restore previous state
     gbuffer_->Unbind();
@@ -3136,8 +3215,6 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setInt("uGIMap", 8);
         shader->setInt("uGISpecMap", 37);
         hasGI = 1, giFull = 1;
-        // (above 4: the shader shows the map alone; above 5.5, its alpha: the short range AO; above 6.5, the two multiplied)
-        giIntensity = screenProbes_->Config().DebugView == 5 ? 7.0f : screenProbes_->Config().DebugView == 4 ? 6.0f : screenProbes_->Config().DebugView > 0 ? 5.0f : 1.0f;
     } else if (radianceCascades_ && radianceCascades_->IsEnabled()) {
         uint32_t giTex = radianceCascades_->GetRadianceTexture();
         if (giTex != 0) {
@@ -3487,7 +3564,6 @@ void SceneRenderer::RenderScenePass() {
             shader->setInt("uGIMap", 8);
             shader->setInt("uGISpecMap", 37);
             hasGI = 1, giFull = 1;
-            giIntensity = screenProbes_->Config().DebugView == 5 ? 7.0f : screenProbes_->Config().DebugView == 4 ? 6.0f : screenProbes_->Config().DebugView > 0 ? 5.0f : 1.0f;
         } else if (radianceCascades_ && radianceCascades_->IsEnabled()) {
             uint32_t giTex = radianceCascades_->GetRadianceTexture();
             if (giTex != 0) {

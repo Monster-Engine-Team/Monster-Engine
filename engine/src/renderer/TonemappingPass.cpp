@@ -172,7 +172,8 @@ void TonemappingPass::Resize(uint32_t width, uint32_t height) {
 }
 
 void TonemappingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
-    if (autoExposure_) Adapt(inputTexture);
+    const bool adapts = autoExposure_ && fixedExposure_ <= 0.0f;
+    if (adapts) Adapt(inputTexture);
     glBindFramebuffer(GL_FRAMEBUFFER, outputFBO);
     // NOTE: Viewport is NOT set here - caller is responsible for setting correct viewport
     // This allows external framebuffers with different sizes to work correctly
@@ -181,12 +182,12 @@ void TonemappingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
 
     tonemapShader_->bind();
     tonemapShader_->setInt("uHDRTexture", 0);
-    tonemapShader_->setFloat("uExposure", exposure_);
+    tonemapShader_->setFloat("uExposure", fixedExposure_ > 0.0f ? fixedExposure_ : exposure_);
     tonemapShader_->setFloat("uGamma", gamma_);
     tonemapShader_->setInt("uOutputCurve", outputSrgb_ ? 1 : 0);
     tonemapShader_->setInt("uTonemapOperator", static_cast<int>(tonemapOp_));
     tonemapShader_->setInt("uAdaptedLuminance", 1);
-    tonemapShader_->setFloat("uAutoExposure", autoExposure_ ? 1.0f : 0.0f);
+    tonemapShader_->setFloat("uAutoExposure", adapts ? 1.0f : 0.0f);
     tonemapShader_->setFloat("uKey", key_);
     tonemapShader_->setFloat("uMinExposure", minExposure_);
     tonemapShader_->setFloat("uMaxExposure", maxExposure_);

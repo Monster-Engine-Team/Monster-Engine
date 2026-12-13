@@ -82,6 +82,34 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
     bitangent       = cross(normal, tangent) * x.tangent.w;
     return corner < 3u * tris;
 }
+#ifdef SE_CLUSTER_MOTION
+// How far the vertex seClusterFetch read went since the last frame (the G-buffer's alone asks):
+// the copies that moved are named by seClusterMovedAt (0: it did not; else which + 1).
+struct SeClusterWas {
+    mat4  world;
+    uvec4 bones;  // x: its first bone in seClusterWasBones + 1 (0: none)
+};
+layout(std430, binding = 1) readonly buffer SeClusterMovedAt { uint seClusterMovedAt[]; };
+layout(std430, binding = 2) readonly buffer SeClusterMoved { SeClusterWas seClusterWas[]; };
+layout(std430, binding = 10) readonly buffer SeClusterWasBones { mat4 seClusterWasBones[]; };
+uniform int uClusterMotion;  // 1: some copy moved
+vec3 seClusterMoved(vec3 at) {
+    if (uClusterMotion == 0) return vec3(0.0);
+    uint copy = seClusterDraws[seClusterDraws[uClusterBucket] + 2u * uint(gl_InstanceID)];
+    uint i    = seClusterMovedAt[copy];
+    if (i == 0u) return vec3(0.0);
+    vec4  p     = vec4(seClusterVertices[seClusterVertex].posU.xyz, 1.0);
+    uint  bones = seClusterWas[i - 1u].bones.x;
+    uvec2 skin  = bones != 0u ? seClusterExtras[seClusterVertex].skin : uvec2(0u);
+    if (skin.y != 0u) {
+        uint b = bones - 1u;
+        vec4 w = unpackUnorm4x8(skin.y);
+        p = (w.x * seClusterWasBones[b + (skin.x & 0xFFu)] + w.y * seClusterWasBones[b + ((skin.x >> 8u) & 0xFFu)] +
+             w.z * seClusterWasBones[b + ((skin.x >> 16u) & 0xFFu)] + w.w * seClusterWasBones[b + (skin.x >> 24u)]) * p;
+    }
+    return at - (seClusterWas[i - 1u].world * vec4(p.xyz, 1.0)).xyz;
+}
+#endif
 vec4 seClusterNowhere() { return vec4(0.0, 0.0, 2.0, 1.0); }  // (beyond the far plane, and all three corners the same)
 #endif
 

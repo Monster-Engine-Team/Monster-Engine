@@ -4,11 +4,13 @@ layout(location = 0) out vec4 gPosition;
 layout(location = 1) out vec4 gNormal;
 layout(location = 2) out vec4 gAlbedo;
 layout(location = 3) out vec4 gEmissive;
+layout(location = 4) out vec4 gMoved;  // how far the surface went since the last frame (m, world space)
 
 in vec3 v_WorldPos;
 in vec3 v_Normal;
 in vec3 v_Color;
 in vec2 v_TexCoord;
+in vec3 v_Moved;
 
 uniform vec3 uEmissiveColor;
 uniform float uEmissiveFactor;
@@ -52,4 +54,5 @@ void main() {
     float lamp = step(0.25, max(glow.r, max(glow.g, glow.b)));
     gAlbedo = vec4(v_Color * uBaseColor, 1.0 - max(uBaked, lamp));
     gEmissive = vec4(glow, 1.0);
+    gMoved = vec4(v_Moved, 1.0);
 }

@@ -306,10 +306,6 @@ void main() {
     if (uHasGI == 1) {
         vec2 screenUV = clamp(gl_FragCoord.xy / vec2(textureSize(uGIMap, 0)), vec2(0.001), vec2(0.999));
         vec4 giSample = texture(uGIMap, screenUV);
-        if (uGIIntensity > 4.0) {  // the debug views: the map alone, its short range AO, or the two multiplied
-            FragColor = vec4(uGIIntensity > 6.5 ? giSample.rgb * giSample.a : uGIIntensity > 5.5 ? vec3(giSample.a) : giSample.rgb, 1.0);
-            return;
-        }
         if (giFull) indirectLight += giSample.rgb * pixel.diffuseColor * aoColor * multiBounceAO(giSample.a, min(pixel.diffuseColor, vec3(0.5)));
         else indirectLight += giSample.rgb * uGIIntensity * mix(pixel.diffuseColor, vec3(0.04), material.metallic);
     }

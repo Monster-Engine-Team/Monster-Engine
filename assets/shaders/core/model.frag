@@ -614,11 +614,6 @@ void main() {
         vec4 giSample       = texture(uGIMap, screenUV);
         vec3 giContribution = giSample.rgb;
         
-        if (uGIIntensity > 4.0) {
-            FragColor = vec4(uGIIntensity > 6.5 ? giContribution * giSample.a : uGIIntensity > 5.5 ? vec3(giSample.a) : giContribution, 1.0);
-            return;
-        }
-        
         // (The screen probes' alpha: their short range AO, its bounces as Lumen takes them, from
         // a colour no lighter than 0.5: r.Lumen.ScreenProbeGather.ShortRangeAO.MaxMultibounceAlbedo.)
         if (uGIFull == 1) indirectLight += giContribution * pixel.diffuseColor * aoColor * multiBounceAO(giSample.a, min(pixel.diffuseColor, vec3(0.5)));

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/renderer/MotionTracker.h"
 #include "engine/renderer/AtmospherePass.h"
 #include "engine/renderer/CloudPass.h"
 #include "engine/renderer/LocalGiPass.h"
@@ -175,6 +176,9 @@ class SceneRenderer {
         // half angle (below -1: none), at full Intensity; the rest of the cone at Spill times it.
         float   CoreCos = -2.0f;
         float   Spill   = 1.0f;
+        // Lights the GI's voxels as well (off: its own direct light only; what the screen's rays
+        // find lit by it is still sent on).
+        bool    Gi = true;
     };
     // Spots with a shadow map of their own, drawn every frame (level, props and the characters
     // near them): the first of the list that are spots and ask for one.
@@ -715,7 +719,7 @@ class SceneRenderer {
     std::unique_ptr<gi::VoxelLighting>  voxelLighting_;
     std::unique_ptr<gi::FogGiVolume>    fogGi_;
     bool                                fogGiOn_ = true, fogGiReady_ = false;
-    std::unique_ptr<class TemporalResolve> temporalResolve_, temporalResolveSpec_, taaResolve_;
+    std::unique_ptr<class TemporalResolve> temporalResolve_, temporalResolveSpec_, taaResolve_, viewResolve_;
     bool                                taaOn_    = false;
     uint32_t                            taaFrame_ = 0;
     Matrix4                             taaPlainProjection_{1.0f};  // this frame's projection without the jitter
@@ -867,6 +871,17 @@ class SceneRenderer {
         bool                         hasBones = false;
     };
     std::vector<SkinnedSubmission> skinnedSubmissions_;
+    // Where what is drawn into the G-buffer was last frame (its movement target): the submissions;
+    // the skinned meshes, with their transforms and bones then.
+    struct SkinnedPose {
+        Matrix4  transform{1.0f};
+        uint32_t first = 0, count = 0;  // its bones in lastBones_
+    };
+    MotionTracker            submissionMotion_, skinnedMotion_;
+    std::vector<SkinnedPose> lastPoses_;
+    std::vector<Matrix4>     lastBones_;
+    uint32_t                 lastBoneBuffer_  = 0;
+    float                    lastShadingTime_ = 0.0f;
 
     void InitializeShadowResources();
     void DestroyShadowResources();

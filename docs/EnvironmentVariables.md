@@ -11,6 +11,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_VK_PROFILE` | off | `1`: GPU time per draw section |
 | `SE_VK_TRACE` | off | `<frame>`: print that frame's commands. `read`: frame after the first screen read-back |
 | `SE_VK_SKIP` | none | `<program id>`: skip draws with that shader |
+| `SE_VK_NO_D24` | off | `1`: draw as on a GPU without 24-bit depth (AMD) |
 | `SE_TEXTURE_ASYNC` | on | `0`: decode textures in place |
 
 ## Level of detail and clusters
@@ -30,6 +31,15 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_CLUSTER_VIEW` | off | `triangles`, `clusters`, `groups`, `levels` |
 | `SE_CLUSTER_CAPACITY` | per mesh | test: shorter cluster list |
 | `SE_CLUSTER_SHADOW_PIXELS` | same as view | test: other error for shadows |
+
+## Global illumination
+
+| Variable | Default | Values |
+|----------|---------|--------|
+| `SE_GI_BOUNCE` | on | `0`: no light from surface to surface in the voxels |
+| `SE_GI_VOXEL` | 0.25 m | finest voxel's size |
+| `SE_GI_VOXEL_RES` | 128 | voxels along a level's side, 16 to 256 |
+| `SE_GI_VOXEL_SURFACE` | on | `0`: light voxels at their centre, not at the surface |
 
 ## Sky
 

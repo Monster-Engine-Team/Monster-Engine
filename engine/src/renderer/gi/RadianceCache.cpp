@@ -236,7 +236,8 @@ void main() {
         int   lv;
         ivec3 hc;
         float th;
-        if (voxMarch(o, d, tMin, uMaxDistance, lv, hc, th))
+        // (inside each thing's own edges, as the screen probes' rays: whole voxels made a lamp larger here)
+        if (voxMarchNear(o, d, 1.0e6, tMin, uMaxDistance, lv, hc, th))
             light = voxRadianceCone(lv, hc, o + d * (th + 0.05 * voxSize(lv)), d, tanHalf * th);
         else
             light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
@@ -277,7 +278,7 @@ bool RadianceCache::Init() {
     free_     = Make(shared + kFree, "free");
     mark_     = Make(shared + kMark, "mark");
     schedule_ = Make(shared + kSchedule, "schedule");
-    trace_    = Make(std::string(VoxelLighting::TraceGlsl()) + shared + kTrace, "trace");
+    trace_    = Make(std::string(VoxelLighting::TraceGlsl()) + VoxelLighting::NearGlsl() + shared + kTrace, "trace");
     ready_    = init_ && free_ && mark_ && schedule_ && trace_;
     return ready_;
 }
@@ -390,6 +391,7 @@ bool RadianceCache::Update(uint32_t probePos, int probesX, int probesY, const gl
 
     bindAll(*trace_);
     voxels.Bind(*trace_, 8);
+    voxels.BindNear(*trace_, 11);
     glBindImageTexture(0, atlas_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
     glActiveTexture(GL_TEXTURE10);
     glBindTexture(GL_TEXTURE_CUBE_MAP, sky);

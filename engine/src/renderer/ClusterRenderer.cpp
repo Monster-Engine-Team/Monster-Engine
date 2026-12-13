@@ -21,7 +21,7 @@ namespace {
 
 // Binding points of the storage buffers (shaders/include/cluster_fetch.glsl, core/cluster_select.comp).
 // (The bones' is the selection's kVisible: the selection never reads them, the draws never kVisible.)
-enum : GLuint { kVisible = 0, kBones = 0, kBuckets = 1, kCommands = 2, kExtras = 3, kVertices = 11, kIndices = 12, kClusters = 13, kCopies = 14, kDraws = 15 };
+enum : GLuint { kVisible = 0, kBones = 0, kBuckets = 1, kCommands = 2, kExtras = 3, kMovedAt = 1, kMoved = 2, kLastBones = 10, kVertices = 11, kIndices = 12, kClusters = 13, kCopies = 14, kDraws = 15 };
 
 constexpr uint32_t kGroupSize   = 64;               // cluster_select.comp's local size
 constexpr uint32_t kMaxGroups   = 65535;            // a dispatch's, in x
@@ -53,7 +53,7 @@ float MaxScale(const glm::mat4& m) {
 ClusterRenderer::ClusterRenderer() = default;
 
 ClusterRenderer::~ClusterRenderer() {
-    GLuint bufs[] = {vertexBuf_, extraBuf_, indexBuf_, clusterBuf_, copyBuf_, boneBuf_, lists_[0].visible, lists_[0].buckets, lists_[0].commands, lists_[0].draws,
+    GLuint bufs[] = {vertexBuf_, extraBuf_, indexBuf_, clusterBuf_, copyBuf_, boneBuf_, movedAtBuf_, movedBuf_, lastBoneBuf_, lists_[0].visible, lists_[0].buckets, lists_[0].commands, lists_[0].draws,
                      lists_[1].visible, lists_[1].buckets, lists_[1].commands, lists_[1].draws};
     for (GLuint b : bufs)
         if (b) glDeleteBuffers(1, &b);
@@ -346,6 +346,30 @@ void ClusterRenderer::Grow(List& list, size_t capacity, size_t limit) {
     Fill(list.draws, nullptr, 4 * (list.bucketCapacity + 2 * list.capacity), GL_DYNAMIC_COPY);
 }
 
+void ClusterRenderer::FindMoved() {
+    motion_.Begin();
+    for (const GpuCopy& c : copies_) motion_.Add(static_cast<uint64_t>(c.mesh.x) << 32 | c.mesh.w, c.world, c.mesh.z >> 1);
+    motion_.Match();
+    moved_.clear();
+    if (motion_.MovedCount() > 0 || skinnedCopies_ > 0) {
+        movedAt_.assign(copies_.size(), 0u);
+        for (size_t i = 0; i < copies_.size(); ++i) {
+            const int was = motion_.Was(i);
+            if (was < 0) continue;
+            // (A skinned copy that stands where it stood may have moved its limbs.)
+            const uint32_t bones = motion_.LastTag(was);
+            if ((copies_[i].mesh.z >> 1 != 0) != (bones != 0) || (!motion_.Moved(i) && bones == 0)) continue;
+            moved_.push_back({motion_.LastWorld(was), glm::uvec4(bones, 0u, 0u, 0u)});
+            movedAt_[i] = static_cast<uint32_t>(moved_.size());
+        }
+    }
+    if (moved_.empty()) return;
+    static const glm::mat4 identity(1.0f);
+    Fill(movedAtBuf_, movedAt_.data(), movedAt_.size() * sizeof(uint32_t), GL_STREAM_DRAW);
+    Fill(movedBuf_, moved_.data(), moved_.size() * sizeof(GpuWas), GL_STREAM_DRAW);
+    Fill(lastBoneBuf_, lastBones_.empty() ? &identity : lastBones_.data(), std::max<size_t>(lastBones_.size(), 1) * sizeof(glm::mat4), GL_STREAM_DRAW);
+}
+
 void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection, float viewportHeight, float shadowReach) {
     if (copies_.empty() || !Enabled()) return;
     if (!select_) {
@@ -355,6 +379,8 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
     if (!select_->IsValid()) return;
     Upload();
     Fill(copyBuf_, copies_.data(), copies_.size() * sizeof(GpuCopy), GL_STREAM_DRAW);
+    FindMoved();
+    lastBones_ = bones_;
     static const glm::mat4 identity(1.0f);  // (a buffer even with no skinned copy: the draws' shaders declare it)
     Fill(boneBuf_, bones_.empty() ? &identity : bones_.data(), std::max<size_t>(bones_.size(), 1) * sizeof(glm::mat4), GL_STREAM_DRAW);
     // A copy's cut holds no more clusters than its mesh's level 0 (each level has fewer than the one
@@ -453,6 +479,14 @@ void ClusterRenderer::Draw(Shader& shader, int bucket, bool shadow) {
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCopies, copyBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kDraws, list.draws);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, list.commands);
+    // (Only the G-buffer's shader asks what moved; the bindings 1 and 2 are the selection's too.)
+    if (!shadow && shader.getUniformLocation("uClusterMotion") >= 0) {
+        shader.setInt("uClusterMotion", moved_.empty() ? 0 : 1);
+        if (!movedAtBuf_) Fill(movedAtBuf_, nullptr, 0, GL_STREAM_DRAW), Fill(movedBuf_, nullptr, 0, GL_STREAM_DRAW), Fill(lastBoneBuf_, nullptr, 0, GL_STREAM_DRAW);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kMovedAt, movedAtBuf_);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kMoved, movedBuf_);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kLastBones, lastBoneBuf_);
+    }
     shader.setInt("uClusters", 1);
     shader.setInt("uClusterBucket", bucket);
     shader.setInt("uClusterView", View());

@@ -38,6 +38,11 @@ struct ScreenProbeConfig {
     float MaxDistance     = 200.0f; // m a ray goes before it sees the sky
     float MaxRayIntensity = 10.0f;  // pre-exposed
     int   SpatialPasses   = 3;
+    // Degrees: a ray takes of the next probe's light less the further apart the two hits are seen, none
+    // from here on (Lumen's SpatialFilterMaxRadianceHitAngle is 10). At 10 a lamp near a wall kept its
+    // probes from sharing: along the ceiling beside one the wall had blotches of 1.2 %, 0.5 % at 25, the
+    // light at the feet the same to 0.4 %; past 60 the corners of a room go 5 % too light.
+    float FilterAngle     = 25.0f;
     int   MaxFrames       = 10;
     // Where the light is changing the history is cut short (Lumen's fast update mode): a ray's light
     // is changing if it meets, on the screen, what moves at another speed than its probe by more than
@@ -65,6 +70,14 @@ struct ScreenProbeConfig {
     // this of it, raised at grazing angles by 1 / cos and by a random 0.5 to 1.5 each pixel and frame
     // (r.Lumen.ScreenProbeGather.Temporal.DistanceThreshold and Lumen's use of it).
     float HistoryDistance = 0.01f;
+    // A ray that meets something on the screen takes its light from the last picture only if what was
+    // seen there was as far off as it should have been: 1 / m (r.Lumen.ScreenProbeGather.ScreenTraces.
+    // HistoryDepthTestRelativeThickness, 0.005 of a depth buffer that is 0.1 m over the distance).
+    float HistoryDepth = 0.05f;
+    // A pixel with no history begins from the light its surface had round about it, not from one
+    // frame's (off: for checks only). Lumen begins from the one frame and leaves the rest to TSR; its
+    // MegaLights widens the filter there instead (r.MegaLights.Spatial.MaxDisocclusionFrames).
+    bool  Borrow = true;
     bool  Voxels = true;   // trace the voxels where the screen gives up (off: the sky there)
     bool  Jitter = true;   // move the probes and their rays each frame (off: for checks only)
     // Rays by the BRDF and last frame's light (r.Lumen.ScreenProbeGather.ImportanceSample), none where
@@ -74,6 +87,10 @@ struct ScreenProbeConfig {
     // A ray that meets the voxels reads their light over its cone's width there, from the level
     // whose voxels are that wide (Lumen samples its surface cache at the cone's footprint).
     bool  ConeFootprint = true;
+    // A voxel stops a ray only where the ray comes at the front of a surface in it, inside that
+    // surface's edges (gi::VoxelLighting::NearGlsl; Lumen traces the meshes' own distance fields near
+    // the probe). Off, a thing is as big as the voxels it touches.
+    bool  NearPlanes = true;
     // How much of each pixel's sky the surfaces within two probe tiles of it on the screen hide
     // (Lumen's short range AO: a horizon search, SliceCount 2, StepsPerSlice 3, samples nearer the eye
     // than ShortAoReject of the depth let go), kept from frame to frame with the GI; in GetTexture's
@@ -103,8 +120,12 @@ struct ScreenProbeConfig {
     // the world probes, blue the sky); 8 how much the light shown changed from the last frame's (black
     // none, red 10 %, yellow 20 % and over); 9 the history (green by the frames kept, blue by the fast
     // update, red where it was lost); 10 the surfaces the gather is given (the G-buffer's normal as a
-    // colour; black: none; magenta: not a number; red: no normal). 2, 3 and 6 to 10 are drawn in place of the GI (Overlay), which
-    // goes on being gathered and kept under them.
+    // colour; black: none; magenta: not a number; red: no normal);
+    // 11 the trail: what was uncovered in the last 32 frames against the same surface beside it that
+    // was not (red: brighter, blue: darker, by 20 % or more; all the rest grey);
+    // 12 the history lost this frame (orange: begun from the light round it, red: from this frame
+    // alone) and since when (yellow, to black once it is whole), and what moves by itself (blue). Drawn over the finished
+    // picture (DrawView): what is gathered does not know of them.
     int DebugView = 0;
 };
 
@@ -112,6 +133,7 @@ class ScreenProbeGather {
    public:
     struct Inputs {
         uint32_t  Depth = 0, Normal = 0;  // this frame's (G-buffer; normals in world space)
+        uint32_t  Moved = 0;              // how far each pixel's surface went since the last frame (m, world space)
         uint32_t  History = 0;            // the last frame's picture, before the lens
         float     HistoryScale = 1.0f;    // this frame's pre-exposure over the history's
         uint32_t  Sky = 0;                // a cube of the sky's light (0: none)
@@ -122,7 +144,7 @@ class ScreenProbeGather {
         struct MovedLamp {
             glm::vec4 PosRange{0.0f}, DirCone{0.0f, 0.0f, 0.0f, -2.0f}, By{0.0f};
         };
-        MovedLamp Moved[8];
+        MovedLamp MovedLamps[8];
         int       MovedCount = 0;
     };
     ScreenProbeGather();
@@ -134,9 +156,12 @@ class ScreenProbeGather {
     // ready (Bind is called).
     bool     Execute(int width, int height, const Inputs& in, const gi::VoxelLighting* voxels);
     void     Shutdown();
-    uint32_t GetTexture() const { return overlay_ ? view_ : history_[cur_]; }
-    // The last Execute drew a debug view (not the GI) into GetTexture: not to be resolved over time.
-    bool     Overlay() const { return overlay_; }
+    uint32_t GetTexture() const { return history_[cur_]; }
+    // Config().DebugView drawn over the finished picture, as a texture (0: none to draw). in: as Execute
+    // had it; gi: the light as the surfaces were given it; age: the
+    // frames each pixel has been in sight for, in green (TemporalResolve::GetMemory; 0: not known). After the picture is kept for the next
+    // frame: the rays read that one as light, and a view in it would be gathered as if it were.
+    uint32_t DrawView(const Inputs& in, uint32_t picture, uint32_t gi, uint32_t age);
     // The probes' light along the way each pixel's surface mirrors the eye (irradiance / pi about
     // that way): what a rough surface reflects (Lumen's RoughSpecularIndirect, its
     // ROUGH_SPECULAR_ALONG_REFLECTION_DIRECTION path).
@@ -172,7 +197,7 @@ class ScreenProbeGather {
     void Destroy();
 
     ScreenProbeConfig config_;
-    bool              ready_ = false, historyValid_ = false, overlay_ = false;
+    bool              ready_ = false, historyValid_ = false;
     int               totalY_ = 0;  // the grid's rows and the adaptive probes' under them
     uint32_t          probeScreen_ = 0, tileHeader_ = 0, tileList_ = 0, placeMask_ = 0, adaptiveBuffer_ = 0;
     int               width_ = 0, height_ = 0, probesX_ = 0, probesY_ = 0, cur_ = 0, finalRays_ = 1, pos_ = 0;
@@ -182,7 +207,7 @@ class ScreenProbeGather {
     Stats             stats_;
     // rays_[0] the traced rays; 1 to 3 the texels, in turn (one kept for the next frame's sampling).
     uint32_t          probePos_[2] = {0, 0}, probeNormal_ = 0, rayInfo_ = 0, rays_[4] = {0, 0, 0, 0}, sh_ = 0, now_ = 0, history_[2] = {0, 0}, geo_[2] = {0, 0};
-    uint32_t          source_ = 0, debug_ = 0, view_ = 0;  // each ray's source; the temporal pass's numbers; the debug view drawn
+    uint32_t          source_ = 0, debug_ = 0, view_ = 0, viewOut_ = 0;  // each ray's source; the temporal pass's numbers; the voxels' views; the view drawn
     uint32_t          aoNow_ = 0, frames_[2] = {0, 0}, moving_ = 0, probeMoving_ = 0, specNow_ = 0, spec_[2] = {0, 0};  // moving_: 1 where a ray's light is changing; probeMoving_: each probe's share of such rays
     std::unique_ptr<gi::RadianceCache> cache_;
     std::shared_ptr<ComputeShader> place_, generate_, trace_, traceScreen_, composite_, filter_, project_, shortAo_, integrate_, temporal_, surface_, gatherView_, movingShare_, mark_, spawn_;

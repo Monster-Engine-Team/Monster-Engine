@@ -24,6 +24,12 @@ flat out float v_LodFade;
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform float uShadingTime;  // s
+// Where the surface was last frame: uMoved 1: at uWasModel (0: where it is). The wind's sway then.
+out vec3 v_Moved;
+uniform mat4  uWasModel;
+uniform int   uMoved;
+uniform float uWasShadingTime;
+#define SE_CLUSTER_MOTION
 
 // The water's surface laid into the depth (SceneRenderer::WriteWaterDepth) as its swells moved it.
 #define OW_VERTEX
@@ -31,6 +37,12 @@ uniform float uShadingTime;  // s
 #include "../include/impostor.glsl"
 #include "../include/cluster_fetch.glsl"
 uniform int uShading;  // 5: an impostor's card (model.vert)
+vec3 windSway(vec3 at, vec2 tc, float time) {
+    float w  = tc.x * tc.x;
+    float ph = dot(at.xz, vec2(0.11, 0.07)) + fract(tc.y) * 6.2831;
+    float s  = 0.65 + 0.35 * sin(time * 1.3 + ph) + 0.15 * sin(time * 3.1 + ph * 2.3);
+    return vec3(0.85 * 0.22, -0.05, 0.35 * 0.22) * (w * s);
+}
 invariant gl_Position;  // (model.vert's: the scene pass shades what this laid into the depth)
 
 void main() {
@@ -40,6 +52,7 @@ void main() {
     float view  = 0.0;
     float share = 0.0;  // an impostor's next picture's share (model.vert)
     v_LodFade   = uLodFade;
+    v_Moved     = vec3(0.0);
     if (uInstanced == 1) {
         model       = a_Instance;
         v_LodFade   = model[0][3];
@@ -68,10 +81,13 @@ void main() {
         return;
     }
     vec4 worldPos = model * vec4(inPosition, 1.0);
+    if (uMoved == 1) v_Moved = worldPos.xyz - (uWasModel * vec4(inPosition, 1.0)).xyz;
+    if (uClusters == 1) v_Moved = seClusterMoved(worldPos.xyz);
     if (uShading == 3) {  // foliage in the wind, as model.vert moves it (the scene pass reuses this depth)
         float w  = inTexCoord.x * inTexCoord.x;
         float ph = dot(worldPos.xz, vec2(0.11, 0.07)) + fract(inTexCoord.y) * 6.2831;
         float s  = 0.65 + 0.35 * sin(uShadingTime * 1.3 + ph) + 0.15 * sin(uShadingTime * 3.1 + ph * 2.3);
+        v_Moved  = windSway(worldPos.xyz, inTexCoord, uShadingTime) - windSway(worldPos.xyz, inTexCoord, uWasShadingTime);
         worldPos.xz += vec2(0.85, 0.35) * (0.22 * w * s);
         worldPos.y  -= 0.05 * w * s;
     }

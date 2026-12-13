@@ -38,6 +38,7 @@
 
 #include <glm.hpp>
 
+#include "engine/renderer/MotionTracker.h"
 #include "engine/renderer/ClusterMesh.h"
 
 namespace se {
@@ -207,6 +208,18 @@ class ClusterRenderer {
     std::vector<MeshInfo>   meshes_;
     std::vector<Bucket>     buckets_;
     std::vector<GpuCopy>    copies_;
+    // The copies that moved since the last frame (cluster_fetch.glsl's seClusterMoved): for each copy
+    // 0 or which + 1; where those were, and their bones then.
+    struct GpuWas {
+        glm::mat4  world;
+        glm::uvec4 bones;
+    };
+    MotionTracker          motion_;
+    std::vector<uint32_t>  movedAt_;
+    std::vector<GpuWas>    moved_;
+    std::vector<glm::mat4> lastBones_;
+    uint32_t               movedAtBuf_ = 0, movedBuf_ = 0, lastBoneBuf_ = 0;
+    void                   FindMoved();
     std::vector<uint8_t>    bucketUsed_;
     std::vector<glm::vec3>  bucketLo_, bucketHi_;  // this frame's copies' spheres, list by list
     std::vector<int>        drawnBuckets_;

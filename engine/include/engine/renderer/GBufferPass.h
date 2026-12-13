@@ -27,6 +27,8 @@ public:
     uint32_t GetAlbedoTexture() const { return albedoTex_; }
     uint32_t GetDepthTexture() const { return depthTex_; }
     uint32_t GetEmissiveTexture() const { return emissiveTex_; }
+    // How far each pixel's surface went since the last frame (m, in the world; 0: it stood still).
+    uint32_t GetMovedTexture() const { return movedTex_; }
     
     int GetWidth() const { return width_; }
     int GetHeight() const { return height_; }
@@ -42,6 +44,7 @@ private:
     uint32_t normalTex_ = 0;      // RGB: world normal
     uint32_t albedoTex_ = 0;      // RGBA: albedo + alpha
     uint32_t emissiveTex_ = 0;    // RGB: emissive color
+    uint32_t movedTex_ = 0;       // RGB: how far the surface went since the last frame (world space)
     uint32_t depthTex_ = 0;       // Depth buffer
     
     int width_ = 0;

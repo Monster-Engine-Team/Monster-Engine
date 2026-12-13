@@ -36,6 +36,16 @@ struct VoxelLightingConfig {
     float FinestVoxel = 0.25f; // m, the first level's voxel; each next level's is twice
     int   RefillMoved = 4;     // voxels the eye goes before a level is filled again around it
     bool  Mips        = true;  // each level's voxels inside the finer one hold its mean light
+    // The light that surfaces send one another (Lumen's radiosity, r.LumenScene.Radiosity): without it
+    // a voxel has only the sun's and the lamps' light on it, and a wall lit by what glows, by the sky
+    // or by another wall was black to every ray that met it off the screen. A probe to each side of
+    // each block of two voxels, 16 rays each (HemisphereProbeResolution 4), one level an
+    // update and of it one block in BounceShare (Lumen: one texel in Radiosity.UpdateFactor, 64, a
+    // frame), the mean of the last BounceFrames (Temporal.MaxFramesAccumulated).
+    bool  Bounce         = true;
+    int   BounceFrames   = 4;
+    int   BounceShare    = 4;      // (0.7 ms a frame at 164 voxels a side; every block each time 1.5 ms)
+    float BounceMaxRay   = 40.0f;  // pre-exposed (Radiosity.MaxRayIntensity)
 };
 
 class VoxelLighting {
@@ -81,6 +91,12 @@ class VoxelLighting {
     // GLSL: voxMarch (the first voxel a ray meets), voxRadiance (the light it sends back along the
     // ray), voxLevelAt and voxSize. Put after #version and before the shader's own code.
     static const char* TraceGlsl();
+    // GLSL, after TraceGlsl() or MarchGlsl(): voxMarchNear, voxMarch for a ray that leaves a surface
+    // (up to tNear metres the surfaces in the voxels are looked at, not the voxels: kFrontGlsl); needs BindNear.
+    static const char* NearGlsl();
+    void BindNear(ComputeShader& shader, int unit) const;
+    // What a ray that meets nothing sees, for the next Update: a cubemap (0: black), its level, its scale.
+    void SetSky(uint32_t cube, float lod, float scale) { sky_ = cube, skyLod_ = lod, skyScale_ = scale; }
     // Only voxMarch, voxLevelAt and voxSize (the mask, unit firstUnit): for a pass that writes the light.
     static const char* MarchGlsl();
 
@@ -108,6 +124,8 @@ class VoxelLighting {
     void Fill(ClusterRenderer& clusters, int level);
     void FillPlain(int level);
     void Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, int lampCount);
+    // pass 0: the rays of a level's blocks; 1: those that were not in it when its lowest voxel was wasFirst begin anew
+    void RunBounce(int level, int pass, const glm::ivec3& wasFirst);
     void Materials(ClusterRenderer& clusters);
     void BindMarch(ComputeShader& shader, int unit) const;
 
@@ -121,9 +139,14 @@ class VoxelLighting {
     glm::vec3           lowest_[kMaxLevels]{};  // each level's lowest corner
     bool                filled_[kMaxLevels]{};
     int                 nextLight_ = 0, fills_ = 0;
+    uint32_t            bounceTex_ = 0, jobBuf_ = 0, sky_ = 0, bounceTurn_ = 0;
+    float               skyLod_ = 0.0f, skyScale_ = 1.0f, exposure_ = 1.0f;
+    float               bounceExposure_[kMaxLevels]{};  // the pre-exposure each level's was kept at
+    bool                bounceKnown_[kMaxLevels]{};
+    int                 nextBounce_ = 0;
     size_t              lastClusters_ = 0;
     std::vector<glm::uvec2> work_;
-    std::shared_ptr<ComputeShader> clear_, voxelize_, voxelizePlain_, shade_, down_, mean_;
+    std::shared_ptr<ComputeShader> clear_, voxelize_, voxelizePlain_, shade_, down_, mean_, select_, bounce_;
     const std::vector<PlainMesh>*  plain_ = nullptr;
     uint64_t                       plainWanted_ = 0, plainSignature_ = 0;
     int                            plainAge_ = 1000;  // updates since the levels were filled again for the plain meshes

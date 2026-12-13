@@ -31,6 +31,9 @@ public:
 
     float GetExposure() const { return exposure_; }
     void SetExposure(float e) { exposure_ = e; }
+    // A picture that is not light (a debug view in colours): shown at this exposure, the eye left
+    // adapted to what it saw before. 0: as always.
+    void SetFixedExposure(float exposure) { fixedExposure_ = exposure; }
     float GetGamma() const { return gamma_; }
     void SetGamma(float g) { gamma_ = g; }
     // On: the picture leaves in sRGB's own encoding, what the screen decodes (the gamma above is
@@ -64,6 +67,7 @@ private:
     std::shared_ptr<Shader> luminanceShader_, adaptShader_;
 
     float exposure_ = 0.898f;
+    float fixedExposure_ = 0.0f;  // SetFixedExposure
     float gamma_ = 1.161f;
     bool  outputSrgb_ = false;
     TonemapOperator tonemapOp_ = TonemapOperator::ACES;
