@@ -2,6 +2,7 @@
 #if SE_HAS_VULKAN
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "VkGlCore.h"
@@ -10,6 +11,30 @@
 namespace se::vkgl {
 
 // --- formats -------------------------------------------------------------------------------------
+
+namespace {
+
+// 24-bit depth is optional in Vulkan, and AMD's drivers have none of it. SE_VK_NO_D24=1 takes the
+// same road on a device that has it.
+bool HasDepth24(VkFormat f) {
+    static const bool off = [] {
+        const char* e = std::getenv("SE_VK_NO_D24");
+        return e && e[0] == '1';
+    }();
+    static bool has[2] = {}, asked[2] = {};
+    const int   i = f == VK_FORMAT_D24_UNORM_S8_UINT ? 1 : 0;
+    if (!asked[i]) {
+        VkFormatProperties p{};
+        vkGetPhysicalDeviceFormatProperties(g->phys, f, &p);
+        asked[i] = true;
+        has[i]   = !off && (p.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) &&
+                   (p.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+        if (!has[i]) SE_LOG_WARN("[vkgl] no {} on this device: 32-bit float depth in its place", i ? "D24S8" : "D24");
+    }
+    return has[i];
+}
+
+}  // namespace
 
 FormatInfo FormatFor(GLenum f) {
     constexpr VkImageAspectFlags C = VK_IMAGE_ASPECT_COLOR_BIT, D = VK_IMAGE_ASPECT_DEPTH_BIT,
@@ -38,9 +63,14 @@ FormatInfo FormatFor(GLenum f) {
         case GL_RGBA8UI: return {VK_FORMAT_R8G8B8A8_UINT, 4, C, false, false, 4, 2};
         case GL_R32I: return {VK_FORMAT_R32_SINT, 4, C, false, false, 1, 1};
         case GL_DEPTH_COMPONENT16: return {VK_FORMAT_D16_UNORM, 2, D, true, false, 1, 0};
-        case GL_DEPTH_COMPONENT24: case GL_DEPTH_COMPONENT: return {VK_FORMAT_X8_D24_UNORM_PACK32, 4, D, true, false, 1, 0};
+        case GL_DEPTH_COMPONENT24: case GL_DEPTH_COMPONENT:
+            if (!HasDepth24(VK_FORMAT_X8_D24_UNORM_PACK32)) return {VK_FORMAT_D32_SFLOAT, 4, D, true, false, 1, 0};
+            return {VK_FORMAT_X8_D24_UNORM_PACK32, 4, D, true, false, 1, 0};
         case GL_DEPTH_COMPONENT32F: case GL_DEPTH_COMPONENT32: return {VK_FORMAT_D32_SFLOAT, 4, D, true, false, 1, 0};
-        case GL_DEPTH24_STENCIL8: case GL_DEPTH_STENCIL: return {VK_FORMAT_D24_UNORM_S8_UINT, 4, D | S, true, true, 2, 0};
+        case GL_DEPTH24_STENCIL8: case GL_DEPTH_STENCIL:
+            // 4 bytes a texel: only the depth aspect is ever copied out, a float.
+            if (!HasDepth24(VK_FORMAT_D24_UNORM_S8_UINT)) return {VK_FORMAT_D32_SFLOAT_S8_UINT, 4, D | S, true, true, 2, 0};
+            return {VK_FORMAT_D24_UNORM_S8_UINT, 4, D | S, true, true, 2, 0};
         case GL_DEPTH32F_STENCIL8: return {VK_FORMAT_D32_SFLOAT_S8_UINT, 8, D | S, true, true, 2, 0};
         case GL_COMPRESSED_RGB_S3TC_DXT1_EXT: return {VK_FORMAT_BC1_RGB_UNORM_BLOCK, 0, C, false, false, 3, 0, 8};
         case GL_COMPRESSED_RGBA_S3TC_DXT1_EXT: return {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, 0, C, false, false, 4, 0, 8};
