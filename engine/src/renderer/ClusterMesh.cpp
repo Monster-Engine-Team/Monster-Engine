@@ -718,7 +718,10 @@ ClusterMesh ClusterMesh::Build(const ClusterMeshInput& input) {
 
 float ClusterMesh::EdgeDepth(const glm::vec3& center, float radius, float nearPlane) {
     const float z = -center.z;
-    if (z + radius <= nearPlane) return 0.0f;  // wholly behind the near plane
+    if (z + radius <= nearPlane) {  // wholly behind the near plane (ClusterMesh.h)
+        const float d = std::sqrt(center.x * center.x + center.y * center.y + center.z * center.z);
+        return std::max(d - radius, nearPlane);
+    }
     const float x  = std::sqrt(center.x * center.x + center.y * center.y);
     const float d2 = std::max(x * x + z * z, 1e-30f);
     const float t2 = d2 - radius * radius;  // squared distance to where rays from the eye touch the sphere

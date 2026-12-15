@@ -87,7 +87,10 @@ struct ClusterMesh {
     // How near a sphere comes, as far as judging an error on it goes: over the sphere, the least of
     // (depth along the view axis) x (cosine of the angle off it), the near plane the closest
     // anything counts. An error e on it covers about e * lodScale / EdgeDepth pixels. `center` is in
-    // view space (the eye at 0, looking down -z). A sphere wholly behind the near plane: 0.
+    // view space (the eye at 0, looking down -z). A sphere wholly behind the near plane: how near
+    // its nearest point is to the eye (not under the near plane), as if the eye were turned to it.
+    // (No view draws it, but the shadows' list chooses its levels here too. At 0 no level of it
+    // passed, its finest's error being 0 too: what stood behind the eye cast no shadow.)
     static float EdgeDepth(const glm::vec3& center, float radius, float nearPlane);
     // 0.5 x the projection's [1][1] x the viewport's height in pixels, over the pixels an error may cover.
     static float LodScale(float fovY, float viewportHeight, float pixels = 1.0f);

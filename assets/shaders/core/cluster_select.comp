@@ -41,7 +41,10 @@ uniform int   uShadow;     // 1: only copies that cast shadows
 // surface could be drawn twice or not at all.
 float seEdgeDepth(vec3 center, float radius) {
     precise float z = -center.z;
-    if (z + radius <= uNear) return 0.0;
+    if (z + radius <= uNear) {  // wholly behind the near plane: how near it comes to the eye (ClusterMesh.h)
+        precise float d = sqrt(center.x * center.x + center.y * center.y + center.z * center.z);
+        return max(d - radius, uNear);
+    }
     precise float x        = length(center.xy);
     precise float d2       = max(x * x + z * z, 1e-30);
     precise float t2       = d2 - radius * radius;
