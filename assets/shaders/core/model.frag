@@ -134,7 +134,7 @@ uniform int   uGlassBehindOn;  // 1: the picture behind the glass is in uGlassBe
 uniform vec3  uGlassTint;      // the colour of what it lets through straight on (TextureMaterial::GlassTint)
 // What this draw of a pane writes (SceneRenderer::RenderGlassPass): 1 the share of what is behind
 // it that comes through, multiplied in; 2 its own light, added. 0: one draw, blended by alpha.
-uniform int   uGlassPass;      // 3: its offsets of what is seen through it (the distortion pass)
+uniform int   uGlassPass;      // 3: its offsets of what is seen through it (the distortion pass); 4: how far it is
 uniform int   uGlassSolid;     // 1: bent by its whole shape (TextureMaterial::GlassSolid); 0: by how its face waves
 layout(binding = 31) uniform sampler2D uGlassBehind;
 // Across a pane: its two coordinates in its own plane, from the world's.
@@ -428,20 +428,15 @@ void main() {
     }
     // What is behind the glass, bent by it (Unreal's distortion, DistortionCommon.ush): an offset
     // in the picture from the normal seen from the eye, a solid piece's by the index of refraction
-    // (1.5), a sheet's by how its face waves off the mesh's own (no pane is quite flat: noise over
-    // the pane, slopes of up to some 0.6 degrees). Unreal's scale (0.00023 of the view's width,
-    // times its focal length), its width taken at 1920 (Unreal's grows with the screen's); none
-    // where what is there is in front of the glass (its depth ramp, 1 cm).
+    // (1.5), a sheet's by how its face's normal (its normal map) leaves the mesh's: a flat sheet
+    // bends nothing (float glass's faces are parallel: its waves, some 3 mrad at most in toughened
+    // glass, shift what is seen through it by microns; they show in what it mirrors). Unreal's
+    // scale (0.00023 of the view's width, times its focal length), its width taken at 1920
+    // (Unreal's grows with the screen's); none where what is there is in front of the glass (its
+    // depth ramp, 1 cm).
     if (uGlass > 0.0 && uGlassPass == 3) {
         vec3  n      = normalize(v_Normal);
         vec3  pn     = shading.normal;
-        if (uGlassSolid == 0) {
-            vec2  g     = glassPlane(v_FragPos, n) * 1.7;
-            vec2  wave  = vec2(decalNoise(g + vec2(0.37, 0.0)) - decalNoise(g - vec2(0.37, 0.0)), decalNoise(g + vec2(0.0, 0.37)) - decalNoise(g - vec2(0.0, 0.37)));
-            vec3  u     = abs(n.y) > 0.7 ? vec3(1.0, 0.0, 0.0) : (abs(n.x) > abs(n.z) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0));
-            vec3  v     = abs(n.y) > 0.7 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
-            pn          = normalize(pn + 0.0226 * (u * wave.x + v * wave.y));
-        }
         const float ior   = 1.5;
         vec3  viewPixel   = normalize(mat3(uView) * pn), viewMesh = normalize(mat3(uView) * n);
         vec2  bend        = uGlassSolid == 1 ? viewPixel.xy * (ior - 1.0) : (viewMesh.xy - viewPixel.xy) * (ior - 1.0);
@@ -450,7 +445,15 @@ void main() {
         float away        = 1.0 / gl_FragCoord.w;
         vec2  uv          = gl_FragCoord.xy / size;
         offset           *= saturate((ssrSceneAhead(clamp(uv + offset, vec2(0.0), vec2(1.0))) - away) * 100.0);
-        FragColor = vec4(offset, 0.0, 1.0);
+        // And how rough it is to what goes through it: Substrate's lobe variance (Eq. 6), which
+        // adds up pane over pane.
+        float a11         = pow(clamp(pixel.perceptualRoughness, 0.0, 0.999), 1.1);
+        FragColor = vec4(offset, a11 / (1.0 - a11), 1.0);
+        return;
+    }
+    // The nearest pane's distance from the eye, metres (Unreal's RefractionClosestDepthMeter).
+    if (uGlass > 0.0 && uGlassPass == 4) {
+        FragColor = vec4(length(v_FragPos - v_ViewPos), 0.0, 0.0, 1.0);
         return;
     }
 

@@ -844,6 +844,16 @@ class SceneRenderer {
     int      glassDistortW_ = 0, glassDistortH_ = 0;
     uint32_t glassDistortDepth_ = 0;  // the picture's depth it was made with
     bool     glassRefraction_   = true;
+    // Behind rough glass (Unreal's r.Refraction.Blur): the nearest pane's distance (R16F, blended
+    // by min), and the picture's mips, each blurred by 2 of its pixels, its distance in alpha; made
+    // from a plain halving of the one above (glassDown_), blurred across (glassAcross_), then up.
+    uint32_t glassClosestTex_ = 0, glassClosestFbo_ = 0;
+    uint32_t glassChain_ = 0;
+    int      glassChainLevels_ = 0, glassChainW_ = 0, glassChainH_ = 0;
+    std::vector<uint32_t> glassChainFbo_, glassDown_, glassDownFbo_, glassAcross_, glassAcrossFbo_;
+    std::shared_ptr<Shader> glassCopyShader_, glassDownShader_, glassBlurShader_;
+    uint32_t glassFrame_ = 0;
+    void ReleaseGlassChain();
     uint32_t glassEmptyVao_ = 0;
     std::shared_ptr<Shader> glassRefractShader_;
     struct SpotSlot {

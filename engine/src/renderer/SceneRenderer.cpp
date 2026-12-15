@@ -317,6 +317,9 @@ void SceneRenderer::Shutdown() {
     if (glassDistortTex_ != 0) glDeleteTextures(1, &glassDistortTex_), glassDistortTex_ = 0;
     if (glassDistortFbo_ != 0) glDeleteFramebuffers(1, &glassDistortFbo_), glassDistortFbo_ = 0;
     if (glassEmptyVao_ != 0) glDeleteVertexArrays(1, &glassEmptyVao_), glassEmptyVao_ = 0;
+    if (glassClosestTex_ != 0) glDeleteTextures(1, &glassClosestTex_), glassClosestTex_ = 0;
+    if (glassClosestFbo_ != 0) glDeleteFramebuffers(1, &glassClosestFbo_), glassClosestFbo_ = 0;
+    ReleaseGlassChain();
     if (lastBoneBuffer_ != 0) glDeleteBuffers(1, &lastBoneBuffer_), lastBoneBuffer_ = 0;
     if (particleVao_ != 0) glDeleteVertexArrays(1, &particleVao_), particleVao_ = 0;
     if (depthCopyVao_ != 0) glDeleteVertexArrays(1, &depthCopyVao_), depthCopyVao_ = 0;
@@ -1016,6 +1019,27 @@ void SceneRenderer::EndScene() {
 // the depth but not written into it, so that the air, the reflections of the screen and the
 // ambient occlusion see what is behind the glass. The faces turned away are not drawn: a pane is
 // seen once, not twice.
+void SceneRenderer::ReleaseGlassChain() {
+    for (std::vector<uint32_t>* fbos : {&glassChainFbo_, &glassDownFbo_, &glassAcrossFbo_})
+        for (uint32_t& f : *fbos)
+            if (f != 0) glDeleteFramebuffers(1, &f);
+    for (std::vector<uint32_t>* texs : {&glassDown_, &glassAcross_})
+        for (uint32_t& t : *texs)
+            if (t != 0) glDeleteTextures(1, &t);
+    if (glassChain_ != 0) glDeleteTextures(1, &glassChain_);
+    glassChain_ = 0, glassChainLevels_ = glassChainW_ = glassChainH_ = 0;
+    glassChainFbo_.clear(), glassDownFbo_.clear(), glassAcrossFbo_.clear(), glassDown_.clear(), glassAcross_.clear();
+}
+
+namespace {
+// Unreal's (Substrate.ush, GetVarianceFromRoughness): the spread of light let through a surface
+// this rough, none below a roughness of some 0.17.
+float GlassVariance(float r) {
+    const float r2 = r * r, r3 = r2 * r, r4 = r2 * r2;
+    return std::clamp(-0.000332564f * r - 0.0168059f * r2 + 0.115569f * r3 - 0.0526336f * r4, 0.0f, 1.0f);
+}
+}  // namespace
+
 void SceneRenderer::RenderGlassPass() {
     if (glassQueue_.empty()) return;
     SE_PROFILE_GPU_COLOR("Glass", ProfilerColors::PeterRiver);
@@ -1100,6 +1124,144 @@ void SceneRenderer::RenderGlassPass() {
         for (const Submission* glass : order)
             if (glass->textureMaterial && glass->textureMaterial->Glass > 0.0f) DrawSubmission(*glass);
         glassPass_ = 0;
+        // Rough glass in view: what is behind it is read blurred (Unreal's rough refraction).
+        bool rough = false;
+        for (const Submission* glass : order) {
+            const TextureMaterial* m = glass->textureMaterial.get();
+            rough = rough || (m && m->Glass > 0.0f && (m->HasRoughness() || GlassVariance(m->RoughnessFactor) > 0.0f));
+        }
+        rough = rough && gbuffer_ && gbuffer_->IsInitialized() && gbuffer_->GetDepthTexture() != 0;
+        const float maxMip = std::log2(std::max(0.05f * static_cast<float>(glassBehindW_) / 2.0f, 1.0f));
+        if (rough) {
+            if (glassClosestTex_ == 0 || glassChainW_ != glassBehindW_ || glassChainH_ != glassBehindH_ || glassDistortDepth_ != hdrDepthRBO_) {
+                if (glassClosestTex_ != 0) glDeleteTextures(1, &glassClosestTex_);
+                if (glassClosestFbo_ != 0) glDeleteFramebuffers(1, &glassClosestFbo_);
+                glGenTextures(1, &glassClosestTex_);
+                glBindTexture(GL_TEXTURE_2D, glassClosestTex_);
+                glTexStorage2D(GL_TEXTURE_2D, 1, GL_R16F, glassBehindW_, glassBehindH_);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glGenFramebuffers(1, &glassClosestFbo_);
+                glBindFramebuffer(GL_FRAMEBUFFER, glassClosestFbo_);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, glassClosestTex_, 0);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, hdrDepthRBO_);
+                // The mips: to the one whose blur is the most allowed, and at least to the fifth
+                // (the distance is read from it too).
+                ReleaseGlassChain();
+                const int most = 1 + static_cast<int>(std::floor(std::log2(static_cast<float>(std::min(glassBehindW_, glassBehindH_)))));
+                glassChainLevels_ = std::min(most, std::max(5, static_cast<int>(std::ceil(maxMip)) + 1));
+                glassChainW_ = glassBehindW_, glassChainH_ = glassBehindH_;
+                glGenTextures(1, &glassChain_);
+                glBindTexture(GL_TEXTURE_2D, glassChain_);
+                glTexStorage2D(GL_TEXTURE_2D, glassChainLevels_, GL_RGBA16F, glassChainW_, glassChainH_);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, glassChainLevels_ - 1);
+                glassChainFbo_.assign(glassChainLevels_, 0), glassDown_.assign(glassChainLevels_, 0), glassDownFbo_.assign(glassChainLevels_, 0);
+                glassAcross_.assign(glassChainLevels_, 0), glassAcrossFbo_.assign(glassChainLevels_, 0);
+                for (int i = 0; i < glassChainLevels_; ++i) {
+                    glGenFramebuffers(1, &glassChainFbo_[i]);
+                    glBindFramebuffer(GL_FRAMEBUFFER, glassChainFbo_[i]);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, glassChain_, i);
+                    if (i == 0) continue;
+                    const int w = std::max(1, glassChainW_ >> i), h = std::max(1, glassChainH_ >> i);
+                    for (auto [tex, fbo] : {std::pair{&glassDown_[i], &glassDownFbo_[i]}, std::pair{&glassAcross_[i], &glassAcrossFbo_[i]}}) {
+                        glGenTextures(1, tex);
+                        glBindTexture(GL_TEXTURE_2D, *tex);
+                        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, w, h);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                        glGenFramebuffers(1, fbo);
+                        glBindFramebuffer(GL_FRAMEBUFFER, *fbo);
+                        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *tex, 0);
+                    }
+                }
+            }
+            if (!glassCopyShader_) {
+                glassCopyShader_ = Shader::CreateFromFiles("assets/shaders/postprocess/glass_refract.vert", "assets/shaders/postprocess/glass_rough_copy.frag");
+                glassDownShader_ = Shader::CreateFromFiles("assets/shaders/postprocess/glass_refract.vert", "assets/shaders/postprocess/glass_rough_down.frag");
+                glassBlurShader_ = Shader::CreateFromFiles("assets/shaders/postprocess/glass_refract.vert", "assets/shaders/postprocess/glass_rough_blur.frag");
+            }
+            // The nearest pane's distance: the least over the panes.
+            glBindFramebuffer(GL_FRAMEBUFFER, glassClosestFbo_);
+            glClearColor(65000.0f, 0.0f, 0.0f, 0.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glClearColor(clear[0], clear[1], clear[2], clear[3]);
+            glBlendEquation(GL_MIN);
+            glassPass_ = 4;
+            for (const Submission* glass : order)
+                if (glass->textureMaterial && glass->textureMaterial->Glass > 0.0f) DrawSubmission(*glass);
+            glassPass_ = 0;
+            glBlendEquation(GL_FUNC_ADD);
+            // The picture before the glass, clipped as it will be shown, and its blurred mips.
+            GLint view[4];
+            glGetIntegerv(GL_VIEWPORT, view);
+            glDisable(GL_BLEND);
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_CULL_FACE);
+            glBindVertexArray(glassEmptyVao_);
+            float  exposure = 1.0f, key = 0.18f, least = 0.5f, most = 3.0f;
+            GLuint adapted  = 0;
+            if (postProcessPipeline_)
+                if (auto* tone = postProcessPipeline_->GetPass<TonemappingPass>()) {
+                    const TonemappingPass::Applied a = tone->GetApplied();
+                    auto* grade = postProcessPipeline_->GetPass<ColorGradingPass>();
+                    exposure = a.scale * (grade && grade->IsEnabled() ? grade->Exposure() : 1.0f);
+                    adapted = a.adapted, key = a.key, least = a.minExposure, most = a.maxExposure;
+                }
+            glBindFramebuffer(GL_FRAMEBUFFER, glassChainFbo_[0]);
+            glViewport(0, 0, glassChainW_, glassChainH_);
+            glassCopyShader_->bind();
+            glassCopyShader_->setInt("uBehind", 0);
+            glassCopyShader_->setInt("uDepth", 1);
+            glassCopyShader_->setInt("uAdapted", 2);
+            glassCopyShader_->setVec4("uProj", Vector4(sceneData_.ProjectionMatrix[2][2], sceneData_.ProjectionMatrix[3][2], sceneData_.ProjectionMatrix[0][0], sceneData_.ProjectionMatrix[1][1]));
+            glassCopyShader_->setFloat("uExposure", exposure);
+            glassCopyShader_->setFloat("uAuto", adapted != 0 ? 1.0f : 0.0f);
+            glassCopyShader_->setVec3("uKeyRange", Vector3(key, least, most));
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, glassBehind_);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, gbuffer_->GetDepthTexture());
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, adapted);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glActiveTexture(GL_TEXTURE0);
+            glassDownShader_->bind();
+            glassDownShader_->setInt("uSource", 0);
+            for (int i = 1; i < glassChainLevels_; ++i) {
+                glBindFramebuffer(GL_FRAMEBUFFER, glassDownFbo_[i]);
+                glViewport(0, 0, std::max(1, glassChainW_ >> i), std::max(1, glassChainH_ >> i));
+                glBindTexture(GL_TEXTURE_2D, i == 1 ? glassChain_ : glassDown_[i - 1]);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+            }
+            glassBlurShader_->bind();
+            glassBlurShader_->setInt("uSource", 0);
+            for (int i = 1; i < glassChainLevels_; ++i) {
+                const int w = std::max(1, glassChainW_ >> i), h = std::max(1, glassChainH_ >> i);
+                glViewport(0, 0, w, h);
+                glBindFramebuffer(GL_FRAMEBUFFER, glassAcrossFbo_[i]);
+                glBindTexture(GL_TEXTURE_2D, glassDown_[i]);
+                glassBlurShader_->setVec2("uStep", glm::vec2(1.0f / static_cast<float>(w), 0.0f));
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                glBindFramebuffer(GL_FRAMEBUFFER, glassChainFbo_[i]);
+                glBindTexture(GL_TEXTURE_2D, glassAcross_[i]);
+                glassBlurShader_->setVec2("uStep", glm::vec2(0.0f, 1.0f / static_cast<float>(h)));
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+            }
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glBindVertexArray(0);
+            glViewport(view[0], view[1], view[2], view[3]);
+        }
+        ++glassFrame_;
         glBindFramebuffer(GL_FRAMEBUFFER, hdrFBO_);
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
@@ -1107,13 +1269,22 @@ void SceneRenderer::RenderGlassPass() {
         glassRefractShader_->bind();
         glassRefractShader_->setInt("uBehind", 0);
         glassRefractShader_->setInt("uDistort", 1);
+        glassRefractShader_->setInt("uClosest", 2);
+        glassRefractShader_->setInt("uRough", rough ? 1 : 0);
+        glassRefractShader_->setVec2("uTanHalf", glm::vec2(1.0f / sceneData_.ProjectionMatrix[0][0], 1.0f / sceneData_.ProjectionMatrix[1][1]));
+        glassRefractShader_->setFloat("uMaxMip", maxMip);
+        glUniform1ui(glGetUniformLocation(glassRefractShader_->getID(), "uFrame"), glassFrame_);
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, glassBehind_);
+        glBindTexture(GL_TEXTURE_2D, rough ? glassChain_ : glassBehind_);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, glassDistortTex_);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, rough ? glassClosestTex_ : 0);
         glBindVertexArray(glassEmptyVao_);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glBindVertexArray(0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, sceneData_.ShadowsEnabled && sceneData_.ShadowDepthTexture ? sceneData_.ShadowDepthTexture : 0);
