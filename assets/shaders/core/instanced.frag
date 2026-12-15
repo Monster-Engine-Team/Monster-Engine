@@ -231,6 +231,7 @@ void main() {
         }
     }
     float visibility = 1.0 - shadow * sunShadowStrength();
+    if (uReceiveShadows > 0.5 && uShadowsEnabled > 0.5 && uUseCSM == 1) light.colorIntensity.rgb *= SunThroughGlass(v_FragPos, normal);  // (through glass)
     // The last centimetres of the sun's shadow, where things touch (contact_shadow.glsl).
     if (visibility > 0.0 && light.NoL > 0.0) visibility *= mix(1.0, contactLit(v_FragPos, normal, light.l, 1e6, 10), sunShadowStrength() * smoothstep(0.08, 0.35, light.NoL));
     

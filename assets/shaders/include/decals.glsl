@@ -21,16 +21,7 @@ layout(std430, binding = 8) readonly buffer DecalData { vec4 uDecal[]; };
 // its list of marks starts and how long it is; then the lists.
 layout(std430, binding = 9) readonly buffer DecalCells { uint uDecalCell[]; };
 
-float decalHash(vec2 p) {
-    vec3 q = fract(vec3(p.xyx) * 0.1031);
-    q += dot(q, q.yzx + 33.33);
-    return fract((q.x + q.y) * q.z);
-}
-float decalNoise(vec2 p) {
-    vec2 i = floor(p), f = fract(p);
-    f      = f * f * (3.0 - 2.0 * f);
-    return mix(mix(decalHash(i), decalHash(i + vec2(1.0, 0.0)), f.x), mix(decalHash(i + vec2(0.0, 1.0)), decalHash(i + vec2(1.0, 1.0)), f.x), f.y);
-}
+#include "value_noise.glsl"
 
 void applyDecals(vec3 worldPos, vec3 n, inout vec3 baseColor, inout float roughness) {
     int count = min(uDecalCount, MAX_DECALS), first = -1;

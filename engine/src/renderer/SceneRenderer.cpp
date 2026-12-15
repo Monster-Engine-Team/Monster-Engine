@@ -312,7 +312,7 @@ void SceneRenderer::Init() {
 void SceneRenderer::Shutdown() {
     for (BatchView* v : {&batchAll_, &batchCamera_, &batchCascade_})
         if (v->buffer != 0) glDeleteBuffers(1, &v->buffer), v->buffer = 0;
-    depthSpan_.Release(), sceneSpan_.Release(), afterSpan_.Release(), prepassSpan_.Release(), localGiSpan_.Release(), glassSpan_.Release();
+    depthSpan_.Release(), sceneSpan_.Release(), afterSpan_.Release(), prepassSpan_.Release(), localGiSpan_.Release(), glassSpan_.Release(), glassShadowSpan_.Release();
     if (particleVbo_ != 0) glDeleteBuffers(1, &particleVbo_), particleVbo_ = 0;
     if (glassDistortTex_ != 0) glDeleteTextures(1, &glassDistortTex_), glassDistortTex_ = 0;
     if (glassDistortFbo_ != 0) glDeleteFramebuffers(1, &glassDistortFbo_), glassDistortFbo_ = 0;
@@ -320,6 +320,11 @@ void SceneRenderer::Shutdown() {
     if (glassClosestTex_ != 0) glDeleteTextures(1, &glassClosestTex_), glassClosestTex_ = 0;
     if (glassClosestFbo_ != 0) glDeleteFramebuffers(1, &glassClosestFbo_), glassClosestFbo_ = 0;
     ReleaseGlassChain();
+    for (uint32_t* tex : {&glassShadowColour_, &glassShadowDepth_, &glassShadowNoneColour_, &glassShadowNoneDepth_})
+        if (*tex != 0) glDeleteTextures(1, tex), *tex = 0;
+    for (uint32_t& f : glassShadowFbo_)
+        if (f != 0) glDeleteFramebuffers(1, &f), f = 0;
+    glassShadowRes_ = 0;
     if (lastBoneBuffer_ != 0) glDeleteBuffers(1, &lastBoneBuffer_), lastBoneBuffer_ = 0;
     if (particleVao_ != 0) glDeleteVertexArrays(1, &particleVao_), particleVao_ = 0;
     if (depthCopyVao_ != 0) glDeleteVertexArrays(1, &depthCopyVao_), depthCopyVao_ = 0;
@@ -2548,6 +2553,114 @@ void SceneRenderer::BindSunShadow(const Shader& shader) const {
     } else {
         shader.setInt("uUseCSM", 0);
     }
+    BindGlassShadow(shader);
+}
+
+void SceneRenderer::BindGlassShadow(const Shader& shader) const {
+    shader.setInt("uGlassShadowOn", glassShadowsOn_ ? 1 : 0);
+    glActiveTexture(GL_TEXTURE0 + 38);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, glassShadowsOn_ ? glassShadowColour_ : glassShadowNoneColour_);
+    glActiveTexture(GL_TEXTURE0 + 39);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, glassShadowsOn_ ? glassShadowDepth_ : glassShadowNoneDepth_);
+    glActiveTexture(GL_TEXTURE0);
+}
+
+bool SceneRenderer::PassesSun(const Submission& s) const {
+    return glassShadows_ && csm_ && s.vertex_array && s.Cluster < 0 && s.textureMaterial && s.textureMaterial->Glass > 0.0f && !IsWater(s);
+}
+
+void SceneRenderer::RenderGlassShadows() {
+    // One texel of nothing, for the samplers when there is no glass (a sampler of the wrong type
+    // left on a unit makes the draw invalid).
+    if (glassShadowNoneColour_ == 0) {
+        const uint8_t white[4] = {255, 255, 255, 255};
+        const float   farthest = 1.0f;
+        glGenTextures(1, &glassShadowNoneColour_);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, glassShadowNoneColour_);
+        glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, 1, 1, 1);
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, white);
+        glGenTextures(1, &glassShadowNoneDepth_);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, glassShadowNoneDepth_);
+        glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_R32F, 1, 1, 1);
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, 1, GL_RED, GL_FLOAT, &farthest);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    }
+    glassShadowsOn_ = false;
+    if (!glassShadows_ || !csm_ || !csm_->IsInitialized()) return;
+    std::vector<const Submission*> glass;
+    for (const Submission& s : sceneData_.Submissions)
+        if (PassesSun(s)) glass.push_back(&s);
+    if (glass.empty()) return;
+    glassShadowSpan_.Begin(stats_.GlassShadowGpuMs);
+    // Half the cascades' size (a pane's coloured light has soft edges anyway): colour and depth.
+    const int res = std::max(256, csm_->GetResolution() / 2);
+    if (glassShadowRes_ != res) {
+        if (glassShadowColour_ != 0) glDeleteTextures(1, &glassShadowColour_);
+        if (glassShadowDepth_ != 0) glDeleteTextures(1, &glassShadowDepth_);
+        for (uint32_t& f : glassShadowFbo_)
+            if (f != 0) glDeleteFramebuffers(1, &f), f = 0;
+        glGenTextures(1, &glassShadowColour_);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, glassShadowColour_);
+        glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, res, res, CASCADE_COUNT);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenTextures(1, &glassShadowDepth_);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, glassShadowDepth_);
+        glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_DEPTH_COMPONENT32F, res, res, CASCADE_COUNT);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+        for (int c = 0; c < CASCADE_COUNT; ++c) {
+            glGenFramebuffers(1, &glassShadowFbo_[c]);
+            glBindFramebuffer(GL_FRAMEBUFFER, glassShadowFbo_[c]);
+            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, glassShadowColour_, 0, c);
+            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, glassShadowDepth_, 0, c);
+        }
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        glassShadowRes_ = res;
+    }
+    if (!glassShadowShader_) glassShadowShader_ = Shader::CreateFromFiles("assets/shaders/core/glass_shadow.vert", "assets/shaders/core/glass_shadow.frag");
+    // The farthest from the sun first: each nearer pane passes the depth test, and its share
+    // multiplies what the ones behind it let through; the depth kept is the nearest pane's.
+    const glm::vec3 toLight = -glm::normalize(sceneData_.directional_light.Direction);
+    std::sort(glass.begin(), glass.end(), [&](const Submission* a, const Submission* b) { return glm::dot(a->Center, toLight) < glm::dot(b->Center, toLight); });
+    GLfloat clear[4];
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_CULL_FACE);  // (a pane's one face towards the sun: its share holds both faces)
+    glCullFace(GL_BACK);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+    glViewport(0, 0, res, res);
+    Shader& shader = *glassShadowShader_;
+    shader.bind();
+    shader.setVec3("uToLight", Vector3(toLight.x, toLight.y, toLight.z));
+    for (int c = 0; c < CASCADE_COUNT; ++c) {
+        glBindFramebuffer(GL_FRAMEBUFFER, glassShadowFbo_[c]);
+        glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        shader.setMat4("uLightSpaceMatrix", csm_->GetCascadeMatrix(c));
+        for (const Submission* s : glass) {
+            const TextureMaterial& m = *s->textureMaterial;
+            shader.setFloat("uGlass", m.Glass);
+            shader.setVec3("uGlassTint", Vector3(m.GlassTint.x, m.GlassTint.y, m.GlassTint.z));
+            shader.setFloat("uGlassDirt", m.GlassDirt);
+            DrawGeometry(shader, *s, nullptr);
+        }
+    }
+    glClearColor(clear[0], clear[1], clear[2], clear[3]);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glassShadowsOn_ = true;
+    glassShadowSpan_.End();
 }
 
 void SceneRenderer::SetLightProbes(const LightProbeVolume& v) {
@@ -3518,6 +3631,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setInt("uUseCSM", 0);
         shader->setInt("uVisualizeCascades", 0);
     }
+    BindGlassShadow(*shader);
     
     // HDR exposure control
     shader->setFloat("uExposure", sceneData_.Exposure);
@@ -3802,6 +3916,7 @@ void SceneRenderer::RenderScenePass() {
         } else {
             shader->setInt("uUseCSM", 0);
         }
+        BindGlassShadow(*shader);
         
         // Bind Radiance Cascades GI texture if available
         int hasGI = 0, giFull = 0;
@@ -4236,6 +4351,7 @@ bool SceneRenderer::RenderCSMPass() {
             for (const auto& submission : sceneData_.Submissions) {
                 if (!submission.CastsShadows) continue;
                 if (!submission.vertex_array) continue;
+                if (PassesSun(submission)) continue;  // (RenderGlassShadows)
                 // (Only what can shadow what this cascade holds: drawn into all four, every
                 // caster was drawn four times over.)
                 if (submission.BoundsKnown && !casts(submission.Center, submission.BoundingRadius)) {
@@ -4318,6 +4434,7 @@ bool SceneRenderer::RenderCSMPass() {
     }
     
     csm_->EndShadowPass();
+    RenderGlassShadows();
     
     // Restore state
     glDisable(GL_POLYGON_OFFSET_FILL);

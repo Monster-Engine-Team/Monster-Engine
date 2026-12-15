@@ -14,6 +14,7 @@
 #include "../include/scene_light.glsl"
 #include "../include/sun_shadow.glsl"
 #include "../include/decals.glsl"
+#include "../include/glass.glsl"
 
 // 0 keeps the engine's fills under the indirect light (a floor of 8% of the diffuse colour, an
 // all-round ambient, a rim light); 1 removes them: only light that is there.
@@ -137,8 +138,6 @@ uniform vec3  uGlassTint;      // the colour of what it lets through straight on
 uniform int   uGlassPass;      // 3: its offsets of what is seen through it (the distortion pass); 4: how far it is
 uniform int   uGlassSolid;     // 1: bent by its whole shape (TextureMaterial::GlassSolid); 0: by how its face waves
 layout(binding = 31) uniform sampler2D uGlassBehind;
-// Across a pane: its two coordinates in its own plane, from the world's.
-vec2 glassPlane(vec3 p, vec3 n) { return abs(n.y) > 0.7 ? p.xz : (abs(n.x) > abs(n.z) ? p.zy : p.xy); }
 
 #ifdef SE_CUTOUT
 // What is cut out by its colour's alpha, seen from both sides, lit through, or handing over from
@@ -421,9 +420,7 @@ void main() {
     // film of dust, thicker in patches, and the streaks a cloth left (fine, along the pane).
     float glassDirt = 0.0;
     if (uGlass > 0.0) {
-        vec2 g    = glassPlane(v_FragPos, normalize(v_Normal));
-        glassDirt = uGlassDirt * (0.18 + 0.55 * smoothstep(0.45, 0.85, decalNoise(g * 2.1)) + 0.35 * smoothstep(0.5, 0.9, decalNoise(vec2(g.x * 1.3 + g.y * 0.6, g.y * 22.0))) *
-                                                                                                 decalNoise(g * 0.9 + 7.0));
+        glassDirt = glassDirtAt(v_FragPos, normalize(v_Normal), uGlassDirt);
         pixel.diffuseColor = vec3(0.5, 0.49, 0.46) * (0.30 * glassDirt);
     }
     // What is behind the glass, bent by it (Unreal's distortion, DistortionCommon.ush): an offset
@@ -472,6 +469,7 @@ void main() {
         }
     }
     float visibility = 1.0 - shadow * sunShadowStrength();
+    if (uReceiveShadows > 0.5 && uShadowsEnabled > 0.5 && uUseCSM == 1) light.colorIntensity.rgb *= SunThroughGlass(v_FragPos, normal);
     // The last centimetres of the sun's shadow, where things touch (contact_shadow.glsl).
     if (visibility > 0.0 && light.NoL > 0.0) visibility *= mix(1.0, contactLit(v_FragPos, normal, light.l, 1e6, 10), sunShadowStrength() * smoothstep(0.08, 0.35, light.NoL));
 
@@ -673,11 +671,9 @@ void main() {
     if (uGlass > 0.0) {
         float NoV = saturate(abs(shading.NoV)) + 1e-5;
         float F   = 0.04 + 0.96 * pow(1.0 - NoV, 5.0);
-        vec3  A   = exp(log(max(uGlass * uGlassTint, vec3(1e-4))) / NoV);
-        glassT    = (1.0 - F) * (1.0 - F) * A / (1.0 - F * F * A * A);
+        glassT    = glassLetThrough(shading.NoV, uGlass, uGlassTint, glassDirt);  // (the dirt's film: Unreal's top coverage)
         glassR    = 2.0 * F / (1.0 + F);
         hdrColor *= 2.0 / (1.0 + F);
-        glassT   *= 1.0 - 0.25 * glassDirt;  // (the dirt's film: Unreal's top coverage)
     }
 
     // 12. Tone mapping, gamma correction, and dithering

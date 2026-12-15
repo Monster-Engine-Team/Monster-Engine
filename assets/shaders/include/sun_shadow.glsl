@@ -103,4 +103,27 @@ float CalculateCascadedShadow(vec3 worldPos, float viewDepth, vec3 normal, vec3 
     return 0.0;
 }
 
+// The sun through glass (SceneRenderer::RenderGlassShadows): for each cascade, what the panes
+// between the sun and a point let through (multiplied pane by pane) and the nearest pane's depth
+// in the map. The light that reaches a point behind glass is coloured and dimmed by it; nothing
+// changes in front of the glass. (Our own: Unreal's raster shadows leave translucent glass out.)
+uniform int uGlassShadowOn;
+layout(binding = 38) uniform sampler2DArray uGlassShadowColour;
+layout(binding = 39) uniform sampler2DArray uGlassShadowDepth;
+
+vec3 SunThroughGlass(vec3 worldPos, vec3 normal) {
+    if (uGlassShadowOn != 1) return vec3(1.0);
+    vec2 size = vec2(textureSize(uGlassShadowColour, 0).xy);
+    for (int c = 0; c < 4; ++c) {
+        vec4 clip = uCascadeMatrices[c] * vec4(worldPos + normal * 0.02, 1.0);
+        vec3 uvz  = clip.xyz / clip.w * 0.5 + 0.5;
+        if (uvz.z <= 0.0 || uvz.z >= 1.0 || any(lessThan(uvz.xy, 1.0 / size)) || any(greaterThan(uvz.xy, vec2(1.0) - 1.0 / size))) continue;
+        vec4  d       = textureGather(uGlassShadowDepth, vec3(uvz.xy, float(c)), 0);
+        float nearest = min(min(d.x, d.y), min(d.z, d.w));
+        if (uvz.z <= nearest) return vec3(1.0);
+        return textureLod(uGlassShadowColour, vec3(uvz.xy, float(c)), 0.0).rgb;
+    }
+    return vec3(1.0);
+}
+
 #endif

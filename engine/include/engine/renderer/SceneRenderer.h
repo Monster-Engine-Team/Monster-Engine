@@ -64,6 +64,7 @@ struct RenderStats {
     // the glass, the particles and the lens after it.
     float DepthGpuMs = 0.0f, SceneGpuMs = 0.0f, AfterGpuMs = 0.0f;
     float GlassGpuMs = 0.0f;  // (of AfterGpuMs: the glass, what it bends and lays over the picture)
+    float GlassShadowGpuMs = 0.0f;  // the glass drawn from the sun into its cascades (RenderGlassShadows)
     float PrepassGpuMs = 0.0f;  // (inside the scene's: what is cut out, laid into the depth first)
     float LocalGiGpuMs = 0.0f;  // (before the depth's: the moving light's probes, LocalGiPass)
 
@@ -314,6 +315,16 @@ class SceneRenderer {
     void BindLightingExtras(const Shader& shader) const;
     // Sets the sun's cascades (sun_shadow.glsl) on a shader that is bound: for what is drawn outside this renderer's own passes.
     void BindSunShadow(const Shader& shader) const;
+    // The sun through glass (sun_shadow.glsl SunThroughGlass): the glass drawn from the sun into
+    // each cascade, what it lets through and how near the sun the nearest pane is; and those
+    // bound for a shader (units 38 and 39; one texel of nothing when there is no glass).
+    void RenderGlassShadows();
+    void BindGlassShadow(const Shader& shader) const;
+    uint32_t glassShadowColour_ = 0, glassShadowDepth_ = 0, glassShadowNoneColour_ = 0, glassShadowNoneDepth_ = 0;
+    uint32_t glassShadowFbo_[4] = {0, 0, 0, 0};
+    int      glassShadowRes_ = 0;
+    bool     glassShadowsOn_ = false, glassShadows_ = true;
+    std::shared_ptr<Shader> glassShadowShader_;
 
     // How much of the sun a shadow takes away (scene_light.glsl). 0: the old 0.65.
     void  SetShadowStrength(float strength) { shadowStrength_ = strength; }
@@ -386,6 +397,8 @@ class SceneRenderer {
     void SetDepthOfField(float focus, float range, float maxBlur) { dofFocus_ = focus, dofRange_ = range, dofMaxBlur_ = maxBlur; }
     // What is behind glass bent by it (the distortion passes); off: seen straight through.
     void SetGlassRefraction(bool on) { glassRefraction_ = on; }
+    // The sun's light through glass coloured and dimmed by it; off: the glass casts nothing.
+    void SetGlassShadows(bool on) { glassShadows_ = on; }
     // The camera under water (LensPass.h): set every frame it is, Enabled false when it is not.
     void SetUnderwater(const UnderwaterSettings& s) { underwater_ = s; }
     const UnderwaterSettings& GetUnderwater() const { return underwater_; }
@@ -773,6 +786,9 @@ class SceneRenderer {
     // Clear glass (a TextureMaterial with Glass over 0): left out of the scene pass, the G-buffer
     // and the depth, and drawn last, blended (RenderGlassPass).
     static bool IsGlass(const Submission& s);
+    // Glass the sun's light goes through (into the glass maps, not the cascades: it casts no dark
+    // shadow, whatever its CastsShadows says): not water, not a cluster.
+    bool PassesSun(const Submission& s) const;
     void        DrawSubmission(const Submission& submission);
     void        RenderGlassPass();
     std::vector<const Submission*> glassQueue_;
@@ -970,7 +986,7 @@ class SceneRenderer {
         void     End();
         void     Release();
     };
-    GpuSpan depthSpan_, sceneSpan_, afterSpan_, prepassSpan_, localGiSpan_, glassSpan_;
+    GpuSpan depthSpan_, sceneSpan_, afterSpan_, prepassSpan_, localGiSpan_, glassSpan_, glassShadowSpan_;
     uint32_t shadowTimerFrames_ = 0;
     bool visualizeCascades_ = false;
     int debugMode_ = 0;  // 0=off, 1=AO, 2=Normals, 3=Roughness, 4=Metallic

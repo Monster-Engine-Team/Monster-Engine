@@ -229,6 +229,7 @@ void main() {
         shadow = uUseCSM == 1 ? CalculateCascadedShadow(v_FragPos, 0.0, normal, light.l) : CalculateShadow(v_LightSpacePos, normal, light.l);
     }
     float visibility = 1.0 - shadow * sunShadowStrength();
+    if (uReceiveShadows > 0.5 && uShadowsEnabled > 0.5 && uUseCSM == 1) light.colorIntensity.rgb *= SunThroughGlass(v_FragPos, normal);  // (through glass)
     // (No shadow of what touches here, as the scenery has: contact_shadow.glsl. A body is round
     // everywhere, and a ray from it towards the light passes behind its own outline as the eye
     // sees it: the picture's depth cannot tell that from something in the way, and the shoulder
