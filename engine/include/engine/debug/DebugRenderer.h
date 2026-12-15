@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glm.hpp>
+#include <gtc/quaternion.hpp>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -41,6 +42,15 @@ class DebugRenderer {
     void DrawSquare(const Vector3& center, float halfSize, const Vector3& color,
                     const Vector3& normal = Vector3(0, 1, 0));
     
+    // Filled and translucent (color.w is the opacity), drawn over the picture before the lines, so a
+    // line on a solid stays clear. One face each: the side the corners go round counter-clockwise
+    // seen from (the outside, for the solids below); twoSided for a flat fan seen from either side.
+    void DrawTriangle(const Vector3& a, const Vector3& b, const Vector3& c, const Vector4& color, bool twoSided = false);
+    void DrawSolidSphere(const Vector3& center, float radius, const Vector4& color, int segments = 12);
+    // A capsule between the centres of its two end spheres.
+    void DrawSolidCapsule(const Vector3& a, const Vector3& b, float radius, const Vector4& color, int segments = 12);
+    void DrawSolidBox(const Vector3& center, const glm::quat& rotation, const Vector3& halfExtents, const Vector4& color);
+
     // 3D World Text (billboard - always faces camera)
     void DrawText3D(const Vector3& worldPos, const std::string& text, const Vector3& color, float scale = 1.0f);
     void DrawPersistentText3D(const Vector3& worldPos, const std::string& text, const Vector3& color, 
@@ -99,7 +109,18 @@ class DebugRenderer {
 
     static constexpr uint32_t kInitialLineCapacity = 2048;
 
+    struct DebugTriangle {
+        Vector3 a, b, c;
+        Vector4 color;
+    };
+
     std::vector<DebugLine> lines_;
+    std::vector<DebugTriangle> triangles_, twoSided_;
+    std::shared_ptr<Shader> fillShader_;
+    std::shared_ptr<VertexArray> fillArray_;
+    std::shared_ptr<VertexBuffer> fillBuffer_;
+    uint32_t fillCapacity_ = 0;
+    void RenderTriangles(const Camera& camera);
     std::vector<PersistentLine> persistentLines_;
     std::vector<DebugText> texts_;
     std::vector<PersistentText> persistentTexts_;

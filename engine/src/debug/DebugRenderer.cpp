@@ -111,7 +111,135 @@ void DebugRenderer::InitializeTextResources() {
     SE_LOG_DEBUG("[DebugRenderer] Text rendering resources initialized");
 }
 
-void DebugRenderer::DrawText3D(const Vector3& worldPos, const std::string& text, 
+void DebugRenderer::DrawTriangle(const Vector3& a, const Vector3& b, const Vector3& c, const Vector4& color, bool twoSided) {
+    if (!enabled_) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    (twoSided ? twoSided_ : triangles_).push_back({a, b, c, color});
+}
+
+void DebugRenderer::DrawSolidCapsule(const Vector3& a, const Vector3& b, float radius, const Vector4& color, int segments) {
+    if (!enabled_) return;
+    const int   sides = std::max(segments, 6), half = std::max(segments / 4, 2);
+    Vector3     axis  = b - a;
+    const float len   = glm::length(axis);
+    axis              = len > 1e-6f ? axis / len : Vector3(0.0f, 1.0f, 0.0f);
+    // u and v across the axis, u x v = axis: the rings go round counter-clockwise seen from b.
+    const Vector3 u = glm::normalize(std::abs(axis.y) < 0.9f ? glm::cross(Vector3(0.0f, 1.0f, 0.0f), axis) : glm::cross(Vector3(1.0f, 0.0f, 0.0f), axis));
+    const Vector3 v = glm::cross(axis, u);
+    // Rings from the pole at a to the pole at b: half of a sphere round a, then round b.
+    std::vector<std::vector<Vector3>> rings;
+    for (int end = 0; end < 2; ++end) {
+        for (int k = 0; k <= half; ++k) {
+            const float   lat    = (end == 0 ? -1.0f : 0.0f) * 1.5707963f + 1.5707963f * static_cast<float>(k) / static_cast<float>(half);
+            const Vector3 centre = end == 0 ? a : b;
+            std::vector<Vector3> ring(static_cast<size_t>(sides));
+            for (int j = 0; j < sides; ++j) {
+                const float az = 6.2831853f * static_cast<float>(j) / static_cast<float>(sides);
+                ring[static_cast<size_t>(j)] = centre + (u * std::cos(az) + v * std::sin(az)) * (radius * std::cos(lat)) + axis * (radius * std::sin(lat));
+            }
+            rings.push_back(std::move(ring));
+        }
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (size_t k = 0; k + 1 < rings.size(); ++k) {
+        for (int j = 0; j < sides; ++j) {
+            const size_t  j1 = static_cast<size_t>((j + 1) % sides);
+            const Vector3 p00 = rings[k][static_cast<size_t>(j)], p01 = rings[k][j1], p10 = rings[k + 1][static_cast<size_t>(j)], p11 = rings[k + 1][j1];
+            triangles_.push_back({p00, p01, p11, color});
+            triangles_.push_back({p00, p11, p10, color});
+        }
+    }
+}
+
+void DebugRenderer::DrawSolidSphere(const Vector3& center, float radius, const Vector4& color, int segments) {
+    DrawSolidCapsule(center, center, radius, color, segments);
+}
+
+void DebugRenderer::DrawSolidBox(const Vector3& center, const glm::quat& rotation, const Vector3& halfExtents, const Vector4& color) {
+    if (!enabled_) return;
+    // Each face from outside: the corners counter-clockwise (axis, then the two across it).
+    auto corner = [&](float x, float y, float z) { return center + rotation * (Vector3(x, y, z) * halfExtents); };
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (int axis = 0; axis < 3; ++axis) {
+        for (float s : {1.0f, -1.0f}) {
+            Vector3 q[4];
+            const float c[4][2] = {{-1.0f, -1.0f}, {1.0f, -1.0f}, {1.0f, 1.0f}, {-1.0f, 1.0f}};
+            for (int k = 0; k < 4; ++k) {
+                Vector3 p(0.0f);
+                p[axis]           = s;
+                p[(axis + 1) % 3] = c[k][0] * s;
+                p[(axis + 2) % 3] = c[k][1];
+                q[k]              = corner(p.x, p.y, p.z);
+            }
+            triangles_.push_back({q[0], q[1], q[2], color});
+            triangles_.push_back({q[0], q[2], q[3], color});
+        }
+    }
+}
+
+void DebugRenderer::RenderTriangles(const Camera& camera) {
+    if (triangles_.empty() && twoSided_.empty()) return;
+    if (!fillShader_) {
+        const std::string vertexSrc = R"(#version 330 core
+            layout (location = 0) in vec3 a_Position;
+            layout (location = 1) in vec4 a_Color;
+            uniform mat4 u_ViewProjection;
+            out vec4 v_Color;
+            void main() {
+                gl_Position = u_ViewProjection * vec4(a_Position, 1.0);
+                v_Color = a_Color;
+            }
+        )";
+        const std::string fragmentSrc = R"(#version 330 core
+            in vec4 v_Color;
+            out vec4 FragColor;
+            void main() { FragColor = v_Color; }
+        )";
+        fillShader_ = std::make_shared<Shader>(vertexSrc, fragmentSrc);
+    }
+    std::vector<float> vertices;
+    vertices.reserve((triangles_.size() + twoSided_.size()) * 21);
+    for (const auto* list : {&triangles_, &twoSided_}) {
+        for (const DebugTriangle& t : *list) {
+            for (const Vector3& p : {t.a, t.b, t.c}) vertices.insert(vertices.end(), {p.x, p.y, p.z, t.color.r, t.color.g, t.color.b, t.color.a});
+        }
+    }
+    const uint32_t bytes = static_cast<uint32_t>(vertices.size() * sizeof(float));
+    if (bytes > fillCapacity_) {
+        fillCapacity_ = static_cast<uint32_t>(bytes * 1.5f);
+        fillBuffer_   = std::make_shared<VertexBuffer>(fillCapacity_);
+        fillBuffer_->SetLayout({{ShaderDataType::Float3, "a_Position"}, {ShaderDataType::Float4, "a_Color"}});
+        fillArray_ = std::make_shared<VertexArray>();
+        fillArray_->AddVertexBuffer(fillBuffer_);
+    }
+    fillBuffer_->SetData(vertices.data(), bytes);
+
+    auto&       window = Application::Get().GetWindow();
+    const float aspect = static_cast<float>(window.GetWidth()) / static_cast<float>(std::max(window.GetHeight(), 1u));
+    fillShader_->bind();
+    fillShader_->setMat4("u_ViewProjection", camera.getProjectionMatrix(aspect) * camera.getViewMatrix());
+    // Over the picture, blended, writing no depth: one face of each solid (its outside), both of a fan.
+    const GLboolean depthWas = glIsEnabled(GL_DEPTH_TEST), cullWas = glIsEnabled(GL_CULL_FACE), blendWas = glIsEnabled(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glFrontFace(GL_CCW);
+    fillArray_->Bind();
+    if (!triangles_.empty()) glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(triangles_.size() * 3));
+    glDisable(GL_CULL_FACE);
+    if (!twoSided_.empty()) glDrawArrays(GL_TRIANGLES, static_cast<GLint>(triangles_.size() * 3), static_cast<GLsizei>(twoSided_.size() * 3));
+    fillArray_->Unbind();
+    fillShader_->unbind();
+    glDepthMask(GL_TRUE);
+    if (depthWas) glEnable(GL_DEPTH_TEST);
+    if (cullWas) glEnable(GL_CULL_FACE);
+    if (!blendWas) glDisable(GL_BLEND);
+}
+
+void DebugRenderer::DrawText3D(const Vector3& worldPos, const std::string& text,
                                 const Vector3& color, float scale) {
     if (!enabled_ || text.empty()) return;
     std::lock_guard<std::mutex> lock(mutex_);
@@ -324,10 +452,16 @@ void DebugRenderer::Flush(const Camera& camera) {
     if (!enabled_) {
         lines_.clear();
         texts_.clear();
+        triangles_.clear();
+        twoSided_.clear();
         return;
     }
-    
+
     InitializeResources();
+    // The solids first: the lines drawn on them stay clear.
+    RenderTriangles(camera);
+    triangles_.clear();
+    twoSided_.clear();
     
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -481,6 +615,8 @@ void DebugRenderer::Clear() {
     std::lock_guard<std::mutex> lock(mutex_);
     lines_.clear();
     texts_.clear();
+    triangles_.clear();
+    twoSided_.clear();
 }
 
 }  // namespace se
