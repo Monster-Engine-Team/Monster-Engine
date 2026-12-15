@@ -374,6 +374,7 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
     if (copies_.empty() || !Enabled()) return;
     if (!select_) {
         select_ = std::make_shared<ComputeShader>(ShaderPreprocessor::ProcessFile("assets/shaders/core/cluster_select.comp"));
+        select_->SetLabel("cluster_select.comp");
         if (!select_->IsValid()) SE_LOG_ERROR("[clusters] cluster_select.comp did not build: nothing will be drawn");
     }
     if (!select_->IsValid()) return;

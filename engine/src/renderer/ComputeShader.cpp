@@ -1,6 +1,7 @@
 #include "engine/renderer/ComputeShader.h"
 
 #include <glad/glad.h>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <gtc/type_ptr.hpp>
@@ -134,7 +135,9 @@ std::shared_ptr<ComputeShader> ComputeShader::CreateFromFile(const std::string& 
     std::stringstream buffer;
     buffer << file.rdbuf();
     
-    return std::make_shared<ComputeShader>(buffer.str());
+    auto made = std::make_shared<ComputeShader>(buffer.str());
+    made->SetLabel(std::filesystem::path(path).filename().string());
+    return made;
 }
 
 bool ComputeShader::LoadFromSource(const std::string& source) {
@@ -179,6 +182,10 @@ bool ComputeShader::LoadFromSource(const std::string& source) {
     glDeleteShader(computeShader);
     SE_LOG_INFO("Compute shader loaded from source (ID: {})", programId_);
     return true;
+}
+
+void ComputeShader::SetLabel(const std::string& label) const {
+    if (programId_) glObjectLabel(GL_PROGRAM, programId_, -1, label.c_str());
 }
 
 }  // namespace se

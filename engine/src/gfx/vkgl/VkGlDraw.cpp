@@ -185,6 +185,7 @@ GLuint UnitTexture(int unit, VkImageViewType type) {
 // Buffers the program reads, brought up to date before any scope starts (a move into device memory
 // records a copy, which cannot happen inside a scope).
 void Prepare(Program& p) {
+    ++p.uses;
     for (const Resource& r : p.resources) {
         if (r.kind == ResKind::Sampler) Dummy(r.viewType, r.shadow);  // made (an upload) before the scope, if new
         if (r.kind != ResKind::Ubo && r.kind != ResKind::Ssbo) continue;

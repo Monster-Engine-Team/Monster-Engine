@@ -488,6 +488,147 @@ void PrintShaderStats() {
     std::fflush(stdout);
 }
 
+// SE_VK_SHADER_STATS=1: what the driver made of each program used, from a pipeline built only to be
+// asked (VK_KHR_pipeline_executable_properties), stage by stage, with how many draws or dispatches
+// a frame it had: most used first.
+namespace {
+std::vector<std::pair<uint64_t, std::string>> g_programStats;  // (uses, line) of the programs measured so far
+}  // namespace
+
+// One program's statistics, kept for the list printed at the end: when it is deleted (the renderer
+// deletes most before the backend shuts down) or at the end.
+void MeasureProgram(GLuint name, Program& p) {
+    if (!g || !g->shaderStats || !g->GetPipelineExecutablePropertiesKHR || !g->GetPipelineExecutableStatisticsKHR) return;
+    if (!p.linked || p.spirvKept.empty() || p.measured) return;  // (unused ones too: SE_SHADER_PROBE's variants)
+    p.measured = true;
+    const double frames = std::max(1.0, static_cast<double>(g->frameSerial));
+    {
+        std::vector<VkShaderModule>                  modules;
+        std::vector<VkPipelineShaderStageCreateInfo> stages;
+        for (const auto& [st, code] : p.spirvKept) {
+            VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            mi.codeSize      = code.size() * 4;
+            mi.pCode         = code.data();
+            VkShaderModule m = VK_NULL_HANDLE;
+            if (vkCreateShaderModule(g->dev, &mi, nullptr, &m) != VK_SUCCESS) continue;
+            modules.push_back(m);
+            VkPipelineShaderStageCreateInfo si{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+            si.stage  = st == EShLangVertex ? VK_SHADER_STAGE_VERTEX_BIT : st == EShLangFragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
+            si.module = m;
+            si.pName  = "main";
+            stages.push_back(si);
+        }
+        VkPipeline pipe = VK_NULL_HANDLE;
+        if (p.compute && stages.size() == 1) {
+            VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            ci.flags  = VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+            ci.stage  = stages[0];
+            ci.layout = p.layout;
+            vkCreateComputePipelines(g->dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe);
+        } else if (!p.compute && !stages.empty()) {
+            std::vector<VkVertexInputBindingDescription>   binds;
+            std::vector<VkVertexInputAttributeDescription> attrs;
+            for (const VertexInput& in : p.inputs)
+                for (uint32_t k = 0; k < in.locations; ++k) {
+                    const uint32_t b = static_cast<uint32_t>(binds.size());
+                    binds.push_back({b, 16, VK_VERTEX_INPUT_RATE_VERTEX});
+                    attrs.push_back({in.location + k, b, in.format, 0});
+                }
+            VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+            vi.vertexBindingDescriptionCount   = static_cast<uint32_t>(binds.size());
+            vi.pVertexBindingDescriptions      = binds.data();
+            vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size());
+            vi.pVertexAttributeDescriptions    = attrs.data();
+            VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+            ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+            vp.viewportCount = vp.scissorCount = 1;
+            VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+            rs.polygonMode = VK_POLYGON_MODE_FILL;
+            rs.lineWidth   = 1.0f;
+            VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+            ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+            VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+            ds.depthTestEnable = ds.depthWriteEnable = VK_TRUE;
+            ds.depthCompareOp  = VK_COMPARE_OP_LESS;
+            VkPipelineColorBlendAttachmentState att[kMaxDrawBuffers]{};
+            VkFormat                            colours[kMaxDrawBuffers];
+            for (int i = 0; i < kMaxDrawBuffers; ++i) att[i].colorWriteMask = 0xF, colours[i] = VK_FORMAT_R16G16B16A16_SFLOAT;
+            VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+            cb.attachmentCount = kMaxDrawBuffers;
+            cb.pAttachments    = att;
+            const VkDynamicState             dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+            VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+            dy.dynamicStateCount = 2;
+            dy.pDynamicStates    = dyn;
+            VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+            ri.colorAttachmentCount    = kMaxDrawBuffers;
+            ri.pColorAttachmentFormats = colours;
+            ri.depthAttachmentFormat   = VK_FORMAT_D32_SFLOAT;
+            VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+            gi.pNext               = &ri;
+            gi.flags               = VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+            gi.stageCount          = static_cast<uint32_t>(stages.size());
+            gi.pStages             = stages.data();
+            gi.pVertexInputState   = &vi;
+            gi.pInputAssemblyState = &ia;
+            gi.pViewportState      = &vp;
+            gi.pRasterizationState = &rs;
+            gi.pMultisampleState   = &ms;
+            gi.pDepthStencilState  = &ds;
+            gi.pColorBlendState    = &cb;
+            gi.pDynamicState       = &dy;
+            gi.layout              = p.layout;
+            vkCreateGraphicsPipelines(g->dev, VK_NULL_HANDLE, 1, &gi, nullptr, &pipe);
+        }
+        const std::string label = p.label.empty() ? "program " + std::to_string(name) : p.label;
+        std::string       line;
+        if (pipe) {
+            VkPipelineInfoKHR pi{VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR};
+            pi.pipeline    = pipe;
+            uint32_t count = 0;
+            g->GetPipelineExecutablePropertiesKHR(g->dev, &pi, &count, nullptr);
+            std::vector<VkPipelineExecutablePropertiesKHR> props(count, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR});
+            g->GetPipelineExecutablePropertiesKHR(g->dev, &pi, &count, props.data());
+            for (uint32_t e = 0; e < count; ++e) {
+                VkPipelineExecutableInfoKHR ei{VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR};
+                ei.pipeline        = pipe;
+                ei.executableIndex = e;
+                uint32_t sc        = 0;
+                g->GetPipelineExecutableStatisticsKHR(g->dev, &ei, &sc, nullptr);
+                std::vector<VkPipelineExecutableStatisticKHR> stats(sc, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR});
+                g->GetPipelineExecutableStatisticsKHR(g->dev, &ei, &sc, stats.data());
+                line += std::string(" | ") + props[e].name + ":";
+                for (const VkPipelineExecutableStatisticKHR& s : stats) {
+                    char v[48];
+                    switch (s.format) {
+                        case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR: std::snprintf(v, sizeof v, "%s", s.value.b32 ? "yes" : "no"); break;
+                        case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR: std::snprintf(v, sizeof v, "%lld", static_cast<long long>(s.value.i64)); break;
+                        case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR: std::snprintf(v, sizeof v, "%llu", static_cast<unsigned long long>(s.value.u64)); break;
+                        default: std::snprintf(v, sizeof v, "%.2f", s.value.f64); break;
+                    }
+                    line += std::string(" ") + s.name + "=" + v + ",";
+                }
+            }
+            vkDestroyPipeline(g->dev, pipe, nullptr);
+        } else {
+            line = " | no pipeline could be made";
+        }
+        for (VkShaderModule m : modules) vkDestroyShaderModule(g->dev, m, nullptr);
+        char head[256];
+        std::snprintf(head, sizeof head, "## vk shader stats %s (%.1f a frame)", label.c_str(), static_cast<double>(p.uses) / frames);
+        g_programStats.push_back({p.uses, head + line});
+    }
+}
+
+void PrintProgramStatistics() {
+    if (!g || !g->shaderStats) return;
+    for (auto& [n, p] : g->programs) MeasureProgram(n, *p);
+    std::sort(g_programStats.begin(), g_programStats.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& [uses, line] : g_programStats) std::printf("%s\n", line.c_str());
+    std::fflush(stdout);
+}
+
 void CompileShader(ShaderObj& s) {
     if (!g_glslangReady) g_glslangReady = glslang::InitializeProcess();
     const EShLanguage stage = StageOf(s.type);
@@ -715,6 +856,8 @@ void LinkProgram(Program& p) {
         return;
     }
     p.linked = true;
+    if (g->shaderStats)
+        for (const auto& [st, code] : spirv) p.spirvKept.push_back({static_cast<int>(st), code});
 }
 
 GLint UniformLocation(Program& p, const char* name) {

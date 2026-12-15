@@ -255,6 +255,7 @@ std::shared_ptr<ComputeShader> Make(const std::string& body, const char* name) {
         SE_LOG_ERROR("[radiance cache] the {} shader did not build", name);
         return nullptr;
     }
+    shader->SetLabel(std::string("radiance cache: ") + name);
     return shader;
 }
 

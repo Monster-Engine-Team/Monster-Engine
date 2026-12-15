@@ -315,7 +315,11 @@ const GLubyte* APIENTRY X_glGetStringi(GLenum name, GLuint i) {
 GLenum APIENTRY X_glGetError() { return GL_NO_ERROR; }
 void APIENTRY X_glDebugMessageCallback(GLDEBUGPROC, const void*) {}
 void APIENTRY X_glDebugMessageControl(GLenum, GLenum, GLenum, GLsizei, const GLuint*, GLboolean) {}
-void APIENTRY X_glObjectLabel(GLenum, GLuint, GLsizei, const GLchar*) {}
+void APIENTRY X_glObjectLabel(GLenum identifier, GLuint name, GLsizei length, const GLchar* label) {
+    if (identifier != GL_PROGRAM || !label) return;
+    auto it = g->programs.find(name);
+    if (it != g->programs.end()) it->second->label.assign(label, length < 0 ? std::strlen(label) : static_cast<size_t>(length));
+}
 void APIENTRY X_glPushDebugGroup(GLenum, GLuint, GLsizei, const GLchar*) {}
 void APIENTRY X_glPopDebugGroup() {}
 void APIENTRY X_glFinish() { Flush(true); }
@@ -850,6 +854,7 @@ void APIENTRY X_glLinkProgram(GLuint program) {
 void APIENTRY X_glDeleteProgram(GLuint program) {
     auto it = g->programs.find(program);
     if (it == g->programs.end()) return;
+    MeasureProgram(program, *it->second);
     DestroyProgram(*it->second);
     std::vector<GLuint> shaders = it->second->shaders;
     if (g->st.program == program) g->st.program = 0;

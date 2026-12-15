@@ -224,6 +224,7 @@ std::shared_ptr<ComputeShader> Make(const std::string& body, const char* name) {
         SE_LOG_ERROR("[fog gi] the {} shader did not build", name);
         return nullptr;
     }
+    shader->SetLabel(std::string("fog gi: ") + name);
     return shader;
 }
 

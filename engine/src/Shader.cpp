@@ -259,6 +259,7 @@ std::shared_ptr<Shader> Shader::Variant(const std::string& define) const {
         std::cerr << "Shader variant " << define << ": " << e.what() << '\n';
         made.reset();
     }
+    if (made && !label_.empty()) made->SetLabel(label_ + " " + define);
     variants_[define] = made;  // (a failure too: not tried again every draw)
     return made;
 }
@@ -280,8 +281,14 @@ std::shared_ptr<Shader> Shader::CreateFromFiles(const std::filesystem::path& ver
         throw std::runtime_error("Failed to load/process fragment shader: " + fragPath.string());
     }
 
-    // Create and return shared_ptr
-    return std::make_shared<Shader>(vertexSource, fragmentSource);
+    auto made = std::make_shared<Shader>(vertexSource, fragmentSource);
+    made->SetLabel(fragPath.filename().string());
+    return made;
+}
+
+void Shader::SetLabel(const std::string& label) {
+    label_ = label;
+    if (program_) glObjectLabel(GL_PROGRAM, program_, -1, label.c_str());
 }
 
 void Shader::checkCompile(unsigned int id, bool isProgram) {

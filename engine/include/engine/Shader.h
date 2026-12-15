@@ -50,6 +50,9 @@ class Shader {
     unsigned int getID() const {
         return program_;
     }
+    // A name for the program in tools and logs (glObjectLabel); its variants take it with their define.
+    void               SetLabel(const std::string& label);
+    const std::string& Label() const { return label_; }
 
     // The pass (SceneRenderer's stamp) whose uniforms common to every draw this program holds: they
     // are set at its first draw of a pass, not again at every draw.
@@ -71,6 +74,7 @@ class Shader {
     unsigned int program_ = 0;
     mutable uint64_t passStamp_ = 0;
     std::string  vertSrc_, fragSrc_;  // (kept for its variants)
+    std::string  label_;
     mutable std::unordered_map<std::string, std::shared_ptr<Shader>> variants_;
     
     // Cached uniform locations to avoid repeated glGetUniformLocation calls (looked up by the

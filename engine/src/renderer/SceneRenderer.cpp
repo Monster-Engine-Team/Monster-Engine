@@ -2895,9 +2895,11 @@ void SceneRenderer::InitializeShadowResources() {
         SE_LOG_ERROR("Failed to create shadow shader");
         return;
     }
+    sceneData_.ShadowShader->SetLabel("shadow");
     try {
         sceneData_.CutoutShadowShader = std::make_shared<Shader>(WithClusterFetch(kCutoutShadowVertexSource), kCutoutShadowFragmentSource);
         if (sceneData_.CutoutShadowShader->getID() == 0) sceneData_.CutoutShadowShader.reset();
+        else sceneData_.CutoutShadowShader->SetLabel("shadow cutout");
     } catch (const std::exception& e) {
         SE_LOG_ERROR("Cut-out shadow shader: {}", e.what());
         sceneData_.CutoutShadowShader.reset();
@@ -2911,6 +2913,7 @@ void SceneRenderer::InitializeShadowResources() {
         return;
     }
     SE_LOG_INFO("Created instanced shadow shader successfully");
+    sceneData_.InstancedShadowShader->SetLabel("shadow instanced");
 
     // Create skinned shadow shader (includes bone matrix transforms)
     sceneData_.SkinnedShadowShader =
@@ -3729,6 +3732,7 @@ bool SceneRenderer::CopyGBufferDepth() {
     if (view[0] != 0 || view[1] != 0 || view[2] != gbuffer_->GetWidth() || view[3] != gbuffer_->GetHeight()) return false;
     if (!depthCopyShader_) {
         depthCopyShader_ = std::make_shared<Shader>(kDepthCopyVertexSource, kDepthCopyFragmentSource);
+        depthCopyShader_->SetLabel("depth copy");
         glGenVertexArrays(1, &depthCopyVao_);
     }
     GLboolean colour[4];

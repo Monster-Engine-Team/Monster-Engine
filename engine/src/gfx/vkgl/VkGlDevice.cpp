@@ -319,6 +319,16 @@ bool CreateDevice() {
     std::vector<VkExtensionProperties> avail(en);
     vkEnumerateDeviceExtensionProperties(g->phys, nullptr, &en, avail.data());
     if (HasExt(avail, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) exts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    // SE_VK_SHADER_STATS=1: each program's registers and instructions, as the driver reports them.
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR estats{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
+    if (const char* v = std::getenv("SE_VK_SHADER_STATS"); v && v[0] == '1' && HasExt(avail, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) {
+        exts.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+        estats.pipelineExecutableInfo = VK_TRUE;
+        VkBaseOutStructure* last = reinterpret_cast<VkBaseOutStructure*>(&e2);
+        while (last->pNext) last = last->pNext;
+        last->pNext     = reinterpret_cast<VkBaseOutStructure*>(&estats);
+        g->shaderStats = true;
+    }
 
     const float             prio = 1.0f;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -336,6 +346,10 @@ bool CreateDevice() {
 
 #define SE_VKGL_LOAD(name) g->name = (PFN_vk##name)vkGetDeviceProcAddr(g->dev, "vk" #name)
     SE_VKGL_LOAD(CreateShadersEXT);
+    if (g->shaderStats) {
+        SE_VKGL_LOAD(GetPipelineExecutablePropertiesKHR);
+        SE_VKGL_LOAD(GetPipelineExecutableStatisticsKHR);
+    }
     SE_VKGL_LOAD(DestroyShaderEXT);
     SE_VKGL_LOAD(CmdBindShadersEXT);
     SE_VKGL_LOAD(CmdSetVertexInputEXT);
@@ -800,6 +814,7 @@ void*                   DeadProc(const char* name) {
 void Shutdown() {
     if (!g) return;
     PrintShaderStats();
+    PrintProgramStatistics();
     PrintFrameStats();
     PrintCallStats();
     PrintDrawSections();

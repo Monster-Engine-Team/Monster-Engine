@@ -1132,6 +1132,7 @@ std::shared_ptr<ComputeShader> Make(const std::string& body, const char* name) {
         SE_LOG_ERROR("[screen probes] the {} shader did not build", name);
         return nullptr;
     }
+    shader->SetLabel(std::string("screen probes: ") + name);
     return shader;
 }
 

@@ -218,6 +218,10 @@ struct Program {
     std::unordered_map<std::string, GLint> locations;
     std::vector<VertexInput>  inputs;
     std::unordered_map<std::string, GLint> attribLocations;
+    std::string               label;      // glObjectLabel's, if one was given
+    uint64_t                  uses = 0;   // draws and dispatches (SE_VK_SHADER_STATS)
+    bool                      measured = false;
+    std::vector<std::pair<int, std::vector<uint32_t>>> spirvKept;  // each stage's code (SE_VK_SHADER_STATS)
 };
 
 struct Query {
@@ -370,6 +374,10 @@ struct Ctx {
     PFN_vkCreateShadersEXT                  CreateShadersEXT = nullptr;
     PFN_vkDestroyShaderEXT                  DestroyShaderEXT = nullptr;
     PFN_vkCmdBindShadersEXT                 CmdBindShadersEXT = nullptr;
+    // SE_VK_SHADER_STATS=1: what the driver made of each program (VK_KHR_pipeline_executable_properties).
+    bool                                          shaderStats = false;
+    PFN_vkGetPipelineExecutablePropertiesKHR      GetPipelineExecutablePropertiesKHR = nullptr;
+    PFN_vkGetPipelineExecutableStatisticsKHR      GetPipelineExecutableStatisticsKHR = nullptr;
     PFN_vkCmdSetVertexInputEXT              CmdSetVertexInputEXT = nullptr;
     PFN_vkCmdSetPolygonModeEXT              CmdSetPolygonModeEXT = nullptr;
     PFN_vkCmdSetRasterizationSamplesEXT     CmdSetRasterizationSamplesEXT = nullptr;
@@ -445,6 +453,8 @@ void        FrameTimeCollect(FrameRes& f);  // after its fence: the frame's GPU 
 void        PrintFrameStats();
 void        AddPresentTime(double ms);    // SE_VK_PROFILE
 void        PrintCallStats();             // "## vk call ..." when SE_VK_PROFILE=1
+void        PrintProgramStatistics();     // "## vk shader stats ..." when SE_VK_SHADER_STATS=1
+void        MeasureProgram(GLuint name, Program& p);  // (SE_VK_SHADER_STATS) before a program goes
 void        PrintDrawSections();          // "## vk draw ..." when SE_VK_PROFILE=1             // "## vk frame: ..."  // "## vk shaders: ..." (programs, cache hits, glslang and driver time)
 void        DestroyProgram(Program& p);
 void        SetUniform(Program& p, GLint location, int components, int count, const float* f, const GLint* i,

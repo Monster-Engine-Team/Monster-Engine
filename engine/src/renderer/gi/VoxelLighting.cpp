@@ -740,6 +740,7 @@ std::shared_ptr<ComputeShader> Make(const std::string& body, const char* name) {
         SE_LOG_ERROR("[voxel lighting] the {} shader did not build", name);
         return nullptr;
     }
+    shader->SetLabel(std::string("voxel lighting: ") + name);
     return shader;
 }
 

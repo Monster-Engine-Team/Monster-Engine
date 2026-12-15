@@ -150,6 +150,7 @@ bool TemporalResolve::Execute(int width, int height, uint32_t color, uint32_t de
             failed_ = true;
             return false;
         }
+        shader_->SetLabel("temporal resolve");
     }
     if (width != width_ || height != height_) {
         for (uint32_t& t : texture_) {

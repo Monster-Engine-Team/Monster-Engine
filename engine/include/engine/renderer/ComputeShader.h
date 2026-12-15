@@ -35,6 +35,7 @@ public:
     void BindImageTexture(uint32_t unit, uint32_t texture, uint32_t access, uint32_t format) const;
     
     [[nodiscard]] uint32_t GetID() const { return programId_; }
+    void SetLabel(const std::string& label) const;  // a name for the program in tools and logs (glObjectLabel)
     [[nodiscard]] bool IsValid() const { return programId_ != 0; }
     
     static std::shared_ptr<ComputeShader> CreateFromFile(const std::string& path);
