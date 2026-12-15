@@ -605,6 +605,7 @@ void SceneRenderer::RenderLightPasses() {
             sceneData_.Submissions.push_back(std::move(s));
         }
     }
+    giMarks_.Frame();  // (from here: the sun's cascades are marked too)
     if (sceneData_.ShadowsEnabled) { 
         SE_PROFILE_GPU_COLOR("ShadowPass", ProfilerColors::Amethyst);
         // (Timed on the GPU: a start and an end each frame, read back two frames later, when the
@@ -644,8 +645,8 @@ void SceneRenderer::RenderLightPasses() {
         localGiSpan_.End();
         localGiSet_ = false;
     }
+    giMarks_.Mark("lamps' shadows");
     depthSpan_.Begin(stats_.DepthGpuMs);
-    giMarks_.Frame();
     BuildLightClusters();  // which lamps reach which part of the view
     BuildDecalBuffers();   // ... and which marks
     giMarks_.Mark("lamps and marks");
@@ -4477,10 +4478,13 @@ bool SceneRenderer::RenderCSMPass() {
             }
             glBindVertexArray(0);
         }
+        static constexpr const char* kCascadeMarks[4] = {"sun: cascade 0", "sun: cascade 1", "sun: cascade 2", "sun: cascade 3"};
+        giMarks_.Mark(kCascadeMarks[cascade & 3]);
     }
     
     csm_->EndShadowPass();
     RenderGlassShadows();
+    giMarks_.Mark("sun: through glass");
     
     // Restore state
     glDisable(GL_POLYGON_OFFSET_FILL);
