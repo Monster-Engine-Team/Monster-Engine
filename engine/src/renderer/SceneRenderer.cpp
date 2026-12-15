@@ -831,6 +831,7 @@ void SceneRenderer::RenderLightPasses() {
                                                 glassShadowsOn_);
                 }
                 voxelLighting_->SetPlain(&plain, plainSignature);
+                voxelLighting_->Marks = &giMarks_;
                 voxelLighting_->SetSky(iblData_.PrefilteredCubemap, 0.35f * static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0)), iblData_.Intensity);
                 voxelLighting_->Update(Clusters(), glm::vec3(glm::inverse(sceneData_.ViewMatrix)[3]), -sun.Direction, sun.Color * sun.Intensity, lamps, preExposure_);
             }
