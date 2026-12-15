@@ -693,6 +693,12 @@ class SceneRenderer {
     
     IBLData iblData_;  // as drawn with: iblGiven_ at the pre-exposure
     std::vector<PointLightData> pointLights_;  // as drawn with: lampsGiven_ at the pre-exposure
+    // The lamps' uniform block (BindLightingExtras), written again when lampBlockAge_ moves on: the
+    // lamps were set, or their shadow maps given out.
+    mutable uint32_t lampBlock_        = 0;
+    mutable uint64_t lampBlockWritten_ = 0;
+    uint64_t         lampBlockAge_     = 1;
+    mutable bool     lampCubes_        = false;
     // What was given, before the pre-exposure (each set again from these when it changes).
     float                       preExposure_ = 1.0f;
     IBLData                     iblGiven_;

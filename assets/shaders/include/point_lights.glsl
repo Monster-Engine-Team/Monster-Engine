@@ -20,17 +20,21 @@ uniform vec4 uClusterInfo;    // x: 1 where the cells are filled (0: every lamp,
 uniform vec2 uClusterScreen;  // the picture's size in pixels
 
 uniform int  uPointLightCount;
-uniform vec4 uPointLightPosRange[MAX_POINT_LIGHTS];  // xyz: world position, w: range (m)
-uniform vec4 uPointLightColor[MAX_POINT_LIGHTS];     // rgb: colour, w: intensity
-// xyz: the way a spot points. w: 0 for a light that shines all round (the value of a uniform
-// nobody set), else 2 + the cosine of the cone's half angle.
-uniform vec4 uPointLightDirCone[MAX_POINT_LIGHTS];
-// x: 0 for a light without a shadow map, else 1 + its layer in uSpotShadowMap. y: the same for
-// a lamp that shines all round, in uOmniShadowMap (a cube of depth each). z: 1 for light a surface
-// sends on (PointLightData::Bounce): no shadow at all, sent as from a matte patch facing the
-// spot's direction; 2 + the rest of the cone's share for a beam with a core (a torch), w then
-// 2 + the cosine of the core's half angle.
-uniform vec4 uPointLightExtra[MAX_POINT_LIGHTS];
+// The lamps in a block of their own, written when they change (SceneRenderer::BindLightingExtras):
+// as loose uniforms the Vulkan backend copied all 16 KB of them for every draw.
+layout(std140, binding = 2) uniform PointLightBlock {
+    vec4 uPointLightPosRange[MAX_POINT_LIGHTS];  // xyz: world position, w: range (m)
+    vec4 uPointLightColor[MAX_POINT_LIGHTS];     // rgb: colour, w: intensity
+    // xyz: the way a spot points. w: 0 for a light that shines all round, else 2 + the cosine of
+    // the cone's half angle.
+    vec4 uPointLightDirCone[MAX_POINT_LIGHTS];
+    // x: 0 for a light without a shadow map, else 1 + its layer in uSpotShadowMap. y: the same for
+    // a lamp that shines all round, in uOmniShadowMap (a cube of depth each). z: 1 for light a
+    // surface sends on (PointLightData::Bounce): no shadow at all, sent as from a matte patch
+    // facing the spot's direction; 2 + the rest of the cone's share for a beam with a core (a
+    // torch), w then 2 + the cosine of the core's half angle.
+    vec4 uPointLightExtra[MAX_POINT_LIGHTS];
+};
 layout(binding = 25) uniform samplerCubeArrayShadow uOmniShadowMap;
 #define MAX_SPOT_SHADOWS 8
 uniform int  uSpotShadowCount;

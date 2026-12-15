@@ -235,6 +235,10 @@ constexpr const char* kCascadeSplitNames[4] = {
     "uCascadeSplits[0]", "uCascadeSplits[1]",
     "uCascadeSplits[2]", "uCascadeSplits[3]"
 };
+constexpr const char* kShadingParamNames[6] = {"uShadingParams[0]", "uShadingParams[1]", "uShadingParams[2]",
+                                               "uShadingParams[3]", "uShadingParams[4]", "uShadingParams[5]"};
+constexpr const char* kSpotShadowMatrixNames[8] = {"uSpotShadowMatrix[0]", "uSpotShadowMatrix[1]", "uSpotShadowMatrix[2]", "uSpotShadowMatrix[3]",
+                                                   "uSpotShadowMatrix[4]", "uSpotShadowMatrix[5]", "uSpotShadowMatrix[6]", "uSpotShadowMatrix[7]"};
 }  // namespace
 
 namespace se {
@@ -630,6 +634,7 @@ void SceneRenderer::RenderLightPasses() {
     }
     RenderSpotShadowPass();  // the lamps' own shadows (they need no sun)
     RenderOmniShadowPass();
+    ++lampBlockAge_;         // (which lamps have a map: in their block)
     // The bounce of light that moves: its probes, for this frame.
     if (localGiSet_ && localGiOn_ && (localGi_ || !localGiPatches_.empty())) {
         if (!localGi_) localGi_ = std::make_unique<LocalGiPass>();
@@ -2095,6 +2100,7 @@ void SceneRenderer::SetPointLights(const std::vector<PointLightData>& lights) {
     lampsGiven_.assign(lights.begin(), lights.begin() + std::min<size_t>(lights.size(), kMaxPointLights));
     pointLights_ = lampsGiven_;
     for (PointLightData& l : pointLights_) l.Intensity *= preExposure_;
+    ++lampBlockAge_;
 }
 
 void SceneRenderer::SetPreExposure(float p) {
@@ -2104,6 +2110,7 @@ void SceneRenderer::SetPreExposure(float p) {
     SetEnvironmentLighting(iblGiven_);
     pointLights_ = lampsGiven_;
     for (PointLightData& l : pointLights_) l.Intensity *= preExposure_;
+    ++lampBlockAge_;
     sceneData_.directional_light.Intensity = sunGiven_ * preExposure_;
 }
 
@@ -2334,45 +2341,54 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
     shader.setVec2("uClusterScreen", glm::vec2(static_cast<float>(screenWidth_), static_cast<float>(screenHeight_)));
     if (clusterReady_) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, clusterBuffer_);
     if (count == 0) return;
-    Vector4 posRange[kMaxPointLights];
-    Vector4 color[kMaxPointLights];
-    Vector4 dirCone[kMaxPointLights];
-    for (int i = 0; i < count; ++i) {
-        const PointLightData& l = pointLights_[static_cast<size_t>(i)];
-        posRange[i]             = Vector4(l.Position, l.Range);
-        color[i]                = Vector4(l.Color, l.Intensity);
-        // w: 0 shines all round, else 2 + the cosine of the cone's half angle (point_lights.glsl).
-        const float len = glm::length(l.Direction);
-        dirCone[i]      = l.ConeCos <= -1.0f || len < 1e-5f ? Vector4(0.0f) : Vector4(l.Direction / len, 2.0f + std::min(l.ConeCos, 0.9999f));
+    // The lamps' block (point_lights.glsl: four arrays of kMaxPointLights vec4, std140), written
+    // when they or their shadow maps changed (lampBlockAge_), not at every draw.
+    if (lampBlockWritten_ != lampBlockAge_) {
+        static thread_local std::vector<Vector4> block;
+        block.assign(4 * kMaxPointLights, Vector4(0.0f));
+        Vector4* posRange = block.data();
+        Vector4* color    = posRange + kMaxPointLights;
+        Vector4* dirCone  = color + kMaxPointLights;
+        Vector4* extra    = dirCone + kMaxPointLights;
+        lampCubes_        = false;
+        for (int i = 0; i < count; ++i) {
+            const PointLightData& l = pointLights_[static_cast<size_t>(i)];
+            posRange[i]             = Vector4(l.Position, l.Range);
+            color[i]                = Vector4(l.Color, l.Intensity);
+            // w: 0 shines all round, else 2 + the cosine of the cone's half angle (point_lights.glsl).
+            const float len = glm::length(l.Direction);
+            dirCone[i]      = l.ConeCos <= -1.0f || len < 1e-5f ? Vector4(0.0f) : Vector4(l.Direction / len, 2.0f + std::min(l.ConeCos, 0.9999f));
+            // The spots' shadow maps: which layer of the array each light reads (0: none).
+            extra[i]   = Vector4(spotShadowCount_ > 0 && spotShadowOf_[i] >= 0 && spotShadowOf_[i] < spotShadowCount_ ? static_cast<float>(spotShadowOf_[i] + 1) : 0.0f,
+                                 omniShadowArray_ != 0 && omniShadowOf_[i] >= 0 ? static_cast<float>(omniShadowOf_[i] + 1) : 0.0f, BeamKind(l), BeamCore(l));
+            lampCubes_ = lampCubes_ || extra[i].y > 0.5f;
+        }
+        const GLsizeiptr bytes = static_cast<GLsizeiptr>(block.size() * sizeof(Vector4));
+        if (!lampBlock_) {
+            glGenBuffers(1, &lampBlock_);
+            glBindBuffer(GL_UNIFORM_BUFFER, lampBlock_);
+            glBufferData(GL_UNIFORM_BUFFER, bytes, block.data(), GL_DYNAMIC_DRAW);
+        } else {
+            glBindBuffer(GL_UNIFORM_BUFFER, lampBlock_);
+            glBufferSubData(GL_UNIFORM_BUFFER, 0, bytes, block.data());
+        }
+        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+        lampBlockWritten_ = lampBlockAge_;
     }
-    shader.setVec4Array("uPointLightPosRange", posRange, count);
-    shader.setVec4Array("uPointLightColor", color, count);
-    shader.setVec4Array("uPointLightDirCone", dirCone, count);
-    // The spots' shadow maps: which layer of the array each light reads (0: none), and the
-    // matrices that take a point of the world into each layer.
-    Vector4 extra[kMaxPointLights];
-    bool cubes = false;
-    for (int i = 0; i < count; ++i) {
-        extra[i] = Vector4(spotShadowCount_ > 0 && spotShadowOf_[i] >= 0 && spotShadowOf_[i] < spotShadowCount_ ? static_cast<float>(spotShadowOf_[i] + 1) : 0.0f,
-                           omniShadowArray_ != 0 && omniShadowOf_[i] >= 0 ? static_cast<float>(omniShadowOf_[i] + 1) : 0.0f,
-                           BeamKind(pointLights_[static_cast<size_t>(i)]), BeamCore(pointLights_[static_cast<size_t>(i)]));
-        cubes    = cubes || extra[i].y > 0.5f;
-    }
-    if (cubes) {  // the cubes of the lamps that shine all round (unit 25, named in point_lights.glsl)
+    glBindBufferBase(GL_UNIFORM_BUFFER, 2, lampBlock_);
+    if (lampCubes_) {  // the cubes of the lamps that shine all round (unit 25, named in point_lights.glsl)
         glActiveTexture(GL_TEXTURE25);
         glBindTexture(GL_TEXTURE_CUBE_MAP_ARRAY, omniShadowArray_);
         glActiveTexture(GL_TEXTURE0);
     }
-    shader.setVec4Array("uPointLightExtra", extra, count);
+    // The matrices that take a point of the world into each layer of the spots' maps.
     shader.setInt("uSpotShadowCount", spotShadowCount_);
     if (spotShadowCount_ > 0) {
         glActiveTexture(GL_TEXTURE18);
         glBindTexture(GL_TEXTURE_2D_ARRAY, spotShadowArray_);
         glActiveTexture(GL_TEXTURE0);
-        for (int i = 0; i < spotShadowCount_; ++i) {
-            const std::string name = "uSpotShadowMatrix[" + std::to_string(i) + "]";
-            shader.setMat4(name.c_str(), spotShadowMatrix_[i]);
-        }
+        static_assert(kMaxSpotShadows <= 8, "a name for each spot's matrix");
+        for (int i = 0; i < spotShadowCount_; ++i) shader.setMat4(kSpotShadowMatrixNames[i], spotShadowMatrix_[i]);
     }
 }
 
@@ -3192,11 +3208,7 @@ void SceneRenderer::RenderGBufferPass() {
             gbufferSkinnedShader_->setMat4("uModel", skinned.transform);
             gbufferSkinnedShader_->setInt("uHasBones", skinned.hasBones ? 1 : 0);
             if (skinned.hasBones && !skinned.boneMatrices.empty()) {
-                for (size_t i = 0; i < skinned.boneMatrices.size() && i < 128; ++i) {
-                    char uniformName[64];
-                    snprintf(uniformName, sizeof(uniformName), "uBoneMatrices[%zu]", i);
-                    gbufferSkinnedShader_->setMat4(uniformName, skinned.boneMatrices[i]);
-                }
+                gbufferSkinnedShader_->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
             }
             glBindVertexArray(skinned.vaoId);
             glDrawElements(GL_TRIANGLES, skinned.indexCount, GL_UNSIGNED_INT, nullptr);
@@ -3312,11 +3324,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         const int shading = submission.textureMaterial ? submission.textureMaterial->Shading : 0;
         shader->setInt("uShading", shading);
         if (shading != 0) {
-            for (int i = 0; i < 6; ++i) {
-                char name[32];
-                std::snprintf(name, sizeof name, "uShadingParams[%d]", i);
-                shader->setVec4(name, submission.textureMaterial->ShadingParams[i]);
-            }
+            for (int i = 0; i < 6; ++i) shader->setVec4(kShadingParamNames[i], submission.textureMaterial->ShadingParams[i]);
             shader->setFloat("uShadingTime", shadingTime_);
         }
         // Water's swells (or none).
@@ -4449,11 +4457,7 @@ bool SceneRenderer::RenderCSMPass() {
                 sceneData_.SkinnedShadowShader->setInt("uHasBones", skinned.hasBones ? 1 : 0);
                 
                 if (skinned.hasBones && !skinned.boneMatrices.empty()) {
-                    for (size_t i = 0; i < skinned.boneMatrices.size() && i < 128; ++i) {
-                        char uniformName[64];
-                        snprintf(uniformName, sizeof(uniformName), "uBoneMatrices[%zu]", i);
-                        sceneData_.SkinnedShadowShader->setMat4(uniformName, skinned.boneMatrices[i]);
-                    }
+                    sceneData_.SkinnedShadowShader->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
                 }
                 
                 // Draw using raw GL since SkinnedMesh doesn't use VertexArray wrapper
@@ -4613,11 +4617,7 @@ void SceneRenderer::RenderOmniShadowPass() {
                 sceneData_.SkinnedShadowShader->setMat4("uModel", skinned.transform);
                 sceneData_.SkinnedShadowShader->setInt("uHasBones", skinned.hasBones ? 1 : 0);
                 if (skinned.hasBones && !skinned.boneMatrices.empty()) {
-                    for (size_t i = 0; i < skinned.boneMatrices.size() && i < 128; ++i) {
-                        char uniformName[64];
-                        snprintf(uniformName, sizeof(uniformName), "uBoneMatrices[%zu]", i);
-                        sceneData_.SkinnedShadowShader->setMat4(uniformName, skinned.boneMatrices[i]);
-                    }
+                    sceneData_.SkinnedShadowShader->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
                 }
                 glBindVertexArray(skinned.vaoId);
                 glDrawElements(GL_TRIANGLES, skinned.indexCount, GL_UNSIGNED_INT, nullptr);
@@ -4794,11 +4794,7 @@ void SceneRenderer::RenderSpotShadowPass() {
                 sceneData_.SkinnedShadowShader->setMat4("uModel", skinned.transform);
                 sceneData_.SkinnedShadowShader->setInt("uHasBones", skinned.hasBones ? 1 : 0);
                 if (skinned.hasBones && !skinned.boneMatrices.empty()) {
-                    for (size_t i = 0; i < skinned.boneMatrices.size() && i < 128; ++i) {
-                        char uniformName[64];
-                        snprintf(uniformName, sizeof(uniformName), "uBoneMatrices[%zu]", i);
-                        sceneData_.SkinnedShadowShader->setMat4(uniformName, skinned.boneMatrices[i]);
-                    }
+                    sceneData_.SkinnedShadowShader->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
                 }
                 glBindVertexArray(skinned.vaoId);
                 glDrawElements(GL_TRIANGLES, skinned.indexCount, GL_UNSIGNED_INT, nullptr);
