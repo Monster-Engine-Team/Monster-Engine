@@ -208,6 +208,9 @@ class SceneRenderer {
     static constexpr int   kClusterX = 16, kClusterY = 9, kClusterZ = 16;
     static constexpr float kClusterNear = 0.1f, kClusterFar = 100.0f;
     static bool ClusterLights(const Matrix4& view, const Matrix4& projection, const std::vector<PointLightData>& lights, std::vector<uint32_t>& data);
+    // The angle between two unit directions (rad): 0 for a direction and itself, for the GI to
+    // tell a lamp that turned from one that did not.
+    static float LampTurn(const Vector3& a, const Vector3& b);
     // The same sorting for any spheres (xyz: the middle, w: the radius): the decals use it.
     static bool ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data);
     // The shadow maps, the picture's depth and the rest that what is drawn in colour reads: done by

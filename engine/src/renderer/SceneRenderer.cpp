@@ -242,6 +242,12 @@ namespace se {
 // A lamp's kind for the shaders (uPointLightExtra.z, uLightExtra.z): 0 a lamp, 1 light a surface
 // sends on (PointLightData::Bounce), 2 + its Spill for a beam with a core; and w, 2 + the cosine
 // of the core's half angle (0: no core).
+// (acos of the dot gave 0.000345 rad between a direction and itself: its dot came out 0.99999994.
+// A still spot then counted as turning every frame, and the GI hurried all the time.)
+float SceneRenderer::LampTurn(const Vector3& a, const Vector3& b) {
+    return std::atan2(glm::length(glm::cross(a, b)), glm::dot(a, b));
+}
+
 static float BeamKind(const SceneRenderer::PointLightData& l) {
     if (l.Bounce) return 1.0f;
     return l.CoreCos > -1.0f && l.ConeCos > -1.0f ? 2.0f + std::clamp(l.Spill, 0.0f, 0.999f) : 0.0f;
@@ -848,7 +854,7 @@ void SceneRenderer::RenderLightPasses() {
                         const float           len  = glm::length(l.Direction);
                         const Vector3         dir  = len > 1e-5f ? l.Direction / len : Vector3(0.0f);
                         const float           by   = glm::length(l.Position - before[i].at);
-                        const float           turn = std::acos(std::clamp(glm::dot(dir, before[i].dir), -1.0f, 1.0f));
+                        const float           turn = LampTurn(dir, before[i].dir);
                         if ((by < 1e-4f && (len < 1e-5f || turn < 1e-4f)) || std::abs(BeamKind(l) - 1.0f) < 0.5f) continue;
                         const float cone = l.ConeCos <= -1.0f || len < 1e-5f ? -2.0f : std::min(l.ConeCos, 0.9999f);
                         in.MovedLamps[in.MovedCount++] = {glm::vec4(l.Position, l.Range), glm::vec4(dir, cone), glm::vec4(by, turn, 0.0f, 0.0f)};
