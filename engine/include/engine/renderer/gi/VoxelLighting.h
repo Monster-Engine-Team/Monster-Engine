@@ -104,6 +104,13 @@ class VoxelLighting {
     // What glows sends its own light (on by default). Off where a lamp already stands for each
     // glowing thing (lamps made from what glows): its light would be counted twice.
     void SetGlow(bool on) { glowOn_ = on; }
+    // The sun through glass (SceneRenderer::RenderGlassShadows): the voxels behind a pane take its
+    // colour, as the surfaces the eye sees do (glass is not in the voxels: the march goes through it).
+    // Two 2D array textures, a layer a cascade, and the cascades' matrices; on false: the sun whole.
+    void SetSunGlass(uint32_t colour, uint32_t depth, const glm::mat4* matrices, bool on) {
+        sunGlassColour_ = colour, sunGlassDepth_ = depth, sunGlassOn_ = on;
+        for (int i = 0; i < 4; ++i) sunGlassMatrix_[i] = matrices[i];
+    }
     float VoxelSize(int level) const { return config_.FinestVoxel * static_cast<float>(1 << level); }
     // The level that holds p well inside (a voxel from its sides), -1: none.
     int                        LevelAt(const glm::vec3& p) const;
@@ -140,6 +147,9 @@ class VoxelLighting {
     bool                filled_[kMaxLevels]{};
     int                 nextLight_ = 0, fills_ = 0;
     uint32_t            bounceTex_ = 0, jobBuf_ = 0, sky_ = 0, bounceTurn_ = 0;
+    uint32_t            sunGlassColour_ = 0, sunGlassDepth_ = 0;
+    bool                sunGlassOn_ = false;
+    glm::mat4           sunGlassMatrix_[4] = {glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)};
     float               skyLod_ = 0.0f, skyScale_ = 1.0f, exposure_ = 1.0f;
     float               bounceExposure_[kMaxLevels]{};  // the pre-exposure each level's was kept at
     bool                bounceKnown_[kMaxLevels]{};

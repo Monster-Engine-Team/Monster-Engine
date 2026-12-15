@@ -319,6 +319,7 @@ class SceneRenderer {
     // each cascade, what it lets through and how near the sun the nearest pane is; and those
     // bound for a shader (units 38 and 39; one texel of nothing when there is no glass).
     void RenderGlassShadows();
+    void CreateGlassShadowNone();
     void BindGlassShadow(const Shader& shader) const;
     uint32_t glassShadowColour_ = 0, glassShadowDepth_ = 0, glassShadowNoneColour_ = 0, glassShadowNoneDepth_ = 0;
     uint32_t glassShadowFbo_[4] = {0, 0, 0, 0};

@@ -526,6 +526,24 @@ layout(std430, binding = 6) readonly buffer VoxL { Lamp lamps[]; };
 uniform int   uLevel, uLampCount, uAtSurface;
 uniform vec3  uSunDir, uSunLight;
 uniform float uPre;
+// The sun through glass (sun_shadow.glsl SunThroughGlass, the same maps).
+uniform int            uSunGlassOn;
+uniform sampler2DArray uSunGlassColour, uSunGlassDepth;
+uniform mat4           uSunGlassMatrix[4];
+
+vec3 sunGlass(vec3 p) {
+    if (uSunGlassOn != 1) return vec3(1.0);
+    vec2 size = vec2(textureSize(uSunGlassColour, 0).xy);
+    for (int k = 0; k < 4; ++k) {
+        vec4 clip = uSunGlassMatrix[k] * vec4(p, 1.0);
+        vec3 uvz  = clip.xyz / clip.w * 0.5 + 0.5;
+        if (uvz.z <= 0.0 || uvz.z >= 1.0 || any(lessThan(uvz.xy, 1.0 / size)) || any(greaterThan(uvz.xy, vec2(1.0) - 1.0 / size))) continue;
+        vec4 d = textureGather(uSunGlassDepth, vec3(uvz.xy, float(k)), 0);
+        if (uvz.z <= min(min(d.x, d.y), min(d.z, d.w))) return vec3(1.0);
+        return textureLod(uSunGlassColour, vec3(uvz.xy, float(k)), 0.0).rgb;
+    }
+    return vec3(1.0);
+}
 
 float cone(int i, vec3 fromLight) {
     float w = lamps[i].dirCone.w;
@@ -570,7 +588,7 @@ void main() {
         ivec3 hc;
         float th;
         float nl = dot(n, uSunDir);
-        if (sun && nl > 0.0 && !voxMarch(from, uSunDir, 0.0, 1.0e4, lv, hc, th)) e += uSunLight * nl;
+        if (sun && nl > 0.0 && !voxMarch(from, uSunDir, 0.0, 1.0e4, lv, hc, th)) e += uSunLight * nl * sunGlass(surf + n * 0.05);
         for (int i = 0; i < uLampCount; ++i) {
             vec3  toL = lamps[i].posRange.xyz - surf;
             float d2  = dot(toL, toL), r = lamps[i].posRange.w;
@@ -912,6 +930,20 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     }
     shade_->SetVec3("uSunDir", sunDir);
     shade_->SetVec3("uSunLight", sunLight);
+    // (SE_GI_SUN_GLASS=0: the sun on the voxels whole, through glass or not, as before: for checks.)
+    static const bool glassOn = [] { const char* v = std::getenv("SE_GI_SUN_GLASS"); return !(v && v[0] == '0'); }();
+    const bool        glass   = glassOn && sunGlassOn_ && sunGlassColour_ != 0 && sunGlassDepth_ != 0;
+    shade_->SetInt("uSunGlassOn", glass ? 1 : 0);
+    if (sunGlassColour_ != 0 && sunGlassDepth_ != 0) {
+        glActiveTexture(GL_TEXTURE14);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, sunGlassColour_);
+        glActiveTexture(GL_TEXTURE15);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, sunGlassDepth_);
+        glActiveTexture(GL_TEXTURE0);
+        shade_->SetInt("uSunGlassColour", 14);
+        shade_->SetInt("uSunGlassDepth", 15);
+        for (int k = 0; k < 4; ++k) shade_->SetMat4("uSunGlassMatrix[" + std::to_string(k) + "]", sunGlassMatrix_[k]);
+    }
     shade_->Dispatch(r / 4, r / 4, r / 4);
 }
 

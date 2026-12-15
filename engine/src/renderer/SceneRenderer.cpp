@@ -301,6 +301,7 @@ void SceneRenderer::Init() {
     // Initialize Cascaded Shadow Maps
     csm_ = std::make_unique<CascadedShadowMap>();
     csm_->Init(2048);  // 2048x2048 per cascade
+    CreateGlassShadowNone();
     
     // Initialize Post-Processing Pipeline (will add passes on first frame)
     postProcessPipeline_ = std::make_unique<PostProcessPipeline>();
@@ -804,6 +805,13 @@ void SceneRenderer::RenderLightPasses() {
                 }
                 const auto& sun = sceneData_.directional_light;
                 voxelLighting_->SetGlow(screenProbeGlow_);
+                {
+                    glm::mat4 cascades[4] = {glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)};
+                    if (csm_)
+                        for (int c = 0; c < std::min(CASCADE_COUNT, 4); ++c) cascades[c] = csm_->GetCascadeMatrix(c);
+                    voxelLighting_->SetSunGlass(glassShadowsOn_ ? glassShadowColour_ : glassShadowNoneColour_, glassShadowsOn_ ? glassShadowDepth_ : glassShadowNoneDepth_, cascades,
+                                                glassShadowsOn_);
+                }
                 voxelLighting_->SetPlain(&plain, plainSignature);
                 voxelLighting_->SetSky(iblData_.PrefilteredCubemap, 0.35f * static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0)), iblData_.Intensity);
                 voxelLighting_->Update(Clusters(), glm::vec3(glm::inverse(sceneData_.ViewMatrix)[3]), -sun.Direction, sun.Color * sun.Intensity, lamps, preExposure_);
@@ -2569,9 +2577,9 @@ bool SceneRenderer::PassesSun(const Submission& s) const {
     return glassShadows_ && csm_ && s.vertex_array && s.Cluster < 0 && s.textureMaterial && s.textureMaterial->Glass > 0.0f && !IsWater(s);
 }
 
-void SceneRenderer::RenderGlassShadows() {
-    // One texel of nothing, for the samplers when there is no glass (a sampler of the wrong type
-    // left on a unit makes the draw invalid).
+// One texel of nothing, for the samplers when there is no glass (a sampler of the wrong type
+// left on a unit makes the draw invalid).
+void SceneRenderer::CreateGlassShadowNone() {
     if (glassShadowNoneColour_ == 0) {
         const uint8_t white[4] = {255, 255, 255, 255};
         const float   farthest = 1.0f;
@@ -2585,6 +2593,10 @@ void SceneRenderer::RenderGlassShadows() {
         glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, 1, GL_RED, GL_FLOAT, &farthest);
         glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     }
+}
+
+void SceneRenderer::RenderGlassShadows() {
+    CreateGlassShadowNone();
     glassShadowsOn_ = false;
     if (!glassShadows_ || !csm_ || !csm_->IsInitialized()) return;
     std::vector<const Submission*> glass;
