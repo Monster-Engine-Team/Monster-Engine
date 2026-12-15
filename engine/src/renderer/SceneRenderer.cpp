@@ -2227,6 +2227,7 @@ void SceneRenderer::BuildDecalBuffers() {
 void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) const {
     const int count = static_cast<int>(pointLights_.size());
     if (uniforms) shader.setInt("uPointLightCount", count);
+    if (uniforms) shader.setVec3("uEyePos", Vector3(glm::inverse(sceneData_.ViewMatrix)[3]));  // (the vertex shaders' v_ViewPos)
     if (uniforms) shader.setFloat("uAmbientFloorCut", iblData_.AmbientFloorCut);
     if (uniforms) shader.setFloat("uShadowStrength", shadowStrength_);
     if (uniforms) shader.setInt("uPhysical", physical_ ? 1 : 0);

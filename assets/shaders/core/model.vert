@@ -14,6 +14,7 @@ uniform mat4 uModel;
 uniform int   uInstanced;  // 1: drawn as a batch's copies (a_Instance in place of uModel)
 uniform float uLodFade;    // (model.frag's SE_CUTOUT: handed on as v_LodFade, a copy's own in a batch)
 uniform mat4 uView;
+uniform vec3 uEyePos;  // the eye, inverse(uView)[3] (SceneRenderer::BindLightingExtras): once a draw, not a 4x4 inverse a vertex
 uniform mat4 uProj;
 uniform mat4 uLightSpaceMatrix;
 uniform int   uShading;      // 2: water, moved by its swells; 3: foliage (open_world.glsl), moved by the wind
@@ -64,10 +65,11 @@ void main() {
         inLightUV    = seClusterExtras[seClusterVertex].lightUV;
         v_ClusterViz = seClusterViz;
     }
+#endif
 
     v_Atlas2  = vec2(0.0);
     v_Share2  = 0.0;
-    v_ViewPos = inverse(uView)[3].xyz;
+    v_ViewPos = uEyePos;
     // An impostor: its card turned to the eye, lit by its picture's normals (the card's frame:
     // across, up, towards the eye).
     if (uShading == 5) {

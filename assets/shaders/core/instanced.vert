@@ -10,6 +10,7 @@ layout(location = 3) in mat4 a_InstanceTransform;
 layout(location = 7) in vec4 a_InstanceColor;
 
 uniform mat4 uView;
+uniform vec3 uEyePos;  // the eye, inverse(uView)[3] (SceneRenderer::BindLightingExtras): once a draw, not a 4x4 inverse a vertex
 uniform mat4 uProj;
 uniform mat4 uLightSpaceMatrix;
 uniform float uSpecularStrength;
@@ -31,7 +32,7 @@ void main() {
 
     // Use normal matrix for proper transformation
     v_Normal = normalize(mat3(transpose(inverse(model))) * a_Normal);
-    v_ViewPos = inverse(uView)[3].xyz;
+    v_ViewPos = uEyePos;
     
     // Pass instance color - when white (1,1,1), fragment shader uses uBaseColor
     v_Color = a_InstanceColor.rgb;

@@ -12,6 +12,7 @@ layout(location = 6) in vec4 a_BoneWeights;
 // Uniforms
 uniform mat4 uModel;
 uniform mat4 uView;
+uniform vec3 uEyePos;  // the eye, inverse(uView)[3] (SceneRenderer::BindLightingExtras): once a draw, not a 4x4 inverse a vertex
 uniform mat4 uProj;
 uniform mat4 uLightSpaceMatrix;
 
@@ -63,7 +64,7 @@ void main() {
     v_Normal = normalize(combinedNormalMatrix * a_Normal);
     
     v_TexCoord = a_TexCoord;
-    v_ViewPos = inverse(uView)[3].xyz;
+    v_ViewPos = uEyePos;
     v_LightSpacePos = uLightSpaceMatrix * worldPosition;
     
     // TBN matrix for normal mapping
