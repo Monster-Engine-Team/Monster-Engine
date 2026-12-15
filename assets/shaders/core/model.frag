@@ -307,11 +307,16 @@ MaterialInputs getMaterialInputs(vec3 normal) {
 // Main Fragment Shader
 // -----------------------------------------------------------------------------
 void main() {
-    // Open water is shaded as a whole of its own (open_world.glsl).
+    // Open water is shaded as a whole of its own (open_world.glsl). Water, open ground, foliage and
+    // a clear coat are each in a variant of their own (SE_WATER, SE_TERRAIN, SE_FOLIAGE, SE_COAT:
+    // SceneRenderer::DrawSubmission picks it by the material): in every draw's shader their code was
+    // 43 % of it and slowed the scene pass by 13 %.
+#ifdef SE_WATER
     if (uShading == 2) {
         FragColor = owShadeWater();
         return;
     }
+#endif
 #ifdef SE_CUTOUT
     if (v_LodFade != 0.0) {
         float d = seDither(gl_FragCoord.xy);
@@ -334,9 +339,12 @@ void main() {
         layeredSurface(v_FragPos, normalize(v_Normal), normal, layBase, layRough, layAO);
     } else
 #endif
+#ifdef SE_TERRAIN
     if (uShading == 1) {
         normal = owTerrainNormal(v_FragPos, normalize(v_Normal));
-    } else if (uHasNormal == 1) {
+    } else
+#endif
+    if (uHasNormal == 1) {
         // Check if TBN is valid (primitives without tangent data will have zero vectors)
         bool hasTangent = length(v_TBN[0]) > 0.1 && length(v_TBN[1]) > 0.1;
         
@@ -380,8 +388,12 @@ void main() {
 
     // 2. Build MaterialInputs from uniforms/textures
     MaterialInputs material = getMaterialInputs(normal);
+#ifdef SE_TERRAIN
     if (uShading == 1) owTerrainSurface(v_FragPos, normalize(v_Normal), material.baseColor.rgb, material.roughness);
+#endif
+#ifdef SE_FOLIAGE
     if (uShading == 3) owFoliageSurface(v_TexCoord, v_FragPos, material.baseColor.rgb, material.roughness);
+#endif
 #ifdef SE_LAYERED
     if (uShading == 4 && uHasLayers == 1) {
         material.baseColor.rgb    = layBase;
@@ -462,7 +474,12 @@ void main() {
     }
 
     // 5. Create directional light
-    Light light = createDirectionalLight(uLightDirection, uLightColor, uLightIntensity * cloudShade(v_FragPos) * (uShading == 1 || uShading == 4 ? owCaustics(v_FragPos) : 1.0));
+#ifdef SE_TERRAIN
+    const float caustics = uShading == 1 || uShading == 4 ? owCaustics(v_FragPos) : 1.0;
+#else
+    const float caustics = uShading == 4 ? owCaustics(v_FragPos) : 1.0;
+#endif
+    Light light = createDirectionalLight(uLightDirection, uLightColor, uLightIntensity * cloudShade(v_FragPos) * caustics);
     light.NoL = saturate(dot(normal, light.l));
     
     // 6. Calculate shadow
@@ -594,6 +611,7 @@ void main() {
     // A clear coat (car paint, lacquer) mirrors its surroundings too, not only the lamps: the sky
     // where it is open, the room's picture, what is on the screen. That is most of what makes
     // paint look like paint: sharp reflections lying on a colour that is itself matt.
+#ifdef SE_COAT
     if (uClearCoat > 0.0) {
         float coatF   = (0.04 + 0.96 * pow(1.0 - saturate(shading.NoV), 5.0)) * uClearCoat;
         vec3  coatSky = uHasIBLCubemaps == 1 ? textureLod(uPrefilteredMap, shading.reflected, uClearCoatRoughness * uMaxPrefilteredLod).rgb * uIBLIntensity * skyOpen : vec3(0.0);
@@ -605,6 +623,7 @@ void main() {
         if (coatSeen.a > 0.0) coat = mix(coat, coatSeen.rgb, coatSeen.a);
         indirectLight = indirectLight * (1.0 - coatF) + coat * coatF;
     }
+#endif
 
     // Debug views of the baked light: 13 the light the bake gives the surface, on white (no sun, no
     // lamps, no colour of its own); 14 the same with the lightmap's texels ruled on it (surfaces

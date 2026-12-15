@@ -3362,12 +3362,29 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         if (!probes.empty() && probed.insert(shader.get()).second)
             for (const std::string& define : probes) shader->Variant(define);
     }
+    // The material's rarer parts, each in a variant of its own (model.frag): water, open ground,
+    // foliage, a clear coat; picked by what model.frag would test (uShading, uClearCoat > 0).
+    std::shared_ptr<Shader> chosen = layeredShader ? layeredShader : cutoutShader ? cutoutShader : shader;
+    {
+        const TextureMaterial* look  = submission.textureMaterial.get();
+        const int              kind  = look ? look->Shading : 0;
+        const float            coat  = globalMaterialOverride_ ? globalMaterialOverride_->ClearCoat : submission.UseCustomPBR ? 0.0f : look ? look->ClearCoat : 0.0f;
+        auto                   with  = [&](bool on, const char* define) {
+            if (!on) return;
+            if (std::shared_ptr<Shader> v = chosen->Variant(define)) chosen = v;
+        };
+        with(kind == TextureMaterial::kShadingWater, "SE_WATER");
+        with(kind == TextureMaterial::kShadingTerrain, "SE_TERRAIN");
+        with(kind == TextureMaterial::kShadingFoliage, "SE_FOLIAGE");
+        with(coat > 0.0f, "SE_COAT");
+    }
     // A cluster list: the same program's SE_CLUSTERS variant (ShaderFor).
-    std::shared_ptr<Shader> clusterShader;
-    if (submission.Cluster >= 0) clusterShader = ClusterVariant(layeredShader ? *layeredShader : cutoutShader ? *cutoutShader : *shader);
-    if (clusterShader) {
-        submission.material->BindOn(*clusterShader);
-        shader = clusterShader;
+    if (submission.Cluster >= 0)
+        if (std::shared_ptr<Shader> clusters = ClusterVariant(*chosen)) chosen = clusters;
+    const std::shared_ptr<Shader> variantShader = chosen != (layeredShader ? layeredShader : cutoutShader ? cutoutShader : shader) ? chosen : nullptr;
+    if (variantShader) {
+        submission.material->BindOn(*variantShader);
+        shader = variantShader;
     } else if (layeredShader) {
         submission.material->BindOn(*layeredShader);
         shader = layeredShader;
