@@ -322,55 +322,76 @@ bool ssrMarch(vec3 from, vec3 r, float grain, out float hit, out float gap, out 
     // (The projection is linear: the point t along the ray is at c0 + cr t on the screen, two
     // products for the whole ray instead of one a step.)
     vec4 c0 = uSsrViewProj * vec4(from, 1.0), cr = uSsrViewProj * vec4(r, 0.0);
-    for (int i = 0; i < 48; ++i) {
-        vec4 clip = c0 + cr * t;
-        vec2 at   = clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5;
-        if (clip.w <= 0.02 || any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) {
-            // Off the screen. What the ray meets may yet be on it, short of the edge, between
-            // this step and the last: stepped again from there, shorter (else where the screen's
-            // reflection gives way to the room's picture is as ragged as the steps are long).
-            if (stride < 0.01) return false;
-            stride *= 0.25;
-            t = before + stride;
-            continue;
-        }
-        float behind = clip.w - ssrSceneAhead(at);
-        if (behind > 0.0) {
-            // Behind what the screen shows there. Met it, unless it is far behind (a ball's far
-            // side is not on the screen either: within 40 cm its near side stands for it).
-            if (behind > stride * 1.5 + 0.4) {
-                // Far behind: the ray went behind something, and met it on its hidden side or
-                // passed it by. The shapes that stand still say which (traced_shadow.glsl); met,
-                // its near side stands for it; passed by, the walk goes on. (Without them, a
-                // floor mirroring a ball showed the room through the ball's underside, streak by
-                // streak, where the rays passed under its near side.)
-                if (uOccluderCount <= 0 || traced >= 3) return false;
-                ++traced;
-                if (occludedStatic(from + r * before, from + r * t)) {
-                    hit = t, gap = 0.0, uv = at;
-                    return true;
+    for (int i = 0; i < 48;) {
+        // The next four places the walk goes to if nothing turns it, their depths read together, as
+        // Unreal's screen traces read theirs four at a time (SSRT_SAMPLE_BATCH_SIZE): the reads are
+        // in flight at once, not each waiting for the last. Then each place in turn as before; a
+        // place that turns the walk (off the screen) drops the rest. A step uses its read only where
+        // it stands exactly where it was foreseen.
+        vec4 ahead, foreseen;
+        {
+            float tt = t, ss = stride;
+            for (int j = 0; j < 4; ++j) {
+                if (j > 0) {
+                    ss *= 1.14;
+                    tt += ss;
                 }
-                before = t;
-                stride *= 1.14;
-                t += stride;
-                continue;
+                vec4 clip   = c0 + cr * tt;
+                foreseen[j] = tt;
+                ahead[j]    = ssrSceneAhead(clamp(clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5, vec2(0.0), vec2(1.0)));
             }
-            float lo = before, hi = t;
-            for (int k = 0; k < 6; ++k) {
-                float mid = 0.5 * (lo + hi);
-                vec4  c   = c0 + cr * mid;
-                if (c.w - ssrSceneAhead(c.xy / c.w * 0.5 + 0.5) > 0.0) hi = mid;
-                else lo = mid;
-            }
-            vec4 c = c0 + cr * hi;
-            uv     = c.xy / c.w * 0.5 + 0.5;
-            gap    = c.w - ssrSceneAhead(uv);  // how far behind, once found
-            hit    = hi;
-            return true;
         }
-        before = t;
-        stride *= 1.14;
-        t += stride;
+        for (int j = 0; j < 4 && i < 48; ++j, ++i) {
+            vec4 clip = c0 + cr * t;
+            vec2 at   = clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5;
+            if (clip.w <= 0.02 || any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) {
+                // Off the screen. What the ray meets may yet be on it, short of the edge, between
+                // this step and the last: stepped again from there, shorter (else where the screen's
+                // reflection gives way to the room's picture is as ragged as the steps are long).
+                if (stride < 0.01) return false;
+                stride *= 0.25;
+                t = before + stride;
+                ++i;
+                break;
+            }
+            float behind = clip.w - (t == foreseen[j] ? ahead[j] : ssrSceneAhead(at));
+            if (behind > 0.0) {
+                // Behind what the screen shows there. Met it, unless it is far behind (a ball's far
+                // side is not on the screen either: within 40 cm its near side stands for it).
+                if (behind > stride * 1.5 + 0.4) {
+                    // Far behind: the ray went behind something, and met it on its hidden side or
+                    // passed it by. The shapes that stand still say which (traced_shadow.glsl); met,
+                    // its near side stands for it; passed by, the walk goes on. (Without them, a
+                    // floor mirroring a ball showed the room through the ball's underside, streak by
+                    // streak, where the rays passed under its near side.)
+                    if (uOccluderCount <= 0 || traced >= 3) return false;
+                    ++traced;
+                    if (occludedStatic(from + r * before, from + r * t)) {
+                        hit = t, gap = 0.0, uv = at;
+                        return true;
+                    }
+                    before = t;
+                    stride *= 1.14;
+                    t += stride;
+                    continue;
+                }
+                float lo = before, hi = t;
+                for (int k = 0; k < 6; ++k) {
+                    float mid = 0.5 * (lo + hi);
+                    vec4  c   = c0 + cr * mid;
+                    if (c.w - ssrSceneAhead(c.xy / c.w * 0.5 + 0.5) > 0.0) hi = mid;
+                    else lo = mid;
+                }
+                vec4 c = c0 + cr * hi;
+                uv     = c.xy / c.w * 0.5 + 0.5;
+                gap    = c.w - ssrSceneAhead(uv);  // how far behind, once found
+                hit    = hi;
+                return true;
+            }
+            before = t;
+            stride *= 1.14;
+            t += stride;
+        }
     }
     return false;
 }
