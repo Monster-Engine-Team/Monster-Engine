@@ -198,25 +198,28 @@ uint voxSides(int k, ivec3 c) {
     if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(uVoxRes)))) return 0u;
     return texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r;
 }
+// One side's plane in its voxel (read where it is wanted: the six held in an array took the
+// registers of every ray that marches near, the radiance cache's and the probes' traces among them).
+vec4 voxPlane(int k, ivec3 c, int side) {
+    vec4 nd = texelFetch(uVoxNormal, ivec3(c.x + side * uVoxRes, c.y, c.z + k * uVoxRes), 0);
+    return vec4(normalize(nd.xyz * 2.0 - 1.0), nd.a * 2.0 - 1.0);
+}
 bool voxFront(int k, ivec3 c, vec3 o, vec3 d) {
     uint m = voxSides(k, c);
     vec3 p = (o - uVoxLevel[k].xyz) / uVoxLevel[k].w - vec3(c) - 0.5;
-    vec4 plane[6];
     for (int side = 0; side < 6; ++side) {
         if ((m & (1u << uint(side))) == 0u) continue;
-        vec4 nd     = texelFetch(uVoxNormal, ivec3(c.x + side * uVoxRes, c.y, c.z + k * uVoxRes), 0);
-        plane[side] = vec4(normalize(nd.xyz * 2.0 - 1.0), nd.a * 2.0 - 1.0);
-    }
-    for (int side = 0; side < 6; ++side) {
-        if ((m & (1u << uint(side))) == 0u) continue;
-        float down = -dot(plane[side].xyz, d), above = dot(p, plane[side].xyz) - plane[side].w;
+        vec4  plane = voxPlane(k, c, side);
+        float down = -dot(plane.xyz, d), above = dot(p, plane.xyz) - plane.w;
         if (down < 0.03 || above <= 0.02) continue;
         vec3 q = p + d * (above / down);
         // (a quarter of a voxel over: round a bend each voxel has its own mean plane, and they do not meet)
         if (any(greaterThan(abs(q), vec3(0.75)))) continue;
         bool there = true;
         for (int other = 0; other < 6 && there; ++other) {
-            if ((m & (1u << uint(other))) == 0u || other / 2 == side / 2 || dot(q, plane[other].xyz) <= plane[other].w + 0.02) continue;
+            if ((m & (1u << uint(other))) == 0u || other / 2 == side / 2) continue;
+            const vec4 across = voxPlane(k, c, other);
+            if (dot(q, across.xyz) <= across.w + 0.02) continue;
             ivec3 next = c;
             next[other / 2] += (other & 1) == 1 ? 1 : -1;
             there = (voxSides(k, next) & (1u << uint(side))) != 0u;
