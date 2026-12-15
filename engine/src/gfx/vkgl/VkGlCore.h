@@ -331,6 +331,11 @@ struct Ctx {
     std::unordered_map<GLuint, std::unique_ptr<Program>>     programs;
     std::unordered_map<GLuint, std::unique_ptr<ShaderObj>>   shaderObjs;
     std::unordered_map<GLuint, std::unique_ptr<Query>>       queries;
+    // The textures and buffers by name, as Tex() and Buf() found them (an index, not a hash: they
+    // are looked up for every sampler and buffer of every draw); the internal names by their
+    // distance from kInternalNames. Filled on first lookup, cleared when the object goes.
+    std::vector<Texture*> texIndex, texInternalIndex;
+    std::vector<Buffer*>  bufIndex;
     uint64_t bufferEpoch = 0, programEpoch = 0;  // grow when a buffer is deleted / a program linked or deleted
     uint64_t statRenames[3] = {}, statRenameBytes[3] = {};  // ring copies by cause: data, sub data after a draw, new frame
     uint64_t statPromoted = 0, statDemoted = 0;

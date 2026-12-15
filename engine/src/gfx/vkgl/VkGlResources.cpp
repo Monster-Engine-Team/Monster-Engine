@@ -539,9 +539,28 @@ VkCompareOp CompareOp(GLenum f) {
 
 // --- textures ------------------------------------------------------------------------------------
 
+namespace {
+// The slot of a name in the index it belongs to (null past what an index may hold).
+template <class T>
+T** IndexSlot(std::vector<T*>& index, GLuint at, bool grow) {
+    if (at >= (1u << 22)) return nullptr;
+    if (at >= index.size()) {
+        if (!grow) return nullptr;
+        index.resize(at + 1 + at / 2, nullptr);
+    }
+    return &index[at];
+}
+Texture** TexSlot(GLuint name, bool grow) {
+    return name >= kInternalNames ? IndexSlot(g->texInternalIndex, name - kInternalNames, grow) : IndexSlot(g->texIndex, name, grow);
+}
+}  // namespace
+
 Texture* Tex(GLuint name) {
+    if (Texture** at = TexSlot(name, false); at && *at) return *at;
     auto it = g->textures.find(name);
-    return it == g->textures.end() ? nullptr : it->second.get();
+    if (it == g->textures.end()) return nullptr;
+    if (Texture** at = TexSlot(name, true)) *at = it->second.get();
+    return it->second.get();
 }
 
 GLuint NameOf(const Texture& t) {
@@ -726,6 +745,7 @@ void DestroyTexture(GLuint name) {
     }
     for (auto& im : g->st.images)
         if (im.tex == name) im.tex = 0;
+    if (Texture** at = TexSlot(name, false)) *at = nullptr;
     g->textures.erase(it);
 }
 
@@ -978,8 +998,11 @@ void CopyImage(Texture& src, GLint srcLevel, GLint sx, GLint sy, GLint sz, Textu
 // --- buffers -------------------------------------------------------------------------------------
 
 Buffer* Buf(GLuint name) {
+    if (Buffer** at = IndexSlot(g->bufIndex, name, false); at && *at) return *at;
     auto it = g->buffers.find(name);
-    return it == g->buffers.end() ? nullptr : it->second.get();
+    if (it == g->buffers.end()) return nullptr;
+    if (Buffer** at = IndexSlot(g->bufIndex, name, true)) *at = it->second.get();
+    return it->second.get();
 }
 
 namespace {
@@ -1132,6 +1155,7 @@ void DestroyBuffer(GLuint name) {
     if (it == g->buffers.end()) return;
     if (it->second->promoteQueued) std::erase(g->promoteQueue, it->second.get());
     ReleaseOwn(*it->second);
+    if (Buffer** at = IndexSlot(g->bufIndex, name, false)) *at = nullptr;
     g->buffers.erase(it);
     ++g->bufferEpoch;
 }

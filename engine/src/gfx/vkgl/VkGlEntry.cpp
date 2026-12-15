@@ -33,9 +33,17 @@ const char* const          kExtensions[] = {"GL_ARB_texture_filter_anisotropic",
 GLuint                     g_pixelUnpackBuffer = 0;
 std::unordered_map<GLenum, GLuint> g_otherBuffers;  // copy, indirect and other binding points
 
+// The program in use, kept from the last lookup (every glUniform asks for it); forgotten when a
+// program is deleted.
+GLuint   g_curName    = 0;
+Program* g_curProgram = nullptr;
+
 Program* CurProgram() {
+    if (g_curProgram && g_curName == g->st.program) return g_curProgram;
     auto it = g->programs.find(g->st.program);
-    return it == g->programs.end() ? nullptr : it->second.get();
+    g_curName    = g->st.program;
+    g_curProgram = it == g->programs.end() ? nullptr : it->second.get();
+    return g_curProgram;
 }
 
 GLuint* BufferBinding(GLenum target) {
@@ -841,6 +849,7 @@ void APIENTRY X_glDeleteProgram(GLuint program) {
     DestroyProgram(*it->second);
     std::vector<GLuint> shaders = it->second->shaders;
     if (g->st.program == program) g->st.program = 0;
+    g_curName = 0, g_curProgram = nullptr;
     if (g->boundGraphics == it->second.get()) g->boundGraphics = nullptr;
     if (g->boundCompute == it->second.get()) g->boundCompute = nullptr;
     g->programs.erase(it);
@@ -1148,6 +1157,7 @@ void DestroyAll() {
     for (GLuint n : names) DestroyBuffer(n);
     for (auto& [n, p] : g->programs) DestroyProgram(*p);
     g->programs.clear();
+    g_curName = 0, g_curProgram = nullptr;
     g->shaderObjs.clear();
     g->framebuffers.clear();
     g->renderbuffers.clear();
