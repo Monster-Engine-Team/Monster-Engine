@@ -403,8 +403,12 @@ float edgeFade(vec2 uv) { vec2 v = clamp(abs(uv * 2.0 - 1.0) * 5.0 - 4.0, 0.0, 1
 // What makes a ray's light one that is changing (Lumen's IsTraceMoving): it meets, on the screen,
 // something that moves at another speed than its probe, by more than uMovingSpeed of the probe's
 // depth a frame (r.Lumen.ScreenProbeGather.Temporal.RelativeSpeedDifferenceToConsiderLightingMoving);
-// or, our own, what it meets is lit by a lamp that moved by more than that of its distance.
-uniform float uMovingSpeed;
+// or, our own, what it meets is lit by a lamp that moved by more than that of its distance. A ray that
+// meets the voxels within uMeshReach (m) counts as one that meets the meshes' own distance fields in
+// Lumen (r.Lumen.TraceMeshSDFs.TraceDistance, from probes within CardTraceEndDistanceFromCamera):
+// what the voxels hold stands still, so it is changing where the probe itself moves that fast. Without
+// it a body running through the shade kept ten frames of the light it had left behind.
+uniform float uMovingSpeed, uMeshReach;
 uniform int   uMovedCount;
 uniform vec4  uMovedPos[8], uMovedDir[8], uMovedBy[8];  // xyz + range; the way it points + its cone's cosine (-2: all round); m and radians it moved
 bool lampMoved(vec3 p) {
@@ -520,7 +524,7 @@ void main() {
             light = uCone == 1 ? voxRadianceCone(lv, cell, inside, d, tanHalf * th) : voxRadiance(lv, cell, d);
             dist  = th;
             done  = true, src = 2;
-            moving = lampMoved(inside);
+            moving = lampMoved(inside) || (pp.w < 40.0 && th <= uMeshReach && pn.w / max(pp.w, 1.0) > uMovingSpeed);
         } else if (cache) {
             light = cached, dist = uMaxDistance, done = true, src = 3;
         }
@@ -1393,6 +1397,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     trace.SetInt("uMoved", 12), trace.SetInt("uHistoryGeo", 13);
     trace.SetFloat("uHistoryDepth", config_.HistoryDepth);
     trace.SetFloat("uMovingSpeed", config_.MovingSpeed);
+    trace.SetFloat("uMeshReach", config_.MeshReach);
     const int moved = config_.FastUpdate ? std::clamp(in.MovedCount, 0, 8) : 0;
     trace.SetInt("uMovedCount", moved);
     for (int i = 0; i < moved; ++i) {

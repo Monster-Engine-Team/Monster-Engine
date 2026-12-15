@@ -54,18 +54,29 @@ struct ScreenProbeConfig {
     // by their depths alone (Lumen: "increase spatial filtering when temporal filter will be reduced").
     bool  FastUpdate   = true;
     float MovingSpeed  = 0.005f;
+    // How far a ray that meets the voxels counts as one that meets the meshes in Lumen, whose hits are
+    // judged by their speed against the probe's (r.Lumen.TraceMeshSDFs.TraceDistance, 1.8 m); the
+    // voxels hold what stands still, so there it is the probe's own speed. 0: voxel hits never change.
+    float MeshReach    = 1.8f;
     float FastFraction = 0.1f;
-    // Lumen's MaxFastUpdateModeAmount is 0.9, a history of one frame, with TSR after it. Ours is 0.5,
-    // with the light's own temporal resolve after it (SceneRenderer::SetTemporalResolve; each pixel
-    // then takes one probe at random, StochasticInterpolation). Measured in the Bistro's GI view with
-    // the eye still, how much of the light trembles from frame to frame (still / a torch turning / a
-    // body walking) and how much of a torch's old light is left 0.02 s after it stops:
+    // Lumen's MaxFastUpdateModeAmount, 0.9: a history of one frame, with the light's own temporal
+    // resolve after it (SceneRenderer::SetTemporalResolve; each pixel then takes one probe at random,
+    // StochasticInterpolation). It was 0.5, chosen in the Bistro's GI view with the eye still, by how
+    // much of the light trembles from frame to frame (still / a torch turning / a body walking) and
+    // how much of a torch's old light is left 0.02 s after it stops:
     //   no fast update, no resolve   0.58 / 0.55 / 0.63 %   67 %
     //   0.9, no resolve              0.56 / 1.10 / 1.76 %   35 %
     //   0.5, no resolve              0.55 / 0.54 / 0.82 %   42 %
     //   0.9 and the resolve          0.17 / 0.55 / 0.81 %   38 %
     //   0.5 and the resolve          0.17 / 0.29 / 0.45 %   44 %
-    float MaxFast      = 0.5f;
+    // But then a probe on a moving body hardly ever counted its light as changing (MeshReach), and
+    // with both a body running out of a shade carried its light along: inside its outline, against
+    // the same moment held still, 7.3 % off and 4.8 % darker (standing 1.7 %). With MeshReach and 0.5,
+    // 6.0 % and 3.0 %; with 0.9, 4.1 % and 0.4 %, the world round the body as steady (1.35 % of the
+    // picture's light either way), the torch turning a little less steady (a step a frame of 1.03
+    // against 0.87 of the beam alone) and its old light 0.45 % off where it had been 0.81 %
+    // (game's render_checks trail_body and torch_gi).
+    float MaxFast      = 0.9f;
     // A pixel's history is lost where the depth there differs from the one expected by more than
     // this of it, raised at grazing angles by 1 / cos and by a random 0.5 to 1.5 each pixel and frame
     // (r.Lumen.ScreenProbeGather.Temporal.DistanceThreshold and Lumen's use of it).
