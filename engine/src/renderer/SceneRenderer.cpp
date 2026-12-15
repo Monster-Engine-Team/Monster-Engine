@@ -38,6 +38,7 @@
 #include "engine/renderer/LensPass.h"
 #include "engine/renderer/SSAOPass.h"
 #include "engine/renderer/VolumetricPass.h"
+#include "engine/renderer/StageDump.h"
 #include "engine/renderer/BloomPass.h"
 #include "engine/renderer/TonemappingPass.h"
 #include "engine/renderer/FXAAPass.h"
@@ -500,6 +501,7 @@ void SceneRenderer::BeginFrame() {
 }
 
 void SceneRenderer::BeginScene(const Camera& camera, const Matrix4& projection) {
+    StageDump::BeginFrame();  // (an armed dump writes this frame's layers)
     ++passStamp_;
     sceneData_.ViewMatrix             = camera.getViewMatrix();
     sceneData_.ProjectionMatrix       = projection;
@@ -628,6 +630,7 @@ void SceneRenderer::RenderLightPasses() {
         // The cascades, and the single wide map only if they were not drawn (it is read only
         // then: every shader that takes the sun's shadow reads the cascades when they are on).
         const bool cascades = RenderCSMPass();
+        if (cascades && StageDump::Active()) StageDump::Write("sun_cascades", csm_->GetTextureArray(), GL_TEXTURE_2D_ARRAY, 0, 1, true);
         if (!cascades || sunMapAlways_) {
             RenderShadowPass();
             stats_.SunMapDrawn = 1;
@@ -665,6 +668,11 @@ void SceneRenderer::RenderLightPasses() {
         RenderGBufferPass();
         gbufferDrawn_ = true;
         giMarks_.Mark("gbuffer");
+        if (StageDump::Active()) {
+            StageDump::Write("depth", gbuffer_->GetDepthTexture(), GL_TEXTURE_2D, 0, 1, true);
+            StageDump::Write("normal", gbuffer_->GetNormalTexture(), GL_TEXTURE_2D, 0, 4);
+            StageDump::Write("albedo", gbuffer_->GetAlbedoTexture(), GL_TEXTURE_2D, 0, 4);
+        }
         // Light bounced off what is not baked, from the last frame's picture (BouncePass; SSGI
         // does the same further out, and takes its place when on).
         // The moving light's first bounce, point by point, past what moves (LocalGiPass::First).
@@ -909,6 +917,11 @@ void SceneRenderer::RenderLightPasses() {
             }
         }
         
+        if (StageDump::Active() && screenProbeReady_) {
+            StageDump::Write("gi_diffuse", probeGiTexture_, GL_TEXTURE_2D, 0, 3);
+            StageDump::Write("ao", probeGiTexture_, GL_TEXTURE_2D, 3, 1);  // (the short range AO: its alpha)
+            StageDump::Write("gi_specular", probeGiSpecTexture_, GL_TEXTURE_2D, 0, 3);
+        }
         // Execute standalone SSAO pass (generates AO texture for scene shaders). Not where the
         // screen probes make their short range AO: the scene reads that instead (DrawSubmission),
         // and this one went unread.
@@ -929,6 +942,7 @@ void SceneRenderer::RenderLightPasses() {
             
             // Cache the blurred AO texture for scene shaders
             ssaoTexture_ = ssaoPass_->GetAOTexture();
+            if (StageDump::Active()) StageDump::Write("ao", ssaoTexture_, GL_TEXTURE_2D, 0, 1);
         } else {
             ssaoTexture_ = 0;  // No SSAO available
         }
@@ -1451,6 +1465,7 @@ void SceneRenderer::FinishFrame() {
     giMarks_.Mark("after: glass");
     RenderParticlePass();
     giMarks_.Mark("after: particles");
+    if (StageDump::Active()) StageDump::Write("scene_hdr", hdrColorTexture_, GL_TEXTURE_2D, 0, 3);
     
     bool usePostProcess = postProcessEnabled_ && postProcessPipeline_ && 
                           postProcessPipeline_->IsInitialized() && hdrFBO_ != 0;
