@@ -1440,10 +1440,13 @@ void SceneRenderer::RenderParticlePass() {
 void SceneRenderer::FinishFrame() {
     SE_PROFILE_SCOPE("SceneRenderer::FinishFrame");
     afterSpan_.Begin(stats_.AfterGpuMs);
+    giMarks_.Mark("after: what came before");
     glassSpan_.Begin(stats_.GlassGpuMs);
     RenderGlassPass();
     glassSpan_.End();
+    giMarks_.Mark("after: glass");
     RenderParticlePass();
+    giMarks_.Mark("after: particles");
     
     bool usePostProcess = postProcessEnabled_ && postProcessPipeline_ && 
                           postProcessPipeline_->IsInitialized() && hdrFBO_ != 0;
@@ -1596,6 +1599,7 @@ void SceneRenderer::FinishFrame() {
         } else if (taaResolve_) {
             taaResolve_->Reset();
         }
+        giMarks_.Mark("after: taa");
 
         // The picture as it is now, before the lens, kept for the next frame's reflections of
         // what is on the screen (a copy: the post-process passes write over their input's chain).
@@ -1628,6 +1632,7 @@ void SceneRenderer::FinishFrame() {
             }
             glBindTexture(GL_TEXTURE_2D, 0);
         }
+        giMarks_.Mark("after: history copy");
 
         // A debug view of the probes' light, over the finished picture and after that was kept for the
         // next frame: the probes' rays read the kept one as light, and the surfaces are lit as always, so
@@ -1666,6 +1671,7 @@ void SceneRenderer::FinishFrame() {
         
         // Execute all post-process passes - output to original (external) FBO
         // Pass the target viewport dimensions for correct final output size
+        postProcessPipeline_->Marks = giMarks_.On ? &giMarks_ : nullptr;
         postProcessPipeline_->Execute(hdrColorTexture_, 0, originalFBO_, 
                                        storedViewport_[2], storedViewport_[3]);
         

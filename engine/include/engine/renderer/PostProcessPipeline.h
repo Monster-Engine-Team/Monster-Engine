@@ -9,8 +9,12 @@
 
 namespace se {
 
+class GpuMarks;
+
 class PostProcessPipeline {
 public:
+    // Where Execute marks each pass's GPU time, by its name (SceneRenderer::GiMarks), or none.
+    GpuMarks* Marks = nullptr;
     PostProcessPipeline() = default;
     ~PostProcessPipeline();
 

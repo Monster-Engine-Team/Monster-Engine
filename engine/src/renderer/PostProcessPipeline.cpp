@@ -1,4 +1,5 @@
 #include "engine/renderer/PostProcessPipeline.h"
+#include "engine/renderer/GpuMarks.h"
 #include "engine/renderer/BloomPass.h"
 #include "engine/renderer/ColorGradingPass.h"
 #include "engine/renderer/TonemappingPass.h"
@@ -121,6 +122,7 @@ void PostProcessPipeline::Execute(GLuint sceneTexture, GLuint sceneDepth, GLuint
         }
         
         pass->Execute(currentInput, outputFBO);
+        if (Marks) Marks->Mark(pass->GetName());
 
         if (!isLastPass) {
             currentInput = pingPongTextures_[pingPongIndex];
