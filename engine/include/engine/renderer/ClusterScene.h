@@ -36,6 +36,10 @@ class ClusterScene {
         // that gives every lamp the same glow, set to what each kind of lamp gives off).
         std::vector<std::pair<std::string, float>> materialGlow;
         uint32_t pieceTriangles  = 65536;  // a piece's size: whole meshes, put together by place
+        // The glow is lit by lamps made of it (FindEmitters), each at the middle of what glows:
+        // the materials that hold one cast no shadow (TextureMaterial::CastsShadows). Unreal's
+        // shadow depths leave translucent glass out in the same way.
+        bool     glowIsLamps     = false;
     };
     struct Piece {
         std::vector<ModelVertex> vertices;  // handed to the renderer, then let go

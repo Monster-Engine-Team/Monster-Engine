@@ -572,6 +572,7 @@ void SceneRenderer::RenderLightPasses() {
             s.EmissiveColor   = b.Emissive;
             s.EmissiveFactor  = b.EmissiveFactor;
             s.ReceiveShadows  = b.ReceiveShadows;
+            s.CastsShadows    = !b.Look || b.Look->CastsShadows;
             // Around its copies this frame: a pass that can see none of them leaves the list out.
             const glm::vec4 sphere = clusters_->ListSphere(list);
             s.Center          = glm::vec3(sphere);

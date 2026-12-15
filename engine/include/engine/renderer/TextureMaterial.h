@@ -82,6 +82,10 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     float AlphaCutoff = 0.0f;
     // Both faces drawn, each lit from its own side (a leaf, a sheet). false: the back face culled.
     bool TwoSided = false;
+    // Drawn into the shadow maps. Off for what glows where a lamp made of that glow stands inside
+    // it (ClusterScene::Options::glowIsLamps): the lantern's glass would stand between its lamp and
+    // all the lamp lights.
+    bool CastsShadows = true;
     // Sunlight through it from behind (a leaf, paper): the share of what falls on its back that
     // comes out of its front, coloured by its own colour. 0: none.
     float Translucency = 0.0f;

@@ -10,6 +10,7 @@
 #include "engine/core/LoadProfile.h"
 #include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/Texture.h"
+#include "engine/resources/SceneEmitters.h"
 #include "engine/renderer/TextureMaterial.h"
 
 namespace se {
@@ -117,6 +118,10 @@ bool ClusterScene::Load(const std::string& path, const Options& options, std::st
 
     // The materials' looks here (textures are made on this thread), the pieces on the workers.
     for (const ImportedMaterial& m : scene_.materials) looks_.push_back(Look(m));
+    if (options.glowIsLamps)
+        for (const SceneEmitter& e : FindEmitters(scene_))
+            if (e.material >= 0 && e.material < static_cast<int>(looks_.size()) && looks_[static_cast<size_t>(e.material)])
+                looks_[static_cast<size_t>(e.material)]->CastsShadows = false;
 
     std::vector<Item> items;
     items.reserve(scene_.meshes.size());
