@@ -8,6 +8,7 @@
 
 #include "engine/Log.h"
 #include "engine/renderer/ComputeShader.h"
+#include "engine/renderer/GpuMarks.h"
 #include "engine/renderer/gi/RadianceCache.h"
 #include "engine/renderer/gi/VoxelLighting.h"
 
@@ -47,25 +48,35 @@ vec3 cellPoint(vec3 at) {
 }
 )";
 
-// 0. The furthest the screen shows in each cell's square of it (m ahead; Lumen reads its HZB).
+// 0. The furthest the screen shows in each cell's square of it (m ahead; Lumen reads its HZB). A
+// group a cell, its 64 threads each over a share of the square, then the largest of theirs (one
+// thread a cell read all 1024 pixels of it in turn: a few waves for the whole GPU).
 const char* kFar = R"(
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(r32f, binding = 0) uniform writeonly image2D uOut;
 uniform sampler2D uDepth;
 uniform ivec2 uScreen;
 uniform int   uCell;
+shared float sFar[64];
 void main() {
-    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(c, uGrid.xy))) return;
+    ivec2 c = ivec2(gl_WorkGroupID.xy);
+    ivec2 l = ivec2(gl_LocalInvocationID.xy);
     float far = 0.0;
-    for (int j = 0; j < uCell; ++j)
-        for (int i = 0; i < uCell; ++i) {
+    for (int j = l.y; j < uCell; j += 8)
+        for (int i = l.x; i < uCell; i += 8) {
             ivec2 px = c * uCell + ivec2(i, j);
             if (any(greaterThanEqual(px, uScreen))) continue;
             float d = texelFetch(uDepth, px, 0).r;
             far = max(far, d >= 0.99999 ? 1e9 : uProj.y / (d * 2.0 - 1.0 + uProj.x));
         }
-    imageStore(uOut, c, vec4(far));
+    uint k = gl_LocalInvocationIndex;
+    sFar[k] = far;
+    barrier();
+    for (uint n = 32u; n > 0u; n >>= 1u) {
+        if (k < n) sFar[k] = max(sFar[k], sFar[k + n]);
+        barrier();
+    }
+    if (k == 0u && all(lessThan(c, uGrid.xy))) imageStore(uOut, c, vec4(sFar[0]));
 }
 )";
 
@@ -328,8 +339,9 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
     far_->SetInt("uDepth", 0);
     far_->SetInt("uCell", cell);
     glUniform2i(glGetUniformLocation(far_->GetID(), "uScreen"), width, height);
-    far_->Dispatch(static_cast<uint32_t>((gx + 7) / 8), static_cast<uint32_t>((gy + 7) / 8), 1);
+    far_->Dispatch(static_cast<uint32_t>(gx), static_cast<uint32_t>(gy), 1);
     glMemoryBarrier(wrote);
+    if (Marks) Marks->Mark("fog: farthest");
 
     common(*place_);
     glBindImageTexture(0, pos_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
@@ -340,6 +352,7 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
     place_->SetFloat("uDepthOffsetReach", config_.DepthOffsetReach);
     place_->Dispatch(static_cast<uint32_t>((gx + 7) / 8), static_cast<uint32_t>((gy * gz + 7) / 8), 1);
     glMemoryBarrier(wrote);
+    if (Marks) Marks->Mark("fog: place");
 
     // The volume's own radiance cache (r.Lumen.TranslucencyVolume.RadianceCache.*: clipmaps of 24^3
     // cells, the first 25 m each way, as many as reach Far; probes of 8 x 8 texels; 100 traced a frame).
@@ -356,6 +369,7 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
         }
         cache_->Update(pos_, gx, gy * gz, eye, voxels, sky, skyLod, skyScale, historyScale);
     }
+    if (Marks) Marks->Mark("fog: radiance cache");
 
     ComputeShader& trace = cached ? *trace_ : *traceDirect_;
     common(trace);
@@ -373,6 +387,7 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
     trace.SetFloat("uMaxDistance", config_.MaxDistance);
     trace.Dispatch(static_cast<uint32_t>((gx * 3 + 7) / 8), static_cast<uint32_t>((gy * 3 + 7) / 8), static_cast<uint32_t>(gz));
     glMemoryBarrier(wrote);
+    if (Marks) Marks->Mark("fog: trace");
 
     int from = 0;
     if (config_.SpatialFilter) {
@@ -389,6 +404,7 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
             from = 1 - from;
         }
     }
+    if (Marks) Marks->Mark("fog: filter");
 
     const int prev = cur_;
     cur_           = 1 - cur_;
@@ -403,6 +419,7 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
     integrate_->SetFloat("uHistoryScale", historyScale);
     integrate_->Dispatch(static_cast<uint32_t>((gx + 3) / 4), static_cast<uint32_t>((gy + 3) / 4), static_cast<uint32_t>(gz / 4));
     glMemoryBarrier(wrote);
+    if (Marks) Marks->Mark("fog: integrate");
     glActiveTexture(GL_TEXTURE0);
     viewProj_ = wasViewProj_ = viewProj;
     valid_    = true;

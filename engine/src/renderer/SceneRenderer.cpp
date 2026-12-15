@@ -880,6 +880,7 @@ void SceneRenderer::RenderLightPasses() {
             fogGiReady_ = false;
             if (fogGiOn_ && voxels) {
                 if (!fogGi_) fogGi_ = std::make_unique<gi::FogGiVolume>();
+                fogGi_->Marks = &giMarks_;
                 fogGiReady_ = fogGi_->Update(screenWidth_, screenHeight_, gbuffer_->GetDepthTexture(), sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, *voxelLighting_, in.Sky, in.SkyLod,
                                              in.SkyScale, in.HistoryScale);
                 giMarks_.Mark("fog's light");

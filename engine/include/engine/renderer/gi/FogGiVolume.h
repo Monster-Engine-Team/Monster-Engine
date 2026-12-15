@@ -30,6 +30,7 @@
 
 namespace se {
 class ComputeShader;
+class GpuMarks;
 namespace gi {
 class VoxelLighting;
 class RadianceCache;
@@ -52,6 +53,8 @@ struct FogGiConfig {
 
 class FogGiVolume {
    public:
+    // Where Update marks its passes' GPU time (SceneRenderer::GiMarks), or none.
+    GpuMarks* Marks = nullptr;
     FogGiVolume();
     ~FogGiVolume();
     FogGiVolume(const FogGiVolume&)            = delete;
