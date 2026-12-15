@@ -905,8 +905,11 @@ void SceneRenderer::RenderLightPasses() {
             }
         }
         
-        // Execute standalone SSAO pass (generates AO texture for scene shaders)
-        if (ssaoEnabled_ && ssaoPass_ && ssaoPass_->IsEnabled()) {
+        // Execute standalone SSAO pass (generates AO texture for scene shaders). Not where the
+        // screen probes make their short range AO: the scene reads that instead (DrawSubmission),
+        // and this one went unread.
+        const bool probeAo = screenProbeReady_ && screenProbes_ && screenProbes_->Config().ShortRangeAO;
+        if (ssaoEnabled_ && ssaoPass_ && ssaoPass_->IsEnabled() && !probeAo) {
             SE_PROFILE_GPU_COLOR("SSAO", ProfilerColors::Turquoise);
             
             ssaoPass_->SetDepthTexture(gbuffer_->GetDepthTexture());
