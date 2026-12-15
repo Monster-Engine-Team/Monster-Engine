@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <vector>
 
 namespace se {
 
@@ -36,6 +38,10 @@ void BloomPass::Init(uint32_t width, uint32_t height) {
     );
 
     CreateMipChain();
+    flareBlurShader_ = Shader::CreateFromFiles("assets/shaders/postprocess/lens_flare_blur.vert", "assets/shaders/postprocess/lens_flare_blur.frag");
+    flareShader_     = Shader::CreateFromFiles("assets/shaders/postprocess/lens_flare.vert", "assets/shaders/postprocess/lens_flare.frag");
+    glGenVertexArrays(1, &flareEmptyVao_);
+    SetFlareAperture(0);
 
     float quadVertices[] = {
         -1.0f,  1.0f,  0.0f, 1.0f,
@@ -72,6 +78,12 @@ void BloomPass::Shutdown() {
         quadVBO_ = 0;
     }
 
+    DestroyFlareTarget();
+    if (flareEmptyVao_) glDeleteVertexArrays(1, &flareEmptyVao_), flareEmptyVao_ = 0;
+    if (apertureTexture_) glDeleteTextures(1, &apertureTexture_), apertureTexture_ = 0;
+    flareBlades_ = -1;
+    flareBlurShader_.reset();
+    flareShader_.reset();
     thresholdShader_.reset();
     downsampleShader_.reset();
     upsampleShader_.reset();
@@ -153,6 +165,8 @@ void BloomPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     }
 
     GLuint bloomTexture = mipChain_[0].texture;
+    // (The flares' shapes from the quarter-size picture now, before the upsamples add to it.)
+    const bool flares = flares_.on && levels > 1 && DrawFlareShapes(mipChain_[1].texture, mipChain_[1].width, mipChain_[1].height);
     if (scatter_ && levels > 1) {
         // 3. Each level's weighted picture plus the blur carried up from the coarser ones.
         const std::vector<float> w = ScatterWeights(width_, levels, scatterIntensity_);
@@ -174,6 +188,7 @@ void BloomPass::Execute(GLuint inputTexture, GLuint outputFBO) {
         }
         glActiveTexture(GL_TEXTURE0);
         bloomTexture = upChain_[0].texture;
+        if (flares) DrawFlareGhosts(upChain_[0].fbo, upChain_[0].width, upChain_[0].height, scatterIntensity_);
     } else {
     // 3. Upsample chain with additive blend
     glEnable(GL_BLEND);
@@ -193,6 +208,8 @@ void BloomPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     }
     
     glDisable(GL_BLEND);
+    // (The composite below scales the bloom by its intensity, the flares with it.)
+    if (flares) DrawFlareGhosts(mipChain_[0].fbo, mipChain_[0].width, mipChain_[0].height, 1.0f);
     }
 
     // 4. Composite bloom with original
@@ -283,6 +300,127 @@ void BloomPass::DestroyMipChain() {
         if (up.texture) glDeleteTextures(1, &up.texture);
     }
     upChain_.clear();
+}
+
+void BloomPass::DestroyFlareTarget() {
+    if (flareFbo_) glDeleteFramebuffers(1, &flareFbo_), flareFbo_ = 0;
+    if (flareTarget_) glDeleteTextures(1, &flareTarget_), flareTarget_ = 0;
+    flareW_ = flareH_ = 0;
+}
+
+void BloomPass::SetFlareAperture(int blades) {
+    blades = blades < 3 ? 0 : std::min(blades, 16);
+    if (blades == flareBlades_ && apertureTexture_) return;
+    flareBlades_ = blades;
+    // White inside the opening, its edge a pixel and a half soft.
+    constexpr int kSide = 64;
+    std::vector<uint8_t> px(static_cast<size_t>(kSide * kSide * 4));
+    const float kPi = 3.14159265f, inner = 0.92f, soft = 3.0f / kSide;
+    for (int y = 0; y < kSide; ++y)
+        for (int x = 0; x < kSide; ++x) {
+            const float u = (x + 0.5f) / kSide * 2.0f - 1.0f, v = (y + 0.5f) / kSide * 2.0f - 1.0f;
+            float d = std::sqrt(u * u + v * v);
+            if (blades) {  // (the farthest of the blades' edges: their normals, a flat edge at the top)
+                d = 0.0f;
+                for (int i = 0; i < blades; ++i) {
+                    const float a = kPi * 0.5f + (static_cast<float>(i) + 0.5f) * 2.0f * kPi / static_cast<float>(blades);
+                    d             = std::max(d, u * std::cos(a) + v * std::sin(a));
+                }
+            }
+            const uint8_t c = static_cast<uint8_t>(std::clamp((inner - d) / soft + 0.5f, 0.0f, 1.0f) * 255.0f + 0.5f);
+            uint8_t*      p = &px[static_cast<size_t>((y * kSide + x) * 4)];
+            p[0] = p[1] = p[2] = c, p[3] = 255;
+        }
+    if (!apertureTexture_) glGenTextures(1, &apertureTexture_);
+    glBindTexture(GL_TEXTURE_2D, apertureTexture_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSide, kSide, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+bool BloomPass::DrawFlareShapes(GLuint source, uint32_t sourceW, uint32_t sourceH) {
+    if (!flareBlurShader_ || !flareShader_ || flares_.intensity <= 0.0f || flares_.size <= 0.0f || sourceW == 0 || sourceH == 0) return false;
+    if (flareW_ != sourceW || flareH_ != sourceH) {
+        DestroyFlareTarget();
+        flareW_ = sourceW, flareH_ = sourceH;
+        glGenTextures(1, &flareTarget_);
+        glBindTexture(GL_TEXTURE_2D, flareTarget_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, static_cast<GLsizei>(sourceW), static_cast<GLsizei>(sourceH), 0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &flareFbo_);
+        glBindFramebuffer(GL_FRAMEBUFFER, flareFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, flareTarget_, 0);
+    }
+    const GLboolean culled = glIsEnabled(GL_CULL_FACE);
+    glDisable(GL_CULL_FACE);  // (a ghost turned through the middle is drawn the other way round)
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glBindVertexArray(flareEmptyVao_);
+
+    // 1. The bright pixels' shapes, at half size in the middle of the target.
+    glBindFramebuffer(GL_FRAMEBUFFER, flareFbo_);
+    glViewport(0, 0, static_cast<GLsizei>(sourceW), static_cast<GLsizei>(sourceH));
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    flareBlurShader_->bind();
+    flareBlurShader_->setInt("uInput", 0);
+    flareBlurShader_->setInt("uBokeh", 1);
+    flareBlurShader_->setVec2("uSize", glm::vec2(static_cast<float>(sourceW), static_cast<float>(sourceH)));
+    flareBlurShader_->setFloat("uKernel", flares_.size * 0.01f * static_cast<float>(sourceW));
+    flareBlurShader_->setFloat("uThreshold", flares_.threshold);
+    flareBlurShader_->setFloat("uExposure", flareExposure_);
+    flareBlurShader_->setInt("uAdapted", 2);
+    flareBlurShader_->setFloat("uAuto", flareAdapted_ ? 1.0f : 0.0f);
+    flareBlurShader_->setVec3("uKeyRange", flareKey_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, source);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, flareTexture_ ? flareTexture_ : apertureTexture_);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, flareAdapted_ ? flareAdapted_ : apertureTexture_);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(6u * sourceW * sourceH));
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindVertexArray(0);
+    glDisable(GL_BLEND);
+    if (culled) glEnable(GL_CULL_FACE);
+    return true;
+}
+
+void BloomPass::DrawFlareGhosts(GLuint targetFbo, uint32_t targetW, uint32_t targetH, float bloomIntensity) {
+    const GLboolean culled = glIsEnabled(GL_CULL_FACE);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glBindVertexArray(flareEmptyVao_);
+    // 2. Eight ghosts over the bloom. (The target held the picture at half size: a scale of 2
+    // lays it back where it was, and a quarter of the light keeps it as bright.)
+    glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
+    glViewport(0, 0, static_cast<GLsizei>(targetW), static_cast<GLsizei>(targetH));
+    flareShader_->bind();
+    flareShader_->setInt("uShapes", 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, flareTarget_);
+    const float     last = static_cast<float>(flares_.tints.size() - 1);
+    const glm::vec3 base = flares_.tint * flares_.intensity * bloomIntensity * 0.25f;
+    for (const glm::vec4& t : flares_.tints) {
+        flareShader_->setFloat("uScale", (t.a * last - 0.5f * last) * 2.0f);
+        flareShader_->setVec3("uColor", base * glm::vec3(t));
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    glBindVertexArray(0);
+    glDisable(GL_BLEND);
+    if (culled) glEnable(GL_CULL_FACE);
 }
 
 void BloomPass::RenderQuad() {

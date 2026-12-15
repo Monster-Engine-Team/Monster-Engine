@@ -58,6 +58,18 @@ public:
     // and shadows (under it), the detail on it kept. 1 1: off. Needs the auto exposure.
     void SetLocalExposure(float highlights, float shadows) { localContrast_ = glm::vec2(highlights, shadows); }
     glm::vec2 GetLocalExposure() const { return localContrast_; }
+    // The exposure this pass will give the picture, for a pass before it that must judge
+    // brightness as it will be shown (the lens flares' threshold): the set exposure, and with the
+    // auto exposure the adapted luminance (last frame's, a 1 x 1 texture) and its key and range.
+    struct Applied {
+        float  scale   = 1.0f;
+        GLuint adapted = 0;  // 0: no auto exposure
+        float  key = 0.18f, minExposure = 0.5f, maxExposure = 3.0f;
+    };
+    Applied GetApplied() const {
+        const bool adapts = autoExposure_ && fixedExposure_ <= 0.0f;
+        return {fixedExposure_ > 0.0f ? fixedExposure_ : exposure_, adapts ? adaptTex_[adaptNow_] : 0u, key_, minExposure_, maxExposure_};
+    }
 
 private:
     void RenderQuad();

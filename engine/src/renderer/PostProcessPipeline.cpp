@@ -1,4 +1,7 @@
 #include "engine/renderer/PostProcessPipeline.h"
+#include "engine/renderer/BloomPass.h"
+#include "engine/renderer/ColorGradingPass.h"
+#include "engine/renderer/TonemappingPass.h"
 #include "engine/Log.h"
 
 #include <imgui.h>
@@ -88,6 +91,16 @@ void PostProcessPipeline::Execute(GLuint sceneTexture, GLuint sceneDepth, GLuint
         currentOutput_ = -1;
         return;
     }
+
+    // (The lens flares judge brightness as the picture will be shown: after the grading's
+    // exposure and the tone mapping's.)
+    if (auto* bloom = GetPass<BloomPass>())
+        if (auto* tone = GetPass<TonemappingPass>()) {
+            const TonemappingPass::Applied a = tone->GetApplied();
+            auto*       grade = GetPass<ColorGradingPass>();
+            const float g     = grade && grade->IsEnabled() ? grade->Exposure() : 1.0f;
+            bloom->SetFlareExposure(a.scale * g, a.adapted, a.key, a.minExposure, a.maxExposure);
+        }
 
     int processedPasses = 0;
     for (size_t i = 0; i < passes_.size(); ++i) {
