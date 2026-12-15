@@ -23,6 +23,8 @@
 
 #include <glm.hpp>
 
+#include "engine/renderer/GpuMarks.h"
+
 namespace se {
 class ComputeShader;
 namespace gi {
@@ -182,6 +184,8 @@ class ScreenProbeGather {
     uint32_t GetRayTexture() const { return rays_[finalRays_]; }
     ScreenProbeConfig&       Config() { return config_; }
     const ScreenProbeConfig& Config() const { return config_; }
+    // Where each pass's GPU time is marked (SceneRenderer::GiMarks), or none.
+    GpuMarks* Marks = nullptr;
     void                     ResetHistory() { historyValid_ = false; }
     // The last frame's counts (Config().Stats), as fractions of the pixels with a surface.
     struct Stats {

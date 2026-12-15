@@ -314,6 +314,7 @@ void SceneRenderer::Shutdown() {
     for (BatchView* v : {&batchAll_, &batchCamera_, &batchCascade_})
         if (v->buffer != 0) glDeleteBuffers(1, &v->buffer), v->buffer = 0;
     depthSpan_.Release(), sceneSpan_.Release(), afterSpan_.Release(), prepassSpan_.Release(), localGiSpan_.Release(), glassSpan_.Release(), glassShadowSpan_.Release();
+    giMarks_.Release();
     if (particleVbo_ != 0) glDeleteBuffers(1, &particleVbo_), particleVbo_ = 0;
     if (glassDistortTex_ != 0) glDeleteTextures(1, &glassDistortTex_), glassDistortTex_ = 0;
     if (glassDistortFbo_ != 0) glDeleteFramebuffers(1, &glassDistortFbo_), glassDistortFbo_ = 0;
@@ -633,8 +634,10 @@ void SceneRenderer::RenderLightPasses() {
         localGiSet_ = false;
     }
     depthSpan_.Begin(stats_.DepthGpuMs);
+    giMarks_.Frame();
     BuildLightClusters();  // which lamps reach which part of the view
     BuildDecalBuffers();   // ... and which marks
+    giMarks_.Mark("lamps and marks");
     
     // Step 1: Render scene to G-Buffer (for GI and SSAO)
     bool needGBuffer = (radianceCascades_ && radianceCascades_->IsEnabled()) ||
@@ -647,6 +650,7 @@ void SceneRenderer::RenderLightPasses() {
         SE_PROFILE_GPU_COLOR("GBufferPass", ProfilerColors::Carrot);
         RenderGBufferPass();
         gbufferDrawn_ = true;
+        giMarks_.Mark("gbuffer");
         // Light bounced off what is not baked, from the last frame's picture (BouncePass; SSGI
         // does the same further out, and takes its place when on).
         // The moving light's first bounce, point by point, past what moves (LocalGiPass::First).
@@ -657,6 +661,7 @@ void SceneRenderer::RenderLightPasses() {
                                 Vector3(glm::inverse(sceneData_.ViewMatrix)[3]), localGiBlockers_,
                                 occluderNodes_, occluderShapes_, occluderCount_);
             else localGi_->DropFirst();
+            giMarks_.Mark("moving light's first bounce");
         }
         bounceReady_ = false;
         const bool ssgiOn = ssgiPass_ && ssgiPass_->IsReady() && !screenProbeGi_;
@@ -668,6 +673,7 @@ void SceneRenderer::RenderLightPasses() {
                                                 glm::dot(groundBounce_, groundBounce_) > 0.0f,
                                                 localGi_ && localGi_->Active() && localGiOn_ ? localGiLightPos_ : Vector4(0.0f), localGiLightDir_, occluderNodes_, occluderShapes_,
                                                 occluderCount_, localGiFeedback_ && localGi_ && localGi_->Active() && localGiOn_ ? localGi_.get() : nullptr);
+            giMarks_.Mark("bounce pass");
         }
         
         // Voxelize from GBuffer for world-space GI
@@ -688,6 +694,7 @@ void SceneRenderer::RenderLightPasses() {
             ssgiPass_->Resize(screenWidth_, screenHeight_);
             ssgiReady_ = ssgiPass_->Execute(gbuffer_->GetDepthTexture(), gbuffer_->GetNormalTexture(), gbuffer_->GetAlbedoTexture(), historyTexture_,
                                             sceneData_.ProjectionMatrix, sceneData_.ViewMatrix, historyViewProj_, glm::dot(groundBounce_, groundBounce_) > 0.0f);
+            giMarks_.Mark("ssgi");
         }
         // Screen probes (Lumen's gather): the voxels lit first, then the probes' rays.
         screenProbeReady_ = false;
@@ -816,6 +823,7 @@ void SceneRenderer::RenderLightPasses() {
                 voxelLighting_->SetSky(iblData_.PrefilteredCubemap, 0.35f * static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0)), iblData_.Intensity);
                 voxelLighting_->Update(Clusters(), glm::vec3(glm::inverse(sceneData_.ViewMatrix)[3]), -sun.Direction, sun.Color * sun.Intensity, lamps, preExposure_);
             }
+            giMarks_.Mark("voxels");
             ScreenProbeGather::Inputs in;
             in.Depth        = gbuffer_->GetDepthTexture();
             in.Normal       = gbuffer_->GetNormalTexture();
@@ -854,6 +862,7 @@ void SceneRenderer::RenderLightPasses() {
                 }
             }
             screenProbes_->Config().StochasticInterpolation = temporalResolveOn_;
+            screenProbes_->Marks = &giMarks_;
             screenProbeReady_ = screenProbes_->Execute(screenWidth_, screenHeight_, in, voxels ? voxelLighting_.get() : nullptr);
             // The same voxels' light where the air is, for the fog.
             fogGiReady_ = false;
@@ -861,6 +870,7 @@ void SceneRenderer::RenderLightPasses() {
                 if (!fogGi_) fogGi_ = std::make_unique<gi::FogGiVolume>();
                 fogGiReady_ = fogGi_->Update(screenWidth_, screenHeight_, gbuffer_->GetDepthTexture(), sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, *voxelLighting_, in.Sky, in.SkyLod,
                                              in.SkyScale, in.HistoryScale);
+                giMarks_.Mark("fog's light");
             } else if (fogGi_) {
                 fogGi_->Reset();
             }
@@ -876,6 +886,7 @@ void SceneRenderer::RenderLightPasses() {
                 if (temporalResolve_->Execute(screenWidth_, screenHeight_, probeGiTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), viewProj, preExposure_)) probeGiTexture_ = temporalResolve_->GetTexture();
                 if (temporalResolveSpec_->Execute(screenWidth_, screenHeight_, probeGiSpecTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), viewProj, preExposure_))
                     probeGiSpecTexture_ = temporalResolveSpec_->GetTexture();
+                giMarks_.Mark("temporal resolve");
             } else {
                 if (temporalResolve_) temporalResolve_->Reset();
                 if (temporalResolveSpec_) temporalResolveSpec_->Reset();
@@ -895,6 +906,7 @@ void SceneRenderer::RenderLightPasses() {
             
             // Execute SSAO (renders to internal FBO)
             ssaoPass_->Execute(0, 0);  // Input not used, output not used (uses internal FBOs)
+            giMarks_.Mark("ssao");
             
             // Cache the blurred AO texture for scene shaders
             ssaoTexture_ = ssaoPass_->GetAOTexture();
@@ -964,6 +976,7 @@ void SceneRenderer::RenderLightPasses() {
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    giMarks_.Mark("the rest");
     depthSpan_.End();
 }
 

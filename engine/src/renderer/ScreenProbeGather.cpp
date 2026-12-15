@@ -1265,6 +1265,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     glUniform2i(glGetUniformLocation(place_->GetID(), "uProbes"), probesX_, probesY_);
     glUniform1ui(glGetUniformLocation(place_->GetID(), "uFrame"), jitterFrame);
     place_->Dispatch((probesX_ + 7) / 8, (totalY_ + 7) / 8, 1);
+    if (Marks) Marks->Mark("probes: place");
     glMemoryBarrier(wrote);
 
     // The adaptive probes: where one is wanted, then those put (Lumen's two placement passes).
@@ -1304,6 +1305,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
                 s->SetInt("uCapacity", probesX_ * (totalY_ - probesY_));
             }
             s->Dispatch(probesX_, probesY_, 1);
+            if (Marks) Marks->Mark("probes: adaptive");
             glMemoryBarrier(wrote | GL_SHADER_STORAGE_BARRIER_BIT);
         }
     }
@@ -1329,6 +1331,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     glUniform1ui(glGetUniformLocation(generate_->GetID(), "uFrame"), jitterFrame);
     glUniform1ui(glGetUniformLocation(generate_->GetID(), "uPrevFrame"), lastJitter_);
     generate_->Dispatch(probesX_, totalY_, 1);
+    if (Marks) Marks->Mark("probes: rays chosen");
     glMemoryBarrier(wrote);
 
     ComputeShader& trace = config_.Voxels && voxels && voxels->Ready() ? *trace_ : *traceScreen_;
@@ -1336,6 +1339,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     if (cacheOn) {
         if (!cache_) cache_ = std::make_unique<gi::RadianceCache>();
         if (!historyValid_) cache_->Reset();
+        cache_->Marks = Marks;
         const glm::vec3 eye = glm::vec3(glm::inverse(in.View)[3]);
         // (A lamp moved: the world probes are traced again eight times as fast, for as many frames as
         // takes them all: in turn at 100 a frame the last of them held the old light for 0.7 s.)
@@ -1344,6 +1348,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
         if (cacheHurry_ > 0) cache_->Config().TraceBudget = budget * 8, --cacheHurry_;
         cache_->Update(probePos, probesX_, totalY_, eye, *voxels, in.Sky, in.SkyLod, in.SkyScale, in.HistoryScale);
         cache_->Config().TraceBudget = budget;
+        if (Marks) Marks->Mark("probes: radiance cache");
     }
     trace.Bind();
     if (&trace == trace_.get()) {
@@ -1393,6 +1398,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     glUniform2i(glGetUniformLocation(trace.GetID(), "uScreen"), width, height);
     glUniform1ui(glGetUniformLocation(trace.GetID(), "uFrame"), jitterFrame);
     trace.Dispatch(probesX_, totalY_, 1);
+    if (Marks) Marks->Mark("probes: trace");
     glMemoryBarrier(wrote);
 
     int a = 1, b = 2;
@@ -1405,6 +1411,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     composite_->SetFloat("uMaxRay", config_.MaxRayIntensity);
     glUniform1ui(glGetUniformLocation(composite_->GetID(), "uFrame"), jitterFrame);
     composite_->Dispatch(probesX_, totalY_, 1);
+    if (Marks) Marks->Mark("probes: composite");
     glMemoryBarrier(wrote);
 
     movingShare_->Bind();
@@ -1412,6 +1419,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     Bind2D(0, moving_);
     movingShare_->SetInt("uMovingIn", 0);
     movingShare_->Dispatch(probesX_, totalY_, 1);
+    if (Marks) Marks->Mark("probes: moving share");
     glMemoryBarrier(wrote);
 
     int from = a;
@@ -1429,6 +1437,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
         glBindImageTexture(0, rays_[to], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
         Bind2D(0, rays_[from]);
         filter_->Dispatch(probesX_, totalY_, 1);
+        if (Marks) Marks->Mark("probes: filter");
         glMemoryBarrier(wrote);
         from = to;
     }
@@ -1442,6 +1451,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     project_->SetInt("uRaysIn", 0), project_->SetInt("uProbePos", 1), project_->SetInt("uMovingIn", 2);
     glUniform1ui(glGetUniformLocation(project_->GetID(), "uFrame"), jitterFrame);
     project_->Dispatch(probesX_, totalY_, 1);
+    if (Marks) Marks->Mark("probes: project");
     glMemoryBarrier(wrote);
 
     integrate_->Bind();
@@ -1462,6 +1472,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     glUniform2i(glGetUniformLocation(integrate_->GetID(), "uScreen"), width, height);
     glUniform2i(glGetUniformLocation(integrate_->GetID(), "uProbes"), probesX_, probesY_);
     integrate_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    if (Marks) Marks->Mark("probes: integrate");
     glMemoryBarrier(wrote);
 
     shortAo_->Bind();
@@ -1476,6 +1487,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     glUniform1ui(glGetUniformLocation(shortAo_->GetID(), "uFrame"), frame_);
     glUniform2i(glGetUniformLocation(shortAo_->GetID(), "uScreen"), width, height);
     shortAo_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    if (Marks) Marks->Mark("probes: short ao");
     glMemoryBarrier(wrote);
 
     const int prev = cur_;
@@ -1509,6 +1521,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     glUniform1ui(glGetUniformLocation(temporal_->GetID(), "uFrame"), frame_);
     glUniform2i(glGetUniformLocation(temporal_->GetID(), "uScreen"), width, height);
     temporal_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    if (Marks) Marks->Mark("probes: temporal");
     glMemoryBarrier(wrote | GL_BUFFER_UPDATE_BARRIER_BIT);
     // The voxel views (2, 3, 6) and, with the counts on, how many surfaces have a voxel.
     const int  view      = config_.DebugView;
@@ -1529,6 +1542,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
         surface_->SetInt("uStatsOn", config_.Stats ? 1 : 0);
         glUniform2i(glGetUniformLocation(surface_->GetID(), "uScreen"), width, height);
         surface_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+        if (Marks) Marks->Mark("probes: surface view");
         glMemoryBarrier(wrote | GL_BUFFER_UPDATE_BARRIER_BIT);
     }
     if (config_.Stats) {

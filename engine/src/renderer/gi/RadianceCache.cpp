@@ -9,6 +9,7 @@
 
 #include "engine/Log.h"
 #include "engine/renderer/ComputeShader.h"
+#include "engine/renderer/GpuMarks.h"
 #include "engine/renderer/gi/VoxelLighting.h"
 
 namespace se::gi {
@@ -372,6 +373,7 @@ bool RadianceCache::Update(uint32_t probePos, int probesX, int probesY, const gl
     free_->SetInt("uKeep", std::max(1, config_.KeepFrames));
     free_->Dispatch(static_cast<uint32_t>((capacity + 63) / 64), 1, 1);
     glMemoryBarrier(wrote);
+    if (Marks) Marks->Mark("radiance cache: free");
 
     bindAll(*mark_);
     glActiveTexture(GL_TEXTURE0);
@@ -380,6 +382,7 @@ bool RadianceCache::Update(uint32_t probePos, int probesX, int probesY, const gl
     glUniform2i(glGetUniformLocation(mark_->GetID(), "uProbes"), probesX, probesY);
     mark_->Dispatch(static_cast<uint32_t>((probesX + 7) / 8), static_cast<uint32_t>((probesY + 7) / 8), 1);
     glMemoryBarrier(wrote);
+    if (Marks) Marks->Mark("radiance cache: mark");
 
     bindAll(*schedule_);
     schedule_->SetInt("uEvery", std::max(1, capacity / std::max(1, config_.TraceBudget)));
@@ -388,6 +391,7 @@ bool RadianceCache::Update(uint32_t probePos, int probesX, int probesY, const gl
         schedule_->Dispatch(static_cast<uint32_t>((capacity + 63) / 64), 1, 1);
         glMemoryBarrier(wrote);
     }
+    if (Marks) Marks->Mark("radiance cache: schedule");
 
     bindAll(*trace_);
     voxels.Bind(*trace_, 8);
@@ -404,6 +408,7 @@ bool RadianceCache::Update(uint32_t probePos, int probesX, int probesY, const gl
     // (one work group each of the probes the list may hold: those past its count do nothing)
     trace_->Dispatch(static_cast<uint32_t>(capacity), 1, 1);
     glMemoryBarrier(wrote);
+    if (Marks) Marks->Mark("radiance cache: trace");
 
     if (count_) {
         uint32_t c[3] = {};

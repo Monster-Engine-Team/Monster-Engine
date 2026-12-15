@@ -19,6 +19,7 @@
 
 namespace se {
 class ComputeShader;
+class GpuMarks;
 namespace gi {
 class VoxelLighting;
 
@@ -58,6 +59,7 @@ class RadianceCache {
     float CellSize(int clipmap) const;
     // The last frame's count of probes kept, and traced (read back only when asked).
     void     CountProbes(bool on) { count_ = on; }
+    GpuMarks* Marks = nullptr;  // (each pass's GPU time, when set)
     uint32_t ProbesKept() const { return kept_; }
     uint32_t ProbesTraced() const { return traced_; }
 

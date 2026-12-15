@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/renderer/GpuMarks.h"
 #include "engine/renderer/MotionTracker.h"
 #include "engine/renderer/AtmospherePass.h"
 #include "engine/renderer/CloudPass.h"
@@ -400,6 +401,9 @@ class SceneRenderer {
     void SetGlassRefraction(bool on) { glassRefraction_ = on; }
     // The sun's light through glass coloured and dimmed by it; off: the glass casts nothing.
     void SetGlassShadows(bool on) { glassShadows_ = on; }
+    // The GPU's time of each stretch of the G-buffer and GI work (the depth span), when On.
+    GpuMarks&       GiMarks() { return giMarks_; }
+    const GpuMarks& GiMarks() const { return giMarks_; }
     // The camera under water (LensPass.h): set every frame it is, Enabled false when it is not.
     void SetUnderwater(const UnderwaterSettings& s) { underwater_ = s; }
     const UnderwaterSettings& GetUnderwater() const { return underwater_; }
@@ -988,6 +992,7 @@ class SceneRenderer {
         void     Release();
     };
     GpuSpan depthSpan_, sceneSpan_, afterSpan_, prepassSpan_, localGiSpan_, glassSpan_, glassShadowSpan_;
+    GpuMarks giMarks_;
     uint32_t shadowTimerFrames_ = 0;
     bool visualizeCascades_ = false;
     int debugMode_ = 0;  // 0=off, 1=AO, 2=Normals, 3=Roughness, 4=Metallic
