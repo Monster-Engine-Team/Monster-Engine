@@ -2,7 +2,9 @@
 #include <engine/utils/FilesHandler.h>
 
 #include <glm.hpp>
+#include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "se_pch.h"
 
@@ -37,6 +39,7 @@ class Shader {
     void setVec4(const char* name, const Vector4& value) const;
     void setVec4Array(const char* name, const Vector4* values, int count) const;
     void setMat4(const char* name, const Matrix4& value) const;
+    void setMat4Array(const char* name, const Matrix4* values, int count) const;  // (name: the array's, without [0])
     
     // Location-based uniform setting (avoids repeated glGetUniformLocation calls)
     void setMat4ByLocation(int location, const Matrix4& value) const;
@@ -64,14 +67,22 @@ class Shader {
     std::string  vertSrc_, fragSrc_;  // (kept for its variants)
     mutable std::unordered_map<std::string, std::shared_ptr<Shader>> variants_;
     
-    // Cached uniform locations to avoid repeated glGetUniformLocation calls
-    mutable std::unordered_map<std::string, int> uniformLocationCache_;
-    // The same names by address (most are string literals: no string built, no text hashed).
-    struct LocationAt {
-        std::string name;
-        int         location;
+    // Cached uniform locations to avoid repeated glGetUniformLocation calls (looked up by the
+    // caller's text: no string built for it).
+    struct NameHash {
+        using is_transparent = void;
+        size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
     };
-    mutable std::unordered_map<const char*, LocationAt> uniformLocationByAddress_;
+    mutable std::unordered_map<std::string, int, NameHash, std::equal_to<>> uniformLocationCache_;
+    // The same names by address, in an open table (most are string literals: only the address is
+    // hashed). Each entry points at the cache's own copy of the text, to check it against.
+    struct LocationAt {
+        const char* address  = nullptr;
+        const char* name     = nullptr;
+        int         location = -1;
+    };
+    mutable std::vector<LocationAt> uniformLocationByAddress_;
+    mutable size_t                  uniformAddressesUsed_ = 0;
 
     static unsigned int compileStage(unsigned int type, const char* src);
     static void         checkCompile(unsigned int id, bool isProgram);

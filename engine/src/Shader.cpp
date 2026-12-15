@@ -3,6 +3,7 @@
 #include <engine/ShaderPreprocessor.h>
 #include <engine/core/LoadProfile.h>
 
+#include <cstring>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -142,28 +143,51 @@ void Shader::setMat4(const char* name, const Matrix4& value) const {
     if (loc >= 0) glUniformMatrix4fv(loc, 1, GL_FALSE, glm::value_ptr(value));
 }
 
+void Shader::setMat4Array(const char* name, const Matrix4* values, int count) const {
+    int loc = getUniformLocation(name);
+    if (loc >= 0 && count > 0) glUniformMatrix4fv(loc, count, GL_FALSE, glm::value_ptr(values[0]));
+}
+
 void Shader::setMat4ByLocation(int location, const Matrix4& value) const {
     if (location >= 0) glUniformMatrix4fv(location, 1, GL_FALSE, glm::value_ptr(value));
 }
 
+// Where an address starts its search in a table of `size` slots (a power of two).
+static size_t AddressSlot(const char* name, size_t size) {
+    return static_cast<size_t>((reinterpret_cast<uint64_t>(name) * 0x9E3779B97F4A7C15ull) >> 32) & (size - 1);
+}
+
 int Shader::getUniformLocation(const char* name) const {
     if (!program_ || !name) return -1;
-    // By address first, checked against the text: a temporary string can come back at the same
-    // address holding another name.
-    auto at = uniformLocationByAddress_.find(name);
-    if (at != uniformLocationByAddress_.end() && at->second.name == name) return at->second.location;
+    // By address first, checked against the text: a name built in a buffer can come back at the
+    // same address holding another.
+    std::vector<LocationAt>& table = uniformLocationByAddress_;
+    if (table.empty()) table.resize(256);
+    size_t i = AddressSlot(name, table.size());
+    while (table[i].address && table[i].address != name) i = (i + 1) & (table.size() - 1);
+    if (table[i].address == name && std::strcmp(table[i].name, name) == 0) return table[i].location;
 
-    int  loc = -1;
-    auto it  = uniformLocationCache_.find(name);
-    if (it != uniformLocationCache_.end()) {
-        loc = it->second;
-    } else {
-        loc = glGetUniformLocation(program_, name);
-        uniformLocationCache_[name] = loc;
+    auto it = uniformLocationCache_.find(std::string_view(name));
+    if (it == uniformLocationCache_.end()) it = uniformLocationCache_.emplace(name, glGetUniformLocation(program_, name)).first;
+    if (!table[i].address && ++uniformAddressesUsed_ * 2 > table.size()) {
+        // Half full: twice the slots, the entries moved over; past 8192 none kept (names built at
+        // run time, each at its own address).
+        std::vector<LocationAt> old(table.size() < 8192 ? table.size() * 2 : 256);
+        old.swap(table);
+        uniformAddressesUsed_ = 0;
+        if (old.size() < 8192)
+            for (const LocationAt& o : old) {
+                if (!o.address) continue;
+                size_t k = AddressSlot(o.address, table.size());
+                while (table[k].address) k = (k + 1) & (table.size() - 1);
+                table[k] = o, ++uniformAddressesUsed_;
+            }
+        i = AddressSlot(name, table.size());
+        while (table[i].address) i = (i + 1) & (table.size() - 1);
+        ++uniformAddressesUsed_;
     }
-    if (uniformLocationByAddress_.size() > 4096) uniformLocationByAddress_.clear();  // names built at run time
-    uniformLocationByAddress_.insert_or_assign(name, LocationAt{name, loc});
-    return loc;
+    table[i] = {name, it->first.c_str(), it->second};
+    return it->second;
 }
 
 unsigned int Shader::compileStage(unsigned int type, const char* src) {
