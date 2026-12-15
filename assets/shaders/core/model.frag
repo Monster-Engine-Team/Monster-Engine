@@ -134,7 +134,8 @@ uniform int   uGlassBehindOn;  // 1: the picture behind the glass is in uGlassBe
 uniform vec3  uGlassTint;      // the colour of what it lets through straight on (TextureMaterial::GlassTint)
 // What this draw of a pane writes (SceneRenderer::RenderGlassPass): 1 the share of what is behind
 // it that comes through, multiplied in; 2 its own light, added. 0: one draw, blended by alpha.
-uniform int   uGlassPass;
+uniform int   uGlassPass;      // 3: its offsets of what is seen through it (the distortion pass)
+uniform int   uGlassSolid;     // 1: bent by its whole shape (TextureMaterial::GlassSolid); 0: by how its face waves
 layout(binding = 31) uniform sampler2D uGlassBehind;
 // Across a pane: its two coordinates in its own plane, from the world's.
 vec2 glassPlane(vec3 p, vec3 n) { return abs(n.y) > 0.7 ? p.xz : (abs(n.x) > abs(n.z) ? p.zy : p.xy); }
@@ -425,6 +426,33 @@ void main() {
                                                                                                  decalNoise(g * 0.9 + 7.0));
         pixel.diffuseColor = vec3(0.5, 0.49, 0.46) * (0.30 * glassDirt);
     }
+    // What is behind the glass, bent by it (Unreal's distortion, DistortionCommon.ush): an offset
+    // in the picture from the normal seen from the eye, a solid piece's by the index of refraction
+    // (1.5), a sheet's by how its face waves off the mesh's own (no pane is quite flat: noise over
+    // the pane, slopes of up to some 0.6 degrees). Unreal's scale (0.00023 of the view's width,
+    // times its focal length), its width taken at 1920 (Unreal's grows with the screen's); none
+    // where what is there is in front of the glass (its depth ramp, 1 cm).
+    if (uGlass > 0.0 && uGlassPass == 3) {
+        vec3  n      = normalize(v_Normal);
+        vec3  pn     = shading.normal;
+        if (uGlassSolid == 0) {
+            vec2  g     = glassPlane(v_FragPos, n) * 1.7;
+            vec2  wave  = vec2(decalNoise(g + vec2(0.37, 0.0)) - decalNoise(g - vec2(0.37, 0.0)), decalNoise(g + vec2(0.0, 0.37)) - decalNoise(g - vec2(0.0, 0.37)));
+            vec3  u     = abs(n.y) > 0.7 ? vec3(1.0, 0.0, 0.0) : (abs(n.x) > abs(n.z) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0));
+            vec3  v     = abs(n.y) > 0.7 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+            pn          = normalize(pn + 0.0226 * (u * wave.x + v * wave.y));
+        }
+        const float ior   = 1.5;
+        vec3  viewPixel   = normalize(mat3(uView) * pn), viewMesh = normalize(mat3(uView) * n);
+        vec2  bend        = uGlassSolid == 1 ? viewPixel.xy * (ior - 1.0) : (viewMesh.xy - viewPixel.xy) * (ior - 1.0);
+        vec2  size        = vec2(textureSize(uGlassBehind, 0));
+        vec2  offset      = bend * (1920.0 * 0.00023 * uSsrProj.z * size.y / size.x);  // (the projection's [0][0])
+        float away        = 1.0 / gl_FragCoord.w;
+        vec2  uv          = gl_FragCoord.xy / size;
+        offset           *= saturate((ssrSceneAhead(clamp(uv + offset, vec2(0.0), vec2(1.0))) - away) * 100.0);
+        FragColor = vec4(offset, 0.0, 1.0);
+        return;
+    }
 
     // 5. Create directional light
     Light light = createDirectionalLight(uLightDirection, uLightColor, uLightIntensity * cloudShade(v_FragPos) * (uShading == 1 || uShading == 4 ? owCaustics(v_FragPos) : 1.0));
@@ -654,21 +682,6 @@ void main() {
     vec3 ldrColor = finalColorOutputDithered(hdrColor, exposure, gl_FragCoord.xy);
     
     vec4 color = vec4(ldrColor, uGlass > 0.0 ? 1.0 - (1.0 - glassR) * uGlass * (1.0 - 0.25 * glassDirt) : material.baseColor.a);
-    // No pane is quite flat: what is behind it is seen a little out of place, by how the glass
-    // waves there, less the further off the pane is. The blend lays what is straight behind
-    // under this; the difference between that and what is seen bent is added here.
-    if (uGlass > 0.0 && uGlassBehindOn == 1) {
-        vec2  g    = glassPlane(v_FragPos, normalize(v_Normal)) * 1.7;
-        vec2  wave = vec2(decalNoise(g + vec2(0.37, 0.0)) - decalNoise(g - vec2(0.37, 0.0)), decalNoise(g + vec2(0.0, 0.37)) - decalNoise(g - vec2(0.0, 0.37)));
-        float away = 1.0 / gl_FragCoord.w;
-        vec2  size = vec2(textureSize(uGlassBehind, 0));
-        vec2  uv   = gl_FragCoord.xy / size, bent = uv + wave * (0.012 / max(away, 0.6));
-        // Only what is behind the pane (not a thing in front of it, pulled into the glass).
-        if (all(greaterThan(bent, vec2(0.0))) && all(lessThan(bent, vec2(1.0))) && ssrSceneAhead(bent) > away) {
-            vec3 moved = textureLod(uGlassBehind, bent, 0.0).rgb - textureLod(uGlassBehind, uv, 0.0).rgb;
-            if (!any(isnan(moved)) && !any(isinf(moved))) color.rgb += moved * (uGlassPass == 2 ? glassT : vec3(1.0 - color.a));
-        }
-    }
     if (uGlass > 0.0 && uGlassPass == 1) color = vec4(glassT, 1.0);
     else if (uGlass > 0.0 && uGlassPass == 2) color.a = 1.0;
 

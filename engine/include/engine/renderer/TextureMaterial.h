@@ -50,6 +50,11 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     // TransmittanceColor, times Glass): the light goes 1 / cos further through it at a slant, so
     // a pane seen edgewise and a bottle at its rims are deeper in colour.
     glm::vec3 GlassTint{1.0f};
+    // How what is behind it is bent (Unreal's refraction modes): true, a solid piece (a bottle, a
+    // ball, a lens), by its whole shape (by the index of refraction, 1.5 for a 4 % mirror at
+    // normal incidence); false, a sheet (a pane, a car window), only by how its face waves (the
+    // pixel normal's offset from the mesh's: a flat sheet lets what is behind it through unbent).
+    bool GlassSolid = false;
     // How the surface is shaded (model.frag). 0: the standard model with the fields above.
     // 1 (terrain): ground whose finish is worked out from where it is (height over the water,
     // slope, noise): dry and wet sand, grass, rock, a sea floor with caustics.

@@ -312,8 +312,11 @@ void SceneRenderer::Init() {
 void SceneRenderer::Shutdown() {
     for (BatchView* v : {&batchAll_, &batchCamera_, &batchCascade_})
         if (v->buffer != 0) glDeleteBuffers(1, &v->buffer), v->buffer = 0;
-    depthSpan_.Release(), sceneSpan_.Release(), afterSpan_.Release(), prepassSpan_.Release(), localGiSpan_.Release();
+    depthSpan_.Release(), sceneSpan_.Release(), afterSpan_.Release(), prepassSpan_.Release(), localGiSpan_.Release(), glassSpan_.Release();
     if (particleVbo_ != 0) glDeleteBuffers(1, &particleVbo_), particleVbo_ = 0;
+    if (glassDistortTex_ != 0) glDeleteTextures(1, &glassDistortTex_), glassDistortTex_ = 0;
+    if (glassDistortFbo_ != 0) glDeleteFramebuffers(1, &glassDistortFbo_), glassDistortFbo_ = 0;
+    if (glassEmptyVao_ != 0) glDeleteVertexArrays(1, &glassEmptyVao_), glassEmptyVao_ = 0;
     if (lastBoneBuffer_ != 0) glDeleteBuffers(1, &lastBoneBuffer_), lastBoneBuffer_ = 0;
     if (particleVao_ != 0) glDeleteVertexArrays(1, &particleVao_), particleVao_ = 0;
     if (depthCopyVao_ != 0) glDeleteVertexArrays(1, &depthCopyVao_), depthCopyVao_ = 0;
@@ -1064,6 +1067,61 @@ void SceneRenderer::RenderGlassPass() {
     std::sort(order.begin(), order.end(), [&](const Submission* a, const Submission* b) {
         return glm::length(a->Center - sceneData_.CameraPosition) > glm::length(b->Center - sceneData_.CameraPosition);
     });
+    // What is behind the glass, bent by it (Unreal's distortion passes): each pane's offsets summed
+    // where it is in front of what is drawn, then the picture read at them where glass is; the
+    // glass is laid over that.
+    bool anyGlass = false;
+    for (const Submission* glass : order) anyGlass = anyGlass || (glass->textureMaterial && glass->textureMaterial->Glass > 0.0f);
+    if (anyGlass && glassBehindOn_ && glassRefraction_) {
+        if (glassDistortTex_ == 0 || glassDistortW_ != glassBehindW_ || glassDistortH_ != glassBehindH_ || glassDistortDepth_ != hdrDepthRBO_) {
+            if (glassDistortTex_ != 0) glDeleteTextures(1, &glassDistortTex_);
+            if (glassDistortFbo_ != 0) glDeleteFramebuffers(1, &glassDistortFbo_);
+            glGenTextures(1, &glassDistortTex_);
+            glBindTexture(GL_TEXTURE_2D, glassDistortTex_);
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, glassBehindW_, glassBehindH_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glGenFramebuffers(1, &glassDistortFbo_);
+            glBindFramebuffer(GL_FRAMEBUFFER, glassDistortFbo_);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, glassDistortTex_, 0);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, hdrDepthRBO_);
+            glassDistortW_ = glassBehindW_, glassDistortH_ = glassBehindH_, glassDistortDepth_ = hdrDepthRBO_;
+        }
+        if (!glassRefractShader_) glassRefractShader_ = Shader::CreateFromFiles("assets/shaders/postprocess/glass_refract.vert", "assets/shaders/postprocess/glass_refract.frag");
+        if (glassEmptyVao_ == 0) glGenVertexArrays(1, &glassEmptyVao_);
+        GLfloat clear[4];
+        glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+        glBindFramebuffer(GL_FRAMEBUFFER, glassDistortFbo_);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glClearColor(clear[0], clear[1], clear[2], clear[3]);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glassPass_ = 3;
+        for (const Submission* glass : order)
+            if (glass->textureMaterial && glass->textureMaterial->Glass > 0.0f) DrawSubmission(*glass);
+        glassPass_ = 0;
+        glBindFramebuffer(GL_FRAMEBUFFER, hdrFBO_);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glassRefractShader_->bind();
+        glassRefractShader_->setInt("uBehind", 0);
+        glassRefractShader_->setInt("uDistort", 1);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, glassBehind_);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, glassDistortTex_);
+        glBindVertexArray(glassEmptyVao_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, sceneData_.ShadowsEnabled && sceneData_.ShadowDepthTexture ? sceneData_.ShadowDepthTexture : 0);
+        glEnable(GL_BLEND);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_CULL_FACE);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    }
     // A pane, as Unreal's thin translucent glass: what is behind it times what it lets through, a
     // colour (its dual-source blend; here two draws, the same sum): first that product, then its
     // own light (what it mirrors, its dirt) added. Water is laid over in one draw, by its alpha.
@@ -1169,7 +1227,9 @@ void SceneRenderer::RenderParticlePass() {
 void SceneRenderer::FinishFrame() {
     SE_PROFILE_SCOPE("SceneRenderer::FinishFrame");
     afterSpan_.Begin(stats_.AfterGpuMs);
+    glassSpan_.Begin(stats_.GlassGpuMs);
     RenderGlassPass();
+    glassSpan_.End();
     RenderParticlePass();
     
     bool usePostProcess = postProcessEnabled_ && postProcessPipeline_ && 
@@ -2932,6 +2992,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     shader->setInt("uGlassBehindOn", glassBehindOn_ ? 1 : 0);
     shader->setVec3("uGlassTint", submission.textureMaterial ? submission.textureMaterial->GlassTint : glm::vec3(1.0f));
     shader->setInt("uGlassPass", glassPass_);
+    shader->setInt("uGlassSolid", submission.textureMaterial && submission.textureMaterial->GlassSolid ? 1 : 0);
     {
         const int shading = submission.textureMaterial ? submission.textureMaterial->Shading : 0;
         shader->setInt("uShading", shading);

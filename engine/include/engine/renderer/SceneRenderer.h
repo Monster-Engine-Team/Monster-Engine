@@ -63,6 +63,7 @@ struct RenderStats {
     // it (the occlusion, the bounce: before the picture), the picture itself (the scene pass), and
     // the glass, the particles and the lens after it.
     float DepthGpuMs = 0.0f, SceneGpuMs = 0.0f, AfterGpuMs = 0.0f;
+    float GlassGpuMs = 0.0f;  // (of AfterGpuMs: the glass, what it bends and lays over the picture)
     float PrepassGpuMs = 0.0f;  // (inside the scene's: what is cut out, laid into the depth first)
     float LocalGiGpuMs = 0.0f;  // (before the depth's: the moving light's probes, LocalGiPass)
 
@@ -383,6 +384,8 @@ class SceneRenderer {
     // A lens in focus `focus` m away, sharp `range` m either side, the rest a blur up to
     // `maxBlur` of the picture's height wide (0: none; a portrait lens 0.012). For filmed scenes.
     void SetDepthOfField(float focus, float range, float maxBlur) { dofFocus_ = focus, dofRange_ = range, dofMaxBlur_ = maxBlur; }
+    // What is behind glass bent by it (the distortion passes); off: seen straight through.
+    void SetGlassRefraction(bool on) { glassRefraction_ = on; }
     // The camera under water (LensPass.h): set every frame it is, Enabled false when it is not.
     void SetUnderwater(const UnderwaterSettings& s) { underwater_ = s; }
     const UnderwaterSettings& GetUnderwater() const { return underwater_; }
@@ -834,7 +837,15 @@ class SceneRenderer {
     void                      RenderParticlePass();
     int      glassBehindW_ = 0, glassBehindH_ = 0, glassBehindFormat_ = 0;
     bool     glassBehindOn_ = false;
-    int      glassPass_     = 0;  // what a pane's draw writes (model.frag uGlassPass): 1 its let-through, 2 its own light
+    int      glassPass_     = 0;  // what a pane's draw writes (model.frag uGlassPass): 1 its let-through, 2 its own light, 3 its offsets
+    // The glass's offsets of what is seen through it, summed over the panes (RGBA16F, the size of
+    // the picture, tested against its depth), and the pass that reads the picture bent by them.
+    uint32_t glassDistortTex_ = 0, glassDistortFbo_ = 0;
+    int      glassDistortW_ = 0, glassDistortH_ = 0;
+    uint32_t glassDistortDepth_ = 0;  // the picture's depth it was made with
+    bool     glassRefraction_   = true;
+    uint32_t glassEmptyVao_ = 0;
+    std::shared_ptr<Shader> glassRefractShader_;
     struct SpotSlot {
         Vector3 position{0.0f}, direction{0.0f};
         float   range = 0.0f, cone = 0.0f;
@@ -949,7 +960,7 @@ class SceneRenderer {
         void     End();
         void     Release();
     };
-    GpuSpan depthSpan_, sceneSpan_, afterSpan_, prepassSpan_, localGiSpan_;
+    GpuSpan depthSpan_, sceneSpan_, afterSpan_, prepassSpan_, localGiSpan_, glassSpan_;
     uint32_t shadowTimerFrames_ = 0;
     bool visualizeCascades_ = false;
     int debugMode_ = 0;  // 0=off, 1=AO, 2=Normals, 3=Roughness, 4=Metallic
