@@ -319,8 +319,11 @@ bool ssrMarch(vec3 from, vec3 r, float grain, out float hit, out float gap, out 
     hit = 0.0, gap = 0.0, uv = vec2(0.0);
     float stride = 0.025, before = 0.0, t = 0.02 + stride * grain;
     int   traced = 0;
+    // (The projection is linear: the point t along the ray is at c0 + cr t on the screen, two
+    // products for the whole ray instead of one a step.)
+    vec4 c0 = uSsrViewProj * vec4(from, 1.0), cr = uSsrViewProj * vec4(r, 0.0);
     for (int i = 0; i < 48; ++i) {
-        vec4 clip = uSsrViewProj * vec4(from + r * t, 1.0);
+        vec4 clip = c0 + cr * t;
         vec2 at   = clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5;
         if (clip.w <= 0.02 || any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) {
             // Off the screen. What the ray meets may yet be on it, short of the edge, between
@@ -355,11 +358,11 @@ bool ssrMarch(vec3 from, vec3 r, float grain, out float hit, out float gap, out 
             float lo = before, hi = t;
             for (int k = 0; k < 6; ++k) {
                 float mid = 0.5 * (lo + hi);
-                vec4  c   = uSsrViewProj * vec4(from + r * mid, 1.0);
+                vec4  c   = c0 + cr * mid;
                 if (c.w - ssrSceneAhead(c.xy / c.w * 0.5 + 0.5) > 0.0) hi = mid;
                 else lo = mid;
             }
-            vec4 c = uSsrViewProj * vec4(from + r * hi, 1.0);
+            vec4 c = c0 + cr * hi;
             uv     = c.xy / c.w * 0.5 + 0.5;
             gap    = c.w - ssrSceneAhead(uv);  // how far behind, once found
             hit    = hi;

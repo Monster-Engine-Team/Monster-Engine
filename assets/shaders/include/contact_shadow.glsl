@@ -33,9 +33,12 @@ float contactLit(vec3 p, vec3 n, vec3 l, float reach, int steps) {
     // Off the surface by what the depth buffer cannot tell apart at this distance.
     vec3  from  = p + n * (0.006 + 0.0025 * ahead);
     float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    // (The projection is linear: the point t along the ray is at f0 + fl t on the screen, two
+    // products for the whole ray instead of one a step.)
+    vec4 f0 = uSsrViewProj * vec4(from, 1.0), fl = uSsrViewProj * vec4(l, 0.0);
     for (int i = 0; i < steps; ++i) {
         float t    = len * (float(i) + grain + 0.35) / float(steps);
-        vec4  clip = uSsrViewProj * vec4(from + l * t, 1.0);
+        vec4  clip = f0 + fl * t;
         if (clip.w <= 0.02) break;
         vec2 at = clip.xy / clip.w * 0.5 + 0.5;
         if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) break;
