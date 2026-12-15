@@ -872,8 +872,14 @@ VkSampler SamplerFor(const Texture& t, bool shadow, GLuint samplerObject) {
 
 GLuint Dummy(VkImageViewType type, bool shadow) {
     const uint64_t key = static_cast<uint64_t>(type) * 2 + (shadow ? 1 : 0);
-    auto           it  = g->dummies.find(key);
-    if (it != g->dummies.end()) return it->second;
+    // (Asked for every sampler of every draw: the few kinds in an array first.)
+    static GLuint known[16] = {};
+    if (key < 16 && known[key] && Tex(known[key])) return known[key];
+    auto it = g->dummies.find(key);
+    if (it != g->dummies.end()) {
+        if (key < 16) known[key] = it->second;
+        return it->second;
+    }
     GLuint   name = 0;
     Texture* t    = NewInternalTexture(&name);
     t->name       = "unbound texture";

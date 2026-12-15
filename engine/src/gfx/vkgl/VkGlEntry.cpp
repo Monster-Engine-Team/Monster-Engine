@@ -443,8 +443,12 @@ void APIENTRY X_glActiveTexture(GLenum unit) {
 }
 void APIENTRY X_glBindTexture(GLenum target, GLuint name) {
     if (name) {
-        auto& t = g->textures[name];
-        if (!t) t = std::make_unique<Texture>();
+        Texture* t = Tex(name);  // (by its index: bound for every map of every draw)
+        if (!t) {
+            auto& made = g->textures[name];
+            made       = std::make_unique<Texture>();
+            t          = made.get();
+        }
         if (!t->target) t->target = target;
     }
     State::Unit& u = g->st.units[g->st.activeUnit];
@@ -565,14 +569,14 @@ void APIENTRY X_glBindBuffer(GLenum target, GLuint name) {
     if (GLuint* p = BufferBinding(target)) *p = name;
 }
 void APIENTRY X_glBindBufferBase(GLenum target, GLuint index, GLuint name) {
-    if (name) EnsureBuffer(name);
+    if (name && !Buf(name)) EnsureBuffer(name);
     if (index >= kMaxBufferSlots) return;
     if (target == GL_UNIFORM_BUFFER) { g->st.ubo[index] = {name, 0, 0}; g->st.genericUbo = name; }
     else if (target == GL_SHADER_STORAGE_BUFFER) { g->st.ssbo[index] = {name, 0, 0}; g->st.genericSsbo = name; }
     else LogOnce("glBindBufferBase target " + std::to_string(target));
 }
 void APIENTRY X_glBindBufferRange(GLenum target, GLuint index, GLuint name, GLintptr offset, GLsizeiptr size) {
-    if (name) EnsureBuffer(name);
+    if (name && !Buf(name)) EnsureBuffer(name);
     if (index >= kMaxBufferSlots) return;
     if (target == GL_UNIFORM_BUFFER) { g->st.ubo[index] = {name, offset, size}; g->st.genericUbo = name; }
     else if (target == GL_SHADER_STORAGE_BUFFER) { g->st.ssbo[index] = {name, offset, size}; g->st.genericSsbo = name; }

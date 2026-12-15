@@ -152,6 +152,34 @@ void Shader::setMat4ByLocation(int location, const Matrix4& value) const {
     if (location >= 0) glUniformMatrix4fv(location, 1, GL_FALSE, glm::value_ptr(value));
 }
 
+// Whether a name lies in the program image's read-only data: a string literal, whose text cannot
+// change at its address (no check against the cached text needed). The PE headers read in place.
+#if defined(_MSC_VER)
+extern "C" const char __ImageBase;
+static bool InReadOnlyImage(const char* name) {
+    static const auto range = [] {
+        const auto*    base = reinterpret_cast<const unsigned char*>(&__ImageBase);
+        uint32_t       nt   = 0;
+        std::memcpy(&nt, base + 0x3C, 4);  // e_lfanew
+        uint16_t sections = 0, optional = 0;
+        std::memcpy(&sections, base + nt + 6, 2);
+        std::memcpy(&optional, base + nt + 20, 2);
+        const unsigned char* at = base + nt + 24 + optional;  // the section headers, 40 bytes each
+        for (uint16_t i = 0; i < sections; ++i, at += 40) {
+            if (std::memcmp(at, ".rdata\0", 7) != 0) continue;
+            uint32_t size = 0, offset = 0;
+            std::memcpy(&size, at + 8, 4);
+            std::memcpy(&offset, at + 12, 4);
+            return std::pair<const char*, const char*>(reinterpret_cast<const char*>(base + offset), reinterpret_cast<const char*>(base + offset + size));
+        }
+        return std::pair<const char*, const char*>(nullptr, nullptr);
+    }();
+    return name >= range.first && name < range.second;
+}
+#else
+static bool InReadOnlyImage(const char*) { return false; }
+#endif
+
 // Where an address starts its search in a table of `size` slots (a power of two).
 static size_t AddressSlot(const char* name, size_t size) {
     return static_cast<size_t>((reinterpret_cast<uint64_t>(name) * 0x9E3779B97F4A7C15ull) >> 32) & (size - 1);
@@ -165,7 +193,7 @@ int Shader::getUniformLocation(const char* name) const {
     if (table.empty()) table.resize(256);
     size_t i = AddressSlot(name, table.size());
     while (table[i].address && table[i].address != name) i = (i + 1) & (table.size() - 1);
-    if (table[i].address == name && std::strcmp(table[i].name, name) == 0) return table[i].location;
+    if (table[i].address == name && (InReadOnlyImage(name) || std::strcmp(table[i].name, name) == 0)) return table[i].location;
 
     auto it = uniformLocationCache_.find(std::string_view(name));
     if (it == uniformLocationCache_.end()) it = uniformLocationCache_.emplace(name, glGetUniformLocation(program_, name)).first;
