@@ -206,7 +206,7 @@ layout(local_size_x = 16, local_size_y = 16) in;
 layout(std430, binding = 6) buffer RcCounters { uint freeCount, traceCount, kept, pad, lists[]; };
 layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
 uniform samplerCube uSky;
-uniform int   uCapacity, uHasSky;
+uniform int   uCapacity, uHasSky, uTiles;  // uTiles: tiles of 16 x 16 rays a side of a probe
 uniform uint  uFrameNo;
 uniform float uSkyLod, uSkyScale, uMaxDistance;
 vec3 rcOctDir(vec2 uv) {
@@ -219,7 +219,8 @@ vec3 rcOctDir(vec2 uv) {
     return normalize(vec3(f * sign(uv.x) * abs(cos(phi)), f * sign(uv.y) * abs(sin(phi)), sign(dd) * (1.0 - r * r)));
 }
 void main() {
-    uint n = gl_WorkGroupID.x;
+    uint n    = gl_WorkGroupID.x;
+    uint part = gl_WorkGroupID.y;
     if (n >= traceCount) return;
     uint    q    = lists[uint(uCapacity) + n];
     RcProbe pr   = rcProbes[q];
@@ -229,9 +230,9 @@ void main() {
     float   m    = float(uRcRes);
     float   tanHalf = sqrt(max(2.0 * m * m - 1.0, 0.0)) / max(m * m - 1.0, 1e-3);
     ivec2   tile = ivec2(int(q) % uRcSide, int(q) / uRcSide) * uRcRes;
-    for (int k = 0; k < 4; ++k) {
-        ivec2 t = ivec2(gl_LocalInvocationID.xy) * 2 + ivec2(k & 1, k >> 1);
-        if (any(greaterThanEqual(t, ivec2(uRcRes)))) continue;
+    {
+        ivec2 t = ivec2(gl_LocalInvocationID.xy) + ivec2(int(part) % uTiles, int(part) / uTiles) * 16;
+        if (any(greaterThanEqual(t, ivec2(uRcRes)))) return;
         vec3  d = rcOctDir((vec2(t) + 0.5) / m);
         vec3  light;
         int   lv;
@@ -244,7 +245,7 @@ void main() {
             light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
         imageStore(uOut, tile + t, vec4(max(light, vec3(0.0)), 1.0));
     }
-    if (gl_LocalInvocationIndex == 0u) rcProbes[q].state.y = uFrameNo;
+    if (part == 0u && gl_LocalInvocationIndex == 0u) rcProbes[q].state.y = uFrameNo;
 }
 )";
 
@@ -405,8 +406,12 @@ bool RadianceCache::Update(uint32_t probePos, int probesX, int probesY, const gl
     trace_->SetFloat("uSkyScale", skyScale);
     trace_->SetFloat("uMaxDistance", 200.0f);
     glActiveTexture(GL_TEXTURE0);
-    // (one work group each of the probes the list may hold: those past its count do nothing)
-    trace_->Dispatch(static_cast<uint32_t>(capacity), 1, 1);
+    // (a work group a tile of 16 x 16 rays, a ray a thread, of each probe the list may hold: those past
+    // its count do nothing. As Lumen's trace tiles: with four rays one after another on a thread, the
+    // few probes of a still frame waited for the longest four.)
+    const int tiles = (res + 15) / 16;
+    trace_->SetInt("uTiles", tiles);
+    trace_->Dispatch(static_cast<uint32_t>(capacity), static_cast<uint32_t>(tiles * tiles), 1);
     glMemoryBarrier(wrote);
     if (Marks) Marks->Mark("radiance cache: trace");
 
