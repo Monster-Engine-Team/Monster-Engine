@@ -667,6 +667,12 @@ class SceneRenderer {
         bool                         Seen    = true;  // false: drawn into the shadow maps only
         int                          Cluster = -1;    // >= 0: a ClusterRenderer material list (vertex_array a stand-in)
     };
+    // The program to draw a submission with: for a cluster list the shader's SE_CLUSTERS variant (its
+    // vertex shader reads cluster geometry, cluster_fetch.glsl; and SE_CLUSTER_BONES while skinned
+    // copies are placed), else the shader itself. That code in every program held registers at every
+    // vertex of every draw (the shadow's: 90 of them, 23 without).
+    Shader&                 ShaderFor(Shader& shader, const Submission& s) const;
+    std::shared_ptr<Shader> ClusterVariant(const Shader& shader) const;
 
     struct SceneData {
         Matrix4                 ViewMatrix;

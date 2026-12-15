@@ -67,7 +67,10 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
     uv              = vec2(x.posU.w, x.normalV.w);
     normal          = x.normalV.xyz;
     tangent         = x.tangent.xyz;
-    // A skinned copy: the vertex moved by its bones, as the skinned shader moves it.
+#ifdef SE_CLUSTER_BONES
+    // A skinned copy: the vertex moved by its bones, as the skinned shader moves it. (Compiled in
+    // only while skinned copies are placed: SceneRenderer::ShaderFor. Its four matrices held the
+    // registers of every cluster vertex.)
     uint bones = seClusterCopies[copy].mesh.z >> 1u;
     uvec2 skin = bones != 0u ? seClusterExtras[seClusterVertex].skin : uvec2(0u);
     if (skin.y != 0u) {
@@ -79,6 +82,7 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
         normal   = normalize(mat3(m) * normal);
         tangent  = normalize(mat3(m) * tangent);
     }
+#endif
     bitangent       = cross(normal, tangent) * x.tangent.w;
     return corner < 3u * tris;
 }
@@ -99,6 +103,7 @@ vec3 seClusterMoved(vec3 at) {
     uint i    = seClusterMovedAt[copy];
     if (i == 0u) return vec3(0.0);
     vec4  p     = vec4(seClusterVertices[seClusterVertex].posU.xyz, 1.0);
+#ifdef SE_CLUSTER_BONES
     uint  bones = seClusterWas[i - 1u].bones.x;
     uvec2 skin  = bones != 0u ? seClusterExtras[seClusterVertex].skin : uvec2(0u);
     if (skin.y != 0u) {
@@ -107,6 +112,7 @@ vec3 seClusterMoved(vec3 at) {
         p = (w.x * seClusterWasBones[b + (skin.x & 0xFFu)] + w.y * seClusterWasBones[b + ((skin.x >> 8u) & 0xFFu)] +
              w.z * seClusterWasBones[b + ((skin.x >> 16u) & 0xFFu)] + w.w * seClusterWasBones[b + (skin.x >> 24u)]) * p;
     }
+#endif
     return at - (seClusterWas[i - 1u].world * vec4(p.xyz, 1.0)).xyz;
 }
 #endif

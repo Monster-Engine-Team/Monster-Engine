@@ -140,7 +140,11 @@ bool AutoClusters::LookFits(const ClusterRenderer::Look& look) {
     const std::shared_ptr<Shader> shader = look.Shading->GetShader();
     if (!shader) return false;
     auto it = readsClusters_.find(shader.get());
-    if (it == readsClusters_.end()) it = readsClusters_.emplace(shader.get(), shader->getUniformLocation("uClusters") >= 0).first;
+    // (Its SE_CLUSTERS variant draws the clusters: SceneRenderer::ShaderFor.)
+    if (it == readsClusters_.end()) {
+        const std::shared_ptr<Shader> clusters = shader->Variant("SE_CLUSTERS");
+        it = readsClusters_.emplace(shader.get(), clusters && clusters->getUniformLocation("uClusters") >= 0).first;
+    }
     return it->second;
 }
 

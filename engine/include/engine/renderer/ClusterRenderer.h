@@ -232,6 +232,11 @@ class ClusterRenderer {
     List                    lists_[2];
     uint64_t                tested_ = 0, fullTriangles_ = 0, leafTotal_ = 0;
     uint32_t                skinnedCopies_ = 0;
+
+   public:
+    uint32_t SkinnedCopies() const { return skinnedCopies_; }  // placed copies that move with bones
+
+   private:
     std::shared_ptr<ComputeShader> select_;
     std::shared_ptr<VertexArray>   stub_;
 };

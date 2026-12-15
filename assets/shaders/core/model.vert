@@ -23,7 +23,9 @@ uniform float uShadingTime;  // s
 #define OW_VERTEX
 #include "../include/ocean_waves.glsl"
 #include "../include/impostor.glsl"
+#ifdef SE_CLUSTERS  // (SceneRenderer::ShaderFor: the variant cluster lists are drawn with)
 #include "../include/cluster_fetch.glsl"
+#endif
 
 out vec3 v_FragPos;
 out vec3 v_Normal;
@@ -57,6 +59,7 @@ void main() {
     }
     // Cluster geometry (ClusterRenderer): this vertex read from its buffers, a triangle its
     // cluster does not have folded away.
+#ifdef SE_CLUSTERS
     if (uClusters == 1) {
         if (!seClusterFetch(model, inPosition, inNormal, inTexCoord, inTangent, inBitangent)) {
             gl_Position = seClusterNowhere();

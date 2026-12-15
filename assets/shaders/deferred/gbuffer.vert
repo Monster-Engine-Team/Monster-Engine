@@ -35,7 +35,9 @@ uniform float uWasShadingTime;
 #define OW_VERTEX
 #include "../include/ocean_waves.glsl"
 #include "../include/impostor.glsl"
+#ifdef SE_CLUSTERS  // (SceneRenderer::ShaderFor: the variant cluster lists are drawn with)
 #include "../include/cluster_fetch.glsl"
+#endif
 uniform int uShading;  // 5: an impostor's card (model.vert)
 vec3 windSway(vec3 at, vec2 tc, float time) {
     float w  = tc.x * tc.x;
@@ -61,10 +63,12 @@ void main() {
         model[0][3] = 0.0, model[1][3] = 0.0, model[2][3] = 0.0;
     }
     // Cluster geometry (model.vert's).
+#ifdef SE_CLUSTERS
     if (uClusters == 1 && !seClusterFetch(model, inPosition, inNormal, inTexCoord, inTangent, inBitangent)) {
         gl_Position = seClusterNowhere();
         return;
     }
+#endif
     v_Atlas2 = vec2(0.0);
     v_Share2 = 0.0;
     if (uShading == 5) {
@@ -82,7 +86,9 @@ void main() {
     }
     vec4 worldPos = model * vec4(inPosition, 1.0);
     if (uMoved == 1) v_Moved = worldPos.xyz - (uWasModel * vec4(inPosition, 1.0)).xyz;
+#ifdef SE_CLUSTERS
     if (uClusters == 1) v_Moved = seClusterMoved(worldPos.xyz);
+#endif
     if (uShading == 3) {  // foliage in the wind, as model.vert moves it (the scene pass reuses this depth)
         float w  = inTexCoord.x * inTexCoord.x;
         float ph = dot(worldPos.xz, vec2(0.11, 0.07)) + fract(inTexCoord.y) * 6.2831;

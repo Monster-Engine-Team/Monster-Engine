@@ -10,6 +10,7 @@
 #include <cstring>
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
 #include <glad/glad.h>
 
 #include <gtc/matrix_transform.hpp>
@@ -2884,7 +2885,20 @@ static std::string WithClusterFetch(const char* source) {
     if (at == std::string::npos) return s;
     std::string fetch = ShaderPreprocessor::Process("#include \"../include/cluster_fetch.glsl\"\n", "assets/shaders/core");
     if (fetch.find("seClusterFetch") == std::string::npos) fetch.clear();
-    return s.replace(at, mark.size(), fetch);
+    return s.replace(at, mark.size(), "#ifdef SE_CLUSTERS\n" + fetch + "\n#endif\n");
+}
+
+std::shared_ptr<Shader> SceneRenderer::ClusterVariant(const Shader& shader) const {
+    std::shared_ptr<Shader> clusters = shader.Variant("SE_CLUSTERS");
+    if (clusters && clusters_ && clusters_->SkinnedCopies() > 0)
+        if (std::shared_ptr<Shader> bones = clusters->Variant("SE_CLUSTER_BONES")) clusters = bones;
+    return clusters;
+}
+
+Shader& SceneRenderer::ShaderFor(Shader& shader, const Submission& s) const {
+    if (s.Cluster < 0) return shader;
+    const std::shared_ptr<Shader> clusters = ClusterVariant(shader);
+    return clusters ? *clusters : shader;
 }
 
 void SceneRenderer::InitializeShadowResources() {
@@ -3013,28 +3027,32 @@ void SceneRenderer::RenderShadowPass() {
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(1.5f, 2.0f);
 
-    sceneData_.ShadowShader->bind();
-    sceneData_.ShadowShader->setMat4("uLightSpaceMatrix", sceneData_.LightSpaceMatrix);
-
+    Shader* bound = nullptr;
     for (const auto& submission : sceneData_.Submissions) {
         if (!submission.CastsShadows) continue;
         if (!submission.vertex_array) continue;
         if (IsCutout(submission) && sceneData_.CutoutShadowShader) continue;  // (below)
 
-        DrawGeometry(*sceneData_.ShadowShader, submission);
+        Shader& shader = ShaderFor(*sceneData_.ShadowShader, submission);
+        if (&shader != bound) {
+            shader.bind();
+            shader.setMat4("uLightSpaceMatrix", sceneData_.LightSpaceMatrix);
+            bound = &shader;
+        }
+        DrawGeometry(shader, submission);
     }
     if (sceneData_.CutoutShadowShader) {
-        bool bound = false;
         for (const auto& submission : sceneData_.Submissions) {
             if (!submission.CastsShadows || !submission.vertex_array || !IsCutout(submission)) continue;
-            if (!bound) {
-                sceneData_.CutoutShadowShader->bind();
-                sceneData_.CutoutShadowShader->setMat4("uLightSpaceMatrix", sceneData_.LightSpaceMatrix);
-                sceneData_.CutoutShadowShader->setVec3("uToLight", -glm::normalize(sceneData_.directional_light.Direction));
-                bound = true;
+            Shader& cut = ShaderFor(*sceneData_.CutoutShadowShader, submission);
+            if (&cut != bound) {
+                cut.bind();
+                cut.setMat4("uLightSpaceMatrix", sceneData_.LightSpaceMatrix);
+                cut.setVec3("uToLight", -glm::normalize(sceneData_.directional_light.Direction));
+                bound = &cut;
             }
-            BindCutout(*sceneData_.CutoutShadowShader, submission, true);
-            DrawGeometry(*sceneData_.CutoutShadowShader, submission);
+            BindCutout(cut, submission, true);
+            DrawGeometry(cut, submission);
         }
     }
 
@@ -3133,12 +3151,18 @@ void SceneRenderer::RenderGBufferPass() {
         shader.setFloat("uMirror", std::clamp(metallic, 0.0f, 1.0f) * smooth);
         DrawGeometry(shader, submission, &CameraBatches());
     };
-    gbufferShader_->bind();
-    gbufferShader_->setMat4("uView", sceneData_.ViewMatrix);
-    gbufferShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
-    gbufferShader_->setFloat("uShadingTime", shadingTime_);  // (the wind in the foliage)
-    gbufferShader_->setFloat("uWasShadingTime", lastShadingTime_);
-    OceanSurface::Off(*gbufferShader_);
+    // The pass's own uniforms, set as each program comes to be bound (the clusters' variants too).
+    Shader* bound = nullptr;
+    auto    use   = [&](Shader& shader) {
+        if (&shader == bound) return;
+        shader.bind();
+        shader.setMat4("uView", sceneData_.ViewMatrix);
+        shader.setMat4("uProj", sceneData_.ProjectionMatrix);
+        shader.setFloat("uShadingTime", shadingTime_);  // (the wind in the foliage)
+        shader.setFloat("uWasShadingTime", lastShadingTime_);
+        OceanSurface::Off(shader);
+        bound = &shader;
+    };
     // (What is off the screen is left out here as in the scene pass: SetFrustumCullingEnabled.)
     Frustum view;
     view.ExtractPlanes(sceneData_.view_projection_matrix);
@@ -3151,23 +3175,21 @@ void SceneRenderer::RenderGBufferPass() {
             anyCutout = true;
             continue;
         }
-        drawInto(*gbufferShader_, submission);
+        Shader& shader = ShaderFor(*gbufferShader_, submission);
+        use(shader);
+        drawInto(shader, submission);
     }
     if (anyCutout) {
-        cutoutShader->bind();
-        cutoutShader->setMat4("uView", sceneData_.ViewMatrix);
-        cutoutShader->setMat4("uProj", sceneData_.ProjectionMatrix);
-        cutoutShader->setFloat("uShadingTime", shadingTime_);
-        cutoutShader->setFloat("uWasShadingTime", lastShadingTime_);
-        OceanSurface::Off(*cutoutShader);
         for (const auto& submission : sceneData_.Submissions) {
             if (!submission.vertex_array || !submission.Seen || IsGlass(submission) || !IsCutout(submission)) continue;
             if (cull && OffScreen(submission, view)) continue;
-            BindCutout(*cutoutShader, submission, true);
+            Shader& shader = ShaderFor(*cutoutShader, submission);
+            use(shader);
+            BindCutout(shader, submission, true);
             const bool twoSided = submission.textureMaterial && submission.textureMaterial->TwoSided;
             const GLboolean culled = glIsEnabled(GL_CULL_FACE);
             if (twoSided && culled) glDisable(GL_CULL_FACE);
-            drawInto(*cutoutShader, submission);
+            drawInto(shader, submission);
             if (twoSided && culled) glEnable(GL_CULL_FACE);
         }
     }
@@ -3323,7 +3345,30 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     // Cut out, two-sided, lit through or fading: the SE_CUTOUT variant (its discards would slow
     // every other draw down).
     std::shared_ptr<Shader> cutoutShader = !wantsLayers && IsCutout(submission) ? shader->Variant("SE_CUTOUT") : nullptr;
-    if (layeredShader) {
+    // SE_SHADER_PROBE="A,B": each shader drawn with gets its variants with these defines, made once and
+    // never drawn, for vkgl's SE_VK_SHADER_STATS to measure (what a part of the shader costs in registers).
+    {
+        static const std::vector<std::string> probes = [] {
+            std::vector<std::string> out;
+            if (const char* v = std::getenv("SE_SHADER_PROBE"))
+                for (std::string rest = v; !rest.empty();) {
+                    const size_t comma = rest.find(',');
+                    if (comma != 0) out.push_back(rest.substr(0, comma));
+                    rest = comma == std::string::npos ? "" : rest.substr(comma + 1);
+                }
+            return out;
+        }();
+        static std::unordered_set<const Shader*> probed;
+        if (!probes.empty() && probed.insert(shader.get()).second)
+            for (const std::string& define : probes) shader->Variant(define);
+    }
+    // A cluster list: the same program's SE_CLUSTERS variant (ShaderFor).
+    std::shared_ptr<Shader> clusterShader;
+    if (submission.Cluster >= 0) clusterShader = ClusterVariant(layeredShader ? *layeredShader : cutoutShader ? *cutoutShader : *shader);
+    if (clusterShader) {
+        submission.material->BindOn(*clusterShader);
+        shader = clusterShader;
+    } else if (layeredShader) {
         submission.material->BindOn(*layeredShader);
         shader = layeredShader;
     } else if (cutoutShader) {
@@ -3815,17 +3860,22 @@ void SceneRenderer::RenderScenePass() {
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         glEnable(GL_DEPTH_TEST);
         glDepthMask(GL_TRUE);
-        pre->bind();
-        pre->setMat4("uView", sceneData_.ViewMatrix);
-        pre->setMat4("uProj", sceneData_.ProjectionMatrix);
-        OceanSurface::Off(*pre);
         const GLboolean culled = glIsEnabled(GL_CULL_FACE);
+        Shader*         bound  = nullptr;
         for (const auto& submission : sceneData_.Submissions) {
             if (!Prepassed(submission)) continue;
-            BindCutout(*pre, submission, true);
+            Shader& shader = ShaderFor(*pre, submission);
+            if (&shader != bound) {
+                shader.bind();
+                shader.setMat4("uView", sceneData_.ViewMatrix);
+                shader.setMat4("uProj", sceneData_.ProjectionMatrix);
+                OceanSurface::Off(shader);
+                bound = &shader;
+            }
+            BindCutout(shader, submission, true);
             const bool twoSided = submission.textureMaterial && submission.textureMaterial->TwoSided;
             if (twoSided && culled) glDisable(GL_CULL_FACE);
-            DrawGeometry(*pre, submission, &CameraBatches());
+            DrawGeometry(shader, submission, &CameraBatches());
             if (twoSided && culled) glEnable(GL_CULL_FACE);
         }
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -4413,10 +4463,8 @@ bool SceneRenderer::RenderCSMPass() {
         
         // Render regular submissions
         if (sceneData_.ShadowShader) {
-            sceneData_.ShadowShader->bind();
-            sceneData_.ShadowShader->setMat4("uLightSpaceMatrix", lightSpaceMatrix);
-            
-            bool anyCutout = false;
+            Shader* bound     = nullptr;
+            bool    anyCutout = false;
             for (const auto& submission : sceneData_.Submissions) {
                 if (!submission.CastsShadows) continue;
                 if (!submission.vertex_array) continue;
@@ -4432,18 +4480,27 @@ bool SceneRenderer::RenderCSMPass() {
                     continue;
                 }
                 stats_.CascadeCasters += copies(submission);
-                DrawGeometry(*sceneData_.ShadowShader, submission, &batchCascade_);
+                Shader& shader = ShaderFor(*sceneData_.ShadowShader, submission);
+                if (&shader != bound) {
+                    shader.bind();
+                    shader.setMat4("uLightSpaceMatrix", lightSpaceMatrix);
+                    bound = &shader;
+                }
+                DrawGeometry(shader, submission, &batchCascade_);
             }
             // What is cut out or fading: its shadow with the same holes.
             if (anyCutout) {
-                Shader& cut = *sceneData_.CutoutShadowShader;
-                cut.bind();
-                cut.setMat4("uLightSpaceMatrix", lightSpaceMatrix);
-                cut.setVec3("uToLight", -glm::normalize(sceneData_.directional_light.Direction));
                 for (const auto& submission : sceneData_.Submissions) {
                     if (!submission.CastsShadows || !submission.vertex_array || !IsCutout(submission)) continue;
                     if (submission.BoundsKnown && !casts(submission.Center, submission.BoundingRadius)) continue;
                     stats_.CascadeCasters += copies(submission);
+                    Shader& cut = ShaderFor(*sceneData_.CutoutShadowShader, submission);
+                    if (&cut != bound) {
+                        cut.bind();
+                        cut.setMat4("uLightSpaceMatrix", lightSpaceMatrix);
+                        cut.setVec3("uToLight", -glm::normalize(sceneData_.directional_light.Direction));
+                        bound = &cut;
+                    }
                     BindCutout(cut, submission, true);
                     DrawGeometry(cut, submission, &batchCascade_);
                 }
@@ -4619,12 +4676,17 @@ void SceneRenderer::RenderOmniShadowPass() {
     const Vector3 up[6]   = {{0, -1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, -1, 0}};
     // One face: what stands still, or what moves within the lamp's reach.
     auto drawOnce = [&](const Matrix4& lightSpace, const PointLightData& l, bool moves) {
-        sceneData_.ShadowShader->bind();
-        sceneData_.ShadowShader->setMat4("uLightSpaceMatrix", lightSpace);
+        Shader* bound = nullptr;
         for (const auto& submission : sceneData_.Submissions) {
             if (!submission.CastsShadows || !submission.vertex_array || IsImpostor(submission) || still(submission.Transform) == moves) continue;
             if (moves && glm::length(Vector3(submission.Transform[3]) - l.Position) > l.Range + 2.0f) continue;
-            DrawGeometry(*sceneData_.ShadowShader, submission);
+            Shader& shader = ShaderFor(*sceneData_.ShadowShader, submission);
+            if (&shader != bound) {
+                shader.bind();
+                shader.setMat4("uLightSpaceMatrix", lightSpace);
+                bound = &shader;
+            }
+            DrawGeometry(shader, submission);
         }
         if (!moves) return;
         if (!instancedSubmissions_.empty() && sceneData_.InstancedShadowShader) {
@@ -4787,8 +4849,7 @@ void SceneRenderer::RenderSpotShadowPass() {
     // never pushed past its own far side; point_lights.glsl reads the map twice and follows a
     // ray where the two readings disagree). Characters both sides at once, pushed back.
     auto draw = [&](const Matrix4& lightSpace, const PointLightData& l, bool moves) {
-        sceneData_.ShadowShader->bind();
-        sceneData_.ShadowShader->setMat4("uLightSpaceMatrix", lightSpace);
+        Shader* bound = nullptr;
         for (int side = 0; side < 2; ++side) {
             glEnable(GL_CULL_FACE);
             glCullFace(side == 0 ? GL_BACK : GL_FRONT);
@@ -4797,7 +4858,13 @@ void SceneRenderer::RenderSpotShadowPass() {
             for (const auto& submission : sceneData_.Submissions) {
                 if (!submission.CastsShadows || !submission.vertex_array || IsImpostor(submission) || still(submission.Transform) == moves) continue;
                 if (moves && glm::length(Vector3(submission.Transform[3]) - l.Position) > l.Range + 2.0f) continue;
-                DrawGeometry(*sceneData_.ShadowShader, submission);
+                Shader& shader = ShaderFor(*sceneData_.ShadowShader, submission);
+                if (&shader != bound) {
+                    shader.bind();
+                    shader.setMat4("uLightSpaceMatrix", lightSpace);
+                    bound = &shader;
+                }
+                DrawGeometry(shader, submission);
             }
         }
         glDisable(GL_CULL_FACE);
