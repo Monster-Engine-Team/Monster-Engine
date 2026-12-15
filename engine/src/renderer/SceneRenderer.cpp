@@ -499,6 +499,7 @@ void SceneRenderer::BeginFrame() {
 }
 
 void SceneRenderer::BeginScene(const Camera& camera, const Matrix4& projection) {
+    ++passStamp_;
     sceneData_.ViewMatrix             = camera.getViewMatrix();
     sceneData_.ProjectionMatrix       = projection;
     taaPlainProjection_               = projection;
@@ -1085,6 +1086,7 @@ float GlassVariance(float r) {
 
 void SceneRenderer::RenderGlassPass() {
     if (glassQueue_.empty()) return;
+    ++passStamp_;
     SE_PROFILE_GPU_COLOR("Glass", ProfilerColors::PeterRiver);
     GLboolean wasBlend = glIsEnabled(GL_BLEND), wasCull = glIsEnabled(GL_CULL_FACE);
     GLint     cullMode = GL_BACK;
@@ -2222,12 +2224,12 @@ void SceneRenderer::BuildDecalBuffers() {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 
-void SceneRenderer::BindLightingExtras(const Shader& shader) const {
+void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) const {
     const int count = static_cast<int>(pointLights_.size());
-    shader.setInt("uPointLightCount", count);
-    shader.setFloat("uAmbientFloorCut", iblData_.AmbientFloorCut);
-    shader.setFloat("uShadowStrength", shadowStrength_);
-    shader.setInt("uPhysical", physical_ ? 1 : 0);
+    if (uniforms) shader.setInt("uPointLightCount", count);
+    if (uniforms) shader.setFloat("uAmbientFloorCut", iblData_.AmbientFloorCut);
+    if (uniforms) shader.setFloat("uShadowStrength", shadowStrength_);
+    if (uniforms) shader.setInt("uPhysical", physical_ ? 1 : 0);
     // The screen probes' light, for what is drawn outside the scene pass too (skinned meshes): the
     // scene pass sets the same again, or another GI's map, after this.
     const bool probeGi = screenProbeReady_ && screenProbes_;
@@ -2237,27 +2239,27 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
         glActiveTexture(GL_TEXTURE0 + 37);
         glBindTexture(GL_TEXTURE_2D, probeGiSpecTexture_);
         glActiveTexture(GL_TEXTURE0);
-        shader.setInt("uGIMap", 8);
-        shader.setInt("uGISpecMap", 37);
-        shader.setFloat("uGIIntensity", 1.0f);
+        if (uniforms) shader.setInt("uGIMap", 8);
+        if (uniforms) shader.setInt("uGISpecMap", 37);
+        if (uniforms) shader.setFloat("uGIIntensity", 1.0f);
     }
-    shader.setInt("uHasGI", probeGi ? 1 : 0);
-    shader.setInt("uGIFull", probeGi ? 1 : 0);
-    shader.setInt("uProbeOn", probeOn_ ? 1 : 0);
+    if (uniforms) shader.setInt("uHasGI", probeGi ? 1 : 0);
+    if (uniforms) shader.setInt("uGIFull", probeGi ? 1 : 0);
+    if (uniforms) shader.setInt("uProbeOn", probeOn_ ? 1 : 0);
     if (probeOn_) {
         // The sampler names its own unit (15) in scene_light.glsl.
         glActiveTexture(GL_TEXTURE15);
         glBindTexture(GL_TEXTURE_3D, probeTexture_);
         glActiveTexture(GL_TEXTURE0);
-        shader.setInt("uProbeSlabs", probeSlabs_);
-        shader.setVec4("uProbeSkyOpen", probeSkyOpen_);
-        shader.setVec3("uProbeMin", probeMin_);
-        shader.setVec3("uProbeInvSpan", probeInvSpan_);
-        shader.setVec3("uProbeCount", probeCount_);
-        shader.setFloat("uProbeNormalOffset", probeNormalOffset_);
-        shader.setFloat("uProbeSkyRef", probeSkyRef_);
-        shader.setVec4("uProbeReachInfo", probeReachInfo_);
-        shader.setVec4("uProbeBrickInfo", probeBrickInfo_);
+        if (uniforms) shader.setInt("uProbeSlabs", probeSlabs_);
+        if (uniforms) shader.setVec4("uProbeSkyOpen", probeSkyOpen_);
+        if (uniforms) shader.setVec3("uProbeMin", probeMin_);
+        if (uniforms) shader.setVec3("uProbeInvSpan", probeInvSpan_);
+        if (uniforms) shader.setVec3("uProbeCount", probeCount_);
+        if (uniforms) shader.setFloat("uProbeNormalOffset", probeNormalOffset_);
+        if (uniforms) shader.setFloat("uProbeSkyRef", probeSkyRef_);
+        if (uniforms) shader.setVec4("uProbeReachInfo", probeReachInfo_);
+        if (uniforms) shader.setVec4("uProbeBrickInfo", probeBrickInfo_);
         if (probeBrickInfo_.x > 1.5f) {
             glActiveTexture(GL_TEXTURE16);
             glBindTexture(GL_TEXTURE_3D, probeBrickTexture_);
@@ -2274,17 +2276,17 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
     // Reflections of what is on the screen: the last frame's picture (unit 26) and this frame's
     // depth (unit 27), with how the world is seen now and was seen then.
     const bool mirrorScreen = screenReflections_ && historyValid_ && historyTexture_ != 0 && gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0;
-    shader.setInt("uSsrOn", mirrorScreen ? 1 : 0);
-    shader.setFloat("uSsrSharp", reflectionBlur_ ? 0.0f : 1.0f);
+    if (uniforms) shader.setInt("uSsrOn", mirrorScreen ? 1 : 0);
+    if (uniforms) shader.setFloat("uSsrSharp", reflectionBlur_ ? 0.0f : 1.0f);
     // The depth alone serves the shadows of what touches (contact_shadow.glsl), mirror or not.
     const bool depthThere = gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0;
-    shader.setFloat("uContactShadow", depthThere ? contactShadow_ : 0.0f);
+    if (uniforms) shader.setFloat("uContactShadow", depthThere ? contactShadow_ : 0.0f);
     if (depthThere) {
         glActiveTexture(GL_TEXTURE27);
         glBindTexture(GL_TEXTURE_2D, gbuffer_->GetDepthTexture());
         glActiveTexture(GL_TEXTURE0);
-        shader.setMat4("uSsrViewProj", sceneData_.ProjectionMatrix * sceneData_.ViewMatrix);
-        shader.setVec4("uSsrProj", Vector4(sceneData_.ProjectionMatrix[2][2], sceneData_.ProjectionMatrix[3][2], sceneData_.ProjectionMatrix[1][1], 0.0f));
+        if (uniforms) shader.setMat4("uSsrViewProj", sceneData_.ProjectionMatrix * sceneData_.ViewMatrix);
+        if (uniforms) shader.setVec4("uSsrProj", Vector4(sceneData_.ProjectionMatrix[2][2], sceneData_.ProjectionMatrix[3][2], sceneData_.ProjectionMatrix[1][1], 0.0f));
     }
     if (mirrorScreen) {
         glActiveTexture(GL_TEXTURE26);
@@ -2296,7 +2298,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
         glActiveTexture(GL_TEXTURE29);
         glBindTexture(GL_TEXTURE_2D, gbuffer_->GetAlbedoTexture());
         glActiveTexture(GL_TEXTURE0);
-        shader.setMat4("uSsrPrevViewProj", historyViewProj_);
+        if (uniforms) shader.setMat4("uSsrPrevViewProj", historyViewProj_);
     }
     // The shade the clouds cast (CloudPass: the map it made in the last frame).
     {
@@ -2305,18 +2307,18 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
     }
     // Marks on the scenery.
     const int marks = decalBuffer_ ? static_cast<int>(decals_.size()) : 0;
-    shader.setInt("uDecalCount", marks);
-    shader.setInt("uDecalCells", marks > 0 && decalCells_ ? 1 : 0);
-    shader.setVec2("uDecalScreen", glm::vec2(static_cast<float>(screenWidth_), static_cast<float>(screenHeight_)));
+    if (uniforms) shader.setInt("uDecalCount", marks);
+    if (uniforms) shader.setInt("uDecalCells", marks > 0 && decalCells_ ? 1 : 0);
+    if (uniforms) shader.setVec2("uDecalScreen", glm::vec2(static_cast<float>(screenWidth_), static_cast<float>(screenHeight_)));
     if (marks > 0) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, decalBuffer_);
         if (decalCells_) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, decalCellBuffer_);
     }
-    shader.setVec3("uGroundBounce", debugMode_ == 0 ? groundBounce_ : Vector3(0.0f));
-    shader.setVec4("uBakedScale", bakedScale_);
+    if (uniforms) shader.setVec3("uGroundBounce", debugMode_ == 0 ? groundBounce_ : Vector3(0.0f));
+    if (uniforms) shader.setVec4("uBakedScale", bakedScale_);
     // Light bounced off what is not baked (unit 30).
     const bool bounced = bounceReady_ && bouncePass_ && debugMode_ == 0;
-    shader.setVec2("uBounceTexel", bounced ? glm::vec2(1.0f / static_cast<float>(screenWidth_), 1.0f / static_cast<float>(screenHeight_)) : glm::vec2(0.0f));
+    if (uniforms) shader.setVec2("uBounceTexel", bounced ? glm::vec2(1.0f / static_cast<float>(screenWidth_), 1.0f / static_cast<float>(screenHeight_)) : glm::vec2(0.0f));
     if (bounced) {
         glActiveTexture(GL_TEXTURE30);
         glBindTexture(GL_TEXTURE_2D, bouncePass_->Texture());
@@ -2324,7 +2326,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
     }
     // Local reflections: every room's cubemap in one array (unit 19, named in scene_light.glsl).
     const int rooms = reflectionArray_ != 0 ? static_cast<int>(reflectionProbes_.size()) : 0;
-    shader.setInt("uReflCount", rooms);
+    if (uniforms) shader.setInt("uReflCount", rooms);
     if (rooms > 0) {
         Vector4 lo[kMaxReflectionProbes], hi[kMaxReflectionProbes], at[kMaxReflectionProbes];
         for (int i = 0; i < rooms; ++i) {
@@ -2336,21 +2338,21 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
         glActiveTexture(GL_TEXTURE19);
         glBindTexture(GL_TEXTURE_CUBE_MAP_ARRAY, reflectionArray_);
         glActiveTexture(GL_TEXTURE0);
-        shader.setVec4Array("uReflMin", lo, rooms);
-        shader.setVec4Array("uReflMax", hi, rooms);
-        shader.setVec4Array("uReflPos", at, rooms);
+        if (uniforms) shader.setVec4Array("uReflMin", lo, rooms);
+        if (uniforms) shader.setVec4Array("uReflMax", hi, rooms);
+        if (uniforms) shader.setVec4Array("uReflPos", at, rooms);
     }
     // What stands still, for the lamps' rays and the screen's reflections (traced_shadow.glsl):
     // set with no lamp too, the reflections follow it.
     if (localGi_) localGi_->Bind(shader, localGiOn_ && debugMode_ == 0);
-    else shader.setInt("uGiOn", 0), shader.setVec2("uGiFirstTexel", glm::vec2(0.0f));
-    shader.setInt("uOccluderCount", occluderCount_);
+    else if (uniforms) shader.setInt("uGiOn", 0), shader.setVec2("uGiFirstTexel", glm::vec2(0.0f));
+    if (uniforms) shader.setInt("uOccluderCount", occluderCount_);
     if (occluderCount_ > 0) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, occluderNodes_);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, occluderShapes_);
     }
-    shader.setVec4("uClusterInfo", clusterReady_ ? clusterInfo_ : Vector4(0.0f));
-    shader.setVec2("uClusterScreen", glm::vec2(static_cast<float>(screenWidth_), static_cast<float>(screenHeight_)));
+    if (uniforms) shader.setVec4("uClusterInfo", clusterReady_ ? clusterInfo_ : Vector4(0.0f));
+    if (uniforms) shader.setVec2("uClusterScreen", glm::vec2(static_cast<float>(screenWidth_), static_cast<float>(screenHeight_)));
     if (clusterReady_) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, clusterBuffer_);
     if (count == 0) return;
     // The lamps' block (point_lights.glsl: four arrays of kMaxPointLights vec4, std140), written
@@ -2394,13 +2396,14 @@ void SceneRenderer::BindLightingExtras(const Shader& shader) const {
         glActiveTexture(GL_TEXTURE0);
     }
     // The matrices that take a point of the world into each layer of the spots' maps.
-    shader.setInt("uSpotShadowCount", spotShadowCount_);
+    if (uniforms) shader.setInt("uSpotShadowCount", spotShadowCount_);
     if (spotShadowCount_ > 0) {
         glActiveTexture(GL_TEXTURE18);
         glBindTexture(GL_TEXTURE_2D_ARRAY, spotShadowArray_);
         glActiveTexture(GL_TEXTURE0);
         static_assert(kMaxSpotShadows <= 8, "a name for each spot's matrix");
-        for (int i = 0; i < spotShadowCount_; ++i) shader.setMat4(kSpotShadowMatrixNames[i], spotShadowMatrix_[i]);
+        if (uniforms)
+            for (int i = 0; i < spotShadowCount_; ++i) shader.setMat4(kSpotShadowMatrixNames[i], spotShadowMatrix_[i]);
     }
 }
 
@@ -3306,7 +3309,7 @@ void SceneRenderer::WriteWaterDepth() {
 // One object of the scene, drawn with its material (the scene pass, and the glass after it).
 void SceneRenderer::DrawSubmission(const Submission& submission) {
     if (!submission.material) return;
-    
+
     // A layered material is drawn with its shader's SE_LAYERED variant (layered.glsl): the
     // layers' code in the shader every other draw uses made every pixel of the scene slower.
     const bool wantsLayers = submission.textureMaterial && submission.textureMaterial->Shading == TextureMaterial::kShadingLayered && submission.textureMaterial->Layers;
@@ -3326,6 +3329,11 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         submission.material->Bind();
     }
     if (cutoutShader) BindCutout(*shader, submission, false);
+    // The uniforms every draw of this pass shares (the view, the lights, the shadows, the sky, the
+    // GI): set at the shader's first draw of the pass, kept by its program after. Their maps and
+    // buffers are bound at every draw (the material's draws bind other units in between).
+    const bool pass = shader->PassStamp() != passStamp_;
+    if (pass) shader->SetPassStamp(passStamp_);
     shader->setFloat("uGlass", submission.textureMaterial ? submission.textureMaterial->Glass : 0.0f);
     shader->setFloat("uGlassDirt", submission.textureMaterial ? submission.textureMaterial->GlassDirt : 0.0f);
     shader->setInt("uGlassBehindOn", glassBehindOn_ ? 1 : 0);
@@ -3364,35 +3372,37 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         if (map != 0 || detail != 0 || layered) glActiveTexture(GL_TEXTURE0);
     }
 
-    shader->setMat4("uView", sceneData_.ViewMatrix);
-    shader->setMat4("uProj", sceneData_.ProjectionMatrix);
     shader->setMat4("uModel", submission.Transform);
-    BindLightingExtras(*shader);
-    shader->setVec3("uLightDirection", -sceneData_.directional_light.Direction);
-    shader->setVec3("uLightColor", sceneData_.directional_light.Color);
-    shader->setFloat("uLightIntensity", sceneData_.directional_light.Active
-                                            ? sceneData_.directional_light.Intensity
-                                            : 0.0f);
-    shader->setFloat("uAmbientStrength", sceneData_.AmbientStrength);
-    shader->setMat4("uLightSpaceMatrix", sceneData_.LightSpaceMatrix);
-    shader->setInt("uShadowMap", 0);
-    shader->setInt("uWaveFloor", 32);  // (the swells' floor: read by the vertex shader, OceanSurface)
-    // Every sampler keeps a unit of its own whether or not its feature is on. Samplers of
-    // different types left on the same unit (they all start on 0) make the draw call
-    // invalid, and the object is silently not drawn: with cascades off, or with no IBL
-    // cubemaps, the whole scene disappeared.
-    shader->setInt("uIrradianceMap", 9);
-    shader->setInt("uPrefilteredMap", 10);
-    shader->setInt("uDfgLut", 11);
-    shader->setInt("uShadowCascades", 12);
     shader->setFloat("uReceiveShadows", submission.ReceiveShadows ? 1.0f : 0.0f);
-    shader->setFloat(
-        "uShadowsEnabled",
-        sceneData_.ShadowsEnabled && sceneData_.directional_light.Active ? 1.0f : 0.0f);
-    shader->setFloat("uAOStrength", sceneData_.AOStrength);
-    shader->setFloat("uAORadius", sceneData_.AORadius);
-    shader->setInt("uDebugMode", debugMode_);
-    
+    BindLightingExtras(*shader, pass);
+    if (pass) {
+        shader->setMat4("uView", sceneData_.ViewMatrix);
+        shader->setMat4("uProj", sceneData_.ProjectionMatrix);
+        shader->setVec3("uLightDirection", -sceneData_.directional_light.Direction);
+        shader->setVec3("uLightColor", sceneData_.directional_light.Color);
+        shader->setFloat("uLightIntensity", sceneData_.directional_light.Active
+                                                ? sceneData_.directional_light.Intensity
+                                                : 0.0f);
+        shader->setFloat("uAmbientStrength", sceneData_.AmbientStrength);
+        shader->setMat4("uLightSpaceMatrix", sceneData_.LightSpaceMatrix);
+        shader->setInt("uShadowMap", 0);
+        shader->setInt("uWaveFloor", 32);  // (the swells' floor: read by the vertex shader, OceanSurface)
+        // Every sampler keeps a unit of its own whether or not its feature is on. Samplers of
+        // different types left on the same unit (they all start on 0) make the draw call
+        // invalid, and the object is silently not drawn: with cascades off, or with no IBL
+        // cubemaps, the whole scene disappeared.
+        shader->setInt("uIrradianceMap", 9);
+        shader->setInt("uPrefilteredMap", 10);
+        shader->setInt("uDfgLut", 11);
+        shader->setInt("uShadowCascades", 12);
+        shader->setFloat(
+            "uShadowsEnabled",
+            sceneData_.ShadowsEnabled && sceneData_.directional_light.Active ? 1.0f : 0.0f);
+        shader->setFloat("uAOStrength", sceneData_.AOStrength);
+        shader->setFloat("uAORadius", sceneData_.AORadius);
+        shader->setInt("uDebugMode", debugMode_);
+    }
+
     // Bind SSAO texture if available
     // (Where the screen probes make their short range AO, it stands in for the SSAO, as Lumen's does.)
     const bool probeAo = screenProbeReady_ && screenProbes_ && screenProbes_->Config().ShortRangeAO;
@@ -3401,10 +3411,12 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         // be read as if it were the ambient occlusion.
         glActiveTexture(GL_TEXTURE13);
         glBindTexture(GL_TEXTURE_2D, ssaoTexture_);
-        shader->setInt("uSSAOTexture", 13);
-        shader->setInt("uHasSSAO", 1);
-        shader->setVec2("uScreenSize", glm::vec2(screenWidth_, screenHeight_));
-    } else {
+        if (pass) {
+            shader->setInt("uSSAOTexture", 13);
+            shader->setInt("uHasSSAO", 1);
+            shader->setVec2("uScreenSize", glm::vec2(screenWidth_, screenHeight_));
+        }
+    } else if (pass) {
         shader->setInt("uHasSSAO", 0);
     }
 
@@ -3414,7 +3426,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         int hasAlbedo = 0, hasNormal = 0, hasSpecular = 0, hasAO = 0;
         int hasMetallic = 0, hasRoughness = 0, hasEmissive = 0;
         int hasMetallicRoughness = 0;
-        
+
         if (texMat->HasAlbedo()) {
             texMat->Albedo->Bind(1);
             hasAlbedo = 1;
@@ -3450,7 +3462,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
             if (!hasAO) texMat->Packed->Bind(4), hasAO = 1;
         }
         shader->setInt("uMetallicRoughnessMap", 6);
-        
+
         // Texture sampler bindings
         shader->setInt("uAlbedoMap", 1);
         shader->setInt("uNormalMap", 2);
@@ -3459,7 +3471,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setInt("uMetallicMap", 5);
         shader->setInt("uRoughnessMap", 6);
         shader->setInt("uEmissiveMap", 7);
-        
+
         // Texture presence flags
         shader->setInt("uHasAlbedo", hasAlbedo);
         shader->setInt("uHasNormal", hasNormal);
@@ -3470,7 +3482,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setInt("uHasRoughness", hasRoughness);
         shader->setInt("uHasEmissive", hasEmissive);
         shader->setInt("uHasMetallicRoughness", hasMetallicRoughness);
-        
+
         // PBR material parameters from TextureMaterial
         shader->setVec4("uBaseColor", texMat->BaseColor);
         shader->setFloat("uMetallicFactor", texMat->MetallicFactor);
@@ -3501,7 +3513,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setFloat("uNormalScale", 1.0f);
         shader->setFloat("uShininess", 32.0f);
     }
-    
+
     // Baked light for this mesh, where its material names a lightmap (unit 23, scene_light.glsl).
     {
         const uint32_t lightmap = texMat ? texMat->Lightmap : 0;
@@ -3523,7 +3535,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setInt("uHasAO", 0);
         shader->setInt("uHasEmissive", 0);
         shader->setInt("uHasMetallicRoughness", 0);
-        
+
         // Apply override values
         shader->setVec4("uBaseColor", globalMaterialOverride_->BaseColor);
         shader->setFloat("uMetallicFactor", globalMaterialOverride_->Metallic);
@@ -3554,7 +3566,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setInt("uHasAO", 0);
         shader->setInt("uHasEmissive", 0);
         shader->setInt("uHasMetallicRoughness", 0);
-        
+
         shader->setVec4("uBaseColor", submission.BaseColor);
         shader->setFloat("uMetallicFactor", submission.Metallic);
         shader->setFloat("uRoughnessFactor", submission.Roughness);
@@ -3563,7 +3575,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setVec3("uEmissiveColor", submission.EmissiveColor);
         shader->setFloat("uEmissiveFactor", submission.EmissiveFactor * preExposure_);
         shader->setFloat("uNormalScale", 1.0f);
-        
+
         // Default advanced PBR for per-object
         shader->setFloat("uClearCoat", 0.0f);
         shader->setFloat("uClearCoatRoughness", 0.0f);
@@ -3591,33 +3603,34 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setFloat("uTransmission", 0.0f);
         shader->setFloat("uIOR", 1.5f);
     }
-    
+
     // Bind IBL/environment lighting data
-    shader->setVec3Array("uSH", iblData_.SphericalHarmonics, 9);
-    shader->setFloat("uIBLIntensity", iblData_.Intensity);
-    shader->setVec3("uSkyColor", iblData_.SkyColor);
-    shader->setVec3("uGroundColor", iblData_.GroundColor);
-    
+    if (pass) {
+        shader->setVec3Array("uSH", iblData_.SphericalHarmonics, 9);
+        shader->setFloat("uIBLIntensity", iblData_.Intensity);
+        shader->setVec3("uSkyColor", iblData_.SkyColor);
+        shader->setVec3("uGroundColor", iblData_.GroundColor);
+    }
+
     // Bind HDR IBL cubemaps if available
     if (iblData_.HasCubemaps()) {
-        shader->setInt("uHasIBLCubemaps", 1);
-        shader->setFloat("uMaxPrefilteredLod", static_cast<float>(iblData_.PrefilteredMipLevels - 1));
-        
+        if (pass) {
+            shader->setInt("uHasIBLCubemaps", 1);
+            shader->setFloat("uMaxPrefilteredLod", static_cast<float>(iblData_.PrefilteredMipLevels - 1));
+        }
+
         glActiveTexture(GL_TEXTURE9);
         glBindTexture(GL_TEXTURE_CUBE_MAP, iblData_.IrradianceCubemap);
-        shader->setInt("uIrradianceMap", 9);
-        
+
         glActiveTexture(GL_TEXTURE10);
         glBindTexture(GL_TEXTURE_CUBE_MAP, iblData_.PrefilteredCubemap);
-        shader->setInt("uPrefilteredMap", 10);
-        
+
         glActiveTexture(GL_TEXTURE11);
         glBindTexture(GL_TEXTURE_2D, iblData_.DfgLut);
-        shader->setInt("uDfgLut", 11);
-    } else {
+    } else if (pass) {
         shader->setInt("uHasIBLCubemaps", 0);
     }
-    
+
     // Bind Radiance Cascades GI texture if available
     int hasGI = 0, giFull = 0;
     float giIntensity = 1.0f;
@@ -3627,15 +3640,15 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         glActiveTexture(GL_TEXTURE0 + 37);
         glBindTexture(GL_TEXTURE_2D, probeGiSpecTexture_);
         glActiveTexture(GL_TEXTURE8);
-        shader->setInt("uGIMap", 8);
-        shader->setInt("uGISpecMap", 37);
+        if (pass) shader->setInt("uGIMap", 8);
+        if (pass) shader->setInt("uGISpecMap", 37);
         hasGI = 1, giFull = 1;
     } else if (radianceCascades_ && radianceCascades_->IsEnabled()) {
         uint32_t giTex = radianceCascades_->GetRadianceTexture();
         if (giTex != 0) {
             glActiveTexture(GL_TEXTURE8);
             glBindTexture(GL_TEXTURE_2D, giTex);
-            shader->setInt("uGIMap", 8);
+            if (pass) shader->setInt("uGIMap", 8);
             hasGI = 1;
         }
     } else if (sparseRC_ && sparseRC_->IsEnabled()) {
@@ -3643,7 +3656,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         if (giTex != 0) {
             glActiveTexture(GL_TEXTURE8);
             glBindTexture(GL_TEXTURE_2D, giTex);
-            shader->setInt("uGIMap", 8);
+            if (pass) shader->setInt("uGIMap", 8);
             hasGI = 1;
             giIntensity = sparseRC_->GetConfig().GIIntensity;
         }
@@ -3652,40 +3665,39 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         if (giTex != 0) {
             glActiveTexture(GL_TEXTURE8);
             glBindTexture(GL_TEXTURE_2D, giTex);
-            shader->setInt("uGIMap", 8);
+            if (pass) shader->setInt("uGIMap", 8);
             hasGI = 1;
             giIntensity = 1.0f;  // (the pass's Intensity is in the texture already)
         }
     }
-    shader->setInt("uHasGI", hasGI);
-    shader->setInt("uGIFull", giFull);
-    shader->setFloat("uGIIntensity", giIntensity);
-    
+    if (pass) shader->setInt("uHasGI", hasGI);
+    if (pass) shader->setInt("uGIFull", giFull);
+    if (pass) shader->setFloat("uGIIntensity", giIntensity);
+
     // Bind Cascaded Shadow Maps if available
     static int csmBindLogCount = 0;
     if (csmEnabled_ && csm_ && csm_->IsInitialized()) {
-        shader->setInt("uUseCSM", 1);
-        shader->setInt("uCascadeCount", CASCADE_COUNT);
-        
         glActiveTexture(GL_TEXTURE12);
         glBindTexture(GL_TEXTURE_2D_ARRAY, csm_->GetTextureArray());
-        shader->setInt("uShadowCascades", 12);
-        
-        // Cascade matrices and split depths (using pre-computed names)
-        for (int i = 0; i < CASCADE_COUNT; i++) {
-            shader->setMat4(kCascadeMatrixNames[i], csm_->GetCascadeMatrix(i));
-            shader->setFloat(kCascadeSplitNames[i], csm_->GetCascadeSplit(i));
+        if (pass) {
+            shader->setInt("uUseCSM", 1);
+            shader->setInt("uCascadeCount", CASCADE_COUNT);
+            shader->setInt("uShadowCascades", 12);
+            // Cascade matrices and split depths (using pre-computed names)
+            for (int i = 0; i < CASCADE_COUNT; i++) {
+                shader->setMat4(kCascadeMatrixNames[i], csm_->GetCascadeMatrix(i));
+                shader->setFloat(kCascadeSplitNames[i], csm_->GetCascadeSplit(i));
+            }
+            shader->setInt("uVisualizeCascades", visualizeCascades_ ? 1 : 0);
         }
-        
-        shader->setInt("uVisualizeCascades", visualizeCascades_ ? 1 : 0);
-    } else {
+    } else if (pass) {
         shader->setInt("uUseCSM", 0);
         shader->setInt("uVisualizeCascades", 0);
     }
     BindGlassShadow(*shader);
-    
+
     // HDR exposure control
-    shader->setFloat("uExposure", sceneData_.Exposure);
+    if (pass) shader->setFloat("uExposure", sceneData_.Exposure);
 
     if (!submission.vertex_array) return;
     const bool      twoSided = cutoutShader && submission.textureMaterial && submission.textureMaterial->TwoSided;
@@ -3743,6 +3755,7 @@ bool SceneRenderer::CopyGBufferDepth() {
 }
 
 void SceneRenderer::RenderScenePass() {
+    ++passStamp_;
 
     glActiveTexture(GL_TEXTURE0);
     if (sceneData_.ShadowsEnabled && sceneData_.ShadowDepthTexture) {

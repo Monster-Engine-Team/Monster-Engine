@@ -51,6 +51,11 @@ class Shader {
         return program_;
     }
 
+    // The pass (SceneRenderer's stamp) whose uniforms common to every draw this program holds: they
+    // are set at its first draw of a pass, not again at every draw.
+    uint64_t PassStamp() const { return passStamp_; }
+    void     SetPassStamp(uint64_t stamp) const { passStamp_ = stamp; }
+
     // The same program compiled again with `#define <name> 1` after its #version line, made the
     // first time it is asked for and kept. A feature too heavy to carry in every draw of a shader
     // (its registers slow every pixel, used or not) goes in a variant instead. Null when it does
@@ -64,6 +69,7 @@ class Shader {
 
    private:
     unsigned int program_ = 0;
+    mutable uint64_t passStamp_ = 0;
     std::string  vertSrc_, fragSrc_;  // (kept for its variants)
     mutable std::unordered_map<std::string, std::shared_ptr<Shader>> variants_;
     

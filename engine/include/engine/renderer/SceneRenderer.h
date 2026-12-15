@@ -316,7 +316,9 @@ class SceneRenderer {
     const LocalGiPass* LocalGi() const { return localGi_.get(); }
     int  StaticOccluderCount() const { return occluderCount_; }
     // Sets the uniforms of point_lights.glsl and scene_light.glsl on a shader that is bound.
-    void BindLightingExtras(const Shader& shader) const;
+    // uniforms false: the maps and buffers bound, the uniforms left as the shader holds them (they
+    // were set at its first draw of this pass, DrawSubmission).
+    void BindLightingExtras(const Shader& shader, bool uniforms = true) const;
     // Sets the sun's cascades (sun_shadow.glsl) on a shader that is bound: for what is drawn outside this renderer's own passes.
     void BindSunShadow(const Shader& shader) const;
     // The sun through glass (sun_shadow.glsl SunThroughGlass): the glass drawn from the sun into
@@ -699,6 +701,9 @@ class SceneRenderer {
     mutable uint64_t lampBlockWritten_ = 0;
     uint64_t         lampBlockAge_     = 1;
     mutable bool     lampCubes_        = false;
+    // Moves on where the uniforms every draw of a pass shares may change (a frame, the scene pass, the
+    // glass pass): DrawSubmission sets them again at each shader's first draw after (Shader::PassStamp).
+    uint64_t passStamp_ = 1;
     // What was given, before the pre-exposure (each set again from these when it changes).
     float                       preExposure_ = 1.0f;
     IBLData                     iblGiven_;
