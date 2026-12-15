@@ -834,6 +834,7 @@ class SceneRenderer {
     void                      RenderParticlePass();
     int      glassBehindW_ = 0, glassBehindH_ = 0, glassBehindFormat_ = 0;
     bool     glassBehindOn_ = false;
+    int      glassPass_     = 0;  // what a pane's draw writes (model.frag uGlassPass): 1 its let-through, 2 its own light
     struct SpotSlot {
         Vector3 position{0.0f}, direction{0.0f};
         float   range = 0.0f, cone = 0.0f;

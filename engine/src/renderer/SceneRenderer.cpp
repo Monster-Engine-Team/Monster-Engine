@@ -1064,7 +1064,23 @@ void SceneRenderer::RenderGlassPass() {
     std::sort(order.begin(), order.end(), [&](const Submission* a, const Submission* b) {
         return glm::length(a->Center - sceneData_.CameraPosition) > glm::length(b->Center - sceneData_.CameraPosition);
     });
-    for (const Submission* glass : order) DrawSubmission(*glass);
+    // A pane, as Unreal's thin translucent glass: what is behind it times what it lets through, a
+    // colour (its dual-source blend; here two draws, the same sum): first that product, then its
+    // own light (what it mirrors, its dirt) added. Water is laid over in one draw, by its alpha.
+    for (const Submission* glass : order) {
+        if (glass->textureMaterial && glass->textureMaterial->Glass > 0.0f) {
+            glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+            glassPass_ = 1;
+            DrawSubmission(*glass);
+            glBlendFunc(GL_ONE, GL_ONE);
+            glassPass_ = 2;
+            DrawSubmission(*glass);
+            glassPass_ = 0;
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        } else {
+            DrawSubmission(*glass);
+        }
+    }
     glassBehindOn_ = false;
     glDepthMask(GL_TRUE);
     WriteWaterDepth();
@@ -2914,6 +2930,8 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     shader->setFloat("uGlass", submission.textureMaterial ? submission.textureMaterial->Glass : 0.0f);
     shader->setFloat("uGlassDirt", submission.textureMaterial ? submission.textureMaterial->GlassDirt : 0.0f);
     shader->setInt("uGlassBehindOn", glassBehindOn_ ? 1 : 0);
+    shader->setVec3("uGlassTint", submission.textureMaterial ? submission.textureMaterial->GlassTint : glm::vec3(1.0f));
+    shader->setInt("uGlassPass", glassPass_);
     {
         const int shading = submission.textureMaterial ? submission.textureMaterial->Shading : 0;
         shader->setInt("uShading", shading);

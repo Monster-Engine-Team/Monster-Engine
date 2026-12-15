@@ -46,6 +46,10 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     float Glass = 0.0f;
     // The dirt on it: dust in patches and the streaks of a cloth, that catch the light (0: clean).
     float GlassDirt = 0.0f;
+    // The colour of what it lets through, looked at straight on (Unreal's thin translucent
+    // TransmittanceColor, times Glass): the light goes 1 / cos further through it at a slant, so
+    // a pane seen edgewise and a bottle at its rims are deeper in colour.
+    glm::vec3 GlassTint{1.0f};
     // How the surface is shaded (model.frag). 0: the standard model with the fields above.
     // 1 (terrain): ground whose finish is worked out from where it is (height over the water,
     // slope, noise): dry and wet sand, grass, rock, a sea floor with caustics.

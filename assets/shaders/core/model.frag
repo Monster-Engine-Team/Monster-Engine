@@ -131,6 +131,10 @@ uniform float uIOR;
 uniform float uGlass;
 uniform float uGlassDirt;    // 0: clean. Up to 1: dust and wiping marks on the pane, that catch the light
 uniform int   uGlassBehindOn;  // 1: the picture behind the glass is in uGlassBehind (it is seen a little bent)
+uniform vec3  uGlassTint;      // the colour of what it lets through straight on (TextureMaterial::GlassTint)
+// What this draw of a pane writes (SceneRenderer::RenderGlassPass): 1 the share of what is behind
+// it that comes through, multiplied in; 2 its own light, added. 0: one draw, blended by alpha.
+uniform int   uGlassPass;
 layout(binding = 31) uniform sampler2D uGlassBehind;
 // Across a pane: its two coordinates in its own plane, from the world's.
 vec2 glassPlane(vec3 p, vec3 n) { return abs(n.y) > 0.7 ? p.xz : (abs(n.x) > abs(n.z) ? p.zy : p.xy); }
@@ -628,11 +632,21 @@ void main() {
     // Glass: a thin pane mirrors at both its faces, 2F / (1 + F) of the light (F, one face's at
     // this angle: what the lighting above already weighs its mirroring by), and lets the rest
     // through, times what the glass itself lets pass (the blend: this over what is behind).
+    // Through it (Unreal's thin translucent model, AccumulateThinTranslucentModel): the colour
+    // it lets through straight on, taken to the power 1 / cos for the longer way at a slant, and
+    // what the two faces keep back. The light bounces between them: a slab lets through
+    // (1 - F)^2 A / (1 - F^2 A^2) of it (A, what one crossing keeps) and mirrors the rest that is
+    // not taken in (Unreal counts one crossing, (1 - F)^2 A, and drops what the back face mirrors).
     float glassR = 0.0;
+    vec3  glassT = vec3(0.0);
     if (uGlass > 0.0) {
-        float F  = 0.04 + 0.96 * pow(1.0 - saturate(shading.NoV), 5.0);
-        glassR   = 2.0 * F / (1.0 + F);
+        float NoV = saturate(abs(shading.NoV)) + 1e-5;
+        float F   = 0.04 + 0.96 * pow(1.0 - NoV, 5.0);
+        vec3  A   = exp(log(max(uGlass * uGlassTint, vec3(1e-4))) / NoV);
+        glassT    = (1.0 - F) * (1.0 - F) * A / (1.0 - F * F * A * A);
+        glassR    = 2.0 * F / (1.0 + F);
         hdrColor *= 2.0 / (1.0 + F);
+        glassT   *= 1.0 - 0.25 * glassDirt;  // (the dirt's film: Unreal's top coverage)
     }
 
     // 12. Tone mapping, gamma correction, and dithering
@@ -652,9 +666,11 @@ void main() {
         // Only what is behind the pane (not a thing in front of it, pulled into the glass).
         if (all(greaterThan(bent, vec2(0.0))) && all(lessThan(bent, vec2(1.0))) && ssrSceneAhead(bent) > away) {
             vec3 moved = textureLod(uGlassBehind, bent, 0.0).rgb - textureLod(uGlassBehind, uv, 0.0).rgb;
-            if (!any(isnan(moved)) && !any(isinf(moved))) color.rgb += moved * (1.0 - color.a);
+            if (!any(isnan(moved)) && !any(isinf(moved))) color.rgb += moved * (uGlassPass == 2 ? glassT : vec3(1.0 - color.a));
         }
     }
+    if (uGlass > 0.0 && uGlassPass == 1) color = vec4(glassT, 1.0);
+    else if (uGlass > 0.0 && uGlassPass == 2) color.a = 1.0;
 
     // Debug visualization: tint by cascade
     if (uVisualizeCascades == 1) {
