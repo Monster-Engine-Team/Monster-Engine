@@ -453,6 +453,13 @@ void main() {
         FragColor = vec4(length(v_FragPos - v_ViewPos), 0.0, 0.0, 1.0);
         return;
     }
+    // What the pane lets through, alone: its first draw multiplies what is behind it by this (the
+    // light below is for its second). Worked out as at the end, from the same values; the lighting
+    // it went through before was thrown away.
+    if (uGlass > 0.0 && uGlassPass == 1 && uDebugMode == 0 && uVisualizeCascades == 0) {
+        FragColor = vec4(glassLetThrough(shading.NoV, uGlass, uGlassTint, glassDirt), 1.0);
+        return;
+    }
 
     // 5. Create directional light
     Light light = createDirectionalLight(uLightDirection, uLightColor, uLightIntensity * cloudShade(v_FragPos) * (uShading == 1 || uShading == 4 ? owCaustics(v_FragPos) : 1.0));
