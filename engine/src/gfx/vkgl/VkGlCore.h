@@ -28,7 +28,7 @@
 namespace se::vkgl {
 
 constexpr int kFrames         = 2;
-constexpr int kMaxUnits       = 40;  // texture units
+constexpr int kMaxUnits       = 48;  // texture units
 constexpr int kMaxImageUnits  = 16;
 constexpr int kMaxBufferSlots = 16;  // indexed UBO / SSBO binding points
 constexpr int kMaxAttribs     = 16;
@@ -36,7 +36,7 @@ constexpr int kMaxDrawBuffers = 8;
 
 // glslang shifts each kind of binding so that GL's separate namespaces (texture units, image units,
 // UBO and SSBO binding points) do not collide in the one descriptor set a program has.
-constexpr uint32_t kShiftTexture = 0, kShiftImage = 40, kShiftUbo = 56, kShiftSsbo = 72;
+constexpr uint32_t kShiftTexture = 0, kShiftImage = 48, kShiftUbo = 64, kShiftSsbo = 80;
 
 // Names the backend makes for itself (backbuffer, renderbuffer storage) start here, far from the
 // small numbers glGen* hands out.

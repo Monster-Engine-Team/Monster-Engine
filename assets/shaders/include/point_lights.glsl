@@ -8,6 +8,7 @@
 
 #include "traced_shadow.glsl"
 #include "contact_shadow.glsl"
+#include "light_profile.glsl"
 
 #define MAX_POINT_LIGHTS 256  // (SceneRenderer::kMaxPointLights)
 // Which lamps reach which part of the view (SceneRenderer::BuildLightClusters): the view cut
@@ -32,7 +33,8 @@ layout(std140, binding = 2) uniform PointLightBlock {
     // a lamp that shines all round, in uOmniShadowMap (a cube of depth each). z: 1 for light a
     // surface sends on (PointLightData::Bounce): no shadow at all, sent as from a matte patch
     // facing the spot's direction; 2 + the rest of the cone's share for a beam with a core (a
-    // torch), w then 2 + the cosine of the core's half angle.
+    // torch), w then 2 + the cosine of the core's half angle; 4 + its layer for a spot with a light
+    // profile (light_profile.glsl).
     vec4 uPointLightExtra[MAX_POINT_LIGHTS];
 };
 layout(binding = 25) uniform samplerCubeArrayShadow uOmniShadowMap;
@@ -117,12 +119,14 @@ float omniShadow(int i, vec3 worldPos, vec3 normal, float NoL, out bool sure) {
 
 // How much of light i reaches along `fromLight` (unit, from the light to the point): 1 inside
 // the cone, falling to 0 at its edge over the outer part of the angle. A beam with a core: 1 in
-// the core, the rest of the cone its share of that, falling the same way at each edge.
+// the core, the rest of the cone its share of that, falling the same way at each edge. A spot with
+// a light profile: the profile inside the cone, nothing outside (its edge is the profile's own).
 float spotCone(int i, vec3 fromLight) {
     float w = uPointLightDirCone[i].w;
     if (w < 0.5) return 1.0;
     float c        = dot(uPointLightDirCone[i].xyz, fromLight);
     float cosOuter = w - 2.0;
+    if (uPointLightExtra[i].z > 3.5) return c >= cosOuter ? lightProfile(uPointLightExtra[i].z - 4.0, uPointLightDirCone[i].xyz, fromLight) : 0.0;
     float cosInner = mix(cosOuter, 1.0, 0.45);
     float t        = clamp((c - cosOuter) / max(cosInner - cosOuter, 1e-4), 0.0, 1.0);
     float s        = t * t * (3.0 - 2.0 * t);

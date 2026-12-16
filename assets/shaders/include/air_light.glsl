@@ -9,6 +9,7 @@
 uniform sampler2D      uDepthTexture;    // the scene's depth
 uniform sampler2DArray uShadowCascades;
 layout(binding = 3) uniform sampler2DArrayShadow uSpotShadowMap;
+#include "light_profile.glsl"
 
 uniform mat4  uInvViewProj;
 uniform mat4  uView;
@@ -97,6 +98,7 @@ float cone(int i, vec3 fromLight) {
     if (w < 0.5) return 1.0;
     float c        = dot(uLightDirCone[i].xyz, fromLight);
     float cosOuter = w - 2.0;
+    if (uLightExtra[i].z > 3.5) return c >= cosOuter ? lightProfile(uLightExtra[i].z - 4.0, uLightDirCone[i].xyz, fromLight) : 0.0;  // (as spotCone)
     float cosInner = mix(cosOuter, 1.0, 0.45);
     float t        = clamp((c - cosOuter) / max(cosInner - cosOuter, 1e-4), 0.0, 1.0);
     float s        = t * t * (3.0 - 2.0 * t);

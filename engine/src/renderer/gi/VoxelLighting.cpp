@@ -580,11 +580,24 @@ vec3 sunGlass(vec3 p) {
     return vec3(1.0);
 }
 
+// A lamp's light profile, as light_profile.glsl draws it (SceneRenderer::SetLightProfile).
+layout(binding = 40) uniform sampler2DArray uLightProfiles;
+float lightProfile(float layer, vec3 axis, vec3 fromLight) {
+    float c    = clamp(dot(axis, fromLight), -1.0, 1.0);
+    vec3  side = cross(vec3(0.0, 1.0, 0.0), axis);
+    side       = dot(side, side) > 1e-6 ? normalize(side) : vec3(1.0, 0.0, 0.0);
+    vec3  up   = cross(axis, side);
+    float x = dot(fromLight, side), y = dot(fromLight, up);
+    float turn = abs(x) + abs(y) > 1e-7 ? atan(y, x) : 0.0;
+    return textureLod(uLightProfiles, vec3(acos(c) / 3.14159265, turn / 6.2831853 + 0.5, layer), 0.0).r;
+}
+
 float cone(int i, vec3 fromLight) {
     float w = lamps[i].dirCone.w;
     if (w < 0.5) return 1.0;
     float c        = dot(lamps[i].dirCone.xyz, fromLight);
     float cosOuter = w - 2.0;
+    if (lamps[i].extra.z > 3.5) return c >= cosOuter ? lightProfile(lamps[i].extra.z - 4.0, lamps[i].dirCone.xyz, fromLight) : 0.0;  // (as spotCone)
     float cosInner = mix(cosOuter, 1.0, 0.45);
     float t        = clamp((c - cosOuter) / max(cosInner - cosOuter, 1e-4), 0.0, 1.0);
     float s        = t * t * (3.0 - 2.0 * t);

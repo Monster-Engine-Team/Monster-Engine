@@ -182,6 +182,9 @@ class SceneRenderer {
         // Lights the GI's voxels as well (off: its own direct light only; what the screen's rays
         // find lit by it is still sent on).
         bool    Gi = true;
+        // A spot's light profile (SetLightProfile): its light by direction as a share of Intensity,
+        // inside the cone and nothing outside it (no core, no fade at the cone's edge). -1: none.
+        int     Profile = -1;
     };
     // Spots with a shadow map of their own, drawn every frame (level, props and the characters
     // near them): the first of the list that are spots and ask for one.
@@ -218,6 +221,15 @@ class SceneRenderer {
     // everything that casts a shadow has been submitted).
     void RenderLightPasses();
     void SetPointLights(const std::vector<PointLightData>& lights);
+    // Light profiles (Unreal's IES profiles and its atlas of them, IESTextureManager): a spot's light
+    // by direction, as a share of its Intensity (1 where it is brightest), kLightProfileSize values a
+    // row, as many rows: along a row the angle off the spot's axis, 0 to 180 degrees (value i at
+    // (i + 0.5) / size of that); down the rows the angle round the axis, -180 to 180 degrees the same
+    // way, from the side square to the axis and to world up towards the up square to both
+    // (light_profile.glsl). Read with bilinear filtering, the angle round repeating.
+    static constexpr int kLightProfileSize = 256, kMaxLightProfiles = 32;
+    // Sets profile `layer` (0 to kMaxLightProfiles - 1); false if out of range or not size x size.
+    bool SetLightProfile(int layer, const std::vector<float>& values);
     // Pre-exposure: every light given to this renderer (the sun, the lamps and what they bounce,
     // the sky's maps and numbers, the stars, the air's sun and moon, what glows) is multiplied by
     // it on the way in, so what the picture holds stays near 1 whatever the scene's light is. Its
@@ -500,6 +512,9 @@ class SceneRenderer {
         float     ao       = 1.0f;   // 1: nothing occludes it (also when there is no SSAO)
         float     aoNoise  = 0.0f;   // the occlusion's spread about a plane fitted over the square (grain, not slope)
         float     depthGap = 0.0f;   // the point's distance less the depth buffer's there, m
+        // The world point the depth buffer has at the middle of the pixels read: where the light
+        // read came from (a pixel's middle is up to half a pixel from where the point lands).
+        glm::vec3 sampled{0.0f};
     };
     PointReading ReadPoint(const glm::vec3& world, int r = 2) const;
     
@@ -775,6 +790,7 @@ class SceneRenderer {
     bool                                temporalResolveOn_ = true;
     uint32_t                            probeGiTexture_    = 0;  // what the shaders read as the probes' light this frame
     uint32_t                            probeGiSpecTexture_ = 0; // ... and as their light along the mirrored way
+    uint32_t                            lightProfiles_ = 0;      // SetLightProfile: a 2D array texture, one layer each
     float                               giVoxelSize_ = 0.0f;  // 0: the default
     int                                 giVoxelRes_  = 0;
     std::unique_ptr<class BouncePass> bouncePass_;

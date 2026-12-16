@@ -246,20 +246,24 @@ constexpr const char* kSpotShadowMatrixNames[8] = {"uSpotShadowMatrix[0]", "uSpo
 namespace se {
 
 // A lamp's kind for the shaders (uPointLightExtra.z, uLightExtra.z): 0 a lamp, 1 light a surface
-// sends on (PointLightData::Bounce), 2 + its Spill for a beam with a core; and w, 2 + the cosine
-// of the core's half angle (0: no core).
+// sends on (PointLightData::Bounce), 2 + its Spill for a beam with a core, 4 + its layer for a spot
+// with a light profile; and w, 2 + the cosine of the core's half angle (0: no core).
 // (acos of the dot gave 0.000345 rad between a direction and itself: its dot came out 0.99999994.
 // A still spot then counted as turning every frame, and the GI hurried all the time.)
 float SceneRenderer::LampTurn(const Vector3& a, const Vector3& b) {
     return std::atan2(glm::length(glm::cross(a, b)), glm::dot(a, b));
 }
 
+static bool Profiled(const SceneRenderer::PointLightData& l) {
+    return !l.Bounce && l.Profile >= 0 && l.Profile < SceneRenderer::kMaxLightProfiles && l.ConeCos > -1.0f;
+}
 static float BeamKind(const SceneRenderer::PointLightData& l) {
     if (l.Bounce) return 1.0f;
+    if (Profiled(l)) return 4.0f + static_cast<float>(l.Profile);
     return l.CoreCos > -1.0f && l.ConeCos > -1.0f ? 2.0f + std::clamp(l.Spill, 0.0f, 0.999f) : 0.0f;
 }
 static float BeamCore(const SceneRenderer::PointLightData& l) {
-    return !l.Bounce && l.CoreCos > -1.0f && l.ConeCos > -1.0f ? 2.0f + std::min(std::max(l.CoreCos, l.ConeCos + 1e-4f), 0.9999f) : 0.0f;
+    return !l.Bounce && !Profiled(l) && l.CoreCos > -1.0f && l.ConeCos > -1.0f ? 2.0f + std::min(std::max(l.CoreCos, l.ConeCos + 1e-4f), 0.9999f) : 0.0f;
 }
 
 
@@ -344,6 +348,7 @@ void SceneRenderer::Shutdown() {
     if (glassEmptyVao_ != 0) glDeleteVertexArrays(1, &glassEmptyVao_), glassEmptyVao_ = 0;
     if (glassClosestTex_ != 0) glDeleteTextures(1, &glassClosestTex_), glassClosestTex_ = 0;
     if (glassClosestFbo_ != 0) glDeleteFramebuffers(1, &glassClosestFbo_), glassClosestFbo_ = 0;
+    if (lightProfiles_ != 0) glDeleteTextures(1, &lightProfiles_), lightProfiles_ = 0;
     ReleaseGlassChain();
     for (uint32_t* tex : {&glassShadowColour_, &glassShadowDepth_, &glassShadowNoneColour_, &glassShadowNoneDepth_})
         if (*tex != 0) glDeleteTextures(1, tex), *tex = 0;
@@ -2168,6 +2173,34 @@ void SceneRenderer::SetPointLights(const std::vector<PointLightData>& lights) {
     pointLights_ = lampsGiven_;
     for (PointLightData& l : pointLights_) l.Intensity *= preExposure_;
     ++lampBlockAge_;
+    // The light profiles on their unit for every pass that lights by the lamps (the scene, the air,
+    // the GI's voxels): nothing else takes unit 40.
+    if (lightProfiles_) {
+        glActiveTexture(GL_TEXTURE0 + 40);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, lightProfiles_);
+        glActiveTexture(GL_TEXTURE0);
+    }
+}
+
+bool SceneRenderer::SetLightProfile(int layer, const std::vector<float>& values) {
+    constexpr int n = kLightProfileSize;
+    if (layer < 0 || layer >= kMaxLightProfiles || values.size() != static_cast<size_t>(n) * n) return false;
+    if (!lightProfiles_) {
+        glGenTextures(1, &lightProfiles_);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, lightProfiles_);
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_R32F, n, n, kMaxLightProfiles, 0, GL_RED, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    }
+    glBindTexture(GL_TEXTURE_2D_ARRAY, lightProfiles_);
+    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, n, n, 1, GL_RED, GL_FLOAT, values.data());
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    glActiveTexture(GL_TEXTURE0 + 40);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, lightProfiles_);
+    glActiveTexture(GL_TEXTURE0);
+    return true;
 }
 
 void SceneRenderer::SetPreExposure(float p) {
@@ -5305,6 +5338,9 @@ SceneRenderer::PointReading SceneRenderer::ReadPoint(const glm::vec3& world, int
     const float     own   = -(sceneData_.ViewMatrix * glm::vec4(world, 1.0f)).z;
     out.depthGap = own - there;
     out.hidden   = out.depthGap > 0.02f + 0.01f * own;
+    const glm::vec2 mid((static_cast<float>(x + r) + 0.5f) / static_cast<float>(w) * 2.0f - 1.0f, (static_cast<float>(y + r) + 0.5f) / static_cast<float>(h) * 2.0f - 1.0f);
+    const glm::vec4 back = glm::inverse(sceneData_.view_projection_matrix) * glm::vec4(mid, depth * 2.0f - 1.0f, 1.0f);
+    out.sampled          = glm::vec3(back) / back.w;
 
     if (ssaoPass_ && ssaoTexture_ != 0 && ssaoPass_->GetAOFramebuffer() != 0) {
         glBindFramebuffer(GL_READ_FRAMEBUFFER, ssaoPass_->GetAOFramebuffer());

@@ -349,7 +349,8 @@ std::string StripIndex(const std::string& n) {
 // "vkglsl" (a shader source that parses, so glCompileShader can skip the syntax check).
 // 2: storage blocks' binding points kept under "ssbo:" (version 1 had them under "ubo:").
 // 3: the stages' inputs and outputs matched by name (GetGlslIoMapper), not by declaration order.
-constexpr uint32_t kSpirvCacheVersion = 3;
+// 4: 48 texture units, the image, uniform and storage bindings shifted past them.
+constexpr uint32_t kSpirvCacheVersion = 4;
 constexpr uint32_t kGlslangVersion = GLSLANG_VERSION_MAJOR * 10000 + GLSLANG_VERSION_MINOR * 100 + GLSLANG_VERSION_PATCH;
 
 struct ShaderStats {
