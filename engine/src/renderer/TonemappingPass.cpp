@@ -116,8 +116,9 @@ void TonemappingPass::Adapt(GLuint inputTexture) {
     adaptShader_->setInt("uLogLuminance", 0);
     adaptShader_->setInt("uPrevious", 1);
     adaptShader_->setFloat("uLastMip", static_cast<float>(kLuminanceLastMip));
-    adaptShader_->setFloat("uBlend", 1.0f - std::exp(-dt * 2.5f));      // into the light: about half a second
-    adaptShader_->setFloat("uBlendDown", 1.0f - std::exp(-dt * 1.0f));  // into the dark: slower
+    adaptShader_->setFloat("uBlend", snapNext_ ? 1.0f : 1.0f - std::exp(-dt * 2.5f));      // into the light: about half a second
+    adaptShader_->setFloat("uBlendDown", snapNext_ ? 1.0f : 1.0f - std::exp(-dt * 1.0f));  // into the dark: slower
+    snapNext_ = false;
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, adaptTex_[adaptNow_]);
     RenderQuad();

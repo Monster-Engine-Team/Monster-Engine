@@ -53,6 +53,9 @@ public:
         maxExposure_  = maxExposure;
     }
     bool IsAutoExposure() const { return autoExposure_; }
+    // The next frame's exposure adapted at once to the picture, not eased towards it (a cut, a
+    // level just shown: no seconds of the eye coming round from where it was before).
+    void SnapAdaptation() { snapNext_ = true; }
     // Local exposure (bilateral, as Unreal's): the light of each part of the view (edges kept)
     // brought closer to middle grey, its distance in stops scaled by highlights (over middle grey)
     // and shadows (under it), the detail on it kept. 1 1: off. Needs the auto exposure.
@@ -95,6 +98,7 @@ private:
     GLuint adaptFBO_[2] = {0, 0}, adaptTex_[2] = {0, 0};
     int    adaptNow_ = 0;
     double lastTime_ = -1.0;
+    bool   snapNext_ = false;
 
     GLuint quadVAO_ = 0;
     GLuint quadVBO_ = 0;
