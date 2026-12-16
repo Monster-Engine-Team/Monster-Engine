@@ -277,7 +277,12 @@ void main() {
     // Rough surfaces mirror the screen probes' light (Lumen: above MaxRoughnessToTraceReflections,
     // 0.4, over RoughnessFadeLength, 0.1, the reflection is the probes' light along the mirrored
     // way, times the surface's own share of what it mirrors).
-    if (uHasGI == 1 && uGIFull == 1) {
+    // A body takes its indirect light from the baked probes and the sky, not from the screen probes:
+    // a screen probe on a thin, moving body sees through it (a weapon held in front of the chest
+    // darkened the back in its shape) and its tiles show on it as blocks. Its direct light, the
+    // lamps' and the torches', is as before.
+    const bool screenGi = false;
+    if (screenGi && uHasGI == 1 && uGIFull == 1) {
         vec2  giUv   = clamp(gl_FragCoord.xy / vec2(textureSize(uGISpecMap, 0)), vec2(0.001), vec2(0.999));
         vec2  giDfg  = prefilteredDFG_Karis(shading.NoV, pixel.perceptualRoughness);
         float traced = saturate((0.4 - pixel.perceptualRoughness) / 0.1);
@@ -288,7 +293,7 @@ void main() {
     // (A room's own reflection, where there is one: by the share of its surroundings the surface mirrors, worked out without the table.)
     vec2  dfgRoom       = prefilteredDFG_Karis(shading.NoV, pixel.perceptualRoughness);
     vec3  mirrored      = pixel.f0 * dfgRoom.x + vec3(pixel.f90 * dfgRoom.y);
-    bool  giFull        = uHasGI == 1 && uGIFull == 1;
+    bool  giFull        = screenGi && uHasGI == 1 && uGIFull == 1;
     vec3  indirectLight = indirectWithProbes(giFull ? vec3(0.0) : skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, pixel.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, vec4(0.0), skyOpen);
 
     // Apply AO
@@ -304,7 +309,7 @@ void main() {
     vec3 minAmbient = pixel.diffuseColor * 0.08 * fills;
     indirectLight = max(indirectLight + omniAmbient + rimLight, minAmbient);
 
-    if (uHasGI == 1) {
+    if (screenGi && uHasGI == 1) {
         vec2 screenUV = clamp(gl_FragCoord.xy / vec2(textureSize(uGIMap, 0)), vec2(0.001), vec2(0.999));
         vec4 giSample = texture(uGIMap, screenUV);
         if (giFull) indirectLight += giSample.rgb * pixel.diffuseColor * aoColor * multiBounceAO(giSample.a, min(pixel.diffuseColor, vec3(0.5)));
