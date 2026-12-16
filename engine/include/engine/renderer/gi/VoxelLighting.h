@@ -28,7 +28,6 @@
 namespace se {
 class ClusterRenderer;
 class ComputeShader;
-class GpuMarks;
 namespace gi {
 
 struct VoxelLightingConfig {
@@ -52,8 +51,6 @@ struct VoxelLightingConfig {
 class VoxelLighting {
    public:
     static constexpr int kMaxLevels = 4;
-    // Where Update marks its passes' GPU time (SceneRenderer::GiMarks), or none.
-    GpuMarks* Marks = nullptr;
     // A lamp as point_lights.glsl reads it (pre-exposed): position and range; colour and
     // intensity; the way it points and 2 + its cone's cosine (w 0: all round); its kind and core.
     struct Lamp {

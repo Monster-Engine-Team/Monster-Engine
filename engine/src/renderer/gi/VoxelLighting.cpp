@@ -10,7 +10,6 @@
 #include "engine/Log.h"
 #include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/ComputeShader.h"
-#include "engine/renderer/GpuMarks.h"
 #include "engine/renderer/Texture.h"
 #include "engine/renderer/TextureMaterial.h"
 
@@ -559,7 +558,7 @@ layout(r32ui, binding = 3) uniform readonly uimage3D uGlow;
 layout(r32ui, binding = 4) uniform writeonly uimage3D uOut;
 struct Lamp { vec4 posRange; vec4 color; vec4 dirCone; vec4 extra; };
 layout(std430, binding = 6) readonly buffer VoxL { Lamp lamps[]; };
-uniform int   uLevel, uLampCount, uAtSurface, uMipsOn;
+uniform int   uLevel, uLampCount, uAtSurface;
 uniform vec3  uSunDir, uSunLight;
 uniform float uPre;
 // The sun through glass (sun_shadow.glsl SunThroughGlass, the same maps).
@@ -608,21 +607,8 @@ void main() {
     vec3  centre = uVoxLevel[uLevel].xyz + (vec3(c) + 0.5) * s;
     vec3  glow   = voxUnpack(imageLoad(uGlow, ivec3(c.x, c.y, c.z + zOff)).r) * uPre;
     bool  sun    = dot(uSunLight, uSunLight) > 0.0;
-    // The sides kDownSource sets to the next finer level's mean right after this pass (where that
-    // level lies under this one, the sides one of its eight voxels has): not lit here, their rays
-    // were thrown away. The same test as kDownSource's.
-    uint finer = 0u;
-    if (uMipsOn == 1 && uLevel > 0) {
-        int   k = uLevel - 1;
-        ivec3 g = ivec3(floor((uVoxLevel[uLevel].xyz + vec3(c) * s - uVoxLevel[k].xyz) / uVoxLevel[k].w + 0.5));
-        if (all(greaterThanEqual(g, ivec3(0))) && all(lessThanEqual(g, ivec3(uVoxRes - 2))))
-            for (int i = 0; i < 8; ++i) {
-                ivec3 f = g + ivec3(i & 1, (i >> 1) & 1, i >> 2);
-                finer |= texelFetch(uVoxMask, ivec3(f.x, f.y, f.z + k * uVoxRes), 0).r;
-            }
-    }
     for (int side = 0; side < 6; ++side) {
-        if ((m & (1u << uint(side))) == 0u || (finer & (1u << uint(side))) != 0u) continue;
+        if ((m & (1u << uint(side))) == 0u) continue;
         ivec3 at     = ivec3(c.x + side * uVoxRes, c.y, c.z + zOff);
         vec3  albedo = imageLoad(uAlbedo, at).rgb;
         vec4  nd     = imageLoad(uNormal, at);
@@ -1020,7 +1006,6 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     static const bool atSurface = [] { const char* v = std::getenv("SE_GI_VOXEL_SURFACE"); return !(v && v[0] == '0'); }();
     shade_->SetInt("uAtSurface", atSurface ? 1 : 0);
     shade_->SetInt("uBounceOn", config_.Bounce ? 1 : 0);
-    shade_->SetInt("uMipsOn", config_.Mips ? 1 : 0);
     glActiveTexture(GL_TEXTURE9);
     glBindTexture(GL_TEXTURE_3D, bounceTex_);
     shade_->SetInt("uBounce", 9);
@@ -1138,7 +1123,6 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
         refilled[refills++] = k;
         lastRefilled_ |= 1 << k;
     }
-    if (Marks) Marks->Mark("voxels: fill");
     Store(lampBuf_, lampCapacity_, lamps.data(), lamps.size() * sizeof(Lamp));
     shade_->Bind();
     shade_->SetFloat("uPre", glowOn_ ? preExposure : 0.0f);
@@ -1151,27 +1135,22 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
         for (int i = 0; i < refills; ++i) Light(refilled[i], toSun, sunLight, static_cast<int>(lamps.size()));
     }
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-    if (Marks) Marks->Mark("voxels: light");
     if (config_.Mips) {
         const int r = config_.Resolution;
         down_->Bind();
         BindMarch(*down_, 8);
         glBindImageTexture(4, light_, 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
-        // Made again only where the finer level changed: above the level lit (every level after a
-        // fill). The lit level's own inner sides were left as they were (kShadeSource).
-        for (int k = refills > 0 ? 1 : lastLit_ + 1; k < config_.Levels; ++k) {
+        for (int k = 1; k < config_.Levels; ++k) {
             down_->SetInt("uLevel", k);
             down_->Dispatch(r / 4, r / 4, r / 4);
             glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
         }
     }
-    if (Marks) Marks->Mark("voxels: mips");
     if (config_.Bounce) {
         RunBounce(nextBounce_, 0, glm::ivec3(0));
         bounceExposure_[nextBounce_] = exposure_;
         nextBounce_ = (nextBounce_ + 1) % config_.Levels;
     }
-    if (Marks) Marks->Mark("voxels: bounce");
 }
 
 void VoxelLighting::BindMarch(ComputeShader& shader, int unit) const {
