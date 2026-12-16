@@ -1,5 +1,8 @@
 #include "engine/renderer/PostProcessPipeline.h"
 #include "engine/renderer/GpuMarks.h"
+#include "engine/renderer/StageDump.h"
+
+#include <string>
 #include "engine/renderer/BloomPass.h"
 #include "engine/renderer/ColorGradingPass.h"
 #include "engine/renderer/TonemappingPass.h"
@@ -123,6 +126,7 @@ void PostProcessPipeline::Execute(GLuint sceneTexture, GLuint sceneDepth, GLuint
         
         pass->Execute(currentInput, outputFBO);
         if (Marks) Marks->Mark(pass->GetName());
+        if (!isLastPass && StageDump::Active() && pass->GetName() == std::string("Clouds")) StageDump::Write("clouds", pingPongTextures_[pingPongIndex], GL_TEXTURE_2D, 0, 3);
 
         if (!isLastPass) {
             currentInput = pingPongTextures_[pingPongIndex];
