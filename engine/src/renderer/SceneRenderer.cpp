@@ -833,7 +833,14 @@ void SceneRenderer::RenderLightPasses() {
             }
             const bool clusterGeometry = clusters_ && clusters_->Copies() > 0 && ClusterRenderer::Enabled();
             const bool voxels          = voxelLighting_->Ready() && (clusterGeometry || !plain.empty());
+            // Lamps switched on or off since the last frame: the list grew or shrank at its end (the
+            // game puts the lamps that last a moment there, a shot's flash for one frame). Each level
+            // of voxels lit since the last switch keeps the old light until its turn comes again, so
+            // those are lit again now, with the two finest (what the eye's surroundings read).
+            const size_t lampsKept     = std::min(lampPoses_.size(), pointLights_.size());
+            const bool   lampsSwitched = lampPoses_.size() != pointLights_.size();
             if (voxels) {
+                if (lampsSwitched) voxelLighting_->Relight(3 | voxelLitSinceSwitch_);
                 static thread_local std::vector<gi::VoxelLighting::Lamp> lamps;
                 lamps.clear();
                 for (const PointLightData& l : pointLights_) {
@@ -855,6 +862,7 @@ void SceneRenderer::RenderLightPasses() {
                 voxelLighting_->SetPlain(&plain, plainSignature);
                 voxelLighting_->SetSky(iblData_.PrefilteredCubemap, 0.35f * static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0)), iblData_.Intensity);
                 voxelLighting_->Update(Clusters(), glm::vec3(glm::inverse(sceneData_.ViewMatrix)[3]), -sun.Direction, sun.Color * sun.Intensity, lamps, preExposure_);
+                voxelLitSinceSwitch_ = (lampsSwitched ? 0 : voxelLitSinceSwitch_) | voxelLighting_->LastLitLevels();
             }
             giMarks_.Mark("voxels");
             ScreenProbeGather::Inputs in;
@@ -869,30 +877,40 @@ void SceneRenderer::RenderLightPasses() {
             in.View         = sceneData_.ViewMatrix;
             in.Projection   = sceneData_.ProjectionMatrix;
             in.PrevViewProj = historyViewProj_;
-            // The lamps that moved since the last frame (the same lamps in the same order: else none).
+            // The lamps that moved since the last frame (the same lamps in the same order), and those
+            // switched on or off at the list's end: their light comes or goes at once, as from a lamp
+            // that came from far away (moved by kSwitchedBy).
             {
-                struct Pose {
-                    Vector3 at, dir;
+                constexpr float kSwitchedBy = 1.0e4f;
+                const auto      poseOf      = [](const PointLightData& l) {
+                    const float len = glm::length(l.Direction);
+                    LampPose    p;
+                    p.at    = l.Position;
+                    p.dir   = len > 1e-5f ? l.Direction / len : Vector3(0.0f);
+                    p.range = l.Range;
+                    p.cone  = l.ConeCos <= -1.0f || len < 1e-5f ? -2.0f : std::min(l.ConeCos, 0.9999f);
+                    return p;
                 };
-                static thread_local std::vector<Pose> before;
-                if (before.size() == pointLights_.size()) {
-                    for (size_t i = 0; i < pointLights_.size() && in.MovedCount + 2 <= 8; ++i) {
-                        const PointLightData& l    = pointLights_[i];
-                        const float           len  = glm::length(l.Direction);
-                        const Vector3         dir  = len > 1e-5f ? l.Direction / len : Vector3(0.0f);
-                        const float           by   = glm::length(l.Position - before[i].at);
-                        const float           turn = LampTurn(dir, before[i].dir);
-                        if ((by < 1e-4f && (len < 1e-5f || turn < 1e-4f)) || std::abs(BeamKind(l) - 1.0f) < 0.5f) continue;
-                        const float cone = l.ConeCos <= -1.0f || len < 1e-5f ? -2.0f : std::min(l.ConeCos, 0.9999f);
-                        in.MovedLamps[in.MovedCount++] = {glm::vec4(l.Position, l.Range), glm::vec4(dir, cone), glm::vec4(by, turn, 0.0f, 0.0f)};
-                        in.MovedLamps[in.MovedCount++] = {glm::vec4(before[i].at, l.Range), glm::vec4(before[i].dir, cone), glm::vec4(by, turn, 0.0f, 0.0f)};
-                    }
+                for (size_t i = 0; i < lampsKept && in.MovedCount + 2 <= 8; ++i) {
+                    const PointLightData& l    = pointLights_[i];
+                    const LampPose        now  = poseOf(l);
+                    const LampPose&       was  = lampPoses_[i];
+                    const float           by   = glm::length(now.at - was.at);
+                    const float           turn = LampTurn(now.dir, was.dir);
+                    if ((by < 1e-4f && (now.cone <= -1.5f || turn < 1e-4f)) || std::abs(BeamKind(l) - 1.0f) < 0.5f) continue;
+                    in.MovedLamps[in.MovedCount++] = {glm::vec4(now.at, l.Range), glm::vec4(now.dir, now.cone), glm::vec4(by, turn, 0.0f, 0.0f)};
+                    in.MovedLamps[in.MovedCount++] = {glm::vec4(was.at, l.Range), glm::vec4(was.dir, now.cone), glm::vec4(by, turn, 0.0f, 0.0f)};
                 }
-                before.resize(pointLights_.size());
-                for (size_t i = 0; i < pointLights_.size(); ++i) {
-                    const float len = glm::length(pointLights_[i].Direction);
-                    before[i] = {pointLights_[i].Position, len > 1e-5f ? pointLights_[i].Direction / len : Vector3(0.0f)};
+                for (size_t i = lampsKept; i < pointLights_.size() && in.MovedCount < 8; ++i) {
+                    const LampPose p = poseOf(pointLights_[i]);
+                    in.MovedLamps[in.MovedCount++] = {glm::vec4(p.at, p.range), glm::vec4(p.dir, p.cone), glm::vec4(kSwitchedBy, 0.0f, 0.0f, 0.0f)};
                 }
+                for (size_t i = lampsKept; i < lampPoses_.size() && in.MovedCount < 8; ++i) {
+                    const LampPose& p = lampPoses_[i];
+                    in.MovedLamps[in.MovedCount++] = {glm::vec4(p.at, p.range), glm::vec4(p.dir, p.cone), glm::vec4(kSwitchedBy, 0.0f, 0.0f, 0.0f)};
+                }
+                lampPoses_.resize(pointLights_.size());
+                for (size_t i = 0; i < pointLights_.size(); ++i) lampPoses_[i] = poseOf(pointLights_[i]);
             }
             screenProbes_->Config().StochasticInterpolation = temporalResolveOn_;
             screenProbes_->Marks = &giMarks_;

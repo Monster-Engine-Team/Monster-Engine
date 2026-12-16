@@ -375,15 +375,21 @@ float edgeFade(vec2 uv) { vec2 v = clamp(abs(uv * 2.0 - 1.0) * 5.0 - 4.0, 0.0, 1
 uniform float uMovingSpeed, uMeshReach;
 uniform int   uMovedCount;
 uniform vec4  uMovedPos[8], uMovedDir[8], uMovedBy[8];  // xyz + range; the way it points + its cone's cosine (-2: all round); m and radians it moved
+// (A lamp switched on or off comes as one moved by 1e4 m or more: whether one lit p is kept in
+// lampSwitched.)
+bool lampSwitched = false;
 bool lampMoved(vec3 p) {
+    lampSwitched = false;
+    bool moved   = false;
     for (int i = 0; i < uMovedCount; ++i) {
         vec3  to = p - uMovedPos[i].xyz;
         float d  = length(to);
         if (d >= uMovedPos[i].w) continue;
         if (uMovedDir[i].w > -1.5 && dot(to, uMovedDir[i].xyz) < uMovedDir[i].w * d) continue;
-        if ((uMovedBy[i].x + uMovedBy[i].y * d) / max(d, 1.0) > uMovingSpeed) return true;
+        if ((uMovedBy[i].x + uMovedBy[i].y * d) / max(d, 1.0) > uMovingSpeed) moved = true;
+        if (uMovedBy[i].x >= 1.0e3) lampSwitched = true;
     }
-    return false;
+    return moved;
 }
 uniform usampler2D  uRayInfo;
 uniform samplerCube uSky;
@@ -401,7 +407,7 @@ void main() {
     if (pp.w <= 0.0) { imageStore(uRays, at, vec4(0.0)); return; }
     vec4 pn = texelFetch(uProbeNormal, probe, 0);
     vec3 n  = pn.xyz;
-    bool moving = false;
+    bool moving = false, switched = false;
     vec2  texel;
     float mip;
     rayInfo(texelFetch(uRayInfo, at, 0).r, texel, mip);
@@ -458,7 +464,8 @@ void main() {
                 light = textureLod(uHistory, old, 0.0).rgb * uHistoryScale;
                 dist  = th;
                 done  = !any(isnan(light)) && !any(isinf(light));
-                moving = abs(pn.w - length(by)) / max(pp.w, 1.0) > uMovingSpeed || lampMoved(o + d * th);
+                moving   = lampMoved(o + d * th) || abs(pn.w - length(by)) / max(pp.w, 1.0) > uMovingSpeed;
+                switched = lampSwitched;
             }
         }
         break;
@@ -488,7 +495,8 @@ void main() {
             light = uCone == 1 ? voxRadianceCone(lv, cell, inside, d, tanHalf * th) : voxRadiance(lv, cell, d);
             dist  = th;
             done  = true, src = 2;
-            moving = lampMoved(inside) || (pp.w < 40.0 && th <= uMeshReach && pn.w / max(pp.w, 1.0) > uMovingSpeed);
+            moving   = lampMoved(inside) || (pp.w < 40.0 && th <= uMeshReach && pn.w / max(pp.w, 1.0) > uMovingSpeed);
+            switched = lampSwitched;
         } else if (cache) {
             light = cached, dist = uMaxDistance, done = true, src = 3;
         }
@@ -503,7 +511,8 @@ void main() {
     imageStore(uRays, at, vec4(max(light, vec3(0.0)), max(dist, 1e-3)));
     imageStore(uSourceOut, at, vec4(float(src) / 4.0));
     if (uStatsOn == 1) atomicAdd(uStats[10 + src], 1u);
-    if (moving) imageStore(uMovingOut, at, vec4(1.0));
+    // (1: its light is from a lamp switched on or off; 0.5: changing otherwise)
+    if (moving) imageStore(uMovingOut, at, vec4(switched ? 1.0 : 0.5));
 }
 )";
 
@@ -572,7 +581,7 @@ void main() {
     barrier();
     if (gl_LocalInvocationIndex == 0u) {
         float mv = 0.0;
-        for (int j = 0; j < 64; ++j) mv += sMove[j];
+        for (int j = 0; j < 64; ++j) mv += sMove[j] > 0.25 ? 1.0 : 0.0;
         imageStore(uOut, probe, vec4(mv / 64.0));
     }
 }
@@ -649,10 +658,11 @@ void main() {
         vec3 c = vec3(0.0);
         for (int j = 0; j < 64; ++j) c += sPart[j][index];
         bool none = texelFetch(uProbePos, probe, 0).w <= 0.0;
-        // (alpha: the share of the probe's rays whose light is changing, Lumen's ScreenProbeMoving)
-        float mv = 0.0;
-        for (int j = 0; j < 64; ++j) mv += sMove[j];
-        imageStore(uSH, probe * 3 + ivec2(int(index) % 3, int(index) / 3), vec4(none ? vec3(0.0) : c * (4.0 * kPi / 64.0), none ? 0.0 : mv / 64.0));
+        // (alpha: the share of the probe's rays whose light is changing, Lumen's ScreenProbeMoving;
+        // the second texel's: the share whose light is from a lamp switched on or off)
+        float mv = 0.0, sw = 0.0;
+        for (int j = 0; j < 64; ++j) mv += sMove[j] > 0.25 ? 1.0 : 0.0, sw += sMove[j] > 0.75 ? 1.0 : 0.0;
+        imageStore(uSH, probe * 3 + ivec2(int(index) % 3, int(index) / 3), vec4(none ? vec3(0.0) : c * (4.0 * kPi / 64.0), none ? 0.0 : (index == 1u ? sw : mv) / 64.0));
     }
 }
 )";
@@ -700,7 +710,7 @@ void main() {
     ivec2 p0    = min(c / uTile, max(uProbes - 2, ivec2(0)));
     vec2  f     = clamp(vec2(c - p0 * uTile + 1) / float(uTile + 2), 0.0, 1.0);
     vec3  sum = vec3(0.0), loose = vec3(0.0);
-    float ws = 0.0, wl = 0.0, mv = 0.0, ml = 0.0;
+    float ws = 0.0, wl = 0.0, mv = 0.0, ml = 0.0, sw = 0.0, sl = 0.0;
     // One probe of the four, picked by its weight (Lumen's r.Lumen.ScreenProbeGather.StochasticInterpolation):
     // the weights first, then one draw. What is left is noise a pixel wide, for the history here and
     // the picture's own temporal resolve to average, where four probes mixed left it a tile wide.
@@ -748,13 +758,13 @@ void main() {
     for (int c = 0; c < 4; ++c) {
         if (bw[c] <= 0.0 || (only >= 0 && c != only)) continue;
         ivec2 q = qc[c];
-        float m = texelFetch(uSH, q * 3, 0).a;
+        float m = texelFetch(uSH, q * 3, 0).a, s = texelFetch(uSH, q * 3 + ivec2(1, 0), 0).a;
         vec3  e = irradiance(q, n);
         // (the one probe drawn stands for them all: by the whole weight)
         float k = only >= 0 ? ws : kw[c], b = only >= 0 ? wl : bw[c];
         vec3  es = irradiance(q, mirrorWay);
-        sum += e * k, mv += m * k, sumS += es * k;
-        loose += e * b, ml += m * b, looseS += es * b;
+        sum += e * k, mv += m * k, sw += s * k, sumS += es * k;
+        loose += e * b, ml += m * b, sl += s * b, looseS += es * b;
     }
     // (None on its plane: the probes around as they are, rather than nothing.)
     vec3 e = ws > 0.01 ? sum / ws : (wl > 0.0 ? loose / wl : vec3(0.0));
@@ -764,7 +774,8 @@ void main() {
     }
     // (alpha: how much of the pixel's light is changing, from its probes)
     imageStore(uOut, px, vec4(e / kPi, ws > 0.01 ? mv / ws : (wl > 0.0 ? ml / wl : 0.0)));
-    imageStore(uOutSpec, px, vec4((ws > 0.01 ? sumS / ws : (wl > 0.0 ? looseS / wl : vec3(0.0))) / kPi, 1.0));
+    // (the reflection's alpha: how much is from a lamp switched on or off)
+    imageStore(uOutSpec, px, vec4((ws > 0.01 ? sumS / ws : (wl > 0.0 ? looseS / wl : vec3(0.0))) / kPi, ws > 0.01 ? sw / ws : (wl > 0.0 ? sl / wl : 0.0)));
 }
 )";
 
@@ -852,6 +863,7 @@ uniform int   uBorrow;
 uniform vec2  uProj;
 uniform ivec2 uScreen;
 uniform float uHistoryScale, uHistoryDistance, uFastFraction, uMaxFast;
+uniform int   uCutSwitched;
 uniform vec3  uEye;
 uniform int   uMaxFrames, uHistoryValid;
 void main() {
@@ -875,7 +887,8 @@ void main() {
     float ahead = uProj.y / (depth * 2.0 - 1.0 + uProj.x);
     vec4  nowM  = texelFetch(uNow, px, 0);
     vec3  now   = nowM.rgb;
-    vec3  had   = vec3(0.0), hadS = vec3(0.0), nowS = texelFetch(uNowSpec, px, 0).rgb;
+    vec4  nowSM = texelFetch(uNowSpec, px, 0);
+    vec3  had   = vec3(0.0), hadS = vec3(0.0), nowS = nowSM.rgb;
     float frames = 0.0, ws = 0.0, aoHad = 0.0, fastHad = 0.0;
     // Where the light is changing the history is cut short (Lumen's fast update mode): by the share of
     // the pixel's light that is changing over FractionOfLightingMovingForFastUpdateMode, no more than
@@ -951,6 +964,12 @@ void main() {
         kept = min(floor(frames / ws + 0.5), float(uMaxFrames));
         fast = max(fast, min(fastHad / ws, uMaxFast));
         kept = min(kept, (1.0 - fast) * float(uMaxFrames));
+        // Light from a lamp switched on or off (a shot's flash, for one frame): what the history holds
+        // is another light, not the same one moved, so it is cut by the same share but with no frame
+        // kept at the most. (Lumen keeps a frame where the light moves, MaxFastUpdateModeAmount: a
+        // flash's bounce stayed half the next frame and a tenth four frames on.)
+        float gone = uCutSwitched == 1 ? clamp((clamp(nowSM.a / uFastFraction, 0.0, 1.0) - 0.2) / 0.8, 0.0, 1.0) : 0.0;
+        kept = min(kept, (1.0 - gone) * float(uMaxFrames));
         result = mix(had * uHistoryScale, now, 1.0 / (1.0 + kept));
         changed = abs(spLum(result) - spLum(had * uHistoryScale)) / max(spLum(had * uHistoryScale), 0.02);
         nowS   = mix(hadS / ws * uHistoryScale, nowS, 1.0 / (1.0 + kept));
@@ -1518,6 +1537,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     temporal_->SetFloat("uHistoryDistance", config_.HistoryDistance);
     temporal_->SetFloat("uFastFraction", config_.FastFraction);
     temporal_->SetFloat("uMaxFast", config_.FastUpdate ? config_.MaxFast : 0.0f);
+    temporal_->SetInt("uCutSwitched", config_.FastUpdate && config_.CutSwitched ? 1 : 0);
     temporal_->SetVec3("uEye", glm::vec3(glm::inverse(in.View)[3]));
     glUniform1ui(glGetUniformLocation(temporal_->GetID(), "uFrame"), frame_);
     glUniform2i(glGetUniformLocation(temporal_->GetID(), "uScreen"), width, height);

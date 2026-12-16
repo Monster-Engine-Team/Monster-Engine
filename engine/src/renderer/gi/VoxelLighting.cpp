@@ -1094,7 +1094,7 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     exposure_ = preExposure;
     if (clusters.BucketCount() != matCount_) Materials(clusters);
     lastClusters_ = 0;
-    lastRefilled_ = 0, lastLit_ = -1;
+    lastRefilled_ = 0, lastLit_ = -1, lastLitLevels_ = 0;
     lastPlain_ = 0;
     if (frozen_) {
         bool all = true;
@@ -1129,11 +1129,16 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     const glm::vec3 toSun = glm::length(sunDir) > 1e-6f ? glm::normalize(sunDir) : glm::vec3(0.0f, 1.0f, 0.0f);
     if (refills == 0) {
         Light(nextLight_, toSun, sunLight, static_cast<int>(lamps.size()));
-        lastLit_   = nextLight_;
-        nextLight_ = (nextLight_ + 1) % config_.Levels;
+        lastLit_       = nextLight_;
+        lastLitLevels_ = 1 << nextLight_;
+        nextLight_     = (nextLight_ + 1) % config_.Levels;
     } else {
         for (int i = 0; i < refills; ++i) Light(refilled[i], toSun, sunLight, static_cast<int>(lamps.size()));
+        lastLitLevels_ = lastRefilled_;
     }
+    for (int k = 0; k < config_.Levels; ++k)
+        if ((relight_ >> k & 1) && !(lastLitLevels_ >> k & 1)) Light(k, toSun, sunLight, static_cast<int>(lamps.size())), lastLitLevels_ |= 1 << k;
+    relight_ = 0;
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     if (config_.Mips) {
         const int r = config_.Resolution;

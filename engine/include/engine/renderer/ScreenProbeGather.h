@@ -79,6 +79,9 @@ struct ScreenProbeConfig {
     // against 0.87 of the beam alone) and its old light 0.45 % off where it had been 0.81 %
     // (game's render_checks trail_body and torch_gi).
     float MaxFast      = 0.9f;
+    // Where the light is from a lamp switched on or off (Inputs::MovedLamps moved by 1e4 m or more) the
+    // history is cut by the same share with no frame kept at the most: false, as a lamp that moved.
+    bool CutSwitched = true;
     // A pixel's history is lost where the depth there differs from the one expected by more than
     // this of it, raised at grazing angles by 1 / cos and by a random 0.5 to 1.5 each pixel and frame
     // (r.Lumen.ScreenProbeGather.Temporal.DistanceThreshold and Lumen's use of it).

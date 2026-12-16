@@ -126,6 +126,11 @@ class VoxelLighting {
     // The last update: the levels filled again (bit k: level k) and the level lit alone (-1: none).
     int LastRefilled() const { return lastRefilled_; }
     int LastLit() const { return lastLit_; }
+    // Levels to light again at the next update besides the one lit by turn (bit k: level k): a lamp
+    // switched on or off, whose light a level lit before would keep until its turn came again.
+    void Relight(int levels) { relight_ |= levels; }
+    // The levels the last update lit, by turn, filled or asked (bit k: level k).
+    int LastLitLevels() const { return lastLitLevels_; }
 
    private:
     void Fill(ClusterRenderer& clusters, int level);
@@ -143,7 +148,7 @@ class VoxelLighting {
 
     VoxelLightingConfig config_;
     bool                ready_ = false, glowOn_ = true, frozen_ = false;
-    int                 lastRefilled_ = 0, lastLit_ = -1;
+    int                 lastRefilled_ = 0, lastLit_ = -1, relight_ = 0, lastLitLevels_ = 0;
     uint32_t            mask_ = 0, albedo_ = 0, normal_ = 0, light_ = 0, glow_ = 0;  // 3D textures
     uint32_t            dist_ = 0, distWork_[2] = {0, 0};
     uint32_t            workBuf_ = 0, matBuf_ = 0, lampBuf_ = 0;

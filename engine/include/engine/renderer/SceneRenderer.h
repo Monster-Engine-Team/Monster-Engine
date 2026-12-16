@@ -758,6 +758,14 @@ class SceneRenderer {
     float    historyPreExposure_ = 1.0f;  // the pre-exposure the history picture was drawn at
     std::unique_ptr<ScreenProbeGather>  screenProbes_;
     std::unique_ptr<gi::VoxelLighting>  voxelLighting_;
+    // The lamps as the GI last saw them, in the order given (the same lamp at the same place in the
+    // list: else it moved), and the voxel levels lit since a lamp was last switched on or off.
+    struct LampPose {
+        Vector3 at{0.0f}, dir{0.0f};
+        float   range = 0.0f, cone = -2.0f;
+    };
+    std::vector<LampPose> lampPoses_;
+    int                   voxelLitSinceSwitch_ = 0;
     std::unique_ptr<gi::FogGiVolume>    fogGi_;
     bool                                fogGiOn_ = true, fogGiReady_ = false;
     std::unique_ptr<class TemporalResolve> temporalResolve_, temporalResolveSpec_, taaResolve_, viewResolve_;
