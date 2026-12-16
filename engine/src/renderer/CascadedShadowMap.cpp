@@ -6,6 +6,9 @@
 #include "engine/Camera.h"
 #include "engine/Log.h"
 
+#include <cmath>
+#include <cstdlib>
+
 namespace se {
 
 CascadedShadowMap::~CascadedShadowMap() {
@@ -61,6 +64,10 @@ void CascadedShadowMap::Shutdown() {
         glDeleteTextures(1, &shadowTextureArray_);
         shadowTextureArray_ = 0;
     }
+    if (cacheArray_) {
+        glDeleteTextures(1, &cacheArray_);
+        cacheArray_ = 0;
+    }
     initialized_ = false;
 }
 
@@ -70,10 +77,24 @@ void CascadedShadowMap::BeginShadowPass() {
     glViewport(0, 0, resolution_, resolution_);
 }
 
-void CascadedShadowMap::BeginCascade(int cascadeIndex) {
+void CascadedShadowMap::BeginCascade(int cascadeIndex, bool clear) {
     if (!initialized_ || cascadeIndex < 0 || cascadeIndex >= CASCADE_COUNT) return;
     glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, shadowTextureArray_, 0, cascadeIndex);
-    glClear(GL_DEPTH_BUFFER_BIT);
+    if (clear) glClear(GL_DEPTH_BUFFER_BIT);
+}
+
+uint32_t CascadedShadowMap::GetCacheArray() {
+    if (!initialized_ || cacheArray_) return cacheArray_;
+    glGenTextures(1, &cacheArray_);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, cacheArray_);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, resolution_, resolution_, CASCADE_COUNT, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    return cacheArray_;
 }
 
 void CascadedShadowMap::EndShadowPass() {
@@ -125,9 +146,18 @@ glm::mat4 CascadedShadowMap::CalculateLightSpaceMatrix(const Camera& camera, con
     
     // Create light view matrix
     glm::vec3 up = glm::abs(lightDir.y) < 0.999f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(0.0f, 0.0f, 1.0f);
-    // Position light far away to catch tall casters
-    glm::vec3 lightPos = center - lightDir * 200.0f; 
-    glm::mat4 lightView = glm::lookAt(lightPos, center, up);
+    // Position light far away to catch tall casters. Placed along the sun at whole steps of 32 m
+    // (its depth range, 800 m, holds that): a cascade that moves only across the sun keeps its
+    // depths, and the sun cache's map is copied as it is (SceneRenderer::SunCacheSlot).
+    // SE_SUN_STEP=0: where the slice's middle is, as before.
+    static const bool stepped = [] {
+        const char* v = std::getenv("SE_SUN_STEP");
+        return !(v && v[0] == '0');
+    }();
+    const float     along    = glm::dot(center, lightDir);
+    const glm::vec3 anchor   = stepped ? center + lightDir * (std::round(along / 32.0f) * 32.0f - along) : center;
+    glm::vec3       lightPos = anchor - lightDir * 200.0f;
+    glm::mat4 lightView = glm::lookAt(lightPos, anchor, up);
     
     // Create orthographic projection based on sphere radius
     // This makes the projection invariant to camera rotation

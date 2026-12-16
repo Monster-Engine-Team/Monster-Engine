@@ -1017,6 +1017,37 @@ class SceneRenderer {
     bool visualizeCascades_ = false;
     int debugMode_ = 0;  // 0=off, 1=AO, 2=Normals, 3=Roughness, 4=Metallic
     bool RenderCSMPass();  // false: the cascades were not drawn this frame
+    // The sun's cascades kept from frame to frame, as Unreal's r.Shadow.CSMCaching keeps them: each
+    // cascade's map of what stays put (the level's meshes, the batches' copies) is kept in the
+    // cascade map's cache layer, and each frame copied back (scrolled by the texels the cascade moved
+    // on its grid; its depths do not move: CascadedShadowMap), the strip it scrolled in and the tiles
+    // where something changed drawn again (Unreal's scrolling draws the strip; it draws the whole
+    // cache again where we draw the tiles), and what moves drawn over it. Drawn again whole when the
+    // sun turns, the cascade's size changes, it moves past a quarter of its map, or the casters' reach
+    // leaves the band it was drawn with. SE_SUN_CACHE=0: every frame drawn whole.
+    struct SunCacheItem {
+        uint64_t  key;
+        glm::vec4 sphere;  // w < 0: no bounds known
+    };
+    struct SunCacheSlot {
+        bool      valid = false;
+        glm::mat4 matrix{1.0f};  // the cache layer's texels are where this one put them
+        glm::vec3 dir{0.0f};
+        float     radius = 0.0f, lo = 0.0f, hi = 0.0f;  // the band along the sun its casters were kept from
+        int       res = 0;
+        // What stays put in the cascade, in triangles, when it was last drawn whole; kept only past
+        // SE_SUN_CACHE_MIN of them (the copy back costs 0.2 ms a cascade: under it, drawing them is cheaper).
+        uint64_t  triangles = 0;
+        bool      worth     = false;
+    };
+    void                      PrepareSunCache();
+    std::vector<SunCacheItem> sunItems_, sunItemsWere_;
+    std::vector<glm::vec4>    sunChanged_;  // the spheres of what came or went since the last frame
+    bool                      sunUnbounded_ = false;  // ... one of them with no bounds
+    SunCacheSlot              sunCache_[4];
+    uint64_t                  sunCacheCounts_[5] = {};  // cascades kept as they were, patched, drawn again; tiles' rectangles drawn; drawn whole as before (not worth keeping)
+    uint64_t                  sunCacheTriangles_[4] = {}, sunCacheFrames_ = 0;  // what stays put in each cascade, summed over the frames
+    uint64_t                  sunCacheWhy_[9]    = {};  // why drawn again (RenderCSMPass)
     
     // Post-Processing Pipeline
     std::unique_ptr<PostProcessPipeline> postProcessPipeline_;

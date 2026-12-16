@@ -323,6 +323,17 @@ void SceneRenderer::Init() {
 }
 
 void SceneRenderer::Shutdown() {
+    if (sunCacheFrames_ > 0)
+        std::printf("## sun cascades: what stays put, triangles a frame: %.0f %.0f %.0f %.0f; drawn whole as before %llu\n", double(sunCacheTriangles_[0]) / double(sunCacheFrames_),
+                    double(sunCacheTriangles_[1]) / double(sunCacheFrames_), double(sunCacheTriangles_[2]) / double(sunCacheFrames_), double(sunCacheTriangles_[3]) / double(sunCacheFrames_),
+                    static_cast<unsigned long long>(sunCacheCounts_[4]));
+    if (sunCacheCounts_[0] + sunCacheCounts_[1] + sunCacheCounts_[2] > 0)
+        std::printf("## sun cache: cascades kept %llu, patched %llu, drawn again %llu (first %llu, sun or size %llu, reach %llu, unbounded %llu, off grid %llu, moved %llu, tiles %llu, rectangles %llu, depth step %llu); rectangles drawn %llu\n",
+                    static_cast<unsigned long long>(sunCacheCounts_[0]), static_cast<unsigned long long>(sunCacheCounts_[1]), static_cast<unsigned long long>(sunCacheCounts_[2]),
+                    static_cast<unsigned long long>(sunCacheWhy_[0]), static_cast<unsigned long long>(sunCacheWhy_[1]), static_cast<unsigned long long>(sunCacheWhy_[2]),
+                    static_cast<unsigned long long>(sunCacheWhy_[3]), static_cast<unsigned long long>(sunCacheWhy_[4]), static_cast<unsigned long long>(sunCacheWhy_[5]),
+                    static_cast<unsigned long long>(sunCacheWhy_[6]), static_cast<unsigned long long>(sunCacheWhy_[7]), static_cast<unsigned long long>(sunCacheWhy_[8]),
+                    static_cast<unsigned long long>(sunCacheCounts_[3]));
     for (BatchView* v : {&batchAll_, &batchCamera_, &batchCascade_})
         if (v->buffer != 0) glDeleteBuffers(1, &v->buffer), v->buffer = 0;
     depthSpan_.Release(), sceneSpan_.Release(), afterSpan_.Release(), prepassSpan_.Release(), localGiSpan_.Release(), glassSpan_.Release(), glassShadowSpan_.Release();
@@ -1739,6 +1750,15 @@ bool OffScreen(const S& s, const Frustum& view) {
 // sides, and not beyond its far end (nothing there is between the light and what it lights). What
 // is nearer the light than its near end is kept: the near end is where the view was put, not where
 // casters stop.
+// What the sun cache keeps (SceneRenderer::SunCacheSlot): the batches' copies, and the meshes drawn
+// where they are (no transform of their own: the lamps' shadow cache's rule). Anything else, a
+// prop, a car, a door, what a character holds, moves, and is drawn over the cache each frame: a
+// change of one of those without known bounds had every cascade drawn again each frame.
+template <class S>
+bool StaysPut(const S& s) {
+    return s.Batch >= 0 || (s.Cluster < 0 && std::abs(s.Transform[3][0]) + std::abs(s.Transform[3][1]) + std::abs(s.Transform[3][2]) < 1e-6f);
+}
+
 bool InLightView(const glm::mat4& m, const glm::vec3& centre, float radius) {
     const glm::vec4 c  = m * glm::vec4(centre, 1.0f);
     const float     rx = radius * glm::length(glm::vec3(m[0][0], m[1][0], m[2][0]));
@@ -4394,6 +4414,57 @@ void SceneRenderer::RenderSkybox() {
     glDepthFunc(GL_LESS);
 }
 
+void SceneRenderer::PrepareSunCache() {
+    sunItemsWere_.swap(sunItems_);
+    sunItems_.clear();
+    sunChanged_.clear();
+    sunUnbounded_ = false;
+    auto add = [](uint64_t h, const void* p, size_t bytes) {
+        const auto* w = static_cast<const uint32_t*>(p);
+        for (size_t k = 0; k < bytes / 4; ++k) {
+            h ^= w[k];
+            h *= 0x100000001B3ull;
+            h ^= h >> 29;
+        }
+        return h;
+    };
+    for (const auto& s : sceneData_.Submissions) {
+        if (!s.CastsShadows || !s.vertex_array || !StaysPut(s) || PassesSun(s)) continue;
+        const void* what[3] = {s.vertex_array.get(), s.material.get(), s.textureMaterial.get()};
+        const float cut     = s.textureMaterial ? s.textureMaterial->AlphaCutoff : 0.0f;
+        uint64_t    base    = add(0xCBF29CE484222325ull, what, sizeof what);
+        base                = add(base, &cut, sizeof cut);
+        if (s.Batch < 0) {
+            uint64_t key = add(base, &s.Transform, sizeof s.Transform);
+            key          = add(key, &s.LodFade, sizeof s.LodFade);
+            sunItems_.push_back({key, s.BoundsKnown ? glm::vec4(s.Center, s.BoundingRadius) : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f)});
+            continue;
+        }
+        const BatchRun& run = batches_[static_cast<size_t>(s.Batch)];
+        if (!run.casts) continue;
+        for (uint32_t k = run.first; k < run.first + run.count; ++k) {
+            // (An impostor's picture for the eye, [1][3] and [2][3], changes as the eye sways; the
+            // shadows' shaders read only the fade, [0][3]: the forest's cascades were drawn again
+            // every frame for it.)
+            glm::mat4 m = batchTransforms_[k];
+            m[1][3] = m[2][3] = 0.0f;
+            sunItems_.push_back({add(base, &m, sizeof m), batchSpheres_[k]});
+        }
+    }
+    std::sort(sunItems_.begin(), sunItems_.end(), [](const SunCacheItem& a, const SunCacheItem& b) { return a.key < b.key; });
+    // What is in one list and not the other (each key as often as it is in each).
+    size_t a = 0, b = 0;
+    auto   changed = [&](const SunCacheItem& it) {
+        sunChanged_.push_back(it.sphere);
+        sunUnbounded_ = sunUnbounded_ || it.sphere.w < 0.0f;
+    };
+    while (a < sunItems_.size() || b < sunItemsWere_.size()) {
+        if (b == sunItemsWere_.size() || (a < sunItems_.size() && sunItems_[a].key < sunItemsWere_[b].key)) changed(sunItems_[a++]);
+        else if (a == sunItems_.size() || sunItemsWere_[b].key < sunItems_[a].key) changed(sunItemsWere_[b++]);
+        else ++a, ++b;
+    }
+}
+
 bool SceneRenderer::RenderCSMPass() {
     static int csmLogCount = 0;
     
@@ -4479,30 +4550,38 @@ bool SceneRenderer::RenderCSMPass() {
     csm_->BeginShadowPass();
     
     // Render each cascade
+    static const bool sunCacheAsked = [] {
+        const char* v = std::getenv("SE_SUN_CACHE");
+        return !(v && v[0] == '0');
+    }();
+    const bool sunCache = sunCacheAsked && cascadeCulling_ && csm_->GetCacheArray() != 0;
+    if (sunCache) PrepareSunCache();
+    else
+        for (SunCacheSlot& slot : sunCache_) slot.valid = false;
     for (int cascade = 0; cascade < CASCADE_COUNT; cascade++) {
-        csm_->BeginCascade(cascade);
-        
         glm::mat4 lightSpaceMatrix = csm_->GetCascadeMatrix(cascade);
         const CascadeData& slice   = csm_->GetCascade(cascade);
         auto casts = [&](const glm::vec3& centre, float radius) {
             return !cascadeCulling_ || (InLightView(lightSpaceMatrix, centre, radius) && withinReach(slice, centre, radius));
         };
-        // The batches' copies this cascade holds, each by its own sphere.
-        if (!batches_.empty())
-            CullBatches(batchCascade_, [&](const glm::vec4& c) { return casts(glm::vec3(c), c.w); }, true);
         auto copies = [&](const Submission& s) { return s.Batch < 0 ? 1u : batchCascade_.runs[static_cast<size_t>(s.Batch)].count; };
-        
-        // Render regular submissions
-        if (sceneData_.ShadowShader) {
+        uint64_t stays = 0;  // what stays put drawn into this cascade this frame, in triangles
+        auto     count = [&](const Submission& s) {
+            if (StaysPut(s) && s.vertex_array->GetIndexBuffer()) stays += static_cast<uint64_t>(s.vertex_array->GetIndexBuffer()->GetCount() / 3) * copies(s);
+        };
+        // The submissions kept by `keep`: which 0 all of them, 1 those that stay put (StaysPut), 2 the rest.
+        auto drawSubmissions = [&](int which, const std::function<bool(const glm::vec3&, float)>& keep) {
+            if (!sceneData_.ShadowShader) return;
             Shader* bound     = nullptr;
             bool    anyCutout = false;
             for (const auto& submission : sceneData_.Submissions) {
                 if (!submission.CastsShadows) continue;
                 if (!submission.vertex_array) continue;
+                if (which != 0 && StaysPut(submission) != (which == 1)) continue;
                 if (PassesSun(submission)) continue;  // (RenderGlassShadows)
                 // (Only what can shadow what this cascade holds: drawn into all four, every
                 // caster was drawn four times over.)
-                if (submission.BoundsKnown && !casts(submission.Center, submission.BoundingRadius)) {
+                if (submission.BoundsKnown && !keep(submission.Center, submission.BoundingRadius)) {
                     ++stats_.CascadeCulled;
                     continue;
                 }
@@ -4511,6 +4590,7 @@ bool SceneRenderer::RenderCSMPass() {
                     continue;
                 }
                 stats_.CascadeCasters += copies(submission);
+                count(submission);
                 Shader& shader = ShaderFor(*sceneData_.ShadowShader, submission);
                 if (&shader != bound) {
                     shader.bind();
@@ -4523,8 +4603,11 @@ bool SceneRenderer::RenderCSMPass() {
             if (anyCutout) {
                 for (const auto& submission : sceneData_.Submissions) {
                     if (!submission.CastsShadows || !submission.vertex_array || !IsCutout(submission)) continue;
-                    if (submission.BoundsKnown && !casts(submission.Center, submission.BoundingRadius)) continue;
+                    if (which != 0 && StaysPut(submission) != (which == 1)) continue;
+                    if (PassesSun(submission)) continue;
+                    if (submission.BoundsKnown && !keep(submission.Center, submission.BoundingRadius)) continue;
                     stats_.CascadeCasters += copies(submission);
+                    count(submission);
                     Shader& cut = ShaderFor(*sceneData_.CutoutShadowShader, submission);
                     if (&cut != bound) {
                         cut.bind();
@@ -4536,57 +4619,235 @@ bool SceneRenderer::RenderCSMPass() {
                     DrawGeometry(cut, submission, &batchCascade_);
                 }
             }
-        }
-        
+        };
+        auto cullBatches = [&](const std::function<bool(const glm::vec3&, float)>& keep) {
+            if (!batches_.empty()) CullBatches(batchCascade_, [&](const glm::vec4& c) { return keep(glm::vec3(c), c.w); }, true);
+        };
+        // What moves: the instanced meshes and the characters.
+        auto drawMoving = [&]() {
         // Render instanced submissions
         if (!instancedSubmissions_.empty() && sceneData_.InstancedShadowShader) {
             sceneData_.InstancedShadowShader->bind();
             sceneData_.InstancedShadowShader->setMat4("uLightSpaceMatrix", lightSpaceMatrix);
-            
+
             for (const auto& instanced : instancedSubmissions_) {
                 if (!instanced.castsShadows) continue;
                 if (!instanced.instancedMesh) continue;
-                
+
                 auto va = instanced.instancedMesh->GetVertexArray();
                 if (!va) continue;
-                
+
                 uint32_t instanceCount = instanced.instancedMesh->GetInstanceCount();
                 if (instanceCount == 0) continue;
-                
+
             RenderCommand::DrawIndexedInstanced(va.get(), instanceCount);
             }
         }
-        
+
         // Render skinned model submissions
         if (!skinnedSubmissions_.empty() && sceneData_.SkinnedShadowShader) {
             sceneData_.SkinnedShadowShader->bind();
             sceneData_.SkinnedShadowShader->setMat4("uLightSpaceMatrix", lightSpaceMatrix);
-            
+
             for (const auto& skinned : skinnedSubmissions_) {
                 if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
-                
+
                 static int skinnedDrawLog = 0;
                 if (skinnedDrawLog++ < 20) {
-                    printf("[CSM] Drawing skinned mesh: vao=%u, indices=%u, bones=%zu\n", 
+                    printf("[CSM] Drawing skinned mesh: vao=%u, indices=%u, bones=%zu\n",
                         skinned.vaoId, skinned.indexCount, skinned.boneMatrices.size());
                 }
-                
+
                 sceneData_.SkinnedShadowShader->setMat4("uModel", skinned.transform);
                 sceneData_.SkinnedShadowShader->setInt("uHasBones", skinned.hasBones ? 1 : 0);
-                
+
                 if (skinned.hasBones && !skinned.boneMatrices.empty()) {
                     sceneData_.SkinnedShadowShader->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
                 }
-                
+
                 // Draw using raw GL since SkinnedMesh doesn't use VertexArray wrapper
                 glBindVertexArray(skinned.vaoId);
                 glDrawElements(GL_TRIANGLES, skinned.indexCount, GL_UNSIGNED_INT, nullptr);
             }
             glBindVertexArray(0);
         }
+        };
+
+        static const uint64_t keepFrom = [] {
+            const char* v = std::getenv("SE_SUN_CACHE_MIN");
+            return v && v[0] ? static_cast<uint64_t>(std::atoll(v)) : uint64_t(1500000);
+        }();
+        SunCacheSlot& slot = sunCache_[cascade];
+        if (!sunCache || !slot.worth) {
+            csm_->BeginCascade(cascade);
+            // The batches' copies this cascade holds, each by its own sphere.
+            cullBatches(casts);
+            drawSubmissions(0, casts);
+            drawMoving();
+            slot.valid = false, slot.triangles = stays, slot.worth = sunCache && stays >= keepFrom;
+            if (sunCache) ++sunCacheCounts_[4];
+        } else {
+            SunCacheSlot&   cache = slot;
+            const int       res   = csm_->GetResolution();
+            const glm::vec3 up    = -lightDir;
+            // The band along the sun this frame's casters are kept from (withinReach's).
+            float needLo = -1e30f, needHi = 1e30f;
+            if (casterReachCull_ && casterTop != -std::numeric_limits<float>::max()) {
+                const float along = glm::dot(slice.Center, up);
+                needLo            = along - slice.Radius;
+                needHi            = along + slice.Radius + std::max(casterTop - (slice.Center.y - slice.Radius), 0.0f) / sunUp;
+            }
+            // Why it is drawn again whole (sunCacheWhy_): 0 not drawn yet, 1 the sun or the
+            // cascade's size changed, 2 the casters' reach left its band, 3 something with no
+            // bounds came or went, 4 not on the same grid, 5 moved past a quarter of its map, 6 more
+            // than half its tiles changed, 7 too many rectangles, 8 its depths moved (a step along
+            // the sun, or SE_SUN_STEP=0).
+            int why = !cache.valid ? 0
+                    : cache.dir != lightDir || cache.radius != slice.Radius || cache.res != res ? 1
+                    : needLo < cache.lo || needHi > cache.hi ? 2
+                    : sunUnbounded_ ? 3 : -1;
+            bool        again = why >= 0;
+            glm::ivec2  shift(0);
+            float       dz = 0.0f;
+            if (!again) {
+                // Where the cache's texels are now: whole texels over (both maps put the world's
+                // origin on a texel corner), and nearer or further along the sun.
+                const glm::vec2 was = glm::vec2(cache.matrix * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+                const glm::vec2 now = glm::vec2(lightSpaceMatrix * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+                const glm::vec2 t   = (now - was) * (0.5f * static_cast<float>(res));
+                shift               = glm::ivec2(glm::round(t));
+                const float kept    = static_cast<float>((res - std::abs(shift.x)) * (res - std::abs(shift.y))) / static_cast<float>(res * res);
+                why                 = glm::length(t - glm::vec2(shift)) > 0.01f ? 4 : kept < 0.75f ? 5 : -1;  // (Unreal's r.Shadow.CSMScrollingOverlapAreaThrottle)
+                again               = why >= 0;
+                const glm::vec4 at  = glm::vec4(slice.Center, 1.0f);
+                dz                  = 0.5f * ((lightSpaceMatrix * at).z - (cache.matrix * at).z);
+                if (!again && std::abs(dz) > 1e-6f) why = 8, again = true;  // (a step along the sun: CascadedShadowMap)
+            }
+            // Tiles of 64 texels (at 2,048): those to draw again, and of them those the copy leaves empty.
+            constexpr int        kTiles = 32;
+            const int            tile   = std::max(res / kTiles, 1);
+            uint8_t              draw[kTiles][kTiles] = {}, empty[kTiles][kTiles] = {};
+            if (!again) {
+                for (int ty = 0; ty < kTiles; ++ty)
+                    for (int tx = 0; tx < kTiles; ++tx) {
+                        const int x0 = tx * tile, y0 = ty * tile, x1 = x0 + tile, y1 = y0 + tile;
+                        draw[ty][tx] = (shift.x > 0 && x0 < shift.x) || (shift.x < 0 && x1 > res + shift.x) || (shift.y > 0 && y0 < shift.y) || (shift.y < 0 && y1 > res + shift.y);
+                    }
+                const float sx = glm::length(glm::vec3(lightSpaceMatrix[0][0], lightSpaceMatrix[1][0], lightSpaceMatrix[2][0]));
+                const float sy = glm::length(glm::vec3(lightSpaceMatrix[0][1], lightSpaceMatrix[1][1], lightSpaceMatrix[2][1]));
+                const float sz = glm::length(glm::vec3(lightSpaceMatrix[0][2], lightSpaceMatrix[1][2], lightSpaceMatrix[2][2]));
+                int emptied = 0;
+                for (const glm::vec4& c : sunChanged_) {
+                    const glm::vec4 q     = lightSpaceMatrix * glm::vec4(glm::vec3(c), 1.0f);
+                    const float     along = glm::dot(glm::vec3(c), up);
+                    if (q.z > 1.0f + c.w * sz || along + c.w < cache.lo || along - c.w > cache.hi) continue;
+                    const int x0 = std::max(static_cast<int>(std::floor((q.x - c.w * sx + 1.0f) * 0.5f * res)), 0);
+                    const int x1 = std::min(static_cast<int>(std::ceil((q.x + c.w * sx + 1.0f) * 0.5f * res)), res);
+                    const int y0 = std::max(static_cast<int>(std::floor((q.y - c.w * sy + 1.0f) * 0.5f * res)), 0);
+                    const int y1 = std::min(static_cast<int>(std::ceil((q.y + c.w * sy + 1.0f) * 0.5f * res)), res);
+                    for (int ty = y0 / tile; x0 < x1 && y0 < y1 && ty <= (y1 - 1) / tile; ++ty)
+                        for (int tx = x0 / tile; tx <= (x1 - 1) / tile; ++tx) {
+                            emptied += empty[ty][tx] == 0;
+                            empty[ty][tx] = draw[ty][tx] = 1;
+                        }
+                }
+                if (emptied * 2 > kTiles * kTiles) why = 6, again = true;
+            }
+            // The tiles as rectangles: a row's runs, each run kept on while the rows below have it too.
+            auto rects = [&](uint8_t (&mask)[kTiles][kTiles]) {
+                std::vector<glm::ivec4> out;  // x0 y0 x1 y1 in tiles
+                std::vector<size_t>     open;
+                for (int ty = 0; ty <= kTiles; ++ty) {
+                    std::vector<size_t> still;
+                    for (int tx = 0; ty < kTiles && tx < kTiles;) {
+                        if (!mask[ty][tx]) { ++tx; continue; }
+                        int run = tx;
+                        while (run < kTiles && mask[ty][run]) ++run;
+                        size_t hit = out.size();
+                        for (size_t o : open)
+                            if (out[o].x == tx && out[o].z == run) hit = o;
+                        if (hit == out.size()) out.push_back({tx, ty, run, ty + 1});
+                        else out[hit].w = ty + 1;
+                        still.push_back(hit);
+                        tx = run;
+                    }
+                    open.swap(still);
+                }
+                return out;
+            };
+            std::vector<glm::ivec4> drawRects, emptyRects;
+            if (!again) {
+                drawRects  = rects(draw);
+                emptyRects = rects(empty);
+                if (emptyRects.size() > 64) why = 7, again = true;
+            }
+            csm_->BeginCascade(cascade);
+            if (again) {
+                // All of it drawn again, with a band along the sun wider than this frame's by the
+                // cascade's radius (at least 10 m) each way: kept while the casters' reach stays in it.
+                const float margin = std::max(slice.Radius, 10.0f);
+                cache = SunCacheSlot{true, lightSpaceMatrix, lightDir, slice.Radius, needLo - margin, needHi + margin, res};
+                auto keep = [&](const glm::vec3& centre, float radius) {
+                    const float along = glm::dot(centre, up);
+                    return InLightView(lightSpaceMatrix, centre, radius) && along + radius >= cache.lo && along - radius <= cache.hi;
+                };
+                cullBatches(keep);
+                drawSubmissions(1, keep);
+                cache.triangles = stays;
+                cache.worth     = stays * 3 >= keepFrom * 2;
+                ++sunCacheCounts_[2];
+                ++sunCacheWhy_[std::max(why, 0)];
+            } else {
+                // The cache's texels where they are now: whole texels over, their depths as they
+                // were (the cascade kept its place along the sun). A copy of the image, not a pass
+                // that writes each texel's depth (0.19 ms a cascade); the strip it leaves, cleared.
+                const int w = res - std::abs(shift.x), h = res - std::abs(shift.y);
+                glCopyImageSubData(csm_->GetCacheArray(), GL_TEXTURE_2D_ARRAY, 0, std::max(-shift.x, 0), std::max(-shift.y, 0), cascade, csm_->GetTextureArray(),
+                                   GL_TEXTURE_2D_ARRAY, 0, std::max(shift.x, 0), std::max(shift.y, 0), cascade, w, h, 1);
+                // The tiles where something came or went: emptied, to be drawn again.
+                if (!emptyRects.empty()) {
+                    glEnable(GL_SCISSOR_TEST);
+                    for (const glm::ivec4& r : emptyRects) {
+                        glScissor(r.x * tile, r.y * tile, (r.z - r.x) * tile, (r.w - r.y) * tile);
+                        glClear(GL_DEPTH_BUFFER_BIT);
+                    }
+                    glDisable(GL_SCISSOR_TEST);
+                }
+                // The strip scrolled in and the tiles emptied, each rectangle with what reaches it.
+                if (!drawRects.empty()) glEnable(GL_SCISSOR_TEST);
+                for (const glm::ivec4& r : drawRects) {
+                    glScissor(r.x * tile, r.y * tile, (r.z - r.x) * tile, (r.w - r.y) * tile);
+                    const glm::vec2 lo = glm::vec2(r.x, r.y) * (2.0f * tile / res) - 1.0f, hi = glm::vec2(r.z, r.w) * (2.0f * tile / res) - 1.0f;
+                    auto keep = [&](const glm::vec3& centre, float radius) {
+                        const glm::vec4 q  = lightSpaceMatrix * glm::vec4(centre, 1.0f);
+                        const float     rx = radius * glm::length(glm::vec3(lightSpaceMatrix[0][0], lightSpaceMatrix[1][0], lightSpaceMatrix[2][0]));
+                        const float     ry = radius * glm::length(glm::vec3(lightSpaceMatrix[0][1], lightSpaceMatrix[1][1], lightSpaceMatrix[2][1]));
+                        const float     rz = radius * glm::length(glm::vec3(lightSpaceMatrix[0][2], lightSpaceMatrix[1][2], lightSpaceMatrix[2][2]));
+                        const float     along = glm::dot(centre, up);
+                        return q.x + rx >= lo.x && q.x - rx <= hi.x && q.y + ry >= lo.y && q.y - ry <= hi.y && q.z <= 1.0f + rz && along + radius >= cache.lo && along - radius <= cache.hi;
+                    };
+                    cullBatches(keep);
+                    drawSubmissions(1, keep);
+                    ++sunCacheCounts_[3];
+                }
+                if (!drawRects.empty()) glDisable(GL_SCISSOR_TEST);
+                ++sunCacheCounts_[drawRects.empty() && shift == glm::ivec2(0) ? 0 : 1];
+            }
+            // What stands still is the cache from here (unless it is the cache's as it was).
+            if (again || !drawRects.empty() || shift != glm::ivec2(0) || !emptyRects.empty()) {
+                glCopyImageSubData(csm_->GetTextureArray(), GL_TEXTURE_2D_ARRAY, 0, 0, 0, cascade, csm_->GetCacheArray(), GL_TEXTURE_2D_ARRAY, 0, 0, 0, cascade, res, res, 1);
+                cache.matrix = lightSpaceMatrix;
+            }
+            // And what moves, over it: the cluster lists, the meshes with transforms of their own,
+            // the instanced meshes, the characters.
+            drawSubmissions(2, casts);
+            drawMoving();
+        }
+        sunCacheTriangles_[cascade & 3] += slot.triangles;
         static constexpr const char* kCascadeMarks[4] = {"sun: cascade 0", "sun: cascade 1", "sun: cascade 2", "sun: cascade 3"};
         giMarks_.Mark(kCascadeMarks[cascade & 3]);
     }
+    ++sunCacheFrames_;
     
     csm_->EndShadowPass();
     RenderGlassShadows();

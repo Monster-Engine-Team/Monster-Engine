@@ -28,12 +28,15 @@ public:
     bool IsInitialized() const { return initialized_; }
     
     void BeginShadowPass();
-    void BeginCascade(int cascadeIndex);
+    void BeginCascade(int cascadeIndex, bool clear = true);
     void EndShadowPass();
     
     void CalculateCascades(const Camera& camera, const glm::vec3& lightDir, float aspectRatio, float maxDistance = 100.0f);
     
     uint32_t GetTextureArray() const { return shadowTextureArray_; }
+    // A second array of the same size, a layer a cascade: what stands still in each (SceneRenderer's
+    // sun cache). Made the first time it is asked for.
+    uint32_t GetCacheArray();
     const glm::mat4& GetCascadeMatrix(int index) const { return cascadeData_[index].ViewProjection; }
     float GetCascadeSplit(int index) const { return cascadeData_[index].SplitDepth; }
     const CascadeData& GetCascade(int index) const { return cascadeData_[index]; }
@@ -48,6 +51,7 @@ private:
     
     uint32_t shadowFBO_ = 0;
     uint32_t shadowTextureArray_ = 0;
+    uint32_t cacheArray_ = 0;
     int resolution_ = 2048;
     bool initialized_ = false;
     
