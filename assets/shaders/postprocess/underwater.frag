@@ -19,6 +19,7 @@ uniform vec3  uExtinction;  // 1/m along a ray
 uniform vec3  uDown;        // 1/m of sunlight going down
 uniform vec3  uGlow;        // the water's glow just under the surface
 uniform float uShafts;
+uniform float uSunShare;  // the light on what is seen: the sun's (1) or lamps' and torches' down there (0)
 uniform vec3  uToSun;
 uniform vec3  uSunLight;
 uniform float uTime;
@@ -50,10 +51,13 @@ void main() {
     if (dir.y > 1e-4) L = min(L, (uSurface - uCameraPos.y) / dir.y);
     L = max(L, 0.0);
 
-    // What is seen: lit by the sunlight that got down to it, then dimmed along the ray.
+    // What is seen: lit by the sunlight that got down to it, or by a lamp down there (the light's way
+    // to it taken as the eye's: a torch in the hand), then dimmed along the ray. (All of it taken as
+    // the sun's, a torch's beam at three metres down was black.)
     float seenDepth = max(uSurface - min(p.y, uSurface), 0.0);
-    vec3  seen      = scene * (z >= 0.99999 ? vec3(1.0) : exp(-uDown * seenDepth));
     vec3  through   = exp(-uExtinction * L);
+    vec3  lit       = mix(through, exp(-uDown * seenDepth), clamp(uSunShare, 0.0, 1.0));
+    vec3  seen      = scene * (z >= 0.99999 ? vec3(1.0) : lit);
 
     // The glow of the water between: brighter near the surface and looking up toward it.
     float camDepth = max(uSurface - uCameraPos.y, 0.0);

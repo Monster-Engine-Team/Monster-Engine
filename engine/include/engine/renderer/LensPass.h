@@ -78,6 +78,10 @@ struct UnderwaterSettings {
     glm::vec3 Down       = glm::vec3(0.45f, 0.07f, 0.04f);  // 1/m: sunlight lost going down
     glm::vec3 Glow       = glm::vec3(0.02f, 0.14f, 0.16f);  // the light it scatters toward the eye just under the surface (seen far off)
     float     Shafts     = 1.0f;                      // the sun's shafts' strength (0: none)
+    // How much of the light on what is seen came down from the sun (1) or from lamps and torches
+    // down there (0): the sun's is dimmed by how deep the thing lit is, a lamp's by the way from it,
+    // taken as the way from the eye (a torch in the hand).
+    float     SunShare   = 1.0f;
 };
 
 class UnderwaterPass : public LensPassBase {
