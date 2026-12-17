@@ -68,6 +68,14 @@ class InstancedMesh {
     }
     // The copies last set (for what reads them on the CPU: the GI's voxels).
     const std::vector<InstanceData>& Instances() const { return instances_; }
+    // Counts up each time the copies change (SetInstances with the same copies as before uploads
+    // nothing and leaves it): what keeps a shadow drawn once tells by it that they moved.
+    uint64_t Version() const { return version_; }
+    // A ball round every copy (the base mesh's box, each copy's transform); false when the base
+    // mesh has no box or there are no copies.
+    bool WorldBounds(Vector3& centre, float& radius) const;
+    // The same for any box and copies (no drawing: a test can ask it).
+    static void BallRound(const Vector3& lo, const Vector3& hi, const InstanceData* copies, uint32_t count, Vector3& centre, float& radius);
 
    private:
     std::shared_ptr<VertexArray>     instancedVA_;
@@ -75,6 +83,10 @@ class InstancedMesh {
     uint32_t                         maxInstances_         = 0;
     uint32_t                         currentInstanceCount_ = 0;
     std::vector<InstanceData>        instances_;
+    uint64_t                         version_ = 0;
+    mutable bool                     boundsDirty_ = true, boundsKnown_ = false;
+    mutable Vector3                  boundsCentre_{0.0f};
+    mutable float                    boundsRadius_ = 0.0f;
 };
 
 }  // namespace se
