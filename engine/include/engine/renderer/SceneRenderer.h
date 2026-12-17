@@ -186,20 +186,39 @@ class SceneRenderer {
         // inside the cone and nothing outside it (no core, no fade at the cone's edge). -1: none.
         int     Profile = -1;
     };
-    // Spots with a shadow map of their own, drawn every frame (level, props and the characters
-    // near them): the first of the list that are spots and ask for one.
+    // Spots with a shadow map of their own (level, props and the characters near them): those
+    // ChooseLampShadows picks among the spots that ask for one.
     static constexpr int kMaxSpotShadows = 8;
     static constexpr int kSpotShadowSize = 512;
     void SetSpotShadowsEnabled(bool on) { spotShadowsEnabled_ = on; }
     int  SpotShadowsDrawn() const { return spotShadowCount_; }
-    // Lamps that shine all round, with a shadow map of their own: a cube of depth each, for the
-    // kMaxOmniShadows nearest the camera. What stands still is drawn into it once; what moves
-    // within the lamp's reach is drawn over that, for two lamps a frame at most (its shadow
-    // follows a frame or two late where many lamps reach it). (Without one, a lamp lit the far
-    // side of walls.)
+    // Lamps that shine all round, with a shadow map of their own: a cube of depth each, for those
+    // ChooseLampShadows picks. What stands still is drawn into it once; what moves within the
+    // lamp's reach is drawn over that, for two lamps a frame at most (its shadow follows a frame
+    // or two late where many lamps reach it). (Without one, a lamp lit the far side of walls.)
     static constexpr int kMaxOmniShadows = 8;
     static constexpr int kOmniShadowSize = 256;
     static constexpr int kMaxPointLights = 256;  // (point_lights.glsl: MAX_POINT_LIGHTS)
+    // Which lamps get a shadow map, as Unreal sizes a local light's whole-scene shadow
+    // (ShadowSetup.cpp, CreateWholeSceneProjectedShadow): none for a lamp whose reach is out of
+    // the view; for the rest, the texels its shadow would need on the screen (the lamp's
+    // effective screen radius times r.Shadow.TexelsPerPixelSpotlight or ...Pointlight), faded
+    // out from r.Shadow.FadeResolution down to r.Shadow.MinResolution (CalculateShadowFadeAlpha,
+    // r.Shadow.FadeExponent). The `most` needing the most texels are kept, largest first; `spots`
+    // picks among the spots, else among the lamps that shine all round. No drawing: a test can
+    // ask it. A lamp left out is still shaded by what stands still (a ray through the static
+    // shapes, point_lights.glsl); what it loses is the shadow of what moves.
+    struct LampShadowPick {
+        int   light = -1;         // its place in `lights`
+        float resolution = 0.0f;  // texels its shadow would need (Unreal's unclamped resolution)
+        float fade = 0.0f;        // 1: the shadow of what moves in full, toward 0 as it fades out
+    };
+    static constexpr float kShadowMinResolution = 32.0f, kShadowFadeResolution = 64.0f, kShadowFadeExponent = 0.25f;
+    static constexpr float kShadowTexelsPerPixelSpot = 2.0f * 1.27324f, kShadowTexelsPerPixelPoint = 1.27324f;
+    static int ChooseLampShadows(const std::vector<PointLightData>& lights, const Matrix4& view, const Matrix4& projection, int width, int height,
+                                 bool spots, int most, LampShadowPick* picked);
+    // Unreal's CalculateShadowFadeAlpha with the defaults above.
+    static float ShadowFadeAlpha(float resolution);
     // The lamps sorted into the cells of the view each frame, so that a pixel works out only
     // those that reach it (on by default; off: every lamp for every pixel, as before).
     void SetLightClusters(bool on, int fromLamps = 24) { lightClusters_ = on, clusterFrom_ = fromLamps; }
@@ -932,6 +951,9 @@ class SceneRenderer {
     int      spotShadowCount_ = 0;
     Matrix4  spotShadowMatrix_[kMaxSpotShadows];
     int      spotShadowOf_[kMaxPointLights] = {};  // for each point light: its layer in the array + 1 is sent; -1 here: none
+    // For each point light with a map (spot or cube): how much of the shadow of what moves it
+    // gives (ChooseLampShadows' fade; 1 in full).
+    float    lampShadowFade_[kMaxPointLights] = {};
     float    volumetricDensity_ = 0.0f;
     Vector3  volumetricAmbient_{0.0f};
     float    fogDensity_ = 0.0f, fogFalloff_ = 0.2f, fogBase_ = 0.0f, fogFar_ = 600.0f;

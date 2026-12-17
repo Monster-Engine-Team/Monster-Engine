@@ -255,6 +255,86 @@ float SceneRenderer::LampTurn(const Vector3& a, const Vector3& b) {
     return std::atan2(glm::length(glm::cross(a, b)), glm::dot(a, b));
 }
 
+float SceneRenderer::ShadowFadeAlpha(float resolution) {
+    if (resolution > kShadowFadeResolution) return 1.0f;
+    if (resolution <= kShadowMinResolution) return 0.0f;
+    // (Rescaled so that the first step below the fade resolution is no jump: Unreal's own words.)
+    const float inverse = 1.0f / (kShadowFadeResolution - kShadowMinResolution);
+    const float first   = std::pow(inverse, kShadowFadeExponent);
+    const float ratio   = (resolution - kShadowMinResolution) * inverse;
+    return std::clamp((std::pow(ratio, kShadowFadeExponent) - first) / (1.0f - first), 0.0f, 1.0f);
+}
+
+// Whether any of a lamp's light (the ball of its reach, or for a spot the part of it inside its
+// cone) is in front of each of a view's six planes, `planes` as Gribb and Hartmann take them from
+// its matrix (xyz pointing in, w the offset). Per plane, the farthest the lit part reaches along
+// the plane's normal: the apex plus the reach times the cosine of the narrowest angle between the
+// normal and a direction in the cone (none past 90 degrees off: then the apex alone). Unreal's
+// bounding sphere of a cone (ComputeBoundingSphereForCone) holds 16 m round a 28 m torch's middle:
+// a torch pointing away from just behind the camera passed for seen.
+static bool LampLightInView(const glm::vec4 planes[6], const Vector3& at, float range, const Vector3& dir, float coneCos) {
+    const bool  cone = coneCos > -1.0f;
+    const float half = cone ? std::acos(std::clamp(coneCos, -1.0f, 1.0f)) : 0.0f;
+    for (int k = 0; k < 6; ++k) {
+        const Vector3 n(planes[k]);
+        const float   apex = glm::dot(n, at) + planes[k].w;
+        float         reach = 1.0f;
+        if (cone) {
+            const float off = std::acos(std::clamp(glm::dot(n, dir), -1.0f, 1.0f)) - half;
+            reach           = off <= 0.0f ? 1.0f : std::max(std::cos(off), 0.0f);
+        }
+        if (apex + range * reach < 0.0f) return false;
+    }
+    return true;
+}
+
+int SceneRenderer::ChooseLampShadows(const std::vector<PointLightData>& lights, const Matrix4& view, const Matrix4& projection, int width, int height, bool spots,
+                                     int most, LampShadowPick* picked) {
+    if (most <= 0 || !picked) return 0;
+    const Matrix4 vp = projection * view;
+    glm::vec4     planes[6];
+    for (int k = 0; k < 3; ++k) {
+        const glm::vec4 row(vp[0][k], vp[1][k], vp[2][k], vp[3][k]), last(vp[0][3], vp[1][3], vp[2][3], vp[3][3]);
+        planes[2 * k] = last + row, planes[2 * k + 1] = last - row;
+    }
+    for (glm::vec4& p : planes) p /= std::max(glm::length(Vector3(p)), 1e-12f);
+    const Vector3 eye = Vector3(glm::inverse(view)[3]);
+    // Pixels per metre at a metre off (Unreal's ScreenScale: half the picture over the projection's scale).
+    const float screenScale = std::max(0.5f * static_cast<float>(width) * std::abs(projection[0][0]), 0.5f * static_cast<float>(height) * std::abs(projection[1][1]));
+    std::vector<LampShadowPick> all;
+    for (size_t i = 0; i < lights.size() && i < static_cast<size_t>(kMaxPointLights); ++i) {
+        const PointLightData& l    = lights[i];
+        const float           len  = glm::length(l.Direction);
+        const bool            spot = l.ConeCos > -1.0f && len >= 1e-5f;
+        if (!l.CastShadows || l.Bounce || spot != spots || l.Range <= 0.0f) continue;
+        const Vector3 dir = spot ? l.Direction / len : Vector3(0.0f, 0.0f, 1.0f);
+        if (!LampLightInView(planes, l.Position, l.Range, dir, spot ? l.ConeCos : -2.0f)) continue;
+        // Its size on the screen: the lamp's reach for one that shines all round; for a spot, as
+        // Unreal takes it (SpotLightComponent.cpp, GetEffectiveScreenRadius), the sphere inscribed
+        // at the cone's end (the reach alone would ask a spot for far more texels than it lights).
+        // A cone of 90 degrees or more: as a lamp.
+        Vector3     middle = l.Position;
+        float       radius = l.Range;
+        const float c      = std::clamp(l.ConeCos, -1.0f, 1.0f);
+        if (spot && c > 0.0f) middle = l.Position + dir * (l.Range * c), radius = l.Range * std::sqrt(std::max(1.0f - c * c, 0.0f));
+        LampShadowPick p;
+        p.light      = static_cast<int>(i);
+        p.resolution = screenScale * radius / std::max(glm::length(middle - eye), 1.0f) * (spot ? kShadowTexelsPerPixelSpot : kShadowTexelsPerPixelPoint);
+        p.fade       = ShadowFadeAlpha(p.resolution);
+        if (p.fade > 0.0f) all.push_back(p);
+    }
+    std::stable_sort(all.begin(), all.end(), [](const LampShadowPick& a, const LampShadowPick& b) { return a.resolution > b.resolution; });
+    const int count = std::min(most, static_cast<int>(all.size()));
+    for (int k = 0; k < count; ++k) picked[k] = all[static_cast<size_t>(k)];
+    return count;
+}
+
+// What a lamp's shaders read of its shadow map (point_lights.glsl, air_light.glsl): 0 for none,
+// else 1 + its layer, plus 0.45 times how far the shadow of what moves has faded out.
+static float ShadowLayerCode(int layer, float fade) {
+    return layer < 0 ? 0.0f : static_cast<float>(layer + 1) + 0.45f * (1.0f - std::clamp(fade, 0.0f, 1.0f));
+}
+
 static bool Profiled(const SceneRenderer::PointLightData& l) {
     return !l.Bounce && l.Profile >= 0 && l.Profile < SceneRenderer::kMaxLightProfiles && l.ConeCos > -1.0f;
 }
@@ -1615,7 +1695,7 @@ void SceneRenderer::FinishFrame() {
                     f.LightPosRange[i] = Vector4(l.Position, l.Range);
                     f.LightColor[i]    = Vector4(l.Color, l.Intensity * l.Volumetric);
                     f.LightDirCone[i]  = l.ConeCos <= -1.0f || len < 1e-5f ? Vector4(0.0f) : Vector4(l.Direction / len, 2.0f + std::min(l.ConeCos, 0.9999f));
-                    f.LightExtra[i]    = Vector4(spotShadowCount_ > 0 && spotShadowOf_[i] >= 0 && spotShadowOf_[i] < spotShadowCount_ ? static_cast<float>(spotShadowOf_[i] + 1) : 0.0f, 0.0f,
+                    f.LightExtra[i]    = Vector4(ShadowLayerCode(spotShadowCount_ > 0 && spotShadowOf_[i] < spotShadowCount_ ? spotShadowOf_[i] : -1, lampShadowFade_[i]), 0.0f,
                                                  BeamKind(l), BeamCore(l));
                 }
                 f.SpotShadowArray = spotShadowArray_;
@@ -2462,8 +2542,8 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
             const float len = glm::length(l.Direction);
             dirCone[i]      = l.ConeCos <= -1.0f || len < 1e-5f ? Vector4(0.0f) : Vector4(l.Direction / len, 2.0f + std::min(l.ConeCos, 0.9999f));
             // The spots' shadow maps: which layer of the array each light reads (0: none).
-            extra[i]   = Vector4(spotShadowCount_ > 0 && spotShadowOf_[i] >= 0 && spotShadowOf_[i] < spotShadowCount_ ? static_cast<float>(spotShadowOf_[i] + 1) : 0.0f,
-                                 omniShadowArray_ != 0 && omniShadowOf_[i] >= 0 ? static_cast<float>(omniShadowOf_[i] + 1) : 0.0f, BeamKind(l), BeamCore(l));
+            extra[i]   = Vector4(ShadowLayerCode(spotShadowCount_ > 0 && spotShadowOf_[i] < spotShadowCount_ ? spotShadowOf_[i] : -1, lampShadowFade_[i]),
+                                 ShadowLayerCode(omniShadowArray_ != 0 ? omniShadowOf_[i] : -1, lampShadowFade_[i]), BeamKind(l), BeamCore(l));
             lampCubes_ = lampCubes_ || extra[i].y > 0.5f;
         }
         const GLsizeiptr bytes = static_cast<GLsizeiptr>(block.size() * sizeof(Vector4));
@@ -5022,9 +5102,12 @@ void SceneRenderer::RenderOmniShadowPass() {
     // One face: what stands still, or what moves within the lamp's reach.
     auto drawOnce = [&](const Matrix4& lightSpace, const PointLightData& l, bool moves) {
         Shader* bound = nullptr;
+        Frustum inView;  // only what is in this face's view
+        inView.ExtractPlanes(lightSpace);
         for (const auto& submission : sceneData_.Submissions) {
             if (!submission.CastsShadows || !submission.vertex_array || IsImpostor(submission) || still(submission.Transform) == moves) continue;
             if (moves && glm::length(Vector3(submission.Transform[3]) - l.Position) > l.Range + 2.0f) continue;
+            if (submission.BoundsKnown && !inView.IsSphereInside(submission.Center, submission.BoundingRadius)) continue;
             Shader& shader = ShaderFor(*sceneData_.ShadowShader, submission);
             if (&shader != bound) {
                 shader.bind();
@@ -5117,7 +5200,7 @@ void SceneRenderer::RenderOmniShadowPass() {
 }
 void SceneRenderer::RenderSpotShadowPass() {
     spotShadowCount_ = 0;
-    for (int i = 0; i < kMaxPointLights; ++i) spotShadowOf_[i] = -1;
+    for (int i = 0; i < kMaxPointLights; ++i) spotShadowOf_[i] = -1, lampShadowFade_[i] = 1.0f;
     if (!spotShadowsEnabled_ || pointLights_.empty() || !sceneData_.ShadowShader) return;
     if (sceneData_.Submissions.empty() && instancedSubmissions_.empty() && skinnedSubmissions_.empty()) return;
 
@@ -5139,13 +5222,14 @@ void SceneRenderer::RenderSpotShadowPass() {
         glGenFramebuffers(1, &spotShadowFBO_);
     }
 
-    // Which spots: the first of the list that ask for a shadow; each keeps the slot it had.
-    int  wanted[kMaxSpotShadows], slotOf[kMaxSpotShadows], count = 0;
-    bool taken[kMaxSpotShadows] = {};
-    for (size_t li = 0; li < pointLights_.size() && count < kMaxSpotShadows; ++li) {
-        const PointLightData& l = pointLights_[li];
-        if (l.CastShadows && l.ConeCos > -1.0f && glm::length(l.Direction) >= 1e-5f) wanted[count++] = static_cast<int>(li);
-    }
+    // Which spots: those whose light fills the most of the view (ChooseLampShadows); each keeps
+    // the slot it had. (It was the first of the list that asked: officers' torches by their
+    // number took the maps from the lamps by the camera.)
+    LampShadowPick picks[kMaxSpotShadows];
+    const int      count = ChooseLampShadows(pointLights_, sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, screenWidth_, screenHeight_, true, kMaxSpotShadows, picks);
+    int            wanted[kMaxSpotShadows], slotOf[kMaxSpotShadows];
+    bool           taken[kMaxSpotShadows] = {};
+    for (int w = 0; w < count; ++w) wanted[w] = picks[w].light, lampShadowFade_[picks[w].light] = picks[w].fade;
     if (count == 0) return;
     auto same = [](const SpotSlot& s, const PointLightData& l) {
         return glm::length(s.position - l.Position) < 1e-3f && glm::length(s.direction - glm::normalize(l.Direction)) < 1e-4f && std::abs(s.range - l.Range) < 1e-3f &&
@@ -5195,6 +5279,10 @@ void SceneRenderer::RenderSpotShadowPass() {
     // ray where the two readings disagree). Characters both sides at once, pushed back.
     auto draw = [&](const Matrix4& lightSpace, const PointLightData& l, bool moves) {
         Shader* bound = nullptr;
+        // Only what is in the spot's own view (a torch that moves draws all it sees, every frame:
+        // the whole level it was, the cone's share of it now).
+        Frustum inView;
+        inView.ExtractPlanes(lightSpace);
         for (int side = 0; side < 2; ++side) {
             glEnable(GL_CULL_FACE);
             glCullFace(side == 0 ? GL_BACK : GL_FRONT);
@@ -5203,6 +5291,7 @@ void SceneRenderer::RenderSpotShadowPass() {
             for (const auto& submission : sceneData_.Submissions) {
                 if (!submission.CastsShadows || !submission.vertex_array || IsImpostor(submission) || still(submission.Transform) == moves) continue;
                 if (moves && glm::length(Vector3(submission.Transform[3]) - l.Position) > l.Range + 2.0f) continue;
+                if (submission.BoundsKnown && !inView.IsSphereInside(submission.Center, submission.BoundingRadius)) continue;
                 Shader& shader = ShaderFor(*sceneData_.ShadowShader, submission);
                 if (&shader != bound) {
                     shader.bind();

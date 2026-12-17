@@ -90,7 +90,9 @@ float lampVisible(int i, vec3 p) {
     if (sc.w <= 0.0) return 1.0;
     vec3 q = sc.xyz / sc.w * 0.5 + 0.5;
     if (q.x <= 0.0 || q.x >= 1.0 || q.y <= 0.0 || q.y >= 1.0 || q.z >= 1.0) return 1.0;
-    return texture(uSpotShadowMap, vec4(q.xy, float(layer), q.z - 0.0006));
+    // (Faded as the lamp's map is: point_lights.glsl's shadowFade.)
+    float fade = 1.0 - (layer1 - floor(layer1 + 0.5)) / 0.45;
+    return mix(1.0, texture(uSpotShadowMap, vec4(q.xy, float(layer), q.z - 0.0006)), fade);
 }
 
 float cone(int i, vec3 fromLight) {
