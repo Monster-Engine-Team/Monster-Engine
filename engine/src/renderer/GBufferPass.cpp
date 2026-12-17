@@ -152,10 +152,10 @@ void GBufferPass::Bind() {
     
     // Need to set draw buffers each time we bind (state may have been changed by other FBOs)
     GLenum attachments[5] = { 
-        GL_COLOR_ATTACHMENT0, 
+        lean_ ? GLenum(GL_NONE) : GLenum(GL_COLOR_ATTACHMENT0),
         GL_COLOR_ATTACHMENT1, 
         GL_COLOR_ATTACHMENT2,
-        GL_COLOR_ATTACHMENT3,
+        lean_ ? GLenum(GL_NONE) : GLenum(GL_COLOR_ATTACHMENT3),
         GL_COLOR_ATTACHMENT4
     };
     glDrawBuffers(5, attachments);

@@ -585,6 +585,9 @@ class SceneRenderer {
     void SetTemporalResolve(bool on) { temporalResolveOn_ = on; }
     // The fog lit by the light from round about where it is (gi/FogGiVolume.h), with the screen probes.
     void SetFogGi(bool on) { fogGiOn_ = on; }
+    // The G-buffer without its position and emissive targets when nothing reads them (on by
+    // default; off: all five drawn every frame, as before).
+    void SetLeanGBuffer(bool on) { leanGBuffer_ = on; }
     bool IsFogGi() const { return fogGiOn_; }
     // Temporal anti-aliasing of the whole picture: drawn a fraction of a pixel aside each frame (8 places
     // in turn) and mixed with what it was (Unreal's TAA: its jitter and its 4 % of the new frame).
@@ -841,6 +844,7 @@ class SceneRenderer {
     float    localGiDt_ = 0.0f;
     bool     localGiOn_ = true, localGiSet_ = false;
     Vector4  localGiLightPos_{0.0f}, localGiLightDir_{0.0f};
+    bool     leanGBuffer_ = true;
     int      occluderCount_ = 0;
     void     RenderSpotShadowPass();
     void     RenderOmniShadowPass();
