@@ -79,6 +79,7 @@ Thread safe: physics calls lock a mutex.
 |------|-----|
 | `se::Rope` | Verlet rope: `Init(settings, path)`, `Pin(i, at)`, `Step(dt, capsules)`. Straps, cables. |
 | `se::OceanWaves` | Wave field shared by the renderer's ocean and floating objects. |
+| `se::BalanceBody` | A 21-part physical humanoid kept on its feet by `libs/ppa`: `Build(world, place)`, `Push(part, impulse)`, `Tick(dt)` (60 Hz inside), `Relax()`. The physics is the caller's, through `se::BalanceWorld`. |
 | `PhysicsDebugDraw` | Draws colliders: `physics->RenderDebug(camera)`. |
 
 No collision callbacks yet: query with ray casts and overlaps.

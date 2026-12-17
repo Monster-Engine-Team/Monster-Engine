@@ -147,6 +147,14 @@ target_include_directories(simple_engine PUBLIC
         ${third_party_dir}/legit-profiler
 )
 
+# The procedural physics animation library (libs/ppa, namespace ppa): the humanoid that keeps its
+# balance (physics/BalanceBody.h). Built without its tests.
+if (NOT TARGET procedural_physics_anim)
+    set(PPA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../libs/ppa ${CMAKE_BINARY_DIR}/ppa EXCLUDE_FROM_ALL)
+    set_property(TARGET procedural_physics_anim PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+endif()
+
 # --- Engine dependencies ---
 
 target_link_libraries(simple_engine PUBLIC
@@ -165,6 +173,7 @@ target_link_libraries(simple_engine PUBLIC
         BulletDynamics
         BulletCollision
         LinearMath
+        procedural_physics_anim
         assimp
         OpenAL
 )

@@ -10,6 +10,7 @@
 | `engine/third_party` | Bullet, EnTT, GLFW, ImGui, assimp, OpenAL Soft, RmlUi, METIS, meshoptimizer... |
 | `engine/tools/lod_tool` | `se_lod_tool`, level-of-detail report for a model file. |
 | `libs/mmath` | Math library. |
+| `libs/ppa` | Procedural physics animation: a humanoid balancer (`se::BalanceBody` drives it). |
 | `assets` | Shaders, fonts, models, textures, maps. Copied next to each app at build. |
 | `apps` | Samples: `third_person_game`, `animation_test`, `ssgi_test`. |
 | `tools` | Editors: `map_editor`, `ui_editor`, `animation_editor`. |
