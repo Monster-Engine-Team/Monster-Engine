@@ -1007,7 +1007,11 @@ void SceneRenderer::RenderLightPasses() {
             screenProbeReady_ = screenProbes_->Execute(screenWidth_, screenHeight_, in, voxels ? voxelLighting_.get() : nullptr);
             // The same voxels' light where the air is, for the fog.
             fogGiReady_ = false;
-            if (fogGiOn_ && voxels) {
+            // Only for air that is drawn: the volumetric pass reads it where the air has haze or fog
+            // (VolumetricPass::Execute), and nothing else does. (It ran in every view, about 1 ms
+            // of the GPU's frame, for nothing where the air was clear.)
+            const bool airDrawn = (volumetricDensity_ > 0.0f || fogDensity_ > 0.0f) && debugMode_ == 0;
+            if (fogGiOn_ && voxels && airDrawn) {
                 if (!fogGi_) fogGi_ = std::make_unique<gi::FogGiVolume>();
                 fogGi_->Marks = &giMarks_;
                 fogGiReady_ = fogGi_->Update(screenWidth_, screenHeight_, gbuffer_->GetDepthTexture(), sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, *voxelLighting_, in.Sky, in.SkyLod,
