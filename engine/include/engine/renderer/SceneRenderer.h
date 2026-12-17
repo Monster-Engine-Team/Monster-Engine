@@ -9,10 +9,12 @@
 #include <gtc/quaternion.hpp>
 #include <functional>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 #include "engine/Camera.h"
 #include "engine/Shader.h"
+#include "engine/renderer/Frustum.h"
 #include "engine/renderer/GBufferPass.h"
 #include "engine/renderer/InstancedMesh.h"
 #include "engine/renderer/Material.h"
@@ -970,6 +972,29 @@ class SceneRenderer {
     };
 
     std::vector<InstancedSubmission> instancedSubmissions_;
+    // Whether each batch of copies stands still, for the lamps' shadows (drawn once with what
+    // stands still, or every frame with what moves): still once its copies have not changed for
+    // kInstancedSettle frames. A batch that starts or stops moving, or is no longer submitted,
+    // has the lamps' kept maps it reaches drawn again (TrackInstanced, before the shadow passes).
+    // (Before, any batch at all counted as moving: every lamp with a map redrew its moving layer
+    // every frame wherever the batch was.)
+    struct InstancedTrack {
+        std::weak_ptr<InstancedMesh> mesh;
+        uint64_t                     version = 0, seen = 0;
+        int                          stillFrames = 0;
+        bool                         still = false, bounded = false;
+        Vector3                      centre{0.0f};
+        float                        radius = 0.0f;
+    };
+    static constexpr int kInstancedSettle = 8;
+    std::unordered_map<const InstancedMesh*, InstancedTrack> instancedTrack_;
+    uint64_t instancedFrame_ = 0;
+    void TrackInstanced();
+    void ForgetKeptShadows(bool bounded, const Vector3& centre, float radius);
+    // The batch stands still (TrackInstanced); `reaches`: what of it may be in the lamp's reach.
+    bool InstancedStill(const InstancedSubmission& s) const;
+    bool InstancedReaches(const InstancedSubmission& s, const Vector3& at, float range) const;
+    void DrawInstancedShadows(const Matrix4& lightSpace, const Frustum& inView, const PointLightData& l, bool moves);
 
     // Skinned model submission for shadow casting
     struct SkinnedSubmission {

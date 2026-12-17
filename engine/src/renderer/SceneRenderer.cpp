@@ -736,6 +736,7 @@ void SceneRenderer::RenderLightPasses() {
         glQueryCounter(shadowTimer_[slot + 1], GL_TIMESTAMP);
         ++shadowTimerFrames_;
     }
+    TrackInstanced();
     RenderSpotShadowPass();  // the lamps' own shadows (they need no sun)
     RenderOmniShadowPass();
     ++lampBlockAge_;         // (which lamps have a map: in their block)
@@ -5002,20 +5003,96 @@ bool SceneRenderer::RenderCSMPass() {
 
 // A shadow map for each of the first spots that ask for one (the list comes nearest first): the
 // scene drawn into one layer of a depth array from each lamp, every frame.
+void SceneRenderer::ForgetKeptShadows(bool bounded, const Vector3& centre, float radius) {
+    for (OmniSlot& slot : omniSlots_)
+        if (slot.ready && (!bounded || glm::length(slot.position - centre) < slot.range + radius)) slot.ready = false;
+    for (SpotSlot& slot : spotSlots_)
+        if (slot.ready && (!bounded || glm::length(slot.position - centre) < slot.range + radius)) slot.ready = false;
+}
+
+void SceneRenderer::TrackInstanced() {
+    ++instancedFrame_;
+    for (const InstancedSubmission& s : instancedSubmissions_) {
+        if (!s.instancedMesh) continue;
+        InstancedTrack& t     = instancedTrack_[s.instancedMesh.get()];
+        const bool      fresh = t.seen == 0 || t.mesh.lock() != s.instancedMesh;  // (a new batch at a freed one's address)
+        if (fresh) t = InstancedTrack{}, t.mesh = s.instancedMesh, t.version = s.instancedMesh->Version();
+        if (t.seen == instancedFrame_) continue;  // (submitted twice this frame)
+        const uint64_t version = s.instancedMesh->Version();
+        t.stillFrames          = version == t.version && !fresh ? t.stillFrames + 1 : 0;
+        t.version              = version;
+        t.seen                 = instancedFrame_;
+        Vector3    centre;
+        float      radius  = 0.0f;
+        const bool bounded = s.instancedMesh->WorldBounds(centre, radius);
+        const bool still   = t.stillFrames >= kInstancedSettle;
+        // Into the kept maps (settled) or out of them (started moving): those it reaches, where
+        // it was and where it is, drawn again.
+        if (still != t.still) {
+            if (t.still) ForgetKeptShadows(t.bounded, t.centre, t.radius);
+            ForgetKeptShadows(bounded, centre, radius);
+            t.still = still;
+        }
+        t.bounded = bounded, t.centre = centre, t.radius = radius;
+    }
+    // Gone (no longer submitted): out of the kept maps it was in.
+    for (auto it = instancedTrack_.begin(); it != instancedTrack_.end();) {
+        if (it->second.seen == instancedFrame_) {
+            ++it;
+            continue;
+        }
+        if (it->second.still) ForgetKeptShadows(it->second.bounded, it->second.centre, it->second.radius);
+        it = instancedTrack_.erase(it);
+    }
+}
+
+// The batches of copies into a lamp's map: those that stand still into the layer kept, the rest
+// (within the lamp's reach) into the one drawn over it; each only where the map's view holds it.
+void SceneRenderer::DrawInstancedShadows(const Matrix4& lightSpace, const Frustum& inView, const PointLightData& l, bool moves) {
+    if (instancedSubmissions_.empty() || !sceneData_.InstancedShadowShader) return;
+    bool bound = false;
+    for (const auto& instanced : instancedSubmissions_) {
+        if (!instanced.castsShadows || !instanced.instancedMesh || InstancedStill(instanced) == moves) continue;
+        if (moves && !InstancedReaches(instanced, l.Position, l.Range)) continue;
+        Vector3 centre;
+        float   radius = 0.0f;
+        if (instanced.instancedMesh->WorldBounds(centre, radius) && !inView.IsSphereInside(centre, radius)) continue;
+        auto           va     = instanced.instancedMesh->GetVertexArray();
+        const uint32_t number = instanced.instancedMesh->GetInstanceCount();
+        if (!va || number == 0) continue;
+        if (!bound) {
+            sceneData_.InstancedShadowShader->bind();
+            sceneData_.InstancedShadowShader->setMat4("uLightSpaceMatrix", lightSpace);
+            bound = true;
+        }
+        RenderCommand::DrawIndexedInstanced(va.get(), number);
+    }
+}
+
+bool SceneRenderer::InstancedStill(const InstancedSubmission& s) const {
+    const auto it = instancedTrack_.find(s.instancedMesh.get());
+    return it != instancedTrack_.end() && it->second.still;
+}
+
+bool SceneRenderer::InstancedReaches(const InstancedSubmission& s, const Vector3& at, float range) const {
+    const auto it = instancedTrack_.find(s.instancedMesh.get());
+    return it == instancedTrack_.end() || !it->second.bounded || glm::length(it->second.centre - at) < range + it->second.radius;
+}
+
 void SceneRenderer::RenderOmniShadowPass() {
     for (int i = 0; i < kMaxPointLights; ++i) omniShadowOf_[i] = -1;
     ++omniFrame_;
     if (!spotShadowsEnabled_ || pointLights_.empty() || !sceneData_.ShadowShader) return;
     if (sceneData_.Submissions.empty() && instancedSubmissions_.empty() && skinnedSubmissions_.empty()) return;
 
-    // Which lamps: the first of the list that shine all round and ask for a shadow. Each keeps
-    // the cube it had (told by where it is), so that a cube drawn frames ago still serves.
-    int  wanted[kMaxOmniShadows], slotOf[kMaxOmniShadows], count = 0;
-    bool taken[kMaxOmniShadows] = {};
-    for (size_t li = 0; li < pointLights_.size() && count < kMaxOmniShadows; ++li) {
-        const PointLightData& l = pointLights_[li];
-        if (l.CastShadows && (l.ConeCos <= -1.0f || glm::length(l.Direction) < 1e-5f)) wanted[count++] = static_cast<int>(li);
-    }
+    // Which lamps: those that shine all round and whose light fills the most of the view
+    // (ChooseLampShadows). Each keeps the cube it had (told by where it is), so that a cube drawn
+    // frames ago still serves.
+    LampShadowPick picks[kMaxOmniShadows];
+    const int      count = ChooseLampShadows(pointLights_, sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, screenWidth_, screenHeight_, false, kMaxOmniShadows, picks);
+    int            wanted[kMaxOmniShadows], slotOf[kMaxOmniShadows];
+    bool           taken[kMaxOmniShadows] = {};
+    for (int w = 0; w < count; ++w) wanted[w] = picks[w].light, lampShadowFade_[picks[w].light] = picks[w].fade;
     if (count == 0) return;
     for (int w = 0; w < count; ++w) {
         const PointLightData& l = pointLights_[static_cast<size_t>(wanted[w])];
@@ -5067,7 +5144,10 @@ void SceneRenderer::RenderOmniShadowPass() {
         for (const auto& skinned : skinnedSubmissions_) {
             if (skinned.vaoId != 0 && skinned.indexCount != 0 && glm::length(Vector3(skinned.transform[3]) - l.Position) < l.Range + 2.0f) return true;
         }
-        return !instancedSubmissions_.empty();
+        for (const auto& instanced : instancedSubmissions_) {
+            if (instanced.castsShadows && instanced.instancedMesh && !InstancedStill(instanced) && InstancedReaches(instanced, l.Position, l.Range)) return true;
+        }
+        return false;
     };
     bool redo[kMaxOmniShadows] = {}, moving[kMaxOmniShadows] = {};
     for (int pick = 0; pick < 2; ++pick) {
@@ -5116,22 +5196,14 @@ void SceneRenderer::RenderOmniShadowPass() {
             }
             DrawGeometry(shader, submission);
         }
+        DrawInstancedShadows(lightSpace, inView, l, moves);
         if (!moves) return;
-        if (!instancedSubmissions_.empty() && sceneData_.InstancedShadowShader) {
-            sceneData_.InstancedShadowShader->bind();
-            sceneData_.InstancedShadowShader->setMat4("uLightSpaceMatrix", lightSpace);
-            for (const auto& instanced : instancedSubmissions_) {
-                if (!instanced.castsShadows || !instanced.instancedMesh) continue;
-                auto           va     = instanced.instancedMesh->GetVertexArray();
-                const uint32_t number = instanced.instancedMesh->GetInstanceCount();
-                if (va && number > 0) RenderCommand::DrawIndexedInstanced(va.get(), number);
-            }
-        }
         if (!skinnedSubmissions_.empty() && sceneData_.SkinnedShadowShader) {
             bool bound = false;
             for (const auto& skinned : skinnedSubmissions_) {
                 if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
                 if (glm::length(Vector3(skinned.transform[3]) - l.Position) > l.Range + 2.0f) continue;
+                if (!inView.IsSphereInside(Vector3(skinned.transform[3]), 2.0f)) continue;
                 if (!bound) {
                     sceneData_.SkinnedShadowShader->bind();
                     sceneData_.SkinnedShadowShader->setMat4("uLightSpaceMatrix", lightSpace);
@@ -5303,23 +5375,16 @@ void SceneRenderer::RenderSpotShadowPass() {
         }
         glDisable(GL_CULL_FACE);
         glEnable(GL_POLYGON_OFFSET_FILL);
+        DrawInstancedShadows(lightSpace, inView, l, moves);
         if (!moves) return;
-        if (!instancedSubmissions_.empty() && sceneData_.InstancedShadowShader) {
-            sceneData_.InstancedShadowShader->bind();
-            sceneData_.InstancedShadowShader->setMat4("uLightSpaceMatrix", lightSpace);
-            for (const auto& instanced : instancedSubmissions_) {
-                if (!instanced.castsShadows || !instanced.instancedMesh) continue;
-                auto           va     = instanced.instancedMesh->GetVertexArray();
-                const uint32_t number = instanced.instancedMesh->GetInstanceCount();
-                if (va && number > 0) RenderCommand::DrawIndexedInstanced(va.get(), number);
-            }
-        }
-        // Characters: only those the spot can reach (their bones are a lot of uniforms to set).
+        // Characters: only those the spot can reach (their bones are a lot of uniforms to set), 2 m
+        // round where each stands (one lying down is within that of its root).
         if (!skinnedSubmissions_.empty() && sceneData_.SkinnedShadowShader) {
             bool bound = false;
             for (const auto& skinned : skinnedSubmissions_) {
                 if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
                 if (glm::length(Vector3(skinned.transform[3]) - l.Position) > l.Range + 2.0f) continue;
+                if (!inView.IsSphereInside(Vector3(skinned.transform[3]), 2.0f)) continue;
                 if (!bound) {
                     sceneData_.SkinnedShadowShader->bind();
                     sceneData_.SkinnedShadowShader->setMat4("uLightSpaceMatrix", lightSpace);
@@ -5360,7 +5425,11 @@ void SceneRenderer::RenderSpotShadowPass() {
         }
         // The layer that is read: what stands still, and what moves drawn over it. Left as it is
         // while nothing moves within reach and nothing did when it was last made.
-        bool moving = !instancedSubmissions_.empty();
+        bool moving = false;
+        for (const auto& instanced : instancedSubmissions_) {
+            if (moving) break;
+            moving = instanced.castsShadows && instanced.instancedMesh && !InstancedStill(instanced) && InstancedReaches(instanced, l.Position, l.Range);
+        }
         for (const auto& submission : sceneData_.Submissions) {
             if (moving) break;
             moving = submission.CastsShadows && submission.vertex_array && !still(submission.Transform) && glm::length(Vector3(submission.Transform[3]) - l.Position) < l.Range + 2.0f;
