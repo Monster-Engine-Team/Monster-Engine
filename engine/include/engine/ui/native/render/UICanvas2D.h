@@ -5,6 +5,8 @@
 #include <vector>
 #include <memory>
 #include <functional>
+#include <string>
+#include <unordered_map>
 
 namespace se::ui {
 
@@ -143,6 +145,14 @@ public:
     void DrawText(const std::string& text, const glm::vec2& position, const glm::vec4& color, uint32_t fontId = 0, float fontSize = 16.0f);
     void DrawLine(const glm::vec2& from, const glm::vec2& to, const glm::vec4& color, float width = 1.0f);
     void DrawCircle(const glm::vec2& center, float radius, const glm::vec4& color, bool filled = true);
+
+    // An image file as a texture for DrawTexture (RGBA, mipmapped), loaded once per path. Returns 0
+    // when the file cannot be read; `size` gets its pixel size.
+    uint32_t LoadTexture(const std::string& path, glm::ivec2* size = nullptr);
+
+    // An image file as RGBA bytes, top row first, whatever stb's shared flip switch holds. Empty
+    // when the file cannot be read.
+    static std::vector<uint8_t> ReadImage(const std::string& path, glm::ivec2& size);
     
     // Scissor (clipping)
     void PushScissor(const glm::vec4& rect);
@@ -182,6 +192,26 @@ private:
     bool isInOverlayMode_ = false;  // True when collecting overlay commands
     
     // OpenGL resources
+    // One batch: drawn when the texture it needs changes, at a scissor change and at the end.
+    struct BatchVertex {
+        glm::vec2 position;
+        glm::vec2 uv;     // texture coordinates; for a rounded shape, the pixel offset from its centre
+        glm::vec4 color;
+        glm::vec4 shape;  // half width, half height, corner radius, mode (0 flat, 1 texture, 2 glyph, 3 rounded)
+    };
+    void PushQuad(const glm::vec2 (&corners)[4], const glm::vec2 (&uvs)[4], const glm::vec4& color, const glm::vec4& shape);
+    void UseTexture(uint32_t textureId);
+    std::vector<BatchVertex> batchVertices_;
+    std::vector<uint32_t> batchIndices_;
+    uint32_t batchTexture_ = 0;
+    size_t vertexCapacity_ = 0;
+    size_t indexCapacity_ = 0;
+    struct LoadedTexture {
+        uint32_t id = 0;
+        glm::ivec2 size{0};
+    };
+    std::unordered_map<std::string, LoadedTexture> textureCache_;
+
     uint32_t vao_ = 0;
     uint32_t vbo_ = 0;
     uint32_t ebo_ = 0;

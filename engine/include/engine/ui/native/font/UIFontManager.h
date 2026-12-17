@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 #include <memory>
 
 // Forward declare FreeType types
@@ -31,6 +33,11 @@ public:
     // Font loading
     std::shared_ptr<UIFont> LoadFont(const std::string& path, float fontSize);
     std::shared_ptr<UIFont> GetDefaultFont(float fontSize = 16.0f);
+
+    // A font file under a stable id for UICanvas2D::DrawText (0 is the default font). The same
+    // path gives the same id. A file that fails to load falls back to the default font.
+    uint32_t RegisterFont(const std::string& path);
+    std::shared_ptr<UIFont> GetFont(uint32_t fontId, float fontSize);
     
     // Set default font path
     void SetDefaultFontPath(const std::string& path) { defaultFontPath_ = path; }
@@ -55,6 +62,8 @@ private:
     
     // Cache: "path|size" -> Font
     std::unordered_map<std::string, std::shared_ptr<UIFont>> fontCache_;
+    std::vector<std::string> registeredPaths_;  // index + 1 = font id
+    std::unordered_set<std::string> failedKeys_;  // loads that failed, so they are not retried every frame
 };
 
 }  // namespace se::ui

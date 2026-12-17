@@ -4,21 +4,26 @@
 #include "engine/Log.h"
 
 #include <glad/glad.h>
+#include <stb_image.h>
 #include <algorithm>
+#include <vector>
 
 namespace se::ui {
 
 namespace {
 
-// Simple 2D shader for UI rendering
+// 2D shader for UI rendering. The mode rides on each vertex (shape.w), so flat shapes, rounded
+// shapes, images and glyphs share one batch as long as they need the same texture.
 const char* kVertexShader = R"(
 #version 330 core
 layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec2 aUV;
 layout(location = 2) in vec4 aColor;
+layout(location = 3) in vec4 aShape;
 
 out vec2 vUV;
 out vec4 vColor;
+out vec4 vShape;
 
 uniform mat4 uProjection;
 
@@ -26,6 +31,7 @@ void main() {
     gl_Position = uProjection * vec4(aPos, 0.0, 1.0);
     vUV = aUV;
     vColor = aColor;
+    vShape = aShape;
 }
 )";
 
@@ -33,31 +39,31 @@ const char* kFragmentShader = R"(
 #version 330 core
 in vec2 vUV;
 in vec4 vColor;
+in vec4 vShape;
 
 out vec4 FragColor;
 
 uniform sampler2D uTexture;
-uniform int uUseTexture;
-uniform int uIsText;
 
 void main() {
-    if (uIsText == 1) {
-        // Text rendering: red channel is glyph alpha
-        float alpha = texture(uTexture, vUV).r;
-        FragColor = vec4(vColor.rgb, vColor.a * alpha);
-    } else if (uUseTexture == 1) {
+    int mode = int(vShape.w + 0.5);
+    if (mode == 2) {
+        // Glyph: the atlas' red channel is its coverage.
+        FragColor = vec4(vColor.rgb, vColor.a * texture(uTexture, vUV).r);
+    } else if (mode == 1) {
         FragColor = texture(uTexture, vUV) * vColor;
+    } else if (mode == 3) {
+        // Rounded box: signed distance in pixels from its edge, one pixel of coverage across it.
+        vec2  q = abs(vUV) - vShape.xy + vShape.z;
+        float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - vShape.z;
+        FragColor = vec4(vColor.rgb, vColor.a * clamp(0.5 - d, 0.0, 1.0));
     } else {
         FragColor = vColor;
     }
 }
 )";
 
-struct Vertex2D {
-    glm::vec2 position;
-    glm::vec2 uv;
-    glm::vec4 color;
-};
+constexpr float kModeFlat = 0.0f, kModeTexture = 1.0f, kModeGlyph = 2.0f, kModeRounded = 3.0f;
 
 }  // namespace
 
@@ -76,42 +82,37 @@ UICanvas2D::~UICanvas2D() {
 
 void UICanvas2D::InitializeResources() {
     if (initialized_) return;
-    
-    // Create VAO
+
     glGenVertexArrays(1, &vao_);
     glGenBuffers(1, &vbo_);
     glGenBuffers(1, &ebo_);
-    
+
     glBindVertexArray(vao_);
-    
-    // Allocate VBO
+
+    vertexCapacity_ = 4096;
+    indexCapacity_  = 6144;
     glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(Vertex2D) * 4096, nullptr, GL_DYNAMIC_DRAW);
-    
-    // Position
+    glBufferData(GL_ARRAY_BUFFER, sizeof(BatchVertex) * vertexCapacity_, nullptr, GL_DYNAMIC_DRAW);
+
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex2D), (void*)offsetof(Vertex2D, position));
-    
-    // UV
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void*)offsetof(BatchVertex, position));
     glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex2D), (void*)offsetof(Vertex2D, uv));
-    
-    // Color
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void*)offsetof(BatchVertex, uv));
     glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex2D), (void*)offsetof(Vertex2D, color));
-    
-    // EBO
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void*)offsetof(BatchVertex, color));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void*)offsetof(BatchVertex, shape));
+
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(uint32_t) * 6144, nullptr, GL_DYNAMIC_DRAW);
-    
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(uint32_t) * indexCapacity_, nullptr, GL_DYNAMIC_DRAW);
+
     glBindVertexArray(0);
-    
-    // Compile shaders
+
     auto compileShader = [](const char* source, GLenum type) -> uint32_t {
         uint32_t shader = glCreateShader(type);
         glShaderSource(shader, 1, &source, nullptr);
         glCompileShader(shader);
-        
+
         int success;
         glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
         if (!success) {
@@ -121,15 +122,15 @@ void UICanvas2D::InitializeResources() {
         }
         return shader;
     };
-    
+
     uint32_t vs = compileShader(kVertexShader, GL_VERTEX_SHADER);
     uint32_t fs = compileShader(kFragmentShader, GL_FRAGMENT_SHADER);
-    
+
     shaderProgram_ = glCreateProgram();
     glAttachShader(shaderProgram_, vs);
     glAttachShader(shaderProgram_, fs);
     glLinkProgram(shaderProgram_);
-    
+
     int success;
     glGetProgramiv(shaderProgram_, GL_LINK_STATUS, &success);
     if (!success) {
@@ -137,29 +138,80 @@ void UICanvas2D::InitializeResources() {
         glGetProgramInfoLog(shaderProgram_, 512, nullptr, log);
         SE_LOG_ERROR("UICanvas2D shader link error: {}", log);
     }
-    
+
     glDeleteShader(vs);
     glDeleteShader(fs);
-    
+
     initialized_ = true;
     SE_LOG_INFO("UICanvas2D resources initialized");
 }
 
 void UICanvas2D::ShutdownResources() {
     if (!initialized_) return;
-    
+
+    for (auto& [path, texture] : textureCache_)
+        if (texture.id != 0) glDeleteTextures(1, &texture.id);
+    textureCache_.clear();
+
     glDeleteProgram(shaderProgram_);
     glDeleteBuffers(1, &vbo_);
     glDeleteBuffers(1, &ebo_);
     glDeleteVertexArrays(1, &vao_);
-    
+
     shaderProgram_ = 0;
     vbo_ = 0;
     ebo_ = 0;
     vao_ = 0;
-    
+    vertexCapacity_ = 0;
+    indexCapacity_  = 0;
+
     initialized_ = false;
     SE_LOG_INFO("UICanvas2D resources shutdown");
+}
+
+std::vector<uint8_t> UICanvas2D::ReadImage(const std::string& path, glm::ivec2& size) {
+    // The engine's texture loaders leave stb's flip switch on, and it is shared. Ask for it on as
+    // well, so the result never depends on what was read before, then put the rows back in order:
+    // the canvas samples v = 0 at the top of a rect.
+    stbi_set_flip_vertically_on_load(true);
+    int w = 0, h = 0, channels = 0;
+    unsigned char* pixels = stbi_load(path.c_str(), &w, &h, &channels, 4);
+    if (!pixels) return {};
+    const size_t row = size_t(w) * 4;
+    std::vector<uint8_t> image(row * size_t(h));
+    for (int y = 0; y < h; ++y) std::copy_n(pixels + size_t(h - 1 - y) * row, row, image.data() + size_t(y) * row);
+    stbi_image_free(pixels);
+    size = {w, h};
+    return image;
+}
+
+uint32_t UICanvas2D::LoadTexture(const std::string& path, glm::ivec2* size) {
+    if (!initialized_) InitializeResources();
+    auto it = textureCache_.find(path);
+    if (it == textureCache_.end()) {
+        LoadedTexture texture;
+        glm::ivec2 pictureSize{0};
+        const std::vector<uint8_t> pixels = ReadImage(path, pictureSize);
+        if (!pixels.empty()) {
+            const int w = pictureSize.x, h = pictureSize.y;
+            glGenTextures(1, &texture.id);
+            glBindTexture(GL_TEXTURE_2D, texture.id);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            glGenerateMipmap(GL_TEXTURE_2D);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            texture.size = {w, h};
+        } else {
+            SE_LOG_ERROR("UICanvas2D: cannot read image {}", path);
+        }
+        it = textureCache_.emplace(path, texture).first;  // (a failed read is kept too: not retried every frame)
+    }
+    if (size) *size = it->second.size;
+    return it->second.id;
 }
 
 void UICanvas2D::BeginFrame() {
@@ -222,260 +274,176 @@ void UICanvas2D::ClearOverlays() {
 }
 
 void UICanvas2D::Render() {
-    // Skip if nothing to render
     if (cachedCommands_.empty() && cachedOverlayCommands_.empty()) return;
-    
-    // Setup OpenGL state
+
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
-    
+
     glUseProgram(shaderProgram_);
-    
-    // Set orthographic projection
+
     glm::mat4 projection = glm::ortho(0.0f, viewportSize_.x, viewportSize_.y, 0.0f, -1.0f, 1.0f);
     glUniformMatrix4fv(glGetUniformLocation(shaderProgram_, "uProjection"), 1, GL_FALSE, &projection[0][0]);
-    
+    glUniform1i(glGetUniformLocation(shaderProgram_, "uTexture"), 0);
+    glActiveTexture(GL_TEXTURE0);
+    batchTexture_ = 0;
+    glBindTexture(GL_TEXTURE_2D, 0);
+
     glBindVertexArray(vao_);
-    
-    // Render main UI commands first
+
     RenderCommands();
-    
-    // Render overlay commands on top (always last)
+
+    // Overlay commands on top (always last)
     if (!cachedOverlayCommands_.empty()) {
         auto tempCached = cachedCommands_;
         cachedCommands_ = cachedOverlayCommands_;
         RenderCommands();
         cachedCommands_ = tempCached;
     }
-    
+
     glBindVertexArray(0);
     glUseProgram(0);
-    
-    // Restore state
+
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_SCISSOR_TEST);
 }
 
+void UICanvas2D::PushQuad(const glm::vec2 (&corners)[4], const glm::vec2 (&uvs)[4], const glm::vec4& color, const glm::vec4& shape) {
+    const uint32_t base = static_cast<uint32_t>(batchVertices_.size());
+    for (int i = 0; i < 4; ++i) batchVertices_.push_back({corners[i], uvs[i], color, shape});
+    for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) batchIndices_.push_back(base + i);
+}
+
+void UICanvas2D::UseTexture(uint32_t textureId) {
+    if (textureId == batchTexture_) return;
+    FlushBatch();
+    batchTexture_ = textureId;
+    glBindTexture(GL_TEXTURE_2D, textureId);
+}
+
 void UICanvas2D::RenderCommands() {
-    std::vector<Vertex2D> vertices;
-    std::vector<uint32_t> indices;
-    bool currentScissorEnabled = false;
-    
-    int useTextureLoc = glGetUniformLocation(shaderProgram_, "uUseTexture");
-    
-    // Render from cached commands (retained mode)
+    batchVertices_.clear();
+    batchIndices_.clear();
+
     for (const auto& cmd : cachedCommands_) {
         switch (cmd.type) {
             case DrawCommandType::RECT_FILLED: {
-                glUniform1i(useTextureLoc, 0);
-                
                 const auto& r = cmd.rectFilled;
-                uint32_t baseIdx = static_cast<uint32_t>(vertices.size());
-                
-                // Apply transform to corners
-                glm::vec2 p0{r.rect.x, r.rect.y};
-                glm::vec2 p1{r.rect.x + r.rect.z, r.rect.y};
-                glm::vec2 p2{r.rect.x + r.rect.z, r.rect.y + r.rect.w};
-                glm::vec2 p3{r.rect.x, r.rect.y + r.rect.w};
-                
-                vertices.push_back({p0, {0, 0}, r.color});
-                vertices.push_back({p1, {1, 0}, r.color});
-                vertices.push_back({p2, {1, 1}, r.color});
-                vertices.push_back({p3, {0, 1}, r.color});
-                
-                indices.push_back(baseIdx + 0);
-                indices.push_back(baseIdx + 1);
-                indices.push_back(baseIdx + 2);
-                indices.push_back(baseIdx + 0);
-                indices.push_back(baseIdx + 2);
-                indices.push_back(baseIdx + 3);
+                if (r.cornerRadius <= 0.0f) {
+                    PushQuad({{r.rect.x, r.rect.y}, {r.rect.x + r.rect.z, r.rect.y}, {r.rect.x + r.rect.z, r.rect.y + r.rect.w}, {r.rect.x, r.rect.y + r.rect.w}},
+                             {{0, 0}, {1, 0}, {1, 1}, {0, 1}}, r.color, {0, 0, 0, kModeFlat});
+                    break;
+                }
+                // Rounded: the quad grows a pixel each way so the coverage ramp is not cut off.
+                const glm::vec2 half{0.5f * r.rect.z, 0.5f * r.rect.w}, mid{r.rect.x + half.x, r.rect.y + half.y};
+                const float     radius = std::min(r.cornerRadius, std::min(half.x, half.y)), g = 1.0f;
+                const glm::vec2 e      = half + g;
+                PushQuad({mid + glm::vec2(-e.x, -e.y), mid + glm::vec2(e.x, -e.y), mid + glm::vec2(e.x, e.y), mid + glm::vec2(-e.x, e.y)},
+                         {{-e.x, -e.y}, {e.x, -e.y}, {e.x, e.y}, {-e.x, e.y}}, r.color, {half.x, half.y, radius, kModeRounded});
                 break;
             }
-            
+
+            case DrawCommandType::CIRCLE: {
+                // Filled only (an outline circle is not drawn).
+                const auto& c = cmd.circle;
+                if (!c.filled || c.radius <= 0.0f) break;
+                const float e = c.radius + 1.0f;
+                PushQuad({c.center + glm::vec2(-e, -e), c.center + glm::vec2(e, -e), c.center + glm::vec2(e, e), c.center + glm::vec2(-e, e)},
+                         {{-e, -e}, {e, -e}, {e, e}, {-e, e}}, c.color, {c.radius, c.radius, c.radius, kModeRounded});
+                break;
+            }
+
             case DrawCommandType::TEXTURE: {
-                FlushBatch();
-                
-                glUniform1i(useTextureLoc, 1);
-                glActiveTexture(GL_TEXTURE0);
-                glBindTexture(GL_TEXTURE_2D, cmd.texture.textureId);
-                glUniform1i(glGetUniformLocation(shaderProgram_, "uTexture"), 0);
-                
                 const auto& t = cmd.texture;
-                uint32_t baseIdx = static_cast<uint32_t>(vertices.size());
-                
-                glm::vec2 p0{t.rect.x, t.rect.y};
-                glm::vec2 p1{t.rect.x + t.rect.z, t.rect.y};
-                glm::vec2 p2{t.rect.x + t.rect.z, t.rect.y + t.rect.w};
-                glm::vec2 p3{t.rect.x, t.rect.y + t.rect.w};
-                
-                vertices.push_back({p0, {t.uvRect.x, t.uvRect.y}, t.modulate});
-                vertices.push_back({p1, {t.uvRect.z, t.uvRect.y}, t.modulate});
-                vertices.push_back({p2, {t.uvRect.z, t.uvRect.w}, t.modulate});
-                vertices.push_back({p3, {t.uvRect.x, t.uvRect.w}, t.modulate});
-                
-                indices.push_back(baseIdx + 0);
-                indices.push_back(baseIdx + 1);
-                indices.push_back(baseIdx + 2);
-                indices.push_back(baseIdx + 0);
-                indices.push_back(baseIdx + 2);
-                indices.push_back(baseIdx + 3);
+                if (t.textureId == 0) break;
+                UseTexture(t.textureId);
+                PushQuad({{t.rect.x, t.rect.y}, {t.rect.x + t.rect.z, t.rect.y}, {t.rect.x + t.rect.z, t.rect.y + t.rect.w}, {t.rect.x, t.rect.y + t.rect.w}},
+                         {{t.uvRect.x, t.uvRect.y}, {t.uvRect.z, t.uvRect.y}, {t.uvRect.z, t.uvRect.w}, {t.uvRect.x, t.uvRect.w}}, t.modulate,
+                         {0, 0, 0, kModeTexture});
                 break;
             }
-            
+
             case DrawCommandType::SCISSOR_PUSH: {
                 FlushBatch();
-                
                 glEnable(GL_SCISSOR_TEST);
                 const auto& s = cmd.scissor;
-                glScissor(
-                    static_cast<int>(s.rect.x),
-                    static_cast<int>(viewportSize_.y - s.rect.y - s.rect.w),
-                    static_cast<int>(s.rect.z),
-                    static_cast<int>(s.rect.w)
-                );
-                currentScissorEnabled = true;
+                glScissor(static_cast<int>(s.rect.x), static_cast<int>(viewportSize_.y - s.rect.y - s.rect.w), static_cast<int>(s.rect.z),
+                          static_cast<int>(s.rect.w));
                 break;
             }
-            
+
             case DrawCommandType::SCISSOR_POP: {
                 FlushBatch();
-                
-                if (scissorStack_.empty()) {
-                    glDisable(GL_SCISSOR_TEST);
-                    currentScissorEnabled = false;
-                }
+                if (scissorStack_.empty()) glDisable(GL_SCISSOR_TEST);
                 break;
             }
-            
+
             case DrawCommandType::LINE: {
-                glUniform1i(useTextureLoc, 0);
-                
                 const auto& l = cmd.line;
-                uint32_t baseIdx = static_cast<uint32_t>(vertices.size());
-                
-                // Calculate perpendicular direction for line width
                 glm::vec2 dir = l.to - l.from;
-                float len = glm::length(dir);
-                if (len > 0.0001f) {
-                    dir /= len;
-                }
-                glm::vec2 perp = glm::vec2(-dir.y, dir.x) * (l.width * 0.5f);
-                
-                glm::vec2 p0 = l.from - perp;
-                glm::vec2 p1 = l.from + perp;
-                glm::vec2 p2 = l.to + perp;
-                glm::vec2 p3 = l.to - perp;
-                
-                vertices.push_back({p0, {0, 0}, l.color});
-                vertices.push_back({p1, {1, 0}, l.color});
-                vertices.push_back({p2, {1, 1}, l.color});
-                vertices.push_back({p3, {0, 1}, l.color});
-                
-                indices.push_back(baseIdx + 0);
-                indices.push_back(baseIdx + 1);
-                indices.push_back(baseIdx + 2);
-                indices.push_back(baseIdx + 0);
-                indices.push_back(baseIdx + 2);
-                indices.push_back(baseIdx + 3);
+                const float len = glm::length(dir);
+                if (len > 0.0001f) dir /= len;
+                const glm::vec2 perp = glm::vec2(-dir.y, dir.x) * (l.width * 0.5f);
+                PushQuad({l.from - perp, l.from + perp, l.to + perp, l.to - perp}, {{0, 0}, {1, 0}, {1, 1}, {0, 1}}, l.color, {0, 0, 0, kModeFlat});
                 break;
             }
-            
+
             case DrawCommandType::TEXT: {
-                // Flush previous geometry
-                if (!vertices.empty()) {
-                    glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-                    glBufferSubData(GL_ARRAY_BUFFER, 0, vertices.size() * sizeof(Vertex2D), vertices.data());
-                    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
-                    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, indices.size() * sizeof(uint32_t), indices.data());
-                    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
-                    vertices.clear();
-                    indices.clear();
-                }
-                
-                // Get font (skip if not initialized)
                 auto& fontMgr = UIFontManager::Get();
                 if (!fontMgr.IsInitialized()) break;
-                
-                auto font = fontMgr.GetDefaultFont(cmd.textFontSize);
+                auto font = fontMgr.GetFont(cmd.textFontId, cmd.textFontSize);
                 if (!font) break;
-                
-                // Enable text mode
-                glUniform1i(useTextureLoc, 1);
-                glUniform1i(glGetUniformLocation(shaderProgram_, "uIsText"), 1);
-                glActiveTexture(GL_TEXTURE0);
-                glBindTexture(GL_TEXTURE_2D, font->GetAtlasTextureId());
-                glUniform1i(glGetUniformLocation(shaderProgram_, "uTexture"), 0);
-                
-                // Build glyph quads
+
+                // (Glyphs are rasterized into the atlas on first use, which may grow it and so move
+                // every glyph's coordinates: all of them are made first, then read, then bound.)
+                for (char c : cmd.textContent) font->GetGlyph(static_cast<uint32_t>(static_cast<unsigned char>(c)));
                 float cursorX = cmd.textPosition.x;
-                float cursorY = cmd.textPosition.y + font->GetAscender();
-                
+                const float cursorY = cmd.textPosition.y + font->GetAscender();
+                struct Quad {
+                    float x, y, w, h, u0, v0, u1, v1;
+                };
+                std::vector<Quad> quads;
+                quads.reserve(cmd.textContent.size());
                 for (char c : cmd.textContent) {
-                    const UIGlyph& glyph = font->GetGlyph(static_cast<uint32_t>(c));
-                    if (!glyph.valid) {
-                        cursorX += glyph.advance;
-                        continue;
-                    }
-                    
-                    float x = cursorX + glyph.bearingX;
-                    float y = cursorY - glyph.bearingY;
-                    float w = static_cast<float>(glyph.width);
-                    float h = static_cast<float>(glyph.height);
-                    
-                    uint32_t baseIdx = static_cast<uint32_t>(vertices.size());
-                    
-                    vertices.push_back({{x, y}, {glyph.u0, glyph.v0}, cmd.textColor});
-                    vertices.push_back({{x + w, y}, {glyph.u1, glyph.v0}, cmd.textColor});
-                    vertices.push_back({{x + w, y + h}, {glyph.u1, glyph.v1}, cmd.textColor});
-                    vertices.push_back({{x, y + h}, {glyph.u0, glyph.v1}, cmd.textColor});
-                    
-                    indices.push_back(baseIdx + 0);
-                    indices.push_back(baseIdx + 1);
-                    indices.push_back(baseIdx + 2);
-                    indices.push_back(baseIdx + 0);
-                    indices.push_back(baseIdx + 2);
-                    indices.push_back(baseIdx + 3);
-                    
+                    const UIGlyph& glyph = font->GetGlyph(static_cast<uint32_t>(static_cast<unsigned char>(c)));
+                    if (glyph.valid)
+                        quads.push_back({cursorX + glyph.bearingX, cursorY - glyph.bearingY, static_cast<float>(glyph.width), static_cast<float>(glyph.height),
+                                         glyph.u0, glyph.v0, glyph.u1, glyph.v1});
                     cursorX += glyph.advance;
                 }
-                
-                // Flush text batch
-                if (!vertices.empty()) {
-                    glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-                    glBufferSubData(GL_ARRAY_BUFFER, 0, vertices.size() * sizeof(Vertex2D), vertices.data());
-                    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
-                    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, indices.size() * sizeof(uint32_t), indices.data());
-                    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
-                    vertices.clear();
-                    indices.clear();
-                }
-                
-                // Disable text mode
-                glUniform1i(glGetUniformLocation(shaderProgram_, "uIsText"), 0);
+                UseTexture(font->GetAtlasTextureId());
+                for (const Quad& q : quads)
+                    PushQuad({{q.x, q.y}, {q.x + q.w, q.y}, {q.x + q.w, q.y + q.h}, {q.x, q.y + q.h}}, {{q.u0, q.v0}, {q.u1, q.v0}, {q.u1, q.v1}, {q.u0, q.v1}},
+                             cmd.textColor, {0, 0, 0, kModeGlyph});
                 break;
             }
-            
+
             default:
                 break;
         }
     }
-    
-    // Flush remaining geometry
-    if (!vertices.empty()) {
-        glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, vertices.size() * sizeof(Vertex2D), vertices.data());
-        
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
-        glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, indices.size() * sizeof(uint32_t), indices.data());
-        
-        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, nullptr);
-    }
+
+    FlushBatch();
 }
 
 void UICanvas2D::FlushBatch() {
-    // Batch flushing logic for state changes
+    if (batchIndices_.empty()) return;
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+    if (batchVertices_.size() > vertexCapacity_) {
+        vertexCapacity_ = batchVertices_.size() * 2;
+        glBufferData(GL_ARRAY_BUFFER, sizeof(BatchVertex) * vertexCapacity_, nullptr, GL_DYNAMIC_DRAW);
+    }
+    glBufferSubData(GL_ARRAY_BUFFER, 0, batchVertices_.size() * sizeof(BatchVertex), batchVertices_.data());
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
+    if (batchIndices_.size() > indexCapacity_) {
+        indexCapacity_ = batchIndices_.size() * 2;
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(uint32_t) * indexCapacity_, nullptr, GL_DYNAMIC_DRAW);
+    }
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, batchIndices_.size() * sizeof(uint32_t), batchIndices_.data());
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(batchIndices_.size()), GL_UNSIGNED_INT, nullptr);
+    batchVertices_.clear();
+    batchIndices_.clear();
 }
 
 void UICanvas2D::SortCommands() {

@@ -39,6 +39,7 @@ void UIFontManager::Shutdown() {
     
     // Clear font cache (releases all fonts)
     fontCache_.clear();
+    failedKeys_.clear();
     
     if (ftLibrary_) {
         FT_Done_FreeType(ftLibrary_);
@@ -67,11 +68,13 @@ std::shared_ptr<UIFont> UIFontManager::LoadFont(const std::string& path, float f
     if (it != fontCache_.end()) {
         return it->second;
     }
+    if (failedKeys_.count(key)) return nullptr;
     
     // Load new font
     auto font = std::make_shared<UIFont>(path, fontSize);
     if (!font->Load()) {
         SE_LOG_ERROR("[UIFontManager] Failed to load font: {}", path);
+        failedKeys_.insert(key);
         return nullptr;
     }
     
@@ -83,6 +86,19 @@ std::shared_ptr<UIFont> UIFontManager::LoadFont(const std::string& path, float f
 
 std::shared_ptr<UIFont> UIFontManager::GetDefaultFont(float fontSize) {
     return LoadFont(defaultFontPath_, fontSize);
+}
+
+uint32_t UIFontManager::RegisterFont(const std::string& path) {
+    for (size_t i = 0; i < registeredPaths_.size(); ++i)
+        if (registeredPaths_[i] == path) return static_cast<uint32_t>(i + 1);
+    registeredPaths_.push_back(path);
+    return static_cast<uint32_t>(registeredPaths_.size());
+}
+
+std::shared_ptr<UIFont> UIFontManager::GetFont(uint32_t fontId, float fontSize) {
+    if (fontId == 0 || fontId > registeredPaths_.size()) return GetDefaultFont(fontSize);
+    if (auto font = LoadFont(registeredPaths_[fontId - 1], fontSize)) return font;
+    return GetDefaultFont(fontSize);
 }
 
 }  // namespace se::ui
