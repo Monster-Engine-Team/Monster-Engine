@@ -41,9 +41,12 @@ class OceanSurface {
     int Points() const { return points_; }
 
     // The waves' uniforms, the floor's texture (unit 32, read by the vertex shader only) and the
-    // shore's buffer (storage binding 7).
+    // shore's grid (a layered texture on unit 40, each layer filtered by the sampler).
     void Apply(Shader& shader) const;
-    static constexpr int kShoreBinding = 7;
+    static constexpr int kShoreUnit = 40;
+    // The share of the shore's grid where every wave is as on the deep sea (read there as without
+    // the shore: the shader skips the grid's wave layers).
+    float DeepShare() const { return deepShare_; }
     static void Off(Shader& shader);  // a surface without swells
 
    private:
@@ -56,7 +59,8 @@ class OceanSurface {
     float                        near_ = 0.25f;
     int                          points_ = 0;
     uint32_t                     floorTex_ = 0;
-    uint32_t                     shoreBuf_ = 0;
+    uint32_t                     shoreTex_ = 0;
+    float                        deepShare_ = 0.0f;
     const OceanShore*            shoreUp_  = nullptr;  // the shore the buffer holds
 };
 

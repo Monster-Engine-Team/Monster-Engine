@@ -18,8 +18,8 @@ uniform vec4 uWaveBounds;   // xy where the water starts (x, z), zw where it end
 
 // The shore, grid point by grid point, layer by layer: per wave (phase less the deep water's,
 // height over the deep water's, wave vector x, z); then one for all of them (set-up m, breaking
-// 0..1, depth m, significant height m).
-layout(std430, binding = 7) readonly buffer OceanShoreTexels { vec4 owShoreTexel[]; };
+// 0..1, depth m, significant height m). Filtered by the sampler, held at its edges.
+layout(binding = 40) uniform sampler2DArray uWaveShoreTex;  // (OceanSurface::kShoreUnit)
 uniform int  uWaveShoreOn;
 uniform vec4 uWaveShoreRect;  // xy the grid's corner (x, z), z 1 / its spacing, w the layer of all the waves
 uniform vec4 uWaveShoreSize;  // x columns, y rows
@@ -29,23 +29,23 @@ const float kOwOrbitMost = 2.5;
 const float kOwLean      = 0.7;
 
 vec4 owShoreAt(int layer, vec2 p) {
-    ivec2 size = ivec2(uWaveShoreSize.xy);
-    vec2  g    = clamp((p - uWaveShoreRect.xy) * uWaveShoreRect.z, vec2(0.0), vec2(size - 1));
-    ivec2 i    = min(ivec2(g), size - 2);
-    vec2  f    = g - vec2(i);
-    int   at   = (layer * size.y + i.y) * size.x + i.x;
-    return mix(mix(owShoreTexel[at], owShoreTexel[at + 1], f.x), mix(owShoreTexel[at + size.x], owShoreTexel[at + size.x + 1], f.x), f.y);
+    vec2 g = clamp((p - uWaveShoreRect.xy) * uWaveShoreRect.z, vec2(0.0), uWaveShoreSize.xy - 1.0);
+    return textureLod(uWaveShoreTex, vec3((g + 0.5) / uWaveShoreSize.xy, float(layer)), 0.0);
 }
 
 // What is the same for every wave at `rest`: set-up, breaking, depth, significant height (none: 0).
 vec4 owShoreAll(vec2 rest) { return uWaveShoreOn == 1 ? owShoreAt(int(uWaveShoreRect.w), rest) : vec4(0.0, 0.0, 1e3, 0.0); }
 
+// Whether the shore changes the waves at `rest`: not where every wave there and at the grid's
+// points round it is as on the deep sea (the layer after all of them: OceanSurface::UploadShore).
+bool owShoreShapes(vec2 rest) { return uWaveShoreOn == 1 && owShoreAt(int(uWaveShoreRect.w) + 1, rest).r < 0.9999; }
+
 // Wave i at `rest`: its phase there (less omega t), height, wave vector, orbit and lean (over the
-// height). `shoal`: the old cap's factor, without the shore.
-void owSwellLocal(int i, vec2 rest, vec4 all, float shoal, out float th0, out float amp, out vec2 k, out float orbit, out float lean) {
+// height). `shoal`: the old cap's factor, without the shore. `shore`: owShoreShapes there.
+void owSwellLocal(int i, vec2 rest, vec4 all, float shoal, bool shore, out float th0, out float amp, out vec2 k, out float orbit, out float lean) {
     vec4 A = uWaveA[i];
     th0    = A.z * dot(A.xy, rest) + uWaveB[i].y;
-    if (uWaveShoreOn == 1) {
+    if (shore) {
         vec4  s  = owShoreAt(i, rest);
         float kl = max(length(s.zw), 1e-5);
         th0  += s.x;
@@ -80,12 +80,13 @@ float owSwellShoal(vec2 rest) {
 // Where the water from `rest` is now. `spacing`: m between the mesh's points here; a wave shorter
 // than about five of them is left out of the shape (it would only shimmer).
 vec3 owSwellPoint(vec2 rest, float t, float shoal, float spacing) {
-    vec4 all = owShoreAll(rest);
-    vec3 p   = vec3(rest.x, uWaveShape.x + all.x, rest.y);
+    vec4 all   = owShoreAll(rest);
+    bool shore = owShoreShapes(rest);
+    vec3 p     = vec3(rest.x, uWaveShape.x + all.x, rest.y);
     for (int i = 0; i < uWaveCount; ++i) {
         float th0, amp, orbit, lean;
         vec2  k;
-        owSwellLocal(i, rest, all, shoal, th0, amp, k, orbit, lean);
+        owSwellLocal(i, rest, all, shoal, shore, th0, amp, k, orbit, lean);
         float kl   = max(length(k), 1e-6);
         float keep = 1.0 - smoothstep(0.12, 0.22, spacing * kl / 6.2831853);
         float th   = th0 - uWaveB[i].x * t;
@@ -108,10 +109,11 @@ void owSwellSurface(vec2 rest, float t, float shoal, float fp, out vec3 n, out f
     const vec3 ago = vec3(0.8, 1.9, 3.4);
     lost = 0.0;
     all  = owShoreAll(rest);
+    bool shore = owShoreShapes(rest);
     for (int i = 0; i < uWaveCount; ++i) {
         float th0, amp, orbit, lean;
         vec2  k;
-        owSwellLocal(i, rest, all, shoal, th0, amp, k, orbit, lean);
+        owSwellLocal(i, rest, all, shoal, shore, th0, amp, k, orbit, lean);
         float kl  = max(length(k), 1e-6);
         vec2  u   = k / kl;
         float vis = 1.0 - smoothstep(0.25, 1.0, fp * 4.0 * kl / 6.2831853);
