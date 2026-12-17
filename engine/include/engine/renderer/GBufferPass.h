@@ -20,6 +20,11 @@ public:
     void Bind();
     void Unbind();
     void Clear();
+    // Lean: the world position and emissive targets left out of what is drawn (and cleared), for
+    // frames where nothing reads them (only the radiance cascades and the G-buffer voxelizer do).
+    // Two 16-bit RGBA targets fewer to write and clear at every pixel.
+    void SetLean(bool lean) { lean_ = lean; }
+    bool IsLean() const { return lean_; }
     
     // Get textures for reading
     uint32_t GetPositionTexture() const { return positionTex_; }
@@ -40,6 +45,7 @@ private:
     void DestroyResources();
     
     uint32_t fbo_ = 0;
+    bool     lean_ = false;
     uint32_t positionTex_ = 0;    // RGB: world position
     uint32_t normalTex_ = 0;      // RGB: world normal
     uint32_t albedoTex_ = 0;      // RGBA: albedo + alpha

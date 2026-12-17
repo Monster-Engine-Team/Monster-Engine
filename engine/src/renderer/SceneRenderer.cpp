@@ -3267,7 +3267,9 @@ void SceneRenderer::RenderGBufferPass() {
     GLint previousViewport[4];
     glGetIntegerv(GL_VIEWPORT, previousViewport);
     
-    // Bind G-Buffer and clear
+    // Bind G-Buffer and clear. Its position and emissive targets only for what reads them: the
+    // radiance cascades and the voxels taken from the G-buffer (with neither, a lean G-buffer).
+    gbuffer_->SetLean(leanGBuffer_ && !(radianceCascades_ && radianceCascades_->IsEnabled()) && !(sparseRC_ && sparseRC_->IsEnabled()));
     gbuffer_->Bind();
     gbuffer_->Clear();
     
