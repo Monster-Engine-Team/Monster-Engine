@@ -66,6 +66,11 @@ float spotTaps(int layer, vec3 p, float z) {
     return sum * 0.25;
 }
 
+// How much of the shadow of what moves a lamp's map gives (SceneRenderer::ChooseLampShadows fades
+// it out as the lamp's light gets small on the screen): sent as the part of its layer code past
+// the whole number, 0 for all of it, 0.45 for none.
+float shadowFade(float layer1) { return 1.0 - (layer1 - floor(layer1 + 0.5)) / 0.45; }
+
 float spotShadow(int i, vec3 worldPos, vec3 normal, float NoL, out bool sure) {
     sure = uOccluderCount <= 0;
     float layer1 = uPointLightExtra[i].x;
@@ -76,6 +81,13 @@ float spotShadow(int i, vec3 worldPos, vec3 normal, float NoL, out bool sure) {
     vec3  p     = sc.xyz / sc.w * 0.5 + 0.5;
     if (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0 || p.z >= 1.0) return 1.0;
     float loose = spotTaps(layer, p, p.z - 0.0004);
+    // Fading: what stands still is left to the ray (as for a lamp without a map), the map's
+    // shade only that much of itself.
+    float fade = shadowFade(layer1);
+    if (fade < 0.999) {
+        sure = false;
+        return mix(1.0, loose, fade);
+    }
     if (sure || (loose > 0.0 && loose < 1.0)) return loose;  // (an edge: not sure, without asking twice)
     vec4  sq    = uSpotShadowMatrix[layer] * vec4(worldPos, 1.0);
     vec3  q     = sq.xyz / sq.w * 0.5 + 0.5;
@@ -113,9 +125,15 @@ float omniShadow(int i, vec3 worldPos, vec3 normal, float NoL, out bool sure) {
     float texel    = reach * (2.0 / 256.0);  // a texel of the cube, this far off
     vec3  d        = d0 + normal * (texel * (1.5 + 2.0 * (1.0 - NoL)) + 0.004);
     vec3  a        = abs(d);
-    float loose    = omniTaps(layer1 - 1.0, d, max(a.x, max(a.y, a.z)) - (0.006 + 0.25 * texel), far);
+    float cube     = floor(layer1 + 0.5) - 1.0;
+    float loose    = omniTaps(cube, d, max(a.x, max(a.y, a.z)) - (0.006 + 0.25 * texel), far);
+    float fade     = shadowFade(layer1);
+    if (fade < 0.999) {
+        sure = false;
+        return mix(1.0, loose, fade);
+    }
     if (sure || (loose > 0.0 && loose < 1.0)) return loose;
-    float strict   = omniTaps(layer1 - 1.0, d0, reach - 0.0005, far);
+    float strict   = omniTaps(cube, d0, reach - 0.0005, far);
     sure = loose == strict;
     return loose;
 }
