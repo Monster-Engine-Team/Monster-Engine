@@ -521,6 +521,25 @@ AudioStats AudioSystem::Stats() const {
     return s;
 }
 
+bool AudioSystem::SetHrtf(HrtfMode mode) {
+    if (!device_) return false;
+    ALCdevice* dev = Device(device_);
+    if (alcIsExtensionPresent(dev, "ALC_SOFT_HRTF") != ALC_TRUE) return false;
+    const auto reset = DeviceProc<LPALCRESETDEVICESOFT>(dev, "alcResetDeviceSOFT");
+    if (!reset) return false;
+    std::vector<ALCint> attrs = {ALC_HRTF_SOFT, mode == HrtfMode::On ? ALC_TRUE : mode == HrtfMode::Off ? ALC_FALSE : ALC_DONT_CARE_SOFT};
+    if (loopback_) {
+        attrs.insert(attrs.end(), {ALC_FORMAT_CHANNELS_SOFT, ALC_STEREO_SOFT, ALC_FORMAT_TYPE_SOFT, ALC_FLOAT_SOFT, ALC_FREQUENCY, sampleRate_});
+    }
+    attrs.insert(attrs.end(), {ALC_MONO_SOURCES, std::max(static_cast<int>(voices_.size()), 1), ALC_MAX_AUXILIARY_SENDS, 1, 0});
+    if (reset(dev, attrs.data()) != ALC_TRUE) {
+        SE_AUDIO_WARN("Audio: the device would not reset for HRTF");
+        return false;
+    }
+    SE_LOG_INFO("Audio: HRTF {}", HrtfActive() ? "on" : "off");
+    return true;
+}
+
 bool AudioSystem::HrtfActive() const {
     if (!device_) return false;
     ALCint on = ALC_FALSE;

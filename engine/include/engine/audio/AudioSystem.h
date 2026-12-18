@@ -167,6 +167,10 @@ class AudioSystem {
 
     AudioStats Stats() const;
     bool       HrtfActive() const;
+    // Headphone 3D (HRTF) switched while running, nothing that plays or is loaded lost (the device
+    // reset of ALC_SOFT_HRTF). Auto leaves it to OpenAL Soft, which keeps it for devices that say
+    // they are headphones (a headset can say it is speakers). False where the device cannot.
+    bool       SetHrtf(HrtfMode mode);
     bool       LowpassAvailable() const {
         return efx_;
     }
