@@ -44,6 +44,9 @@ struct Material {
     Bands       absorption{0.1f, 0.2f, 0.3f};
     float       scattering = 0.05f;
     Bands       transmission{0.1f, 0.05f, 0.03f};
+    // kg a cubic metre of it weighs, for a wall of it of a known thickness (WallGains); 0 for one
+    // that is not a solid wall (carpet, gravel, leaves): its `transmission` as it is.
+    float density = 0.0f;
 };
 // The materials: Steam Audio's (Valve's measured set: generic, brick, concrete, carpet, ceramic,
 // glass, gravel, metal, plaster, rock, wood), then grass, soil, water, asphalt and foliage. Index 0
@@ -57,6 +60,13 @@ const Material&              MaterialAt(int index);                   // out of 
 float AirAbsorptionDbPerMetre(float hz, float tempC = 20.0f, float humidity = 50.0f, float pressureKPa = 101.325f);
 // What `metres` of air leave of each band (amplitude), at 20 C and 50%.
 Bands AirGains(float metres);
+
+// The mass law, field incidence: the dB a single wall of `kgPerM2` takes at `hz` (20 log10(m f) - 47),
+// six more each octave up and each time it is twice as heavy.
+float MassLawDb(float kgPerM2, float hz);
+// What gets through a wall of `m` `thickness` metres thick, by band (amplitude): the mass law for a
+// solid one (density), its measured transmission otherwise.
+Bands WallGains(const Material& m, float thickness);
 
 // Sound that reaches the ear only round an edge, its way longer than the straight line by `extra`
 // metres: what is left of each band (amplitude). Maekawa's screen: 10 log10(3 + 20 N) dB with the

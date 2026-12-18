@@ -23,23 +23,26 @@ const std::vector<Material>& Materials() {
     // github.com/ValveSoftware/steam-audio, unity/src/project/SteamAudioUnity/Assets/Plugins/
     // SteamAudio/Resources/Materials. The last five are ours, from the usual tables of absorption
     // coefficients (grass and soil outdoors, still water, asphalt) and leaves that mostly let sound
-    // through and scatter what they send back.
+    // through and scatter what they send back. Densities from handbook tables: normal concrete
+    // 2300-2400, brick 1600-2000, glazed tile 2000-2400, float glass 2500, steel 7850, gypsum
+    // plaster 1000-1300, granite and limestone 2300-2700, softwood 450-550 and hardwood 650-750,
+    // wet soil 1500-1900, asphalt 2200-2400.
     static const std::vector<Material> kMaterials = {
         {"generic", {0.10f, 0.20f, 0.30f}, 0.05f, {0.100f, 0.050f, 0.030f}},
-        {"brick", {0.03f, 0.04f, 0.07f}, 0.05f, {0.015f, 0.015f, 0.015f}},
-        {"concrete", {0.05f, 0.07f, 0.08f}, 0.05f, {0.015f, 0.002f, 0.001f}},
+        {"brick", {0.03f, 0.04f, 0.07f}, 0.05f, {0.015f, 0.015f, 0.015f}, 1800.0f},
+        {"concrete", {0.05f, 0.07f, 0.08f}, 0.05f, {0.015f, 0.002f, 0.001f}, 2300.0f},
         {"carpet", {0.24f, 0.69f, 0.73f}, 0.05f, {0.020f, 0.005f, 0.003f}},
-        {"ceramic", {0.01f, 0.01f, 0.02f}, 0.05f, {0.060f, 0.044f, 0.011f}},
-        {"glass", {0.06f, 0.03f, 0.02f}, 0.05f, {0.060f, 0.044f, 0.011f}},
+        {"ceramic", {0.01f, 0.01f, 0.02f}, 0.05f, {0.060f, 0.044f, 0.011f}, 2200.0f},
+        {"glass", {0.06f, 0.03f, 0.02f}, 0.05f, {0.060f, 0.044f, 0.011f}, 2500.0f},
         {"gravel", {0.60f, 0.70f, 0.80f}, 0.05f, {0.031f, 0.012f, 0.008f}},
-        {"metal", {0.20f, 0.07f, 0.06f}, 0.05f, {0.200f, 0.025f, 0.010f}},
-        {"plaster", {0.12f, 0.06f, 0.04f}, 0.05f, {0.056f, 0.056f, 0.004f}},
-        {"rock", {0.13f, 0.20f, 0.24f}, 0.05f, {0.015f, 0.002f, 0.001f}},
-        {"wood", {0.11f, 0.07f, 0.06f}, 0.05f, {0.070f, 0.014f, 0.005f}},
+        {"metal", {0.20f, 0.07f, 0.06f}, 0.05f, {0.200f, 0.025f, 0.010f}, 7850.0f},
+        {"plaster", {0.12f, 0.06f, 0.04f}, 0.05f, {0.056f, 0.056f, 0.004f}, 1100.0f},
+        {"rock", {0.13f, 0.20f, 0.24f}, 0.05f, {0.015f, 0.002f, 0.001f}, 2600.0f},
+        {"wood", {0.11f, 0.07f, 0.06f}, 0.05f, {0.070f, 0.014f, 0.005f}, 600.0f},
         {"grass", {0.20f, 0.55f, 0.75f}, 0.40f, {0.010f, 0.002f, 0.001f}},
-        {"soil", {0.15f, 0.35f, 0.50f}, 0.30f, {0.010f, 0.002f, 0.001f}},
-        {"water", {0.01f, 0.01f, 0.02f}, 0.05f, {0.010f, 0.002f, 0.001f}},
-        {"asphalt", {0.02f, 0.03f, 0.05f}, 0.10f, {0.015f, 0.002f, 0.001f}},
+        {"soil", {0.15f, 0.35f, 0.50f}, 0.30f, {0.010f, 0.002f, 0.001f}, 1500.0f},
+        {"water", {0.01f, 0.01f, 0.02f}, 0.05f, {0.010f, 0.002f, 0.001f}, 1000.0f},
+        {"asphalt", {0.02f, 0.03f, 0.05f}, 0.10f, {0.015f, 0.002f, 0.001f}, 2300.0f},
         {"foliage", {0.05f, 0.10f, 0.20f}, 0.70f, {0.900f, 0.700f, 0.500f}},
     };
     return kMaterials;
@@ -77,6 +80,15 @@ Bands AirGains(float metres) {
     const float d = std::max(metres, 0.0f);
     Bands       g;
     for (int b = 0; b < kBands; ++b) g[b] = std::pow(10.0f, -perMetre[b] * d / 20.0f);
+    return g;
+}
+
+float MassLawDb(float kgPerM2, float hz) { return std::max(20.0f * std::log10(std::max(kgPerM2 * hz, 1e-6f)) - 47.0f, 0.0f); }
+
+Bands WallGains(const Material& m, float thickness) {
+    if (m.density <= 0.0f || thickness <= 0.0f) return m.transmission;
+    Bands g;
+    for (int b = 0; b < kBands; ++b) g[b] = std::pow(10.0f, -MassLawDb(m.density * thickness, kBandHz[b]) / 20.0f);
     return g;
 }
 
