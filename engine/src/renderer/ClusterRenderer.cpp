@@ -153,7 +153,8 @@ void ClusterRenderer::Clear() {
     BeginScene();
     vertices_.clear(), extras_.clear(), indices_.clear(), clusters_.clear(), meshes_.clear(), buckets_.clear(), bucketUsed_.clear();
     bucketLo_.clear(), bucketHi_.clear(), looks_.clear();
-    deadMeshes_ = 0;
+    deadMeshes_ = deadVertices_ = deadBuckets_ = 0;
+    sentVertices_.bytes = sentExtras_.bytes = sentIndices_.bytes = sentClusters_.bytes = 0;
     ++generation_;
     dirty_      = true;
 }
@@ -167,6 +168,28 @@ void ClusterRenderer::Remove(const std::vector<int>& gone) {
         if (m >= 0 && static_cast<size_t>(m) < meshes_.size() && !meshes_[static_cast<size_t>(m)].dead) drop[static_cast<size_t>(m)] = 1, any = true;
     if (!any) return;
     BeginScene();
+    for (size_t id = 0; id < meshes_.size(); ++id) {
+        if (!drop[id]) continue;
+        MeshInfo& m = meshes_[id];
+        deadVertices_ += m.vertexCount;
+        m.dead = true;
+        ++deadMeshes_;
+    }
+    for (Bucket& b : buckets_) {
+        if (b.Mesh < 0 || static_cast<size_t>(b.Mesh) >= drop.size() || !drop[static_cast<size_t>(b.Mesh)]) continue;
+        b = Bucket{};  // (its material and textures let go at once)
+        b.Mesh = -1;
+        ++deadBuckets_;
+    }
+    for (auto it = looks_.begin(); it != looks_.end();) {
+        const int m = std::get<0>(it->first);
+        if (m >= 0 && static_cast<size_t>(m) < drop.size() && drop[static_cast<size_t>(m)]) it = looks_.erase(it);
+        else ++it;
+    }
+    if (deadVertices_ * 8 > vertices_.size() || deadBuckets_ * 8 > buckets_.size() + 1024) Compact();
+}
+
+void ClusterRenderer::Compact() {
     // The meshes kept, in the order they were added (their vertices, indices and clusters lie in
     // that order), each moved down over what went before it.
     std::vector<GpuVertex>  vertices;
@@ -176,11 +199,9 @@ void ClusterRenderer::Remove(const std::vector<int>& gone) {
     vertices.reserve(vertices_.size()), extras.reserve(extras_.size()), indices.reserve(indices_.size()), clusters.reserve(clusters_.size());
     for (size_t id = 0; id < meshes_.size(); ++id) {
         MeshInfo& m = meshes_[id];
-        if (m.dead) continue;
-        if (drop[id]) {
+        if (m.dead) {
             m      = MeshInfo{};
             m.dead = true;
-            ++deadMeshes_;
             continue;
         }
         const uint32_t v0 = static_cast<uint32_t>(vertices.size()), i0 = static_cast<uint32_t>(indices.size()), c0 = static_cast<uint32_t>(clusters.size());
@@ -199,19 +220,16 @@ void ClusterRenderer::Remove(const std::vector<int>& gone) {
     std::vector<uint32_t> remap(buckets_.size(), 0);
     std::vector<Bucket>   buckets;
     for (size_t b = 0; b < buckets_.size(); ++b) {
-        const int m = buckets_[b].Mesh;
-        if (m >= 0 && static_cast<size_t>(m) < drop.size() && drop[static_cast<size_t>(m)]) continue;
+        if (buckets_[b].Mesh < 0) continue;
         remap[b] = static_cast<uint32_t>(buckets.size());
         buckets.push_back(std::move(buckets_[b]));
     }
     buckets_ = std::move(buckets);
     for (MeshInfo& m : meshes_)
         if (!m.dead && m.bucketCount > 0) m.firstBucket = remap[m.firstBucket];
-    for (auto it = looks_.begin(); it != looks_.end();) {
-        const int m = std::get<0>(it->first);
-        if (m >= 0 && static_cast<size_t>(m) < drop.size() && drop[static_cast<size_t>(m)]) it = looks_.erase(it);
-        else it->second = remap[it->second], ++it;
-    }
+    for (auto& [key, first] : looks_) first = remap[first];
+    deadVertices_ = deadBuckets_ = 0;
+    sentVertices_.bytes = sentExtras_.bytes = sentIndices_.bytes = sentClusters_.bytes = 0;
     bucketUsed_.assign(buckets_.size(), 0);
     bucketLo_.assign(buckets_.size(), glm::vec3(0.0f)), bucketHi_.assign(buckets_.size(), glm::vec3(0.0f));
     dirty_ = true;
@@ -327,11 +345,27 @@ const std::shared_ptr<VertexArray>& ClusterRenderer::Stub() {
 
 void ClusterRenderer::Upload() {
     if (!dirty_) return;
-    Fill(vertexBuf_, vertices_.data(), vertices_.size() * sizeof(GpuVertex), GL_STATIC_DRAW);
-    Fill(extraBuf_, extras_.data(), extras_.size() * sizeof(GpuExtra), GL_STATIC_DRAW);
-    Fill(indexBuf_, indices_.data(), indices_.size() * sizeof(uint32_t), GL_STATIC_DRAW);
-    Fill(clusterBuf_, clusters_.data(), clusters_.size() * sizeof(GpuCluster), GL_STATIC_DRAW);
+    UploadEnd(vertexBuf_, sentVertices_, vertices_.data(), vertices_.size() * sizeof(GpuVertex));
+    UploadEnd(extraBuf_, sentExtras_, extras_.data(), extras_.size() * sizeof(GpuExtra));
+    UploadEnd(indexBuf_, sentIndices_, indices_.data(), indices_.size() * sizeof(uint32_t));
+    UploadEnd(clusterBuf_, sentClusters_, clusters_.data(), clusters_.size() * sizeof(GpuCluster));
     dirty_ = false;
+}
+
+// What was added since the last time, after what the GPU has; all of it, with room to grow, when it
+// does not fit or was closed up.
+void ClusterRenderer::UploadEnd(uint32_t& buffer, Sent& sent, const void* data, size_t bytes) {
+    if (!buffer || sent.bytes == 0 || bytes > sent.room) {
+        sent.room = bytes + std::max<size_t>(bytes / 16, size_t(1) << 20);
+        Fill(buffer, nullptr, sent.room, GL_STATIC_DRAW);
+        sent.bytes = 0;
+    }
+    if (bytes > sent.bytes) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(sent.bytes), static_cast<GLsizeiptr>(bytes - sent.bytes), static_cast<const uint8_t*>(data) + sent.bytes);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
+    sent.bytes = bytes;
 }
 
 void ClusterRenderer::Grow(List& list, size_t capacity, size_t limit) {
@@ -339,7 +373,7 @@ void ClusterRenderer::Grow(List& list, size_t capacity, size_t limit) {
     if (list.visible && list.capacity >= capacity && list.bucketCapacity >= buckets) return;
     list.capacity       = std::max(capacity, list.capacity + list.capacity / 2);
     list.capacity       = std::min(std::max<size_t>(list.capacity, 1024), limit);
-    list.bucketCapacity = std::max(buckets, list.bucketCapacity);
+    list.bucketCapacity = std::max(buckets + 256, list.bucketCapacity);  // (a list more each time something new is seen: not all four made again for each)
     Fill(list.visible, nullptr, 16 + 8 * list.capacity, GL_DYNAMIC_COPY);
     Fill(list.buckets, nullptr, 8 * list.bucketCapacity, GL_DYNAMIC_COPY);
     Fill(list.commands, nullptr, 16 * list.bucketCapacity, GL_DYNAMIC_COPY);

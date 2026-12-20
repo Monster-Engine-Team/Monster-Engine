@@ -99,8 +99,9 @@ class ClusterRenderer {
             const std::vector<std::shared_ptr<TextureMaterial>>& looks, const glm::vec2* lightUVs = nullptr, const glm::uvec2* skin = nullptr);
     void Clear();  // every mesh gone (their numbers no longer mean anything)
     uint32_t Generation() const { return generation_; }  // one more at each Clear
-    // Mesh `mesh` gone: its vertices, clusters and lists let go; the other meshes keep their
-    // numbers. This frame's copies go too (call it before any is placed).
+    // Mesh `mesh` gone: its lists let go; the other meshes keep their numbers. This frame's copies
+    // go too (call it before any is placed). What it held of the buffers is closed up only once an
+    // eighth of them is of meshes gone: closing them up sends all of them to the GPU again.
     void Remove(int mesh);
     void Remove(const std::vector<int>& meshes);  // many at once (one pass over everything)
     // A copy of `mesh` drawn this frame, with the materials Add was given or in `look`.
@@ -194,7 +195,13 @@ class ClusterRenderer {
         uint32_t visible = 0, buckets = 0, commands = 0, draws = 0;  // GL buffers
         size_t   capacity = 0, bucketCapacity = 0;
     };
+    // A buffer that grows at its end: how much of it the GPU has, and has room for (bytes).
+    struct Sent {
+        size_t bytes = 0, room = 0;
+    };
     void Upload();
+    void UploadEnd(uint32_t& buffer, Sent& sent, const void* data, size_t bytes);
+    void Compact();  // the meshes gone taken out of the buffers and the lists
     uint32_t LookLists(int mesh, const Look& look);  // its first list for `look`, made the first time
     void PlaceAt(int mesh, uint32_t firstBucket, const glm::mat4& world, bool castsShadows, uint32_t bones = 0, const glm::vec4* sphere = nullptr);
     void Grow(List& list, size_t capacity, size_t limit);
@@ -224,7 +231,8 @@ class ClusterRenderer {
     std::vector<glm::vec3>  bucketLo_, bucketHi_;  // this frame's copies' spheres, list by list
     std::vector<int>        drawnBuckets_;
     std::map<LookKey, uint32_t> looks_;  // a look's lists, after the mesh's own
-    size_t                  deadMeshes_ = 0;
+    size_t                  deadMeshes_ = 0, deadVertices_ = 0, deadBuckets_ = 0;
+    Sent                    sentVertices_, sentExtras_, sentIndices_, sentClusters_;
     uint32_t                generation_ = 0;
     bool                    dirty_ = false, reportAsked_ = false, reportReady_ = false;
     Stats                   report_;
