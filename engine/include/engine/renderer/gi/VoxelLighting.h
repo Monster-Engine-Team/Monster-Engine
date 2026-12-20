@@ -25,6 +25,8 @@
 
 #include <glm.hpp>
 
+namespace se { class GpuMarks; }
+
 namespace se {
 class ClusterRenderer;
 class ComputeShader;
@@ -45,6 +47,13 @@ struct VoxelLightingConfig {
     bool  Bounce         = true;
     int   BounceFrames   = 4;
     int   BounceShare    = 4;      // (0.7 ms a frame at 164 voxels a side; every block each time 1.5 ms)
+    // Of the level an update lights, one block of 4 voxels in LightShare, in turn (Lumen's surface
+    // cache: one texel in DirectLighting.UpdateFactor, 32, a frame): what stands still keeps its
+    // light. What a lamp that changed reaches is lit whole at the level's next turn, all of it when
+    // the sun or the exposure has changed, or the level was filled again. 1: the whole level.
+    int   LightShare     = 4;
+    int   BounceRest     = 4;      // ... and the bounce's share this many times smaller once no lamp has changed for RestAfter updates
+    int   RestAfter      = 240;
     float BounceMaxRay   = 40.0f;  // pre-exposed (Radiosity.MaxRayIntensity)
 };
 
@@ -130,7 +139,11 @@ class VoxelLighting {
     // switched on or off, whose light a level lit before would keep until its turn came again.
     void Relight(int levels) { relight_ |= levels; }
     // The levels the last update lit, by turn, filled or asked (bit k: level k).
+    // Times each stretch of Update (filled, lit, coarser levels, bounce); null: none.
+    void SetMarks(GpuMarks* marks) { marks_ = marks; }
     int LastLitLevels() const { return lastLitLevels_; }
+    // The last update lit its level by turn (a share of it), not whole.
+    bool LastShared() const { return lastShared_; }
 
    private:
     void Fill(ClusterRenderer& clusters, int level);
@@ -140,7 +153,19 @@ class VoxelLighting {
     void BuildDistance(int level);
     static constexpr int kDistanceCap  = 10;  // voxels
     static constexpr int kDistanceUnit = 30;  // its texture unit in every shader that marches
-    void Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, int lampCount);
+    void Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps, bool whole);
+    // What each level was last lit by, to tell what has changed since.
+    struct LitBy {
+        std::vector<Lamp> Lamps;
+        glm::vec3         SunDir{0.0f}, SunLight{-1.0f};
+        float             Exposure = 0.0f;
+    };
+    LitBy    litBy_[kMaxLevels];
+    GpuMarks*            marks_ = nullptr;
+    std::vector<uint8_t> lampFound_;
+    uint32_t lightTurn_[kMaxLevels]{};
+    bool     lastShared_ = false;
+    int      still_ = 0;  // updates since a lamp or the sun changed
     // pass 0: the rays of a level's blocks; 1: those that were not in it when its lowest voxel was wasFirst begin anew
     void RunBounce(int level, int pass, const glm::ivec3& wasFirst);
     void Materials(ClusterRenderer& clusters);
@@ -157,17 +182,18 @@ class VoxelLighting {
     glm::vec3           lowest_[kMaxLevels]{};  // each level's lowest corner
     bool                filled_[kMaxLevels]{};
     int                 nextLight_ = 0, fills_ = 0;
-    uint32_t            bounceTex_ = 0, jobBuf_ = 0, sky_ = 0, bounceTurn_ = 0;
+    uint32_t            bounceTex_ = 0, jobBuf_ = 0, lightJobBuf_ = 0, sky_ = 0, bounceTurn_ = 0;
     uint32_t            sunGlassColour_ = 0, sunGlassDepth_ = 0;
     bool                sunGlassOn_ = false;
     glm::mat4           sunGlassMatrix_[4] = {glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)};
     float               skyLod_ = 0.0f, skyScale_ = 1.0f, exposure_ = 1.0f;
     float               bounceExposure_[kMaxLevels]{};  // the pre-exposure each level's was kept at
     bool                bounceKnown_[kMaxLevels]{};
+    int                 bounceFresh_[kMaxLevels] = {};  // turns left in which its blocks without light are looked for
     int                 nextBounce_ = 0;
     size_t              lastClusters_ = 0;
     std::vector<glm::uvec2> work_;
-    std::shared_ptr<ComputeShader> clear_, voxelize_, voxelizePlain_, shade_, down_, mean_, select_, bounce_, distance_;
+    std::shared_ptr<ComputeShader> clear_, voxelize_, voxelizePlain_, shade_, lightSelect_, down_, mean_, select_, bounce_, distance_;
     const std::vector<PlainMesh>*  plain_ = nullptr;
     uint64_t                       plainWanted_ = 0, plainSignature_ = 0;
     int                            plainAge_ = 1000;  // updates since the levels were filled again for the plain meshes
