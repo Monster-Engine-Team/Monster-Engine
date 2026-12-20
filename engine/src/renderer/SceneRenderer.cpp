@@ -4922,6 +4922,29 @@ bool SceneRenderer::RenderCSMPass() {
 
 // A shadow map for each of the first spots that ask for one (the list comes nearest first): the
 // scene drawn into one layer of a depth array from each lamp, every frame.
+namespace {
+// Whether what lies within a sphere can be in a lamp's shadow map: within its reach, and inside the
+// map's view (its six planes, from its projection x view).
+struct LampView {
+    Vector3 position;
+    float   range;
+    Vector4 planes[6];
+    LampView(const Matrix4& m, const Vector3& at, float reach) : position(at), range(reach) {
+        auto row = [&](int i) { return Vector4(m[0][i], m[1][i], m[2][i], m[3][i]); };
+        for (int i = 0; i < 6; ++i) {
+            planes[i] = (i & 1) ? row(3) - row(i / 2) : row(3) + row(i / 2);
+            planes[i] /= std::max(glm::length(Vector3(planes[i])), 1e-20f);
+        }
+    }
+    bool Sees(const Vector3& centre, float radius) const {
+        if (glm::length(centre - position) > range + radius) return false;
+        for (const Vector4& p : planes)
+            if (glm::dot(Vector3(p), centre) + p.w < -radius) return false;
+        return true;
+    }
+};
+}  // namespace
+
 void SceneRenderer::RenderOmniShadowPass() {
     for (int i = 0; i < kMaxPointLights; ++i) omniShadowOf_[i] = -1;
     ++omniFrame_;
@@ -5021,9 +5044,11 @@ void SceneRenderer::RenderOmniShadowPass() {
     const Vector3 up[6]   = {{0, -1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, -1, 0}};
     // One face: what stands still, or what moves within the lamp's reach.
     auto drawOnce = [&](const Matrix4& lightSpace, const PointLightData& l, bool moves) {
-        Shader* bound = nullptr;
+        Shader*        bound = nullptr;
+        const LampView view(lightSpace, l.Position, l.Range);
         for (const auto& submission : sceneData_.Submissions) {
             if (!submission.CastsShadows || !submission.vertex_array || IsImpostor(submission) || still(submission.Transform) == moves) continue;
+            if (submission.Cluster >= 0 && !view.Sees(submission.Center, submission.BoundingRadius)) continue;  // (a cluster list's bounds are in the world)
             if (moves && glm::length(Vector3(submission.Transform[3]) - l.Position) > l.Range + 2.0f) continue;
             Shader& shader = ShaderFor(*sceneData_.ShadowShader, submission);
             if (&shader != bound) {
@@ -5194,7 +5219,8 @@ void SceneRenderer::RenderSpotShadowPass() {
     // never pushed past its own far side; point_lights.glsl reads the map twice and follows a
     // ray where the two readings disagree). Characters both sides at once, pushed back.
     auto draw = [&](const Matrix4& lightSpace, const PointLightData& l, bool moves) {
-        Shader* bound = nullptr;
+        Shader*        bound = nullptr;
+        const LampView view(lightSpace, l.Position, l.Range);
         for (int side = 0; side < 2; ++side) {
             glEnable(GL_CULL_FACE);
             glCullFace(side == 0 ? GL_BACK : GL_FRONT);
@@ -5202,6 +5228,7 @@ void SceneRenderer::RenderSpotShadowPass() {
             else glDisable(GL_POLYGON_OFFSET_FILL);
             for (const auto& submission : sceneData_.Submissions) {
                 if (!submission.CastsShadows || !submission.vertex_array || IsImpostor(submission) || still(submission.Transform) == moves) continue;
+                if (submission.Cluster >= 0 && !view.Sees(submission.Center, submission.BoundingRadius)) continue;  // (a cluster list's bounds are in the world)
                 if (moves && glm::length(Vector3(submission.Transform[3]) - l.Position) > l.Range + 2.0f) continue;
                 Shader& shader = ShaderFor(*sceneData_.ShadowShader, submission);
                 if (&shader != bound) {
