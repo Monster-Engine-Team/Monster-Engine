@@ -132,6 +132,7 @@ class VoxelLighting {
     void SetSky(uint32_t cube, float lod, float scale) { sky_ = cube, skyLod_ = lod, skyScale_ = scale; }
     // Only voxMarch, voxLevelAt and voxSize (the mask, unit firstUnit): for a pass that writes the light.
     static const char* MarchGlsl();
+    void BindMarch(ComputeShader& shader, int unit) const;
 
     bool  Ready() const { return ready_; }
     // What glows sends its own light (on by default). Off where a lamp already stands for each
@@ -179,6 +180,9 @@ class VoxelLighting {
     // The empty voxels' distance to the nearest that is not, for the march to go past empty space
     // (Lumen's global distance field, from the voxels): after each fill of a level.
     void BuildDistance(int level);
+    // Marks the voxels and blocks that hold more than one surface, from this level up (kMixedSource):
+    // after the levels are filled.
+    void MarkMixed(int finest);
     static constexpr int kDistanceCap  = 10;  // voxels
     static constexpr int kDistanceUnit = 30;  // its texture unit in every shader that marches
     void Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps, bool whole);
@@ -208,7 +212,6 @@ class VoxelLighting {
     // pass 0: the rays of a level's blocks; 1: those that were not in it when its lowest voxel was wasFirst begin anew
     void RunBounce(int level, int pass, const glm::ivec3& wasFirst);
     void Materials(ClusterRenderer& clusters);
-    void BindMarch(ComputeShader& shader, int unit) const;
 
     VoxelLightingConfig config_;
     bool                ready_ = false, glowOn_ = true, frozen_ = false;
@@ -232,7 +235,7 @@ class VoxelLighting {
     int                 nextBounce_ = 0;
     size_t              lastClusters_ = 0;
     std::vector<glm::uvec2> work_;
-    std::shared_ptr<ComputeShader> clear_, voxelize_, voxelizePlain_, shade_, lightSelect_, down_, mean_, select_, bounce_, distance_;
+    std::shared_ptr<ComputeShader> clear_, voxelize_, voxelizePlain_, shade_, lightSelect_, down_, mean_, select_, bounce_, distance_, mixed_;
     const std::vector<PlainMesh>*  plain_ = nullptr;
     uint64_t                       plainWanted_ = 0, plainSignature_ = 0;
     int                            plainAge_ = 1000;  // updates since the levels were filled again for the plain meshes

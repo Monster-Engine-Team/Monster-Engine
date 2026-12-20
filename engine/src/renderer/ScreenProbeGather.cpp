@@ -481,7 +481,7 @@ void main() {
         // (with the radiance cache: the voxels only as far as its probes leave off, then their light)
         vec3  cached;
         float reach;
-        bool  cache = uRcOn == 1 && rcSample(pp.xyz, d, cached, reach);
+        bool  cache = uRcOn == 1 && rcSample(pp.xyz, d, rcSeen(probe), cached, reach);
         // (From the surface itself, what it meets told by its plane; NearPlanes off: from a voxel out
         // and a voxel on, whole voxels, as before.)
         float from  = max(uNear == 1 ? 0.0 : vs, DIST_AT(seen) - 2.0 * vs);
@@ -497,6 +497,8 @@ void main() {
             done  = true, src = 2;
             moving   = lampMoved(inside) || (pp.w < 40.0 && th <= uMeshReach && pn.w / max(pp.w, 1.0) > uMovingSpeed);
             switched = lampSwitched;
+        } else if (voxBack) {
+            light = vec3(0.0), dist = uMaxDistance, done = true, src = 2;
         } else if (cache) {
             light = cached, dist = uMaxDistance, done = true, src = 3;
         }
@@ -714,7 +716,7 @@ void main() {
     // One probe of the four, picked by its weight (Lumen's r.Lumen.ScreenProbeGather.StochasticInterpolation):
     // the weights first, then one draw. What is left is noise a pixel wide, for the history here and
     // the picture's own temporal resolve to average, where four probes mixed left it a tile wide.
-    float kw[4], bw[4];
+    float kw[4], dw[4], bw[4];
     ivec2 qc[4];
     for (int c = 0; c < 4; ++c) {
         ivec2 q  = clamp(p0 + ivec2(c & 1, c >> 1), ivec2(0), uProbes - 1);
@@ -722,6 +724,7 @@ void main() {
         qc[c] = q;
         bw[c] = qp.w <= 0.0 ? 0.0 : ((c & 1) == 1 ? f.x : 1.0 - f.x) * ((c >> 1) == 1 ? f.y : 1.0 - f.y);
         kw[c] = bw[c] * exp2(-200.0 * abs(dot(qp.xyz - p, n)) / ahead);
+        dw[c] = bw[c] * exp2(-25.0 * abs(qp.w - ahead) / ahead);
     }
     // A corner whose probe does not lie on the pixel's surface (weight under 0.01): the adaptive probes
     // of that corner's tile instead, the one that weighs most (by its distance from the pixel's plane
@@ -738,44 +741,58 @@ void main() {
                 if (ap.w <= 0.0) continue;
                 vec2  off = abs(texelFetch(uProbeScreen, a, 0).xy - vec2(px));
                 float w   = exp2(-200.0 * abs(dot(ap.xyz - p, n)) / ahead) * (1.0 - clamp(min(off.x, off.y) / float(uTile), 0.0, 1.0));
-                if (w > kw[c]) kw[c] = w, bw[c] = max(bw[c], w), qc[c] = a;
+                if (w > kw[c]) {
+                    kw[c] = w;
+                    bw[c] = max(bw[c], w);
+                    dw[c] = bw[c] * exp2(-25.0 * abs(ap.w - ahead) / ahead);
+                    qc[c] = a;
+                }
             }
         }
     }
-    for (int c = 0; c < 4; ++c) ws += kw[c], wl += bw[c];
+    float wd = 0.0;
+    for (int c = 0; c < 4; ++c) ws += kw[c], wd += dw[c], wl += bw[c];
     int only = -1;
     if (uStochastic == 1) {
-        bool  plane = ws > 0.01;
-        float u = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))) + float(uFrame % 64u) * 0.618034) * (plane ? ws : wl);
+        bool  plane = ws > 0.01, near = !plane && wd > 1e-4;
+        float u = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))) + float(uFrame % 64u) * 0.618034) * (plane ? ws : (near ? wd : wl));
         for (int c = 0; c < 4; ++c) {
-            float w = plane ? kw[c] : bw[c];
+            float w = plane ? kw[c] : (near ? dw[c] : bw[c]);
             if (w <= 0.0) continue;
             only = c;
             if (u < w) break;
             u -= w;
         }
     }
+    vec3  nearSum = vec3(0.0), nearS = vec3(0.0);
+    float mn = 0.0, sn = 0.0;
     for (int c = 0; c < 4; ++c) {
         if (bw[c] <= 0.0 || (only >= 0 && c != only)) continue;
         ivec2 q = qc[c];
         float m = texelFetch(uSH, q * 3, 0).a, s = texelFetch(uSH, q * 3 + ivec2(1, 0), 0).a;
         vec3  e = irradiance(q, n);
         // (the one probe drawn stands for them all: by the whole weight)
-        float k = only >= 0 ? ws : kw[c], b = only >= 0 ? wl : bw[c];
+        float k = only >= 0 ? ws : kw[c], d = only >= 0 ? wd : dw[c], b = only >= 0 ? wl : bw[c];
         vec3  es = irradiance(q, mirrorWay);
         sum += e * k, mv += m * k, sw += s * k, sumS += es * k;
+        nearSum += e * d, mn += m * d, sn += s * d, nearS += es * d;
         loose += e * b, ml += m * b, sl += s * b, looseS += es * b;
     }
-    // (None on its plane: the probes around as they are, rather than nothing.)
-    vec3 e = ws > 0.01 ? sum / ws : (wl > 0.0 ? loose / wl : vec3(0.0));
+    // (None on its plane: prefer probes near the pixel's depth before falling back to all four, so
+    // curved bodies and silhouettes do not pull light from a background wall metres behind them.)
+    bool  usePlane = ws > 0.01, useNear = !usePlane && wd > 1e-4;
+    vec3  e     = usePlane ? sum / ws : (useNear ? nearSum / wd : (wl > 0.0 ? loose / wl : vec3(0.0)));
+    vec3  es    = usePlane ? sumS / ws : (useNear ? nearS / wd : (wl > 0.0 ? looseS / wl : vec3(0.0)));
+    float mvOut = usePlane ? mv / ws : (useNear ? mn / wd : (wl > 0.0 ? ml / wl : 0.0));
+    float swOut = usePlane ? sw / ws : (useNear ? sn / wd : (wl > 0.0 ? sl / wl : 0.0));
     if (uStatsOn == 1) {
         atomicAdd(uStats[7], 1u);
         if (ws <= 0.01) atomicAdd(uStats[6], 1u);
     }
     // (alpha: how much of the pixel's light is changing, from its probes)
-    imageStore(uOut, px, vec4(e / kPi, ws > 0.01 ? mv / ws : (wl > 0.0 ? ml / wl : 0.0)));
+    imageStore(uOut, px, vec4(e / kPi, mvOut));
     // (the reflection's alpha: how much is from a lamp switched on or off)
-    imageStore(uOutSpec, px, vec4((ws > 0.01 ? sumS / ws : (wl > 0.0 ? looseS / wl : vec3(0.0))) / kPi, ws > 0.01 ? sw / ws : (wl > 0.0 ? sl / wl : 0.0)));
+    imageStore(uOutSpec, px, vec4(es / kPi, swOut));
 }
 )";
 
@@ -1248,7 +1265,7 @@ void ScreenProbeGather::Resize(int width, int height) {
 }
 
 bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const gi::VoxelLighting* voxels) {
-    if (width <= 0 || height <= 0 || !in.Depth || !in.Normal || !in.History || !in.Moved) return false;
+    if (width <= 0 || height <= 0 || !in.Depth || !in.Normal || !in.Moved) return false;
     if (!ready_ && !Init()) return false;
     Resize(width, height);
     ++frame_;
@@ -1366,7 +1383,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
         if (config_.FastUpdate && in.MovedCount > 0) cacheHurry_ = 8;
         const int budget = cache_->Config().TraceBudget;
         if (cacheHurry_ > 0) cache_->Config().TraceBudget = budget * 8, --cacheHurry_;
-        cache_->Update(probePos, probesX_, totalY_, eye, *voxels, in.Sky, in.SkyLod, in.SkyScale, in.HistoryScale);
+        cache_->Update(probePos, probeNormal_, probesX_, totalY_, eye, *voxels, in.Sky, in.SkyLod, in.SkyScale, in.HistoryScale);
         cache_->Config().TraceBudget = budget;
         if (Marks) Marks->Mark("probes: radiance cache");
     }
@@ -1395,7 +1412,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
         trace.SetVec4("uMovedDir" + at, in.MovedLamps[i].DirCone);
         trace.SetVec4("uMovedBy" + at, in.MovedLamps[i].By);
     }
-    Bind2D(0, probePos), Bind2D(1, probeNormal_), Bind2D(2, in.Depth), Bind2D(3, in.History), Bind2D(5, rayInfo_);
+    Bind2D(0, probePos), Bind2D(1, probeNormal_), Bind2D(2, in.Depth), Bind2D(3, in.History ? in.History : in.Normal), Bind2D(5, rayInfo_);
     trace.SetInt("uProbePos", 0), trace.SetInt("uProbeNormal", 1), trace.SetInt("uDepth", 2), trace.SetInt("uHistory", 3);
     trace.SetInt("uRayInfo", 5);
     trace.SetInt("uCone", config_.ConeFootprint ? 1 : 0);
@@ -1411,7 +1428,8 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     trace.SetFloat("uMaxDistance", config_.MaxDistance);
     trace.SetFloat("uMaxRay", config_.MaxRayIntensity);
     trace.SetFloat("uPixelScale", 2.0f / (std::max(in.Projection[1][1], 1e-6f) * static_cast<float>(height)));
-    trace.SetInt("uSteps", std::max(1, config_.ScreenSteps));
+    // Before the first valid gather the previous HDR frame may contain baked light.
+    trace.SetInt("uSteps", in.History && historyValid_ && config_.ScreenFraction > 0.0f ? std::max(1, config_.ScreenSteps) : 0);
     trace.SetMat4("uViewProj", viewProj);
     trace.SetMat4("uPrevViewProj", in.PrevViewProj);
     trace.SetVec2("uProj", proj);

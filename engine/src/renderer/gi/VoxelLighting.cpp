@@ -21,7 +21,9 @@ namespace {
 
 // The levels, the mask and the march: a voxel's sides are bits 0..5 (-x +x -y +y -z +z) of its
 // mask texel; level k is the mask's slab z in [k res, (k + 1) res). The light of side s is at
-// x + s res of the light texture, in the same slab. Light is packed as RGB9E5 (three 9-bit
+// x + s res of the light texture, in the same slab. Bits 6..11: the sides that glow. Bits 12..17: the
+// sides whose voxel holds more than one surface (kMixedSource), 18..23: those whose block of two
+// voxels a side does. Their light is no mean of one surface's: nothing is filtered over them. Light is packed as RGB9E5 (three 9-bit
 // mantissas, a shared exponent): what a 32-bit image can hold without losing the bright lamps.
 const char* kMarchGlsl = R"(
 uniform int  uVoxRes;
@@ -142,8 +144,9 @@ uniform usampler3D uVoxLight;
 vec3 voxSide(int k, ivec3 c, int side) {
     return voxUnpack(texelFetch(uVoxLight, ivec3(c.x + side * uVoxRes, c.y, c.z + k * uVoxRes), 0).r);
 }
-// The light a voxel sends back along -d: its sides that face the ray, each by how squarely; if
-// none does (the ray grazes it, or meets a back), the mean of the sides it has.
+// The light a voxel sends back along -d: its sides that face the ray, each by how squarely. The others
+// are backs, and send nothing: of a coarse voxel with a whole wall in it they are the wall's far side,
+// and a ray along the wall took the sun on it into a shut room.
 vec3 voxRadiance(int k, ivec3 c, vec3 d) {
     if (k < 0) return vec3(0.0);
     uint  m   = texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r;
@@ -153,50 +156,59 @@ vec3 voxRadiance(int k, ivec3 c, vec3 d) {
         int side = 2 * a + (d[a] > 0.0 ? 0 : 1);
         if ((m & (1u << uint(side))) != 0u) { sum += w[a] * voxSide(k, c, side); ws += w[a]; }
     }
-    if (ws < 1e-3) {
-        for (int side = 0; side < 6; ++side)
-            if ((m & (1u << uint(side))) != 0u) { sum += voxSide(k, c, side); ws += 1.0; }
-    }
-    return sum / max(ws, 1e-6);
+    return ws > 1e-9 ? sum / ws : vec3(0.0);
 }
-// The light about p on level k from the eight voxels round it, each by how near (trilinear: as
-// Lumen reads its surface cache between texels) and by how squarely its sides face the ray; a voxel
-// with no side facing the ray (a wall's back, past the hit) gives nothing. If none gives, fallback.
-vec3 voxLightAt(int k, vec3 p, vec3 d, vec3 fallback) {
-    vec3  g   = (p - uVoxLevel[k].xyz) / uVoxLevel[k].w - 0.5;
-    ivec3 b   = ivec3(floor(g));
-    vec3  f   = g - vec3(b);
-    vec3  w2  = d * d, sum = vec3(0.0);
-    float all = 0.0;
-    for (int n = 0; n < 8; ++n) {
-        ivec3 o = ivec3(n & 1, (n >> 1) & 1, n >> 2);
-        ivec3 c = b + o;
-        if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(uVoxRes)))) continue;
-        uint m = texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r;
-        if (m == 0u) continue;
-        vec3  t  = mix(vec3(1.0) - f, f, vec3(o));
-        float tw = t.x * t.y * t.z;
-        for (int a = 0; a < 3; ++a) {
-            int side = 2 * a + (d[a] > 0.0 ? 0 : 1);
-            if ((m & (1u << uint(side))) != 0u) { sum += tw * w2[a] * voxSide(k, c, side); all += tw * w2[a]; }
+// The light about p on level k: of each side that faces the ray, the four voxels round p in the side's
+// own plane by how near (bilinear: as Lumen reads its surface cache between texels), the sides by how
+// squarely they face it. Only voxels that hold one surface there (bits 12..17) are read beside p's own:
+// between two of them there is no wall, or it would be in one. False: p's own voxel has no such side,
+// and the light is a finer level's to tell.
+bool voxLightAt(int k, vec3 p, vec3 d, out vec3 light) {
+    light      = vec3(0.0);
+    vec3  g    = (p - uVoxLevel[k].xyz) / uVoxLevel[k].w;
+    ivec3 own  = ivec3(floor(g)), b = ivec3(floor(g - 0.5));
+    if (any(lessThan(own, ivec3(0))) || any(greaterThanEqual(own, ivec3(uVoxRes)))) return false;
+    vec3  f    = g - 0.5 - vec3(b);
+    uint  m    = texelFetch(uVoxMask, ivec3(own.x, own.y, own.z + k * uVoxRes), 0).r;
+    float all1 = 0.0;
+    for (int a = 0; a < 3; ++a) {
+        int  side = 2 * a + (d[a] > 0.0 ? 0 : 1);
+        uint has = 1u << uint(side), mixed = 4096u << uint(side);
+        if ((m & has) == 0u) continue;
+        if ((m & mixed) != 0u) return false;
+        int   u = (a + 1) % 3, v = (a + 2) % 3;
+        vec3  sum = vec3(0.0);
+        float ws  = 0.0;
+        for (int n = 0; n < 4; ++n) {
+            ivec3 c = own;
+            c[u] = b[u] + (n & 1), c[v] = b[v] + (n >> 1);
+            if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(uVoxRes)))) continue;
+            if ((texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r & (has | mixed)) != has) continue;
+            float w = ((n & 1) == 1 ? f[u] : 1.0 - f[u]) * ((n >> 1) == 1 ? f[v] : 1.0 - f[v]);
+            sum += w * voxSide(k, c, side), ws += w;
         }
+        light += d[a] * d[a] * sum / max(ws, 1e-6), all1 += d[a] * d[a];
     }
-    return all > 1e-4 ? sum / all : fallback;
+    if (all1 < 1e-9) return false;
+    light /= all1;
+    return true;
 }
 // The light a cone of this radius picks up where it meets the voxels (found in level k, cell c, at
 // p just inside it): read from the levels whose voxels are as wide as the cone there (each coarser
 // level holds the mean of the finer one where they overlap: a mip chain), blended by how far between
-// two it falls; as Lumen reads its surface cache at the cone's footprint. p: where the ray enters
-// the voxel it meets.
+// two it falls; as Lumen reads its surface cache at the cone's footprint. Where those hold other
+// surfaces too, the coarsest that does not. p: where the ray enters the voxel it meets.
 vec3 voxRadianceCone(int k, ivec3 c, vec3 p, vec3 d, float radius) {
     if (k < 0) return vec3(0.0);
-    vec3  fine = voxLightAt(k, p, d, voxRadiance(k, c, d));
-    float lf   = log2(max(radius, 1e-4) / voxSize(k));
-    if (lf <= 0.0) return fine;
-    int l0 = k + int(floor(lf));
-    if (l0 >= uVoxLevels - 1) return voxLightAt(uVoxLevels - 1, p, d, fine);
-    vec3 a = l0 == k ? fine : voxLightAt(l0, p, d, fine);
-    return mix(a, voxLightAt(l0 + 1, p, d, a), fract(lf));
+    float lf = clamp(log2(max(radius, 1e-4) / voxSize(k)), 0.0, float(uVoxLevels - 1 - k));
+    int   l0 = k + int(floor(lf));
+    vec3  wide, near;
+    bool  far = fract(lf) > 0.0 && voxLightAt(l0 + 1, p, d, wide);
+    for (int l = l0; l >= k; --l) {
+        if (!voxLightAt(l, p, d, near)) continue;
+        return far && l == l0 ? mix(near, wide, fract(lf)) : near;
+    }
+    return voxRadiance(k, c, d);
 }
 )";
 
@@ -236,8 +248,10 @@ bool voxFront(int k, ivec3 c, vec3 o, vec3 d) {
         if ((m & (1u << uint(side))) == 0u) continue;
         vec4  plane = voxPlane(k, c, side);
         float down = -dot(plane.xyz, d), above = dot(p, plane.xyz) - plane.w;
-        bool  back = down < -0.03 && above < -0.02;
-        if (!back && (down < 0.03 || above <= 0.02)) continue;
+        // The origin is already biased along its own normal. A second bias would
+        // discard the perpendicular wall at a corner, especially at grazing angles.
+        if (abs(down) < 1e-6 || above * sign(down) <= 1e-6) continue;
+        bool back = down < 0.0;
         vec3 q = p + d * (above / down);
         // (a quarter of a voxel over: round a bend each voxel has its own mean plane, and they do not meet)
         if (any(greaterThan(abs(q), vec3(0.75)))) continue;
@@ -270,6 +284,53 @@ const std::string& NearSource() {
     }();
     return s;
 }
+
+// Where in a voxel one of its sides is (in voxels of the level, from its lowest corner): on the side's
+// plane, the middle of the voxel but for the other surfaces that cross it there. A wall that stands on
+// it (the voxel in front has that wall too): before the wall. An edge where it ends: on this side of
+// it. False: between two that leave it no room, as the floor under a wall thinner than a voxel.
+// Where a block that holds more than one surface sends its rays from: always one of its voxels (one of
+// a single surface if it can), so that its light is that of a place, which a voxel sees or does not.
+const char* kAnchorGlsl = R"(
+bool voxAnchor(int k, ivec3 c, int side, out vec3 at, out vec3 n) {
+    uint  m  = voxSides(k, c);
+    vec4  on = voxPlane(k, c, side);
+    ivec3 ahead = c;
+    ahead[side / 2] += (side & 1) == 1 ? 1 : -1;
+    uint  front = voxSides(k, ahead);
+    vec3  q     = on.xyz * on.w;
+    n = on.xyz;
+    for (int turn = 0; turn < 3; ++turn) {
+        bool clear = true;
+        for (int o = 0; o < 6; ++o) {
+            if ((m & (1u << uint(o))) == 0u || o / 2 == side / 2) continue;
+            vec4  across = voxPlane(k, c, o);
+            vec3  along  = across.xyz - n * dot(across.xyz, n);
+            float size   = dot(along, along);
+            if (size < 0.36) continue;  // (the same surface, aslant)
+            float way = (front & (1u << uint(o))) != 0u ? 1.0 : -1.0;
+            float off = way * (dot(q, across.xyz) - across.w) - 0.05;
+            if (off >= -1e-4) continue;
+            clear = false;
+            q    -= along * (way * off / size);
+        }
+        at = vec3(c) + 0.5 + q;
+        if (clear) return true;
+    }
+    return false;
+}
+ivec3 voxOfBlock(int k, ivec3 base, int side) {
+    ivec3 found = ivec3(-1);
+    for (int j = 0; j < 8; ++j) {
+        ivec3 c = base + ivec3(j & 1, (j >> 1) & 1, j >> 2);
+        uint  m = voxSides(k, c);
+        if ((m & (1u << uint(side))) == 0u) continue;
+        if ((m & (4096u << uint(side))) == 0u) return c;
+        if (found.x < 0) found = c;
+    }
+    return found;
+}
+)";
 
 // The light that comes back from all round (Lumen's radiosity: LumenRadiosity.usf): each side of each
 // block of two voxels a side is a probe. It sends 16 rays over the half sphere its surface
@@ -335,7 +396,7 @@ void main() {
     }
     for (int side = 0; side < 6; ++side) {
         if ((any8 & (1u << uint(side))) == 0u) continue;
-        if (!turn && imageLoad(uBounceOut, ivec3(at.x + side * h, at.y, at.z + uLevel * h)).a > 0.0) continue;
+        if (!turn && imageLoad(uBounceOut, ivec3(at.x + side * h, at.y, at.z + uLevel * h)).a != 0.0) continue;
         uint n = atomicAdd(count.x, 1u);
         if (n >= uint(jobs.length())) return;  // (no room: at its next turn)
         jobs[n] = uint(b.x) | (uint(b.y) << 8u) | (uint(b.z) << 16u) | (uint(side) << 24u);
@@ -373,10 +434,18 @@ void main() {
         if (rnd() * chosen < w) cell = c;
     }
     here = here && cell.x >= 0;
-    if (here) {
+    bool mixed = here && uBuried == 1 && (voxSides(uLevel, cell) & (262144u << uint(side))) != 0u, room = here;
+    vec3 p, n;
+    if (mixed) {
+        cell = voxOfBlock(uLevel, 2 * b, side);
+        room = voxAnchor(uLevel, cell, side, p, n);
+        p    = uVoxLevel[uLevel].xyz + (p + n * 0.03) * s;
+    } else if (here) {
         vec4 nd = texelFetch(uVoxNormal, ivec3(cell.x + side * uVoxRes, cell.y, cell.z + zOff), 0);
-        vec3 n  = normalize(nd.xyz * 2.0 - 1.0);
-        vec3 p  = uVoxLevel[uLevel].xyz + (vec3(cell) + 0.5 + n * (nd.a * 2.0 - 1.0 + 0.03)) * s;
+        n  = normalize(nd.xyz * 2.0 - 1.0);
+        p  = uVoxLevel[uLevel].xyz + (vec3(cell) + 0.5 + n * (nd.a * 2.0 - 1.0 + 0.03)) * s;
+    }
+    if (room) {
         vec3 u  = normalize(abs(n.y) < 0.9 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0))), v = cross(n, u);
         seed += uint(i) * 2246822519u;
         rnd();
@@ -391,6 +460,8 @@ void main() {
         // averaged with the floor under it, and the floor then gives off the lamp's light over all its width)
         if (voxMarchNear(p, d, 1.0e6, 0.0, uMaxDistance, lv, hc, th)) l = voxRadiance(lv, hc, d);
         else l = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
+        // Do not accumulate escaped light even if the other rays keep this block alive.
+        if (uBuried == 1 && voxBack) l = vec3(0.0);
         float top = max(max(l.r, l.g), l.b);
         if (top > uMaxRay) l *= uMaxRay / top;
         if (!any(isnan(l)) && !any(isinf(l))) sLight[gl_LocalInvocationID.x] = l;
@@ -404,50 +475,132 @@ void main() {
     for (uint j = 0u; j < 16u; ++j) sum += sLight[gl_LocalInvocationID.x + j], backs += sBack[gl_LocalInvocationID.x + j];
     ivec3 texel = ivec3(at.x + side * h, at.y, at.z + uLevel * h);
     vec4  was   = imageLoad(uBounceOut, texel);
+    // (alpha: the times in the mean, below nought where the block holds more than one surface)
     // A voxel inside a wall (the floor under it, the faces of two boxes that touch): its rays leave
-    // through the wall's back and find the sky, which a shut room then had along all its edges. The
-    // block keeps what its other voxels gave; with none, it has no light and is left out (voxBounce).
-    if (uBuried == 1 && backs >= 12u) {
-        imageStore(uBounceOut, texel, vec4(was.rgb * uScale, was.a));
+    // through the wall's back and find the sky, which a shut room then had along all its edges. It has
+    // no light (what it had is from before the wall was there).
+    if (uBuried == 1 && (backs >= 12u || !room)) {
+        imageStore(uBounceOut, texel, vec4(0.0));
         return;
     }
-    float kept  = min(was.a, float(uMaxFrames - 1));
-    imageStore(uBounceOut, texel, vec4(mix(was.rgb * uScale, sum / 16.0, 1.0 / (kept + 1.0)), kept + 1.0));
+    float kept  = min(abs(was.a), float(uMaxFrames - 1));
+    imageStore(uBounceOut, texel, vec4(mix(was.rgb * uScale, sum / 16.0, 1.0 / (kept + 1.0)), mixed ? -kept - 1.0 : kept + 1.0));
 }
 )";
 
-// That light where a voxel's side is: the four blocks round it in the side's own plane, each by how
-// near (a wall's block beside a floor's has no light for the floor: it is left out); none yet (the
-// level has just come here): the next level's.
+// That light where a voxel's side is (c: the voxel of level k, p: its centre): the four blocks round
+// it in the side's own plane, each by how near. A block that holds more than one surface (alpha below
+// nought) may have its light from past a wall: the voxels of other blocks leave it out, and those in
+// it take, of the four, the ones whose place they see (voxOfBlock). None yet (the level has just come
+// here): the next level's.
 const char* kBounceReadGlsl = R"(
 uniform sampler3D uBounce;
 uniform int   uBounceOn;
 uniform ivec4 uBounceFirst[4];
 uniform float uBounceScale[4];
-vec3 voxBounce(int k, vec3 p, int side) {
+vec4 voxBlock(int q, ivec3 B, int side) {
+    int   h   = uVoxRes / 2;
+    ivec3 in1 = B - (uBounceFirst[q].xyz >> 1);
+    if (any(lessThan(in1, ivec3(0))) || any(greaterThanEqual(in1, ivec3(h)))) return vec4(0.0);
+    ivec3 at = ((B % h) + h) % h;
+    return texelFetch(uBounce, ivec3(at.x + side * h, at.y, at.z + q * h), 0);
+}
+bool voxSees(int k, vec3 a, vec3 b) {  // (in voxels of the level)
+    vec3  d = (b - a) * uVoxLevel[k].w;
+    float l = length(d);
+    int   lv;
+    ivec3 hc;
+    float th;
+    voxBack = false;
+    return l < 1e-3 || !(voxMarchNear(uVoxLevel[k].xyz + a * uVoxLevel[k].w, d / l, 1.0e6, 0.0, l, lv, hc, th) || voxBack);
+}
+vec3 voxBounce(int k, ivec3 c, vec3 p, int side) {
     if (uBounceOn == 0) return vec3(0.0);
-    int h = uVoxRes / 2, axis = side / 2;
+    int axis = side / 2, u = (axis + 1) % 3, w = (axis + 2) % 3;
     for (int q = k; q < uVoxLevels; ++q) {
-        vec3  g = p / (2.0 * uVoxLevel[q].w);
-        ivec3 b = ivec3(floor(g - 0.5));
-        vec3  f = g - 0.5 - vec3(b), sum = vec3(0.0);
-        b[axis] = int(floor(g[axis]));
-        f[axis] = 0.0;
+        vec3  g   = p / (2.0 * uVoxLevel[q].w);
+        ivec3 own = ivec3(floor(g)), b = ivec3(floor(g - 0.5));
+        vec3  f   = g - 0.5 - vec3(b), sum = vec3(0.0);
+        vec4  v0  = voxBlock(q, own, side);
+        bool  mixed = q == k && (voxSides(k, c) & (262144u << uint(side))) != 0u;
+        if (v0.a < 0.0 && !mixed) continue;
+        vec3  from, n;
+        if (mixed && !voxAnchor(k, c, side, from, n)) return vec3(0.0);
         float all1 = 0.0;
-        for (int i = 0; i < 8; ++i) {
-            ivec3 o = ivec3(i & 1, (i >> 1) & 1, i >> 2);
-            if (o[axis] == 1) continue;
-            ivec3 B = b + o, in1 = B - (uBounceFirst[q].xyz >> 1);
-            if (any(lessThan(in1, ivec3(0))) || any(greaterThanEqual(in1, ivec3(h)))) continue;
-            ivec3 at = ((B % h) + h) % h;
-            vec4  v  = texelFetch(uBounce, ivec3(at.x + side * h, at.y, at.z + q * h), 0);
-            vec3  t  = mix(vec3(1.0) - f, f, vec3(o));
-            float w  = v.a > 0.0 ? t.x * t.y * t.z : 0.0;
-            sum += w * v.rgb, all1 += w;
+        for (int i = 0; i < 4; ++i) {
+            ivec3 B = own;
+            B[u] = b[u] + (i & 1), B[w] = b[w] + (i >> 1);
+            vec4 v = B == own ? v0 : voxBlock(q, B, side);
+            if (v.a == 0.0 || (v.a < 0.0 && !mixed)) continue;
+            float t = ((i & 1) == 1 ? f[u] : 1.0 - f[u]) * ((i >> 1) == 1 ? f[w] : 1.0 - f[w]);
+            if (mixed) {
+                ivec3 there = voxOfBlock(q, 2 * B - uBounceFirst[q].xyz, side);
+                vec3  to, nTo;
+                if (there.x < 0 || !voxAnchor(q, there, side, to, nTo)) continue;
+                if (there != c && !voxSees(q, from + n * 0.1, to + nTo * 0.1)) continue;
+                t = max(t, 0.01);
+            }
+            sum += t * v.rgb, all1 += t;
         }
         if (all1 > 1e-3) return sum / all1 * uBounceScale[q];
+        if (mixed) return vec3(0.0);
     }
     return vec3(0.0);
+}
+)";
+
+// Which voxels, and blocks of two voxels a side, hold more than one surface on a side (bits 12..17 and
+// 18..23 of the mask): another surface across it in there (a wall on a floor: what is past it may be
+// outside), or the same way at another depth (a ceiling and the lid above the roof). The finer level's
+// blocks are this level's voxels where the two overlap. After each fill, the finest level first.
+const char* kMixedSource = R"(
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(r32ui, binding = 0) uniform uimage3D uMask;
+uniform sampler3D uVoxNormal;
+uniform int uLevel;
+uint maskAt(int k, ivec3 c) { return imageLoad(uMask, ivec3(c.x, c.y, c.z + k * uVoxRes)).r; }
+void main() {
+    ivec3 b = ivec3(gl_GlobalInvocationID) * 2;
+    if (any(greaterThanEqual(b, ivec3(uVoxRes)))) return;
+    uint m[8], any8 = 0u;
+    for (int i = 0; i < 8; ++i) m[i] = maskAt(uLevel, b + ivec3(i & 1, (i >> 1) & 1, i >> 2)) & 4095u, any8 |= m[i];
+    if (any8 == 0u) return;
+    uint  own[8];
+    uint  block = 0u, seen = 0u;
+    vec3  n0[6], p0[6];  // each side's first surface in the block
+    for (int i = 0; i < 8; ++i) {
+        own[i] = 0u;
+        if (m[i] == 0u) continue;
+        ivec3 c = b + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        if (uLevel > 0) {
+            vec3  lo = uVoxLevel[uLevel].xyz + vec3(c) * uVoxLevel[uLevel].w;
+            ivec3 g  = ivec3(floor((lo - uVoxLevel[uLevel - 1].xyz) / uVoxLevel[uLevel - 1].w + 0.5));
+            if (all(greaterThanEqual(g, ivec3(0))) && all(lessThanEqual(g, ivec3(uVoxRes - 2))))
+                for (int j = 0; j < 8; ++j) own[i] |= (maskAt(uLevel - 1, g + ivec3(j & 1, (j >> 1) & 1, j >> 2)) >> 18u) & 63u;
+        }
+        vec3 here[6];
+        for (int side = 0; side < 6; ++side) {
+            if ((m[i] & (1u << uint(side))) == 0u) continue;
+            vec4 nd    = texelFetch(uVoxNormal, ivec3(c.x + side * uVoxRes, c.y, c.z + uLevel * uVoxRes), 0);
+            here[side] = normalize(nd.xyz * 2.0 - 1.0);
+            vec3 p     = vec3(c - b) + 0.5 + here[side] * (nd.a * 2.0 - 1.0);
+            if ((seen & (1u << uint(side))) == 0u) seen |= 1u << uint(side), n0[side] = here[side], p0[side] = p;
+            else if (dot(here[side], n0[side]) < 0.8 || abs(dot(p - p0[side], n0[side])) > 0.4) block |= 1u << uint(side);
+        }
+        for (int side = 0; side < 6; ++side)
+            for (int other = 0; other < 6; ++other)
+                if ((m[i] & (1u << uint(side))) != 0u && (m[i] & (1u << uint(other))) != 0u && other / 2 != side / 2 && dot(here[side], here[other]) < 0.8)
+                    own[i] |= 1u << uint(side);
+        block |= own[i];
+    }
+    for (int side = 0; side < 6; ++side)
+        for (int other = 0; other < 6; ++other)
+            if ((seen & (1u << uint(side))) != 0u && (seen & (1u << uint(other))) != 0u && other / 2 != side / 2 && dot(n0[side], n0[other]) < 0.8) block |= 1u << uint(side);
+    for (int i = 0; i < 8; ++i) {
+        if (m[i] == 0u) continue;
+        ivec3 c = b + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        imageStore(uMask, ivec3(c.x, c.y, c.z + uLevel * uVoxRes), uvec4(m[i] | (own[i] << 12u) | (block << 18u)));
+    }
 }
 )";
 
@@ -508,7 +661,10 @@ void voxWrite(vec3 p0, vec3 p1, vec3 p2, vec3 nv, vec3 albedo, vec3 glow) {
         if (nf[a] * nf[a] > 0.04) sides |= 1u << uint(2 * a + (nf[a] > 0.0 ? 1 : 0));
     vec3  g0 = (p0 - uBox.xyz) / uBox.w, g1 = (p1 - uBox.xyz) / uBox.w, g2 = (p2 - uBox.xyz) / uBox.w;
     ivec3 lo = max(ivec3(floor(min(min(g0, g1), g2))), ivec3(0));
-    ivec3 hi = min(ivec3(floor(max(max(g0, g1), g2))), ivec3(uRes - 1));
+    // An edge exactly on the far boundary has zero area in the next voxel.
+    // Keep a planar triangle in its own slice even on a grid plane.
+    vec3 high = max(max(g0, g1), g2);
+    ivec3 hi = min(max(ivec3(ceil(high)) - 1, ivec3(floor(min(min(g0, g1), g2)))), ivec3(uRes - 1));
     if (any(greaterThan(lo, hi))) return;
     uint glowBits = dot(glow, glow) > 0.0 ? voxPack(glow) : 0u;
     int  zOff     = uLevel * uRes;
@@ -745,7 +901,7 @@ void main() {
         }
         // (No surface sends back more than 0.95 of what comes round again: in a closed white room the
         // light would grow without end.)
-        imageStore(uOut, at, uvec4(voxPack(albedo * (1.0 / 3.14159265) * e + min(albedo, vec3(0.95)) * voxBounce(uLevel, surf, side) +
+        imageStore(uOut, at, uvec4(voxPack(albedo * (1.0 / 3.14159265) * e + min(albedo, vec3(0.95)) * voxBounce(uLevel, c, centre, side) +
                                          ((m & (64u << uint(side))) != 0u ? glow : vec3(0.0)))));
     }
 }
@@ -877,14 +1033,15 @@ bool VoxelLighting::Init(const VoxelLightingConfig& config) {
     clear_    = Make(kClearSource, "clear");
     voxelize_ = Make(std::string(kMarchGlsl) + kVoxelizeHead + kVoxelWriteGlsl + kVoxelizeMain, "voxelize");
     voxelizePlain_ = Make(std::string(kMarchGlsl) + kVoxelizePlainHead + kVoxelWriteGlsl + kVoxelizePlainMain, "voxelize plain meshes");
-    shade_    = Make(std::string(kMarchGlsl) + kBounceReadGlsl + kShadeSource, "light");
+    shade_    = Make(std::string(kMarchGlsl) + NearSource() + kAnchorGlsl + kBounceReadGlsl + kShadeSource, "light");
     lightSelect_ = Make(std::string(kMarchGlsl) + kShadeSelect, "light's list");
     select_   = Make(kMarchGlsl + std::string(kBounceHead) + kBounceSelect, "bounced light's list");
-    bounce_   = Make(TraceSource() + NearSource() + kBounceHead + kBounceSource, "bounced light");
+    bounce_   = Make(TraceSource() + NearSource() + kAnchorGlsl + kBounceHead + kBounceSource, "bounced light");
     down_     = Make(std::string(kMarchGlsl) + kDownSource, "light mips");
     mean_     = Make(kMeanSource, "material");
     distance_ = Make(kDistanceSource, "empty distance");
-    if (!clear_ || !voxelize_ || !shade_ || !lightSelect_ || !down_ || !mean_ || !select_ || !bounce_ || !distance_) return false;
+    mixed_    = Make(std::string(kMarchGlsl) + kMixedSource, "mixed voxels");
+    if (!mixed_ || !clear_ || !voxelize_ || !shade_ || !lightSelect_ || !down_ || !mean_ || !select_ || !bounce_ || !distance_) return false;
     const int r = config_.Resolution, l = config_.Levels;
     mask_   = Make3D(GL_R32UI, r, r, r * l);
     glow_   = Make3D(GL_R32UI, r, r, r * l);
@@ -911,7 +1068,7 @@ void VoxelLighting::Shutdown() {
     for (uint32_t* b : {&workBuf_, &matBuf_, &lampBuf_, &meanBuf_, &jobBuf_, &lightJobBuf_, &hurryBuf_})
         if (*b) glDeleteBuffers(1, b), *b = 0;
     workCapacity_ = lampCapacity_ = matCount_ = 0;
-    clear_.reset(), voxelize_.reset(), voxelizePlain_.reset(), shade_.reset(), lightSelect_.reset(), down_.reset(), mean_.reset(), select_.reset(), bounce_.reset(), distance_.reset();
+    clear_.reset(), voxelize_.reset(), voxelizePlain_.reset(), shade_.reset(), lightSelect_.reset(), down_.reset(), mean_.reset(), select_.reset(), bounce_.reset(), distance_.reset(), mixed_.reset();
     means_.clear();
     ready_ = false;
 }
@@ -1042,6 +1199,19 @@ void VoxelLighting::BuildDistance(int level) {
         glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     }
     glBindTexture(GL_TEXTURE_3D, 0);
+}
+
+void VoxelLighting::MarkMixed(int finest) {
+    const int groups = (config_.Resolution / 2 + 3) / 4;
+    mixed_->Bind();
+    BindMarch(*mixed_, 8);
+    BindNear(*mixed_, 10);
+    glBindImageTexture(0, mask_, 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
+    for (int k = finest; k < config_.Levels; ++k) {
+        mixed_->SetInt("uLevel", k);
+        mixed_->Dispatch(groups, groups, groups);
+        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    }
 }
 
 void VoxelLighting::FillPlain(int level, const Box* part) {
@@ -1188,6 +1358,7 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
     shade_->Bind();
     BindMarch(*shade_, 8);
+    BindNear(*shade_, 10);
     glBindImageTexture(1, albedo_, 0, GL_TRUE, 0, GL_READ_ONLY, GL_RGBA8);
     glBindImageTexture(2, normal_, 0, GL_TRUE, 0, GL_READ_ONLY, GL_RGBA8);
     glBindImageTexture(3, glow_, 0, GL_TRUE, 0, GL_READ_ONLY, GL_R32UI);
@@ -1367,6 +1538,8 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     if (!refresh_.empty())
         for (int k = 0; k < config_.Levels; ++k)
             if (!(lastRefilled_ >> k & 1)) BuildDistance(k);
+    if (!refresh_.empty()) MarkMixed(0);
+    else if (refills > 0) MarkMixed(refilled[0]);
     if (marks_ && (refills > 0 || !refresh_.empty())) marks_->Mark("voxels: filled");
     refresh_.clear();
     shade_->Bind();

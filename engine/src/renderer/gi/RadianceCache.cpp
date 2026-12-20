@@ -67,30 +67,39 @@ ivec2 rcWrap(ivec2 q, int n) {
 
 const char* kSample = R"(
 uniform sampler2D uRcAtlasMap;
-vec3 rcProbeLight(uint q, vec3 d) {
+uniform int uRcAcross;
+layout(std430, binding = 7) readonly buffer RcSeen { uint rcSeenBits[]; };
+// Which of the eight probes round a screen probe it sees (kMark).
+uint rcSeen(ivec2 sp) { return rcSeenBits[sp.y * uRcAcross + sp.x]; }
+// A probe's light along d, and how much of it there is (a: 0 to 1): a texel whose ray met something
+// nearer than TMin has none, for what it saw is not what a ray from beside it sees past that.
+vec4 rcProbeLight(uint q, vec3 d) {
     ivec2 tile = ivec2(int(q) % uRcSide, int(q) / uRcSide) * uRcRes;
     vec2  f    = rcOctUV(d) * float(uRcRes) - 0.5;
     ivec2 b    = ivec2(floor(f));
     vec2  w    = f - vec2(b);
-    vec3  sum  = vec3(0.0);
+    vec4  sum  = vec4(0.0);
     for (int k = 0; k < 4; ++k) {
-        ivec2 o = ivec2(k & 1, k >> 1);
-        float x = (o.x == 1 ? w.x : 1.0 - w.x) * (o.y == 1 ? w.y : 1.0 - w.y);
-        sum += texelFetch(uRcAtlasMap, tile + rcWrap(b + o, uRcRes), 0).rgb * x;
+        ivec2 o   = ivec2(k & 1, k >> 1);
+        vec4  tap = texelFetch(uRcAtlasMap, tile + rcWrap(b + o, uRcRes), 0);
+        sum += vec4(tap.rgb, 1.0) * (tap.a * (o.x == 1 ? w.x : 1.0 - w.x) * (o.y == 1 ? w.y : 1.0 - w.y));
     }
     return sum;
 }
-// The light coming to p from d out of the eight probes round it (each its own light along d), and how
-// far a ray from p must go before it may take it: the probes' TMin and a cell's diagonal more.
-bool rcSample(vec3 p, vec3 d, out vec3 light, out float reach) {
+// The light coming to p from d out of the probes round it that it sees (each its own light along d),
+// and how far a ray from p must go before it may take it: the probes' TMin and a cell's diagonal more.
+// The others stand past a wall, and what they see is not what comes to p. False: none to be had.
+bool rcSample(vec3 p, vec3 d, uint seen, out vec3 light, out float reach) {
     light = vec3(0.0);
     reach = 0.0;
     vec3 g;
     int  c = rcClipmap(p, g);
-    if (c < 0) return false;
+    if (c < 0 || seen == 0u) return false;
     ivec3 lo = ivec3(floor(g - 0.5));
     vec3  f  = g - 0.5 - vec3(lo);
+    float all1 = 0.0;
     for (int k = 0; k < 8; ++k) {
+        if ((seen & (1u << uint(k))) == 0u) continue;
         ivec3 o = ivec3(k & 1, (k >> 1) & 1, k >> 2);
         ivec3 a = uRcCorner[c].xyz + lo + o;
         uint  v = rcIndirect[rcSlot(a, c)];
@@ -98,8 +107,11 @@ bool rcSample(vec3 p, vec3 d, out vec3 light, out float reach) {
         RcProbe pr = rcProbes[v - 1u];
         if (pr.cell != ivec4(a, c) || pr.state.y == 0u) return false;
         vec3 t = mix(vec3(1.0) - f, f, vec3(o));
-        light += rcProbeLight(v - 1u, d) * (t.x * t.y * t.z);
+        vec4 l = rcProbeLight(v - 1u, d) * (t.x * t.y * t.z);
+        light += l.rgb, all1 += l.a;
     }
+    if (all1 < 0.05) return false;
+    light /= all1;
     reach = 2.0 * rcCell(c) * sqrt(3.0);
     return true;
 }
@@ -142,24 +154,41 @@ void main() {
 }
 )";
 
-// The eight probes round each screen probe: kept if they are there, else given a free one.
+// The eight probes round each screen probe that it sees (a short ray to each, once for all the rays the
+// screen probe sends): kept if they are there, else given a free one.
 const char* kMark = R"(
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(std430, binding = 6) buffer RcCounters { uint freeCount, traceCount, kept, pad, lists[]; };
-uniform sampler2D uProbePos;
+layout(std430, binding = 7) writeonly buffer RcSeen { uint rcSeenBits[]; };
+uniform sampler2D uProbePos, uProbeNormal;
+uniform int   uOnSurface;  // the screen probes lie on surfaces, whose normals are given
 uniform ivec2 uProbes;
 uniform uint  uFrameNo;
+bool sees(vec3 a, vec3 b) {
+    vec3  d = b - a;
+    float l = length(d), th;
+    int   lv;
+    ivec3 hc;
+    voxBack = false;
+    return l < 1e-3 || !(voxMarchNear(a, d / l, 1.0e6, 0.0, l, lv, hc, th) || voxBack);
+}
 void main() {
     ivec2 sp = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(sp, uProbes))) return;
+    uint at = uint(sp.y * uProbes.x + sp.x), seen = 0u;
+    rcSeenBits[at] = 0u;
     vec4 pp = texelFetch(uProbePos, sp, 0);
     if (pp.w <= 0.0) return;
     vec3 g;
     int  c = rcClipmap(pp.xyz, g);
     if (c < 0) return;
+    vec3 from = pp.xyz;
+    if (uOnSurface == 1) from += texelFetch(uProbeNormal, sp, 0).xyz * max(0.02, 0.03 * voxSize(max(voxLevelAt(pp.xyz), 0)));
     ivec3 lo = ivec3(floor(g - 0.5));
     for (int k = 0; k < 8; ++k) {
         ivec3 a = uRcCorner[c].xyz + lo + ivec3(k & 1, (k >> 1) & 1, k >> 2);
+        if (!sees(from, (vec3(a) + 0.5) * rcCell(c))) continue;
+        seen |= 1u << uint(k);
         uint  s = rcSlot(a, c);
         uint  v = rcIndirect[s];
         if (v == kTaken) continue;
@@ -179,6 +208,7 @@ void main() {
         rcProbes[q].state = uvec4(uFrameNo, 0u, 0u, 0u);
         rcIndirect[s]     = q + 1u;
     }
+    rcSeenBits[at] = seen;
 }
 )";
 
@@ -239,11 +269,13 @@ void main() {
         ivec3 hc;
         float th;
         // (inside each thing's own edges, as the screen probes' rays: whole voxels made a lamp larger here)
-        if (voxMarchNear(o, d, 1.0e6, tMin, uMaxDistance, lv, hc, th))
-            light = voxRadianceCone(lv, hc, o + d * (th + 0.05 * voxSize(lv)), d, tanHalf * th);
-        else
-            light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
-        imageStore(uOut, tile + t, vec4(max(light, vec3(0.0)), 1.0));
+        // (From the probe itself: begun at TMin it began past a wall nearer than that.)
+        bool hit = voxMarchNear(o, d, 1.0e6, 0.0, uMaxDistance, lv, hc, th);
+        bool valid = !voxBack && (!hit || th >= tMin);
+        if (!valid) light = vec3(0.0);
+        else if (hit) light = voxRadianceCone(lv, hc, o + d * (th + 0.05 * voxSize(lv)), d, tanHalf * th);
+        else light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
+        imageStore(uOut, tile + t, vec4(max(light, vec3(0.0)), valid ? 1.0 : 0.0));
     }
     if (part == 0u && gl_LocalInvocationIndex == 0u) rcProbes[q].state.y = uFrameNo;
 }
@@ -279,7 +311,7 @@ bool RadianceCache::Init() {
     const std::string shared = kShared;
     init_     = Make(shared + kInit, "clear");
     free_     = Make(shared + kFree, "free");
-    mark_     = Make(shared + kMark, "mark");
+    mark_     = Make(std::string(VoxelLighting::MarchGlsl()) + VoxelLighting::NearGlsl() + shared + kMark, "mark");
     schedule_ = Make(shared + kSchedule, "schedule");
     trace_    = Make(std::string(VoxelLighting::TraceGlsl()) + VoxelLighting::NearGlsl() + shared + kTrace, "trace");
     ready_    = init_ && free_ && mark_ && schedule_ && trace_;
@@ -287,10 +319,10 @@ bool RadianceCache::Init() {
 }
 
 void RadianceCache::Destroy() {
-    for (uint32_t* b : {&indirect_, &probes_, &counters_})
+    for (uint32_t* b : {&indirect_, &probes_, &counters_, &seen_})
         if (*b) glDeleteBuffers(1, b), *b = 0;
     if (atlas_) glDeleteTextures(1, &atlas_), atlas_ = 0;
-    capacity_ = grid_ = clipmaps_ = res_ = 0;
+    capacity_ = grid_ = clipmaps_ = res_ = 0, seenRoom_ = 0;
 }
 
 void RadianceCache::Shutdown() {
@@ -309,13 +341,15 @@ void RadianceCache::Bind(ComputeShader& shader, int unit) const {
         glUniform4i(glGetUniformLocation(shader.GetID(), ("uRcCorner[" + std::to_string(c) + "]").c_str()), corner_[c].x, corner_[c].y, corner_[c].z, 0);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, indirect_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, probes_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, seen_);
+    shader.SetInt("uRcAcross", across_);
     glActiveTexture(GL_TEXTURE0 + unit);
     glBindTexture(GL_TEXTURE_2D, atlas_);
     shader.SetInt("uRcAtlasMap", unit);
     glActiveTexture(GL_TEXTURE0);
 }
 
-bool RadianceCache::Update(uint32_t probePos, int probesX, int probesY, const glm::vec3& eye, const VoxelLighting& voxels, uint32_t sky, float skyLod,
+bool RadianceCache::Update(uint32_t probePos, uint32_t probeNormal, int probesX, int probesY, const glm::vec3& eye, const VoxelLighting& voxels, uint32_t sky, float skyLod,
                            float skyScale, float /*preExposure*/) {
     if (!ready_ && !Init()) return false;
     const int atlasSide = std::max(1, config_.AtlasProbes);
@@ -344,6 +378,14 @@ bool RadianceCache::Update(uint32_t probePos, int probesX, int probesY, const gl
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glBindTexture(GL_TEXTURE_2D, 0);
         reset_ = true;
+    }
+    across_ = probesX;
+    if (const size_t room = static_cast<size_t>(probesX) * probesY; room > seenRoom_) {
+        if (!seen_) glGenBuffers(1, &seen_);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, seen_);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(room * sizeof(uint32_t)), nullptr, GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        seenRoom_ = room;
     }
     ++frame_;
     for (int c = 0; c < clipmaps; ++c) corner_[c] = glm::ivec3(glm::floor(eye / CellSize(c))) - glm::ivec3(grid / 2);
@@ -378,6 +420,12 @@ bool RadianceCache::Update(uint32_t probePos, int probesX, int probesY, const gl
     if (Marks) Marks->Mark("radiance cache: free");
 
     bindAll(*mark_);
+    voxels.BindMarch(*mark_, 8);
+    voxels.BindNear(*mark_, 11);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, probeNormal);
+    mark_->SetInt("uProbeNormal", 1);
+    mark_->SetInt("uOnSurface", probeNormal ? 1 : 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, probePos);
     mark_->SetInt("uProbePos", 0);

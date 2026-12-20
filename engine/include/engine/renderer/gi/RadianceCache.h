@@ -10,7 +10,8 @@
 //     voxels (gi::VoxelLighting) from TMin = a cell's diagonal out: what is nearer is the screen
 //     probe's to trace. New probes are traced first, then the rest in turn, TraceBudget a frame.
 //   - A screen probe's ray goes TMin and another cell's diagonal (CoverageDistance), then takes the
-//     light along it from the eight probes round the screen probe, if all eight are traced.
+//     light along it from those of the eight probes round the screen probe that the screen probe sees
+//     (a probe past a wall sees what is past it), if all of them are traced.
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -41,17 +42,19 @@ class RadianceCache {
     RadianceCache& operator=(const RadianceCache&) = delete;
 
     // probePos: the screen probes' world positions (rgba32f, w: depth ahead, 0 none), probes a side.
+    // probeNormal: the normals of the surfaces they lie on (0: they stand in the air).
     // voxels ready; sky a cube (0: none). Marks, keeps and traces the probes this frame needs.
-    bool Update(uint32_t probePos, int probesX, int probesY, const glm::vec3& eye, const VoxelLighting& voxels, uint32_t sky, float skyLod,
+    bool Update(uint32_t probePos, uint32_t probeNormal, int probesX, int probesY, const glm::vec3& eye, const VoxelLighting& voxels, uint32_t sky, float skyLod,
                 float skyScale, float preExposure);
     void Shutdown();
     void Reset() { reset_ = true; }
 
-    // What a shader needs to read the cache (SampleGlsl): its uniforms, buffers 4 and 5 and the atlas
+    // What a shader needs to read the cache (SampleGlsl): its uniforms, buffers 4, 5 and 7 and the atlas
     // at the given texture unit.
     void Bind(ComputeShader& shader, int unit) const;
-    // GLSL: bool rcSample(vec3 p, vec3 d, out vec3 light, out float reach): the light coming to p
-    // from d out of the eight probes round p, and how far a ray must go before taking it.
+    // GLSL: bool rcSample(vec3 p, vec3 d, uint seen, out vec3 light, out float reach): the light coming
+    // to p from d out of the probes round p it sees (seen: rcSeen(its place in probePos)), and how far a
+    // ray must go before taking it.
     static const char* SampleGlsl();
 
     RadianceCacheConfig&       Config() { return config_; }
@@ -71,7 +74,9 @@ class RadianceCache {
     bool                           ready_ = false, reset_ = true, count_ = false;
     int                            capacity_ = 0, grid_ = 0, clipmaps_ = 0, res_ = 0;
     uint32_t                       frame_ = 0, kept_ = 0, traced_ = 0;
-    uint32_t                       indirect_ = 0, probes_ = 0, counters_ = 0, atlas_ = 0;
+    uint32_t                       indirect_ = 0, probes_ = 0, counters_ = 0, atlas_ = 0, seen_ = 0;
+    size_t                         seenRoom_ = 0;
+    int                            across_ = 0;
     glm::ivec3                     corner_[4]{};
     std::shared_ptr<ComputeShader> init_, free_, mark_, schedule_, trace_;
 };

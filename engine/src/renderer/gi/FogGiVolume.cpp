@@ -130,7 +130,7 @@ void main() {
     float reach = uMaxDistance;
     bool  cache = false;
 #ifdef SE_FOG_CACHE
-    cache = rcSample(pp.xyz, d, cached, reach);
+    cache = rcSample(pp.xyz, d, rcSeen(ivec2(c.x, c.y + c.z * uGrid.y)), cached, reach);
 #endif
     int   lv;
     ivec3 cell;
@@ -368,7 +368,7 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
             c.TraceBudget     = 100;
             c.Clipmaps        = std::clamp(1 + static_cast<int>(std::ceil(std::log2(std::max(config_.Far / c.FirstExtent, 1.0f)))), 1, 4);
         }
-        cache_->Update(pos_, gx, gy * gz, eye, voxels, sky, skyLod, skyScale, historyScale);
+        cache_->Update(pos_, 0, gx, gy * gz, eye, voxels, sky, skyLod, skyScale, historyScale);
     }
     if (Marks) Marks->Mark("fog: radiance cache");
 
