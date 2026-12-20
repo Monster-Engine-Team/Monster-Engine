@@ -64,7 +64,7 @@ void main() {
     // Cluster geometry (ClusterRenderer): this vertex read from its buffers, a triangle its
     // cluster does not have folded away.
 #ifdef SE_CLUSTERS
-    if (uClusters == 1) {
+    if (uClusters >= 1) {
         if (!seClusterFetch(model, inPosition, inNormal, inTexCoord, inTangent, inBitangent)) {
             gl_Position = seClusterNowhere();
             return;

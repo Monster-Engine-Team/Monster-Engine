@@ -165,6 +165,7 @@ float spotCone(int i, vec3 fromLight) {
 // light ends without a visible edge and lights beyond their range cost nothing.
 vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, vec3 normal) {
     vec3 sum = vec3(0.0);
+    vec3 face = normalize(cross(dFdx(worldPos), dFdy(worldPos)));  // the triangle's own, not the normal map's
     int  count = uPointLightCount, first = -1;
     if (uClusterInfo.x > 0.5) {
         float ahead = 1.0 / gl_FragCoord.w;  // m in front of the eye
@@ -208,6 +209,8 @@ vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, 
         // Where the map cannot tell: a ray from just off the surface to just short of the lamp
         // (5 cm, where its map begins: a lamp's own fitting does not shadow it). Met, dark; else
         // the map's reading stays (it holds what moves, and a shadow's soft edge).
+        // In plain view of a lamp with no map: lit by four readings, with no ray.
+        if (!sure && uPointLightExtra[i].y < -0.5 && lampReachLit(uLampReach, -uPointLightExtra[i].y - 1.0, -toLight, face)) sure = true;
         if (!sure && occludedStatic(worldPos + normal * 0.004, uPointLightPosRange[i].xyz - l * 0.05)) continue;
         if (visible <= 0.0) continue;
         // And past what touches the surface there (a foot, a cup: contact_shadow.glsl), where the

@@ -43,7 +43,7 @@ bool LampReach::Ensure() {
     glBindVertexArray(0);
     glGenTextures(1, &texture_);
     glBindTexture(GL_TEXTURE_2D_ARRAY, texture_);
-    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_R16F, kSize, kSize, kLamps, 0, GL_RED, GL_FLOAT, nullptr);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RG16F, kSize, kSize, kLamps, 0, GL_RG, GL_FLOAT, nullptr);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -87,7 +87,7 @@ void LampReach::Update(const std::vector<Lamp>& lamps, uint32_t occluderNodes, u
         if (layerOf_[i] < 0) continue;
         Slot& slot = slots_[static_cast<size_t>(layerOf_[i])];
         if (slot.ready) continue;
-        if (filled_ == kAFrame) {
+        if (++slot.stood < (first_ ? 1 : kStood) || filled_ == kAFrame) {
             layerOf_[i] = -1;
             continue;
         }
@@ -125,6 +125,7 @@ void LampReach::Update(const std::vector<Lamp>& lamps, uint32_t occluderNodes, u
         if (oldest->seen == frame_) break;
         *oldest = Slot{lamps[i].Position, lamps[i].Range, true, false, frame_};
     }
+    first_ = first_ && frame_ < 60;  // (a level's lamps at its start: at once)
 }
 
 }  // namespace se

@@ -1,0 +1,123 @@
+#version 430 core
+// cluster_index.comp - the index buffer a set of clusters is drawn with (ClusterRenderer::Index): a
+// vertex several triangles of a cluster share is then worked out once, not once a corner (about one
+// a triangle in place of three), and triangles that can touch no pixel are left out: facing away,
+// off the picture, or lying between the middles of the pixels.
+//   step 0  a thread a material list: its glDrawElementsIndirect command, empty; and how many
+//           clusters there are in all, as step 1's groups;
+//   step 1  a group a cluster: the corners of its triangles kept, in their order.
+// For the G-buffer (uMerged) the lists that need no map and no state of their own go into one command
+// more, after the others', its indices after all of theirs.
+// An index is the cluster's place in its material's list times 512, plus the corner: the first of
+// the cluster's corners that is that vertex (seClusterFetch takes it apart again).
+layout(local_size_x = 64) in;
+
+#define SE_CLUSTER_SELECT
+#include "../include/cluster_fetch.glsl"
+
+layout(std430, binding = 0) buffer SeClusterIndexed { uint seIndexed[]; };  // the groups of step 1 (3, one spare); then each list's command, 5 each
+layout(std430, binding = 1) readonly buffer SeClusterCorners { uint seCorners[]; };  // 16 bits a corner of seClusterIndices: the first of its cluster's that is the same vertex
+layout(std430, binding = 2) readonly buffer SeClusterCommands { uint seCommand[]; };
+layout(std430, binding = 3) readonly buffer SeClusterTints { vec4 seTints[]; };  // w: 1 where a material list's far sides are never seen
+layout(std430, binding = 4) writeonly buffer SeClusterIndexOut { uint seIndex[]; };
+layout(std430, binding = 10) readonly buffer SeClusterGroups { uint seGroup[]; };
+layout(std430, binding = 15) readonly buffer SeClusterDrawsIn { uint sePairs[]; };
+
+uniform int   uStep;
+uniform int   uLists;    // material lists; 0: one of a shadow map's views (cluster_view.comp)
+uniform int   uView;     // ... which
+uniform int   uBase;     // where the pairs start in sePairs
+uniform mat4  uViewProj;
+uniform vec2  uSize;     // the picture's, in pixels
+uniform int   uBackCull;
+uniform int   uMerged;   // 1: the one-sided lists in one command
+uniform int   uRoom;     // clusters the index buffer has room for (the merged ones' follow)
+
+shared uint seKeep[4];
+
+bool shows(vec4 a, vec4 b, vec4 c, bool backCull) {
+    if (min(a.w, min(b.w, c.w)) <= 1e-4) return true;  // (reaches behind the eye: left to the hardware)
+    vec3 pa = a.xyz / a.w, pb = b.xyz / b.w, pc = c.xyz / c.w;
+    vec2 lo = min(pa.xy, min(pb.xy, pc.xy)), hi = max(pa.xy, max(pb.xy, pc.xy));
+    if (any(greaterThan(lo, vec2(1.0001))) || any(lessThan(hi, vec2(-1.0001)))) return false;
+    vec2 pl = (lo * 0.5 + 0.5) * uSize, ph = (hi * 0.5 + 0.5) * uSize;
+    // (The 0.02 of a pixel: more than the hardware's own rounding of a corner, 1/256.)
+    if (any(equal(round(pl - 0.02), round(ph + 0.02)))) return false;
+    if (backCull) {
+        vec2  u = (pb.xy - pa.xy) * uSize, v = (pc.xy - pa.xy) * uSize;
+        float s = u.x * v.y - u.y * v.x;
+        if (s < -0.02 * (length(u) + length(v))) return false;  // (seen edge on: left to the hardware)
+    }
+    return true;
+}
+
+void main() {
+    if (uStep == 0) {
+        uint b = gl_GlobalInvocationID.x;
+        if (uLists == 0) {
+            if (b != 0u) return;
+            seIndexed[0] = seCommand[4 * uView + 1], seIndexed[1] = 1u, seIndexed[2] = 1u;
+            seIndexed[4] = 0u, seIndexed[5] = 1u, seIndexed[6] = 0u, seIndexed[7] = 0u, seIndexed[8] = 0u;
+            return;
+        }
+        if (b == 0u) {
+            uint last    = uint(uLists) - 1u;
+            seIndexed[0] = (sePairs[last] - uint(uBase)) / 2u + seCommand[4u * last + 1u];
+            seIndexed[1] = 1u, seIndexed[2] = 1u;
+        }
+        uint at = 4u + 5u * b;
+        if (b == uint(uLists) && uMerged == 1) {
+            seIndexed[at] = 0u, seIndexed[at + 1u] = 1u, seIndexed[at + 2u] = uint(uRoom) * 384u, seIndexed[at + 3u] = 0u, seIndexed[at + 4u] = 0u;
+            return;
+        }
+        if (b >= uint(uLists)) return;
+        seIndexed[at]      = 0u;
+        seIndexed[at + 1u] = 1u;
+        seIndexed[at + 2u] = (sePairs[b] - uint(uBase)) / 2u * 384u;
+        seIndexed[at + 3u] = 0u;
+        seIndexed[at + 4u] = 0u;
+        return;
+    }
+    uint          p    = gl_WorkGroupID.x, t = gl_LocalInvocationIndex;
+    uint          ci   = sePairs[uint(uBase) + 2u * p];
+    SeClusterCopy copy = seClusterCopies[ci];
+    SeCluster     c    = seClusters[sePairs[uint(uBase) + 2u * p + 1u]];
+    uint          tris = c.packed >> 24u, list = copy.mesh.w + (c.packed & 0xFFFFFu);
+    uint          b    = uLists == 0 ? 0u : seGroup[list];
+    uint          from = uLists == 0 ? 0u : (sePairs[b] - uint(uBase)) / 2u;
+    uint          room = from;  // where its list's indices start, in clusters
+    if (uMerged == 1 && seTints[list].w > 0.5) b = uint(uLists), from = 0u, room = uint(uRoom);
+    bool          skinned = (copy.mesh.z >> 1u) != 0u;  // (where its pose puts it is not known here)
+    bool          backCull = uBackCull == 1 && seTints[list].w > 0.5;
+    if (t < 4u) seKeep[t] = 0u;
+    barrier();
+    mat4 m = uViewProj * copy.world;
+    for (uint k = t; k < tris; k += 64u) {
+        bool keep = skinned;
+        if (!keep) {
+            uint i = c.firstIndex + 3u * k;
+            keep = shows(m * vec4(seClusterVertices[seClusterIndices[i]].posU.xyz, 1.0), m * vec4(seClusterVertices[seClusterIndices[i + 1u]].posU.xyz, 1.0),
+                         m * vec4(seClusterVertices[seClusterIndices[i + 2u]].posU.xyz, 1.0), backCull);
+        }
+        if (keep) atomicOr(seKeep[k >> 5u], 1u << (k & 31u));
+    }
+    barrier();
+    uint word[4] = uint[4](seKeep[0], seKeep[1], seKeep[2], seKeep[3]);
+    barrier();
+    if (t == 0u) {
+        uint n    = uint(bitCount(word[0]) + bitCount(word[1]) + bitCount(word[2]) + bitCount(word[3]));
+        seKeep[0] = n == 0u ? 0u : atomicAdd(seIndexed[4u + 5u * b], 3u * n);
+    }
+    barrier();
+    uint start = room * 384u + seKeep[0];
+    for (uint k = t; k < tris; k += 64u) {
+        uint w = k >> 5u, bit = k & 31u;
+        if ((word[w] >> bit & 1u) == 0u) continue;
+        uint before = uint(bitCount(word[w] & ((1u << bit) - 1u)));
+        for (uint j = 0u; j < w; ++j) before += uint(bitCount(word[j]));
+        for (uint e = 0u; e < 3u; ++e) {
+            uint i = c.firstIndex + 3u * k + e;
+            seIndex[start + 3u * before + e] = (p - from) * 512u + (seCorners[i >> 1u] >> (16u * (i & 1u)) & 0xFFFFu);
+        }
+    }
+}

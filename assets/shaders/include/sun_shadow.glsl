@@ -19,10 +19,18 @@
 // Where nothing is in the way, or everything, the answer is known after the
 // first step and the second is not taken.
 // =============================================================================
+#include "sun_reach.glsl"
 uniform int   uUseCSM;
 layout(binding = 12) uniform sampler2DArray uShadowCascades;
 uniform mat4  uCascadeMatrices[4];
 uniform float uCascadeSplits[4];
+#ifdef SE_SURFACE_FAST
+// The maps' own axes in the world, the same for a whole frame (SceneRenderer::SendCascades): across,
+// up and into each, of length 1; w: the metres a texel covers, then the depth a metre in is.
+uniform vec4  uCascadeAcross[4];
+uniform vec4  uCascadeUp[4];
+uniform vec4  uCascadeInto[4];
+#endif
 uniform float uSunSoftness;  // the tangent of the sun's half angle, as it softens a shadow's edge (0: 0.012)
 
 int getCascadeIndex(float viewDepth) {
@@ -47,13 +55,20 @@ float sunTap(vec2 uv, float layer, float z, vec2 size) {
 float CalculateCascadedShadow(vec3 worldPos, float viewDepth, vec3 normal, vec3 lightDir) {
     float ndotl = dot(normal, lightDir);
     if (ndotl <= 0.0) return 1.0;  // faces away: the sun does not reach it anyway
+    if (sunReachDark(vec4(worldPos, 0.05))) return 1.0;  // under a roof: no map read
     vec2 size = vec2(textureSize(uShadowCascades, 0).xy);
     for (int c = 0; c < 4; ++c) {
         mat4  M     = uCascadeMatrices[c];
+#ifdef SE_SURFACE_FAST
+        vec3  axisU = uCascadeAcross[c].xyz, axisV = uCascadeUp[c].xyz, axisZ = uCascadeInto[c].xyz;
+        float texel = uCascadeAcross[c].w, depthPerMetre = uCascadeInto[c].w;
+#else
         // The map's own axes in the world (it is an orthographic view): across, up, and into it.
         vec3  axisU = vec3(M[0][0], M[1][0], M[2][0]), axisV = vec3(M[0][1], M[1][1], M[2][1]), axisZ = vec3(M[0][2], M[1][2], M[2][2]);
         float texel = 2.0 / (length(axisU) * size.x);  // m a texel covers
         float depthPerMetre = 0.5 * length(axisZ);     // depth a metre into the map is
+        axisU = normalize(axisU), axisV = normalize(axisV), axisZ = normalize(axisZ);
+#endif
         float sinl  = sqrt(max(1.0 - ndotl * ndotl, 0.0));
         vec3  p     = worldPos + normal * (texel * (0.6 + 1.4 * sinl));
         vec4  clip  = M * vec4(p, 1.0);
@@ -62,9 +77,48 @@ float CalculateCascadedShadow(vec3 worldPos, float viewDepth, vec3 normal, vec3 
         if (uvz.z <= 0.0 || uvz.z >= 1.0 || any(lessThan(uvz.xy, room)) || any(greaterThan(uvz.xy, vec2(1.0) - room))) continue;
         float layer = float(c);
         // The surface's own depth a texel across and a texel up: what it is compared with there.
-        float nz    = min(dot(normal, normalize(axisZ)), -0.12);
-        vec2  slope = -vec2(dot(normal, normalize(axisU)), dot(normal, normalize(axisV))) / nz * (texel * depthPerMetre);
+        float nz    = min(dot(normal, axisZ), -0.12);
+        vec2  slope = -vec2(dot(normal, axisU), dot(normal, axisV)) / nz * (texel * depthPerMetre);
         float z     = uvz.z - texel * 0.35 * depthPerMetre;
+
+#ifdef SE_SURFACE_FAST
+        // With a resolve over time: the same two steps from 4 and 6 places on a disc, turned by
+        // the pixel and the frame, in place of 9 and 16.
+        if (uShadeTurn > 0.5) {
+            float lean  = 0.7 * (abs(slope.x) + abs(slope.y));
+            float reach = clamp(0.06 / texel, 1.5, 6.0);
+            float turn  = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * uShadeTurn, vec2(0.06711056, 0.00583715))));
+            vec2  o     = vec2(cos(turn), sin(turn));
+            float count = 0.0, depthSum = 0.0;
+            for (int i = 0; i < 4; ++i) {
+                vec2 q = o * (reach * 1.2 * sqrt((float(i) + 0.5) / 4.0));
+                vec4 d = textureGather(uShadowCascades, vec3(uvz.xy + q / size, layer), 0);
+                vec4 s = step(d, vec4(z + dot(q, slope) - lean));
+                count    += dot(s, vec4(1.0));
+                depthSum += dot(s, d);
+                o = vec2(dot(o, vec2(-0.737369, -0.675490)), dot(o, vec2(0.675490, -0.737369)));  // the golden angle on
+            }
+            if (count < 0.5) return 0.0;
+            float shadow = 1.0;
+            if (count < 15.5) {
+                float gap  = max(z - depthSum / count, 0.0) / depthPerMetre;
+                float soft = uSunSoftness > 0.0 ? uSunSoftness : 0.012;
+                float r    = clamp(gap * soft / texel, 1.0, reach);
+                float sum  = 0.0;
+                for (int i = 0; i < 6; ++i) {
+                    vec2 q = o * (r * 1.13 * sqrt((float(i) + 0.5) / 6.0));
+                    sum += sunTap(uvz.xy + q / size, layer, z + dot(q, slope) - lean, size);
+                    o = vec2(dot(o, vec2(-0.737369, -0.675490)), dot(o, vec2(0.675490, -0.737369)));
+                }
+                shadow = sum / 6.0;
+            }
+            if (c == 3) {
+                vec2 a = abs(uvz.xy * 2.0 - 1.0);
+                shadow *= 1.0 - smoothstep(0.9, 1.0, max(a.x, a.y));
+            }
+            return shadow;
+        }
+#endif
 
         // 1. What stands in the way within `reach` texels, and its mean depth.
         float reach = clamp(0.06 / texel, 1.5, 6.0);

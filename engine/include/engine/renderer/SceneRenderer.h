@@ -143,7 +143,13 @@ class SceneRenderer {
         uint32_t indexCount,
         const Matrix4& transform,
         const std::vector<Matrix4>& boneMatrices,
-        bool hasBones);
+        bool hasBones,
+        int command = -1);
+    // A character's mesh this frame, before it is drawn: a draw for each of its levels of detail
+    // (`counts`: their indices), the first one's number returned. DrawFigure draws one (number + level),
+    // or nothing where the character stands behind what the G-buffer holds (SE_FIGURE_OCCLUSION=0: always).
+    int  AddFigure(const Matrix4& world, const uint32_t* counts, int levels);
+    void DrawFigure(uint32_t vaoId, uint32_t indexCount, int command);
     
     // Submit with per-object PBR parameters (for objects with custom materials)
     void SubmitWithPBR(const std::shared_ptr<VertexArray>& vertexArray,
@@ -716,7 +722,7 @@ class SceneRenderer {
     Shader&                 ShaderFor(Shader& shader, const Submission& s) const;
     // The plain cluster casters in a shadow map's planes, culled on the GPU (-1: not this time, each
     // list is drawn on its own); then drawn with one command.
-    int  CullShadowClusters(const Vector4 planes[6]);
+    int  CullShadowClusters(const Vector4 planes[6], const Matrix4& lightSpace, int size, int cascade = -1);
     void DrawShadowClusters(int view, const Matrix4& lightSpace);
     std::shared_ptr<Shader> ClusterVariant(const Shader& shader) const;
 
@@ -827,6 +833,17 @@ class SceneRenderer {
     std::unique_ptr<class BouncePass> bouncePass_;
     // Which way each still lamp is shut in (LampReach.h); off: SE_LAMP_REACH=0.
     std::unique_ptr<class LampReach> lampReach_;
+    std::unique_ptr<class SunReach>  sunReach_;
+    // The tiles of the cascades the picture reads (sun_census.comp), worked out from this frame's
+    // depth: the cascades are then drawn after the G-buffer. False: not told, all of each is drawn.
+    bool CountSun();
+    std::shared_ptr<class ComputeShader> sunCensus_;
+    uint32_t sunTiles_       = 0;
+    bool     sunDepthThere_  = false;  // this frame's depth is drawn (RenderLightPasses)
+    bool     sunTilesTold_   = false, sunCensusTried_ = false;
+    uint64_t sunCounted_     = 0;  // frames told, over the run
+    Vector3  occluderLo_{0.0f}, occluderHi_{0.0f};  // the box round what stands still
+    uint64_t sunDark_ = 0;                          // casters left out of the cascades by it, over the run (not the clusters)
     uint32_t historyTexture_ = 0;
     int      historyWidth_ = 0, historyHeight_ = 0, historyFormat_ = 0;
     Matrix4  historyViewProj_{1.0f};
@@ -1011,14 +1028,31 @@ class SceneRenderer {
     void DrawInstancedShadows(const Matrix4& lightSpace, const Frustum& inView, const PointLightData& l, bool moves);
 
     // Skinned model submission for shadow casting
+   public:
+    // The ball a character is taken to be in, wherever its limbs are: 2 m round where it stands (one
+    // lying down is within that of its root), more for one drawn larger than life.
+    static Vector4 SkinnedSphere(const Matrix4& world) {
+        const float scale = std::max({glm::length(Vector3(world[0])), glm::length(Vector3(world[1])), glm::length(Vector3(world[2])), 1.0f});
+        return Vector4(Vector3(world[3]), 2.0f * scale);
+    }
+    // Whether a character placed so can be on the screen this frame (SetFrustumCullingEnabled).
+    bool SkinnedInView(const Matrix4& world) const;
+
+   private:
     struct SkinnedSubmission {
         uint32_t                     vaoId = 0;
         uint32_t                     indexCount = 0;
         Matrix4                      transform{1.0f};
         std::vector<Matrix4>         boneMatrices;
         bool                         hasBones = false;
+        int                          command  = -1;  // AddFigure's
     };
     std::vector<SkinnedSubmission> skinnedSubmissions_;
+    std::vector<uint32_t>          figureCommands_;  // glDrawElementsIndirect's five numbers each
+    std::vector<Vector4>           figureBoxes_;     // centre, half size, for each command
+    uint32_t                       figureCommandBuf_ = 0, figureBoxBuf_ = 0;
+    bool                           figuresTested_    = false;  // this frame's commands are on the GPU, the hidden ones' emptied
+    void                           TestFigures();
     // Where what is drawn into the G-buffer was last frame (its movement target): the submissions;
     // the skinned meshes, with their transforms and bones then.
     struct SkinnedPose {
@@ -1086,11 +1120,11 @@ class SceneRenderer {
     bool cascadeCulling_ = true;
     bool casterReachCull_ = true;
     float cascadeFar_ = 100.0f;
-    uint32_t shadowTimer_[4] = {0, 0, 0, 0};  // GPU timestamps round the sun's shadow maps: two frames of a start and an end
+    uint32_t shadowTimer_[6] = {};  // GPU timestamps round the sun's shadow maps: three frames of a start and an end
     // A span of the frame timed on the GPU (RenderStats' *GpuMs): its start and end each frame, read
-    // back two frames later, when the GPU is long done with them.
+    // back three frames later, when the GPU is long done with them.
     struct GpuSpan {
-        uint32_t queries[4] = {0, 0, 0, 0};
+        uint32_t queries[6] = {};
         uint32_t frames     = 0;
         void     Begin(float& ms);
         void     End();
@@ -1130,6 +1164,17 @@ class SceneRenderer {
     std::vector<glm::vec4>    sunChanged_;  // the spheres of what came or went since the last frame
     bool                      sunUnbounded_ = false;  // ... one of them with no bounds
     SunCacheSlot              sunCache_[4];
+    // The two far cascades drawn every other frame, in turn (RenderCSMPass): how each was last drawn.
+    struct SunTurn {
+        CascadeData data;
+        glm::vec3   dir{0.0f};
+        uint64_t    drawn = 0;  // the turn it was drawn in (0: never)
+        int         res   = 0;
+    };
+    SunTurn                   sunTurns_[4];
+    uint64_t                  sunTurn_ = 0;
+    uint64_t                  sunKept_ = 0;  // cascades kept as they were, over the run
+    void                      SendCascades(const Shader& shader) const;
     uint64_t                  sunCacheCounts_[5] = {};  // cascades kept as they were, patched, drawn again; tiles' rectangles drawn; drawn whole as before (not worth keeping)
     uint64_t                  sunCacheTriangles_[4] = {}, sunCacheFrames_ = 0;  // what stays put in each cascade, summed over the frames
     uint64_t                  sunCacheWhy_[9]    = {};  // why drawn again (RenderCSMPass)

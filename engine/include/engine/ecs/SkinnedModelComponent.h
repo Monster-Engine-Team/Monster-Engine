@@ -22,6 +22,7 @@ struct SkinnedModelComponent {
     bool ReceiveShadows = true;
     // The level each mesh was drawn at last frame (AutoLod: kept until another is clearly right).
     std::vector<int> LodLevels;
+    std::vector<int> Commands;  // each mesh's draws this frame (SceneRenderer::AddFigure)
     // While a mesh hands over from one level to another: the level it is leaving (-1: none) and
     // how far the hand-over has got, 0 to 1.
     std::vector<int>   LodFrom;

@@ -1,0 +1,52 @@
+#version 430 core
+// cluster_occlude.comp - which of the camera's clusters stand behind what is already drawn, in two
+// phases (ClusterRenderer::OccludeFirst): those in front of the last frame's depth are drawn first;
+// the rest are then tested against the depth those left, and drawn if they show after all, so
+// nothing is missing on the frame it comes into view. The scene pass draws only what stands in
+// front of the finished depth. A thread a cluster cluster_select.comp chose for the camera; those
+// kept are listed and counted as its step 1 does, and its steps 2 and 3 make the draws.
+layout(local_size_x = 64) in;
+
+#define SE_CLUSTER_SELECT
+#include "../include/cluster_fetch.glsl"
+
+layout(std430, binding = 0) readonly buffer SeClusterVisible {
+    uint  seVisibleCount;
+    uint  seVisibleTriangles;
+    uint  seVisiblePad[2];
+    uvec2 seVisible[];  // (copy, cluster)
+};
+layout(std430, binding = 1) buffer SeClusterBuckets { uvec2 seBucket[]; };
+layout(std430, binding = 2) buffer SeClusterKept {
+    uint  seKeptCount;
+    uint  seKeptTriangles;
+    uint  seKeptPad[2];
+    uvec2 seKept[];
+};
+layout(std430, binding = 4) buffer SeClusterSeen { uint seSeen[]; };  // 1: drawn in the first phase
+layout(std430, binding = 5) readonly buffer SeClusterBoxes { vec4 seBox[]; };  // a cluster's: centre, half size, in its mesh's space
+layout(std430, binding = 10) readonly buffer SeClusterGroups { uint seGroup[]; };
+
+uniform int       uPhase;     // 0: against the last frame's depth; 1: those left, against the depth so far; 2: all, against this frame's
+uniform int       uCapacity;  // pairs seVisible holds
+uniform int       uKnown;     // 0: there is no depth to test against, everything is kept
+#include "../include/furthest_depth.glsl"
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= min(seVisibleCount, uint(uCapacity))) return;
+    if (uPhase == 1 && seSeen[i] != 0u) return;
+    uvec2         e    = seVisible[i];
+    SeClusterCopy copy = seClusterCopies[e.x];
+    uint          packed0 = seClusters[e.y].packed;
+    bool          kept = true;
+    if (uKnown == 1) {
+        if ((copy.mesh.z >> 1u) != 0u) kept = inFront(copy.sphere.xyz, vec3(copy.sphere.w), mat4(1.0));  // (skinned: the copy's own sphere)
+        else kept = inFront(seBox[2u * e.y].xyz, seBox[2u * e.y + 1u].xyz, copy.world);
+    }
+    if (uPhase == 0) seSeen[i] = kept ? 1u : 0u;
+    if (!kept) return;
+    seKept[atomicAdd(seKeptCount, 1u)] = e;
+    atomicAdd(seKeptTriangles, packed0 >> 24u);
+    atomicAdd(seBucket[seGroup[copy.mesh.w + (packed0 & 0xFFFFFu)]].x, 1u);
+}

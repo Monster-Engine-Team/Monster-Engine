@@ -17,6 +17,9 @@ class Shader;
 class LampReach {
 public:
     static constexpr int kSize = 256, kLamps = 256, kAFrame = 8;
+    // Frames a lamp has to have stood before it is filled: a torch in a hand is drawn at one place for
+    // two or three frames between steps of the game's clock, and was filled each time.
+    static constexpr int kStood = 20;
 
     struct Lamp {
         glm::vec3 Position{0.0f};
@@ -39,6 +42,7 @@ private:
         float     range = 0.0f;
         bool      taken = false, ready = false;
         uint64_t  seen = 0;
+        int       stood = 0;
     };
     bool Ensure();
 
@@ -48,7 +52,7 @@ private:
     uint32_t                texture_ = 0, fbo_ = 0, vao_ = 0, vbo_ = 0, stamp_ = 0;
     uint64_t                frame_ = 0;
     int                     filled_ = 0;
-    bool                    tried_ = false;
+    bool                    tried_ = false, first_ = true;
 };
 
 }  // namespace se

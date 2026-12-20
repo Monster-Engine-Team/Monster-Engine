@@ -5,6 +5,9 @@
 // Uses the full Filament-style shading pipeline via shading_standard.glsl
 // =============================================================================
 
+// The scene's surfaces (not the characters) take the cheaper forms: shading_standard.glsl,
+// sun_shadow.glsl, contact_shadow.glsl.
+#define SE_SURFACE_FAST
 #include "../include/pbr_types.glsl"
 #include "../include/pbr_common.glsl"
 #include "../include/shading_standard.glsl"

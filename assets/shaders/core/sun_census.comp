@@ -1,0 +1,71 @@
+#version 430 core
+// sun_census.comp - which tiles of the sun's cascades this frame's picture reads, of 32 x 32 each
+// (SceneRenderer::CountSun): those of every point seen that is not surely out of the sun
+// (sun_reach.glsl), and of the air between it and the eye (what lies there unseen by the depth: the
+// fog, glass, dust). A caster whose shadow falls on none of them is then left out (cluster_view.comp).
+// A group is 8 x 8 pixels: each thread its own pixel, and one of 64 pieces of the middle one's ray.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "../include/sun_reach.glsl"
+
+layout(std430, binding = 7) buffer SunTiles { uint tiles[]; };  // [cascade * 32 + row]: a bit a tile
+
+uniform sampler2D uDepth;
+uniform int   uEmpty;  // 1: the tiles emptied, nothing read
+uniform mat4  uFromClip;
+uniform mat4  uCascades[4];
+uniform vec4  uSplits;  // where each cascade ends, m from the eye
+uniform vec4  uEye;     // xyz; w: the furthest a shadow is read (m)
+uniform vec3  uAhead;   // the way it looks
+
+void markTiles(int c, vec2 at, float reach) {
+    ivec2 a = clamp(ivec2((at - reach) * 32.0), ivec2(0), ivec2(31)), b = clamp(ivec2((at + reach) * 32.0), ivec2(0), ivec2(31));
+    uint bits = (0xFFFFFFFFu >> uint(31 - b.x)) & (0xFFFFFFFFu << uint(a.x));
+    for (int y = a.y; y <= b.y; ++y)
+        if ((tiles[c * 32 + y] & bits) != bits) atomicOr(tiles[c * 32 + y], bits);
+}
+
+// The tiles read for a ball at p: those of the finest cascade that covers it (sun_shadow.glsl), and,
+// for the air, of the one its distance picks (air_light.glsl).
+void markPoint(vec3 p, float r, bool air) {
+    if (sunReachDark(vec4(p, max(r, 0.05)))) return;
+    float ahead = dot(p - uEye.xyz, uAhead);
+    int   by    = ahead < uSplits.x ? 0 : ahead < uSplits.y ? 1 : ahead < uSplits.z ? 2 : 3;
+    bool  found = false;
+    for (int c = 0; c < 4; ++c) {
+        mat4  m     = uCascades[c];
+        vec2  at    = (m * vec4(p, 1.0)).xy * 0.5 + 0.5;
+        float reach = 0.5 * r * length(vec3(m[0][0], m[1][0], m[2][0])) + 16.0 / 2048.0;  // (the filter's, and the step off the surface)
+        bool  holds = all(greaterThan(at, vec2(-reach))) && all(lessThan(at, vec2(1.0 + reach)));
+        if (holds && (!found || (air && c == by))) markTiles(c, at, reach);
+        if (all(greaterThan(at, vec2(reach))) && all(lessThan(at, vec2(1.0 - reach)))) found = true;
+        if (found && (!air || c >= by)) return;
+    }
+}
+
+vec3 placeOf(vec2 uv, float depth) {
+    vec4 p = uFromClip * vec4(vec3(uv, depth) * 2.0 - 1.0, 1.0);
+    return p.xyz / p.w;
+}
+
+void main() {
+    if (uEmpty == 1) {
+        uint i = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+        if (i < 128u) tiles[i] = 0u;
+        return;
+    }
+    ivec2 size = textureSize(uDepth, 0), at = ivec2(gl_GlobalInvocationID.xy);
+    if (all(lessThan(at, size))) {
+        float d = texelFetch(uDepth, at, 0).r;
+        if (d < 1.0) {
+            vec3 p = placeOf((vec2(at) + 0.5) / vec2(size), d);
+            if (distance(p, uEye.xyz) < uEye.w) markPoint(p, 0.0, false);
+        }
+    }
+    ivec2 mid = min(ivec2(gl_WorkGroupID.xy) * 8 + 4, size - 1);
+    vec3  way = placeOf((vec2(mid) + 0.5) / vec2(size), texelFetch(uDepth, mid, 0).r) - uEye.xyz;
+    float len = length(way), far0 = min(len + 1.0, uEye.w);  // (a little past it: the fog's cells there are kept to the next frames)
+    float i   = float(gl_LocalInvocationIndex);
+    float t0  = far0 * (i / 64.0) * (i / 64.0), t1 = far0 * ((i + 1.0) / 64.0) * ((i + 1.0) / 64.0);
+    markPoint(uEye.xyz + way / max(len, 1e-4) * (0.5 * (t0 + t1)), 0.5 * (t1 - t0), true);
+}

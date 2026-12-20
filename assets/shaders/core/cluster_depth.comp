@@ -1,0 +1,23 @@
+#version 430 core
+// cluster_depth.comp - the depth pyramid cluster_occlude.comp tests against: each texel the furthest
+// depth of what it covers. Level 0 is the largest power of two that fits in the picture, each texel
+// over every pixel it touches; each level above, the four texels under it.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(r32f, binding = 0) uniform writeonly image2D uOut;
+uniform sampler2D uFrom;       // the depth, or the pyramid itself
+uniform int       uFromLevel;  // -1: the depth
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy), size = imageSize(uOut);
+    if (any(greaterThanEqual(at, size))) return;
+    float far0 = 0.0;
+    if (uFromLevel < 0) {
+        ivec2 full = textureSize(uFrom, 0);
+        ivec2 lo = at * full / size, hi = min(((at + 1) * full + size - 1) / size, full);
+        for (int y = lo.y; y < hi.y; ++y)
+            for (int x = lo.x; x < hi.x; ++x) far0 = max(far0, texelFetch(uFrom, ivec2(x, y), 0).r);
+    } else {
+        ivec2 last = textureSize(uFrom, uFromLevel) - 1;
+        for (int i = 0; i < 4; ++i) far0 = max(far0, texelFetch(uFrom, min(2 * at + ivec2(i & 1, i >> 1), last), uFromLevel).r);
+    }
+    imageStore(uOut, at, vec4(far0));
+}

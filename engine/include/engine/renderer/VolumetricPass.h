@@ -33,6 +33,7 @@ public:
         CloudPass::Shade CloudShade;      // the clouds' shade (cloud_shade.glsl): the sun comes down between them in shafts
         bool    CloudShadeOn = false;
         GLuint  CascadeArray = 0;
+        const class SunReach* Sun = nullptr;  // where the sun surely does not come (null: not known)
         glm::mat4 CascadeMatrices[4]{glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)};
         float   CascadeSplits[4]{0.0f, 0.0f, 0.0f, 0.0f};
         int     CascadeCount = 0;

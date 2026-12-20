@@ -40,6 +40,11 @@ public:
     const glm::mat4& GetCascadeMatrix(int index) const { return cascadeData_[index].ViewProjection; }
     float GetCascadeSplit(int index) const { return cascadeData_[index].SplitDepth; }
     const CascadeData& GetCascade(int index) const { return cascadeData_[index]; }
+    // Keeps a cascade where `was` put it (its map not drawn again this frame).
+    void KeepCascade(int index, const CascadeData& was) {
+        const float split = cascadeData_[index].SplitDepth;
+        cascadeData_[index] = was, cascadeData_[index].SplitDepth = split;
+    }
     int GetResolution() const { return resolution_; }
     
     void SetSplitLambda(float lambda) { splitLambda_ = lambda; }

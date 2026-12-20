@@ -31,4 +31,26 @@ bool lampReachDark(sampler2DArray reach, float layer, vec3 to) {
     return r * 0.995 - 0.02 > max(max(t.x, t.y), max(t.z, t.w));
 }
 
+// Whether the point `to` (from the lamp), on a surface facing `face`, is surely lit: along the four
+// directions round its own, across the whole of each (their nearest of five rays), the lamp sees as
+// far as the surface's plane. What is thinner than half a direction's width (2 cm, 5 m off) can be
+// missed by all twenty; anything wider makes them differ, and the caller follows the ray.
+bool lampReachLit(sampler2DArray reach, float layer, vec3 to, vec3 face) {
+    float r    = length(to);
+    vec2  p    = lampReachUv(to / max(r, 1e-6)) * float(LAMP_REACH_SIZE);
+    if (min(p.x, p.y) < 0.5 || max(p.x, p.y) > float(LAMP_REACH_SIZE) - 0.5) return false;
+    ivec2 at   = ivec2(floor(p - 0.5));
+    float away = dot(to, face);
+    for (int i = 0; i < 4; ++i) {
+        ivec2 q     = at + ivec2(i & 1, i >> 1);
+        float along = dot(lampReachDirection((vec2(q) + 0.5) / float(LAMP_REACH_SIZE)), face);
+        // (The way to the plane; where that direction runs along it or away from it, to the point's own distance and a half.)
+        float plane = along * away > 0.0 ? min(away / along, r * 1.5) : r * 1.5;
+        // (Over a surface seen at a slant the nearest of the five rays falls short of the middle's.)
+        float slant = sqrt(max(1.0 - along * along, 0.0)) / max(abs(along), 0.05);
+        if (texelFetch(reach, ivec3(q, int(layer + 0.5)), 0).g < plane * (0.998 - 0.004 * slant) - 0.01) return false;
+    }
+    return true;
+}
+
 #endif

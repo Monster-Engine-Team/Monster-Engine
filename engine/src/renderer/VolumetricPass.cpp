@@ -1,4 +1,5 @@
 #include "engine/renderer/VolumetricPass.h"
+#include "engine/renderer/SunReach.h"
 #include "engine/Shader.h"
 #include "engine/Log.h"
 
@@ -132,6 +133,8 @@ void VolumetricPass::SetAirUniforms(Shader& shader, bool csm, int lights, int sp
     shader.setInt("uUseCSM", csm ? 1 : 0);
     CloudPass::BindShade(frame_.CloudShade, shader, frame_.CloudShadeOn);
     shader.setInt("uCascadeCount", frame_.CascadeCount);
+    if (frame_.Sun) frame_.Sun->Bind(shader);
+    else shader.setInt("uSunReachOn", 0);
     for (int i = 0; i < 4; ++i) {
         const std::string index = "[" + std::to_string(i) + "]";
         shader.setMat4(("uCascadeMatrices" + index).c_str(), frame_.CascadeMatrices[i]);

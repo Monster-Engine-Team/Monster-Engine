@@ -8,6 +8,9 @@ layout(local_size_x = 64) in;
 #define SE_CLUSTER_SELECT
 #include "../include/cluster_fetch.glsl"
 
+// (On for the sun's cascades alone.)
+#include "../include/sun_reach.glsl"
+
 layout(std430, binding = 0) readonly buffer SeClusterVisible {
     uint  seVisibleCount;
     uint  seVisibleTriangles;
@@ -22,6 +25,20 @@ uniform int  uStep;
 uniform int  uViews;      // how many a frame has room for
 uniform int  uRoom;       // pairs each has room for (never fewer than the shadows' list holds)
 uniform int  uView;
+layout(std430, binding = 7) readonly buffer SunTiles { uint seSunTiles[]; };  // (sun_census.comp)
+uniform int  uSunTiles;   // the cascade whose tiles the picture reads are told; -1: all of the map is drawn
+uniform mat4 uSunMatrix;  // ... and the world to it
+
+// Whether the ball's shadow falls on a tile that is read.
+bool onReadTile(vec4 ball) {
+    vec2  at = (uSunMatrix * vec4(ball.xyz, 1.0)).xy * 0.5 + 0.5;
+    float r  = 0.5 * ball.w * length(vec3(uSunMatrix[0][0], uSunMatrix[1][0], uSunMatrix[2][0]));
+    ivec2 a = clamp(ivec2((at - r) * 32.0), ivec2(0), ivec2(31)), b = clamp(ivec2((at + r) * 32.0), ivec2(0), ivec2(31));
+    uint bits = (0xFFFFFFFFu >> uint(31 - b.x)) & (0xFFFFFFFFu << uint(a.x));
+    for (int y = a.y; y <= b.y; ++y)
+        if ((seSunTiles[uSunTiles * 32 + y] & bits) != 0u) return true;
+    return false;
+}
 uniform vec4 uPlanes[6];  // inside: dot(xyz, p) + w >= 0
 
 void main() {
@@ -47,6 +64,8 @@ void main() {
     }
     for (int p = 0; p < 6; ++p)
         if (dot(uPlanes[p].xyz, at.xyz) + uPlanes[p].w < -at.w) return;
+    if (sunReachDark(at)) return;
+    if (uSunTiles >= 0 && !onReadTile(at)) return;
     uint slot = uint(uViews) + 2u * (uint(uRoom) * uint(uView) + atomicAdd(seCommand[4 * uView + 1], 1u));
     seViewDraws[slot]      = e.x;
     seViewDraws[slot + 1u] = e.y;

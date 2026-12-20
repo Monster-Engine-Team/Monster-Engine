@@ -30,6 +30,7 @@ uniform mat4  uWasModel;
 uniform int   uMoved;
 uniform float uWasShadingTime;
 #define SE_CLUSTER_MOTION
+#define SE_CLUSTER_SURFACE
 
 // The water's surface laid into the depth (SceneRenderer::WriteWaterDepth) as its swells moved it.
 #define OW_VERTEX
@@ -37,6 +38,7 @@ uniform float uWasShadingTime;
 #include "../include/impostor.glsl"
 #ifdef SE_CLUSTERS  // (SceneRenderer::ShaderFor: the variant cluster lists are drawn with)
 #include "../include/cluster_fetch.glsl"
+flat out vec4 v_SurfaceBase, v_SurfaceGlow;  // (SeClusterSurface)
 #endif
 uniform int uShading;  // 5: an impostor's card (model.vert)
 vec3 windSway(vec3 at, vec2 tc, float time) {
@@ -64,7 +66,7 @@ void main() {
     }
     // Cluster geometry (model.vert's).
 #ifdef SE_CLUSTERS
-    if (uClusters == 1 && !seClusterFetch(model, inPosition, inNormal, inTexCoord, inTangent, inBitangent)) {
+    if (uClusters >= 1 && !seClusterFetch(model, inPosition, inNormal, inTexCoord, inTangent, inBitangent)) {
         gl_Position = seClusterNowhere();
         return;
     }
@@ -87,7 +89,8 @@ void main() {
     vec4 worldPos = model * vec4(inPosition, 1.0);
     if (uMoved == 1) v_Moved = worldPos.xyz - (uWasModel * vec4(inPosition, 1.0)).xyz;
 #ifdef SE_CLUSTERS
-    if (uClusters == 1) v_Moved = seClusterMoved(worldPos.xyz);
+    if (uClusters >= 1) v_Moved = seClusterMoved(worldPos.xyz);
+    if (uClusterSurface == 1) v_SurfaceBase = seClusterSurface.base, v_SurfaceGlow = seClusterSurface.glow;
 #endif
     if (uShading == 3) {  // foliage in the wind, as model.vert moves it (the scene pass reuses this depth)
         float w  = inTexCoord.x * inTexCoord.x;

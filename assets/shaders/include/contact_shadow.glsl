@@ -15,6 +15,7 @@
 layout(binding = 27) uniform sampler2D uSsrDepth;  // this frame's depth
 uniform mat4  uSsrViewProj;                        // the world to the screen, now
 uniform vec4  uSsrProj;                            // x, y: the projection's [2][2] and [3][2] (depth to distance)
+uniform float uShadeTurn;                          // which of 8 frames in turn this is, from 1, for the resolve over time to average (0: there is none)
 uniform float uContactShadow;                      // m the ray is walked (0: none)
 
 // How far ahead of the eye the depth buffer's value at uv is.
@@ -32,7 +33,13 @@ float contactLit(vec3 p, vec3 n, vec3 l, float reach, int steps) {
     float len   = min(uContactShadow, reach * 0.9);
     // Off the surface by what the depth buffer cannot tell apart at this distance.
     vec3  from  = p + n * (0.006 + 0.0025 * ahead);
+#ifdef SE_SURFACE_FAST
+    // Half the steps, at other places each frame: the resolve over time sees them all.
+    if (uShadeTurn > 0.5) steps = (steps + 1) / 2;
+    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * uShadeTurn, vec2(0.06711056, 0.00583715))));
+#else
     float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+#endif
     // (The projection is linear: the point t along the ray is at f0 + fl t on the screen, two
     // products for the whole ray instead of one a step.)
     vec4 f0 = uSsrViewProj * vec4(from, 1.0), fl = uSsrViewProj * vec4(l, 0.0);

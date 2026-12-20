@@ -78,7 +78,11 @@ PixelParams getPixelParams(MaterialInputs material, ShadingData shading) {
 // Isotropic specular lobe - standard PBR
 vec3 isotropicLobe(PixelParams pixel, float NoV, float NoL, float NoH, float LoH) {
     float D = D_GGX(NoH, pixel.roughness);
+#ifdef SE_SURFACE_FAST
+    float V = V_SmithGGXCorrelated_Fast(NoV, NoL, pixel.roughness);  // (no square roots)
+#else
     float V = V_SmithGGXCorrelated(NoV, NoL, pixel.roughness);
+#endif
     vec3  F = F_Schlick(LoH, pixel.f0, pixel.f90);
     // (The older look cuts the peak: a hot spot was a flickering spark before there was TAA.)
     return uPhysical == 1 ? (D * V) * F : min((D * V) * F, vec3(1.0));
@@ -126,7 +130,11 @@ vec3 diffuseLobe_Burley(PixelParams pixel, float NoV, float NoL, float LoH) {
 
 // Default diffuse lobe - uses Burley for quality
 vec3 diffuseLobe(PixelParams pixel, float NoV, float NoL, float LoH) {
+#ifdef SE_SURFACE_FAST
+    return diffuseLobe_Lambert(pixel);
+#else
     return diffuseLobe_Burley(pixel, NoV, NoL, LoH);
+#endif
 }
 
 // =============================================================================

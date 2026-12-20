@@ -69,8 +69,11 @@ float fogDepth(vec3 from, vec3 dir, float d) {
 
 #include "cloud_shade.glsl"
 
+#include "sun_reach.glsl"
+
 float sunVisible(vec3 p) {
     if (uUseCSM == 0) return 1.0;
+    if (sunReachDark(vec4(p, 0.05))) return 0.0;
     float viewDepth = abs((uView * vec4(p, 1.0)).z);
     int   cascade   = uCascadeCount - 1;
     for (int i = 0; i < uCascadeCount; ++i) {

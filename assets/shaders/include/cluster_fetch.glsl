@@ -42,7 +42,7 @@ layout(std430, binding = 15) readonly buffer SeClusterDraws { uint seClusterDraw
 // This frame's skinned copies' bone matrices (a copy's from its mesh.z >> 1, less one), bind pose to pose.
 layout(std430, binding = 0) readonly buffer SeClusterBones { mat4 seClusterBones[]; };
 
-uniform int uClusters;       // 1: this draw's vertices are read here, not from vertex buffers
+uniform int uClusters;       // 1: this draw's vertices are read here, not from vertex buffers; 2: and it is an indexed one (cluster_index.comp)
 uniform int uClusterBucket;  // the material list drawn
 
 // What the debug view (ClusterRenderer::View) colours by, set by seClusterFetch: the cluster, the
@@ -56,16 +56,32 @@ layout(std430, binding = 10) readonly buffer SeClusterTints { vec4 seClusterTint
 vec3 seClusterTint = vec3(1.0);
 #endif
 
+#ifdef SE_CLUSTER_SURFACE
+// Each material list's surface as the G-buffer keeps it, read where one draw holds many lists.
+struct SeClusterSurface {
+    vec4 base;  // its colour, how much of a mirror it is
+    vec4 glow;  // its light, 1: baked
+};
+layout(std430, binding = 5) readonly buffer SeClusterSurfaces { SeClusterSurface seClusterSurfaces[]; };
+uniform int uClusterSurface;  // 1: the surface is the table's, not the uniforms'
+SeClusterSurface seClusterSurface;
+#endif
+// Which of its list's clusters this vertex is of.
+uint seClusterPlace() { return uClusters == 2 ? uint(gl_VertexID) >> 9u : uint(gl_InstanceID); }
+
 // This vertex's: false for one of a triangle its cluster does not have (put it at gl_Position = seClusterNowhere()).
 bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2 uv, out vec3 tangent, out vec3 bitangent) {
-    uint      at    = seClusterDraws[uClusterBucket] + 2u * uint(gl_InstanceID);
+    uint      at    = seClusterDraws[uClusterBucket] + 2u * seClusterPlace();
     uint      copy  = seClusterDraws[at];
     SeCluster c     = seClusters[seClusterDraws[at + 1u]];
     uint      tris  = c.packed >> 24u;
-    uint      corner = uint(gl_VertexID);
+    uint      corner = uClusters == 2 ? uint(gl_VertexID) & 511u : uint(gl_VertexID);
     uvec4     g     = floatBitsToUint(c.groupLodBounds);
     seClusterViz    = uvec4(seClusterDraws[at + 1u], corner / 3u, g.x * 73856093u ^ g.y * 19349663u ^ g.z * 83492791u ^ g.w, (c.packed >> 20u) & 15u);
     world           = seClusterCopies[copy].world;
+#ifdef SE_CLUSTER_SURFACE
+    if (uClusterSurface == 1) seClusterSurface = seClusterSurfaces[seClusterCopies[copy].mesh.w + (c.packed & 0xFFFFFu)];
+#endif
 #ifdef SE_CLUSTER_TINT
     seClusterTint   = seClusterTints[seClusterCopies[copy].mesh.w + (c.packed & 0xFFFFFu)].rgb;
 #endif
@@ -107,7 +123,7 @@ layout(std430, binding = 10) readonly buffer SeClusterWasBones { mat4 seClusterW
 uniform int uClusterMotion;  // 1: some copy moved
 vec3 seClusterMoved(vec3 at) {
     if (uClusterMotion == 0) return vec3(0.0);
-    uint copy = seClusterDraws[seClusterDraws[uClusterBucket] + 2u * uint(gl_InstanceID)];
+    uint copy = seClusterDraws[seClusterDraws[uClusterBucket] + 2u * seClusterPlace()];
     uint i    = seClusterMovedAt[copy];
     if (i == 0u) return vec3(0.0);
     vec4  p     = vec4(seClusterVertices[seClusterVertex].posU.xyz, 1.0);

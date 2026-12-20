@@ -186,6 +186,16 @@ void RenderSystem::Shutdown() {
     initialized_ = false;
 }
 
+namespace {
+// How big one unit of a character's bind pose is in the world: the bones carry it from the units it
+// was made in (often a centimetre) to the character's, and its levels of detail's errors are in those.
+float LodUnit(const glm::mat4& world, const AnimatorComponent* animator) {
+    glm::mat4 m = world;
+    if (animator && animator->HasBones() && !animator->GetBoneMatrices().empty()) m = world * animator->GetBoneMatrices()[0];
+    return std::max({glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])), glm::length(glm::vec3(m[2])), 1e-6f});
+}
+}  // namespace
+
 void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio) {
     if (!initialized_) {
         SE_LOG_ERROR("RenderSystem not initialized!");
@@ -531,6 +541,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
             sphere = glm::vec4(glm::vec3(clusterWorld * glm::vec4(box.GetCenter(), 1.0f)), 0.75f * glm::length(box.Max - box.Min) * s);
         }
         size_t meshIndex = 0;
+        skinnedComp.Commands.assign(skinnedComp.model->GetMeshes().size(), -1);
         for (const auto& mesh : skinnedComp.model->GetMeshes()) {
             // (The level its colour is drawn at below, chosen there: the same triangles cast the shadow.)
             const int level = meshIndex < skinnedComp.LodLevels.size() ? std::max(skinnedComp.LodLevels[meshIndex], 0) : 0;
@@ -543,7 +554,13 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
                     continue;
                 }
             }
-            if (skinnedComp.CastShadows) sceneRenderer.SubmitSkinnedForShadow(mesh.GetVaoId(level), mesh.GetIndexCount(level), transform.WorldMatrix, bones, hasBones);
+            if (!skinnedComp.CastShadows) continue;
+            uint32_t  counts[16];
+            const int levels = std::clamp(mesh.LodCount(), 1, 16);
+            for (int i = 0; i < levels; ++i) counts[i] = mesh.GetIndexCount(i);
+            const int command                   = sceneRenderer.AddFigure(transform.WorldMatrix, counts, levels);
+            skinnedComp.Commands[meshIndex - 1] = command;
+            sceneRenderer.SubmitSkinnedForShadow(mesh.GetVaoId(level), mesh.GetIndexCount(level), transform.WorldMatrix, bones, hasBones, command + std::min(level, levels - 1));
         }
         // The first figure on a shared pose hands its bones over; the others on it reuse them.
         if (shared && pose != 0 && known == sharedPoses.end()) sharedPoses[shared] = {pose, rootPose};
@@ -651,6 +668,21 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
             animComp = &scene.GetRegistry().get<AnimatorComponent>(entity);
         }
 
+        // Off the screen: only its levels are chosen (its shadow may be in view, at the same ones).
+        if (!sceneRenderer.SkinnedInView(transform.WorldMatrix)) {
+            const auto& meshes = skinnedComp.model->GetMeshes();
+            if (skinnedComp.LodLevels.size() != meshes.size()) skinnedComp.LodLevels.assign(meshes.size(), -1);
+            skinnedComp.LodFrom.assign(meshes.size(), -1), skinnedComp.LodShare.assign(meshes.size(), 0.0f);
+            const float scale = LodUnit(transform.WorldMatrix, animComp);
+            const float away  = std::max(glm::distance(lodEye, glm::vec3(transform.WorldMatrix[3]) + glm::vec3(0.0f, 1.0f, 0.0f)) - 1.0f, 0.05f);
+            for (size_t m = 0; m < meshes.size(); ++m)
+                skinnedComp.LodLevels[m] = AutoLod::Enabled() && meshes[m].LodCount() > 1
+                                               ? MeshLod::Select(meshes[m].LodErrors(), away / scale, lodFov, lodHeight, AutoLod::Pixels(), skinnedComp.LodLevels[m])
+                                               : 0;
+            skippedCount++;
+            continue;
+        }
+
         // Get skinned shader
         EnsureSkinnedMaterial();
         if (!skinnedMaterial_) continue;
@@ -748,7 +780,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
             const char* e = std::getenv("SE_AUTO_LOD_SHOW_FADE");
             return e && e[0] == '1';
         }();
-        const float lodScale = std::max({glm::length(glm::vec3(transform.WorldMatrix[0])), glm::length(glm::vec3(transform.WorldMatrix[1])), glm::length(glm::vec3(transform.WorldMatrix[2])), 1e-6f});
+        const float lodScale = LodUnit(transform.WorldMatrix, animComp);
         const float lodDist  = std::max(glm::distance(lodEye, glm::vec3(transform.WorldMatrix[3]) + glm::vec3(0.0f, 1.0f, 0.0f)) - 1.0f, 0.05f);
         size_t      lodMesh  = 0;
 
@@ -849,16 +881,21 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
                 shader->setInt("uHasEmissive", hasEmissive);
             }
             
+            const int command = lodMesh - 1 < skinnedComp.Commands.size() ? skinnedComp.Commands[lodMesh - 1] : -1;
+            auto      draw    = [&](int level) {
+                level = level < 0 || level >= mesh.LodCount() ? 0 : level;
+                sceneRenderer.DrawFigure(mesh.GetVaoId(level), mesh.GetIndexCount(level), command >= 0 ? command + level : -1);
+            };
             if (lodFrom >= 0) {
                 // Both levels, each over its own share of the pixels: the one coming in, then the one going.
                 shader->setFloat("uLodFade", std::clamp(lodShare, 0.01f, 0.99f));
-                mesh.Draw(lodLevel);
+                draw(lodLevel);
                 shader->setFloat("uLodFade", -std::clamp(lodShare, 0.01f, 0.99f));
-                mesh.Draw(lodFrom);
+                draw(lodFrom);
                 shader->setFloat("uLodFade", 0.0f);
             } else {
                 shader->setFloat("uLodFade", 0.0f);
-                mesh.Draw(lodLevel);
+                draw(lodLevel);
             }
 
         }

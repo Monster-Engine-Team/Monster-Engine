@@ -78,6 +78,7 @@ class ClusterRenderer {
         uint32_t Clusters = 0, Triangles = 0;              // the camera's list
         uint32_t ShadowClusters = 0, ShadowTriangles = 0;  // the shadows' list
         bool     Overflow = false;      // a list was longer than it had room for (some clusters not drawn)
+        uint32_t FrontClusters = 0, FrontTriangles = 0;  // of the camera's, those in front of the last frame's finished depth (0: not culled so)
         uint32_t CpuClusters = 0;       // the camera's list as CpuSelect works it out
         uint64_t CpuTriangles = 0;
     };
@@ -136,10 +137,31 @@ class ClusterRenderer {
     // with one command, where Draw takes one a list. CullView goes before the map's draws; -1 when
     // it cannot (off, too many views this frame, a scene past kViewRoom clusters): Draw each list.
     void SetMerged(const std::vector<uint32_t>& merged);
-    int  CullView(const glm::vec4 planes[6]);
+    // viewProjection and size: the map's, for the triangles that touch none of its texels.
+    // sun: for a map of the sun's, what stands surely out of it left out too. sunTiles: the cascade
+    // whose read tiles sun_census.comp told (bound at 7), what shades none of them left out; -1: none told.
+    int  CullView(const glm::vec4 planes[6], const glm::mat4& viewProjection, int size, const class SunReach* sun = nullptr, int sunTiles = -1);
     void DrawView(Shader& shader, int view);
     // A projection x view's six planes, as CullView takes them.
     static void ViewPlanes(const glm::mat4& viewProjection, glm::vec4 out[6]);
+    // Hidden clusters left out, in two phases (cluster_occlude.comp; Nanite's way). Off with
+    // SE_CLUSTER_OCCLUSION=0. After Select, with the projection x view the G-buffer is drawn with:
+    // OccludeFirst, the G-buffer's draws, OccludeSecond (its depth so far), the cluster lists drawn
+    // into it once more, OccludeScene. What Draw draws of the camera's clusters changes at each:
+    // those that stood in front of the last frame's depth; the others that show after all; those
+    // in front of the finished depth. False: nothing is culled (Draw draws the whole list).
+    bool OccludeFirst(const glm::mat4& viewProjection, int width, int height);
+    void OccludeSecond(uint32_t depth, int width, int height);
+    void OccludeScene(uint32_t depth, int width, int height);
+    // The G-buffer's draws of the camera's lists: those Merges says yes to are all drawn by one
+    // DrawMerged, each surface's colour and glow (uBaseColor, uMirror, uBaked, the glow) read from a
+    // table in place of the shader's uniforms. Surfaces: the table brought up to date, once a frame.
+    void Surfaces();
+    bool Merges(int list) const { return indexed_[0].merged && indexed_[0].of == camera_ && tints_[static_cast<size_t>(list)].w > 0.5f; }
+    void DrawMerged(Shader& shader);
+    // `count` glDrawElementsIndirect commands, each with a box in the world (centre, half size: two
+    // vec4) in `boxes`: no instances for those behind the depth OccludeSecond was given.
+    void OccludeFigures(uint32_t commands, uint32_t boxes, int count);
     // A vertex array that stands for a list in a submission (it draws nothing of its own).
     const std::shared_ptr<VertexArray>& Stub();
 
@@ -173,6 +195,8 @@ class ClusterRenderer {
     enum ViewMode { kViewOff, kViewTriangles, kViewClusters, kViewGroups, kViewLevels, kViewModes };
     static int&        View();
     static const char* ViewName(int mode);
+    // Clusters a list may have room for and still be drawn by indices made on the GPU (1.5 KB each).
+    static constexpr size_t kIndexRoom = 49152;
     static constexpr int    kViews    = 48;     // shadow maps culled a frame
     static constexpr size_t kViewRoom = 65536;  // clusters a shadow list may have room for and still be culled so
 
@@ -260,7 +284,11 @@ class ClusterRenderer {
     bool                    dirty_ = false, reportAsked_ = false, reportReady_ = false;
     Stats                   report_;
     uint32_t                vertexBuf_ = 0, extraBuf_ = 0, indexBuf_ = 0, clusterBuf_ = 0, copyBuf_ = 0, boneBuf_ = 0;
-    List                    lists_[2];
+    // The camera's, the shadows'; then the camera's clusters the first phase, the second and the
+    // scene pass draw (OccludeFirst).
+    enum { kFirst = 2, kSecond, kScene, kLists };
+    List                    lists_[kLists];
+    int                     camera_ = 0;  // which of them the camera's passes draw now
     uint64_t                tested_ = 0, fullTriangles_ = 0, leafTotal_ = 0;
     uint32_t                skinnedCopies_ = 0;
 
@@ -268,7 +296,42 @@ class ClusterRenderer {
     uint32_t SkinnedCopies() const { return skinnedCopies_; }  // placed copies that move with bones
 
    private:
-    void DrawFrom(Shader& shader, uint32_t draws, uint32_t commands, int list, bool shadow);
+    struct Indexed;
+    void DrawFrom(Shader& shader, uint32_t draws, uint32_t commands, int list, bool shadow, const Indexed* indexed, int command = -1);
+    void Finish(List& list);  // its draws made from its clusters (cluster_select.comp, steps 2 and 3)
+    void Occlude(int list, int phase);
+    // Clusters drawn by an index buffer made for them (cluster_index.comp): the camera's list being
+    // drawn, and the shadow map's view last culled. Off with SE_CLUSTER_INDEXED=0.
+    struct Indexed {
+        uint32_t index = 0, commands = 0, vao = 0;
+        size_t   room = 0, lists = 0;
+        int      of = -1;  // the list, or the view, it was made for this frame
+        bool     merged = false;  // its one-sided lists in one command (Merges)
+    };
+    Indexed                        indexed_[2];  // the camera's, the shadow maps'
+    std::vector<uint16_t>          corners_;
+    size_t                         cornersOf_ = 0;  // clusters corners_ holds
+    uint32_t                       cornerBuf_ = 0;
+    Sent                           sentCorners_;
+    glm::vec2                      size_{0.0f};
+    std::shared_ptr<ComputeShader> index_;
+    void Index(int which, int of, const glm::mat4& viewProjection, const glm::vec2& size);
+    struct Surface {
+        glm::vec4 base;  // its colour, how much of a mirror it is
+        glm::vec4 glow;  // its light, 1: baked
+        bool operator==(const Surface& o) const { return base == o.base && glow == o.glow; }
+    };
+    std::vector<Surface> surfaces_, sentSurfaces_;
+    uint32_t             surfaceBuf_ = 0;
+    void BuildFurthest(uint32_t depth, int width, int height);
+    std::vector<glm::vec4>         boxes_;  // each cluster's centre and half size
+    Sent                           sentBoxes_;
+    uint32_t                       boxBuf_ = 0, seenBuf_ = 0, furthest_ = 0;
+    size_t                         seenRoom_ = 0;
+    glm::ivec2                     furthestSize_{0};
+    int                            furthestLevels_ = 0;
+    glm::mat4                      furthestViewProj_{1.0f}, viewProj_{1.0f};
+    std::shared_ptr<ComputeShader> occlude_, depth_, figures_;
     uint32_t              mergedBuf_ = 0, viewCommands_ = 0, viewDraws_ = 0;
     std::vector<uint32_t> merged_;
     size_t                viewRoom_ = 0;
