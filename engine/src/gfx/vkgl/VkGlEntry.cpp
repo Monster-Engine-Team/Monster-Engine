@@ -4,16 +4,21 @@
 #if SE_HAS_VULKAN
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "VkGlCore.h"
+#include "VkGlQueue.h"
 #include "engine/Log.h"
 
 #ifndef GL_TEXTURE_MAX_ANISOTROPY
@@ -105,8 +110,7 @@ int ClientBytes(GLenum format, GLenum type) {
     }
 }
 
-void SetCap(GLenum cap, bool on) {
-    State& s = g->st;
+void SetCap(State& s, GLenum cap, bool on) {
     switch (cap) {
         case GL_BLEND: s.blend = on; break;
         case GL_CULL_FACE: s.cull = on; break;
@@ -128,8 +132,7 @@ void SetCap(GLenum cap, bool on) {
     }
 }
 
-bool GetCap(GLenum cap) {
-    const State& s = g->st;
+bool GetCap(const State& s, GLenum cap) {
     switch (cap) {
         case GL_BLEND: return s.blend;
         case GL_CULL_FACE: return s.cull;
@@ -143,8 +146,8 @@ bool GetCap(GLenum cap) {
     }
 }
 
-GLuint UnitBinding(GLenum pname) {
-    const State::Unit& u = g->st.units[g->st.activeUnit];
+GLuint UnitBinding(const State& s, GLenum pname) {
+    const State::Unit& u = s.units[s.activeUnit];
     switch (pname) {
         case GL_TEXTURE_BINDING_2D: return u.tex2D;
         case GL_TEXTURE_BINDING_2D_ARRAY: return u.tex2DArray;
@@ -156,8 +159,7 @@ GLuint UnitBinding(GLenum pname) {
 }
 
 // glGetIntegerv; false when the name is unknown.
-bool GetInts(GLenum pname, GLint* v) {
-    const State&                     s = g->st;
+bool GetInts(const State& s, GLenum pname, GLint* v) {
     const VkPhysicalDeviceLimits&    l = g->props.limits;
     switch (pname) {
         case GL_MAJOR_VERSION: v[0] = 4; return true;
@@ -193,7 +195,7 @@ bool GetInts(GLenum pname, GLint* v) {
         case GL_TEXTURE_BINDING_3D:
         case GL_TEXTURE_BINDING_CUBE_MAP:
         case GL_TEXTURE_BINDING_CUBE_MAP_ARRAY:
-        case GL_SAMPLER_BINDING: v[0] = static_cast<GLint>(UnitBinding(pname)); return true;
+        case GL_SAMPLER_BINDING: v[0] = static_cast<GLint>(UnitBinding(s, pname)); return true;
         case GL_ARRAY_BUFFER_BINDING: v[0] = static_cast<GLint>(s.arrayBuffer); return true;
         case GL_ELEMENT_ARRAY_BUFFER_BINDING: { VertexArray* va = Vao(s.vao); v[0] = va ? static_cast<GLint>(va->elementBuffer) : 0; return true; }
         case GL_UNIFORM_BUFFER_BINDING: v[0] = static_cast<GLint>(s.genericUbo); return true;
@@ -227,7 +229,7 @@ bool GetInts(GLenum pname, GLint* v) {
         case GL_CLIP_ORIGIN: v[0] = GL_LOWER_LEFT; return true;
         case GL_CLIP_DEPTH_MODE: v[0] = GL_NEGATIVE_ONE_TO_ONE; return true;
         case GL_BLEND: case GL_CULL_FACE: case GL_DEPTH_TEST: case GL_SCISSOR_TEST: case GL_STENCIL_TEST:
-            v[0] = GetCap(pname); return true;
+            v[0] = GetCap(s, pname); return true;
         case 0x9047:  // GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX
         case 0x9048:  // GPU_MEMORY_INFO_TOTAL_AVAILABLE_MEMORY_NVX
         case 0x9049: {  // GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX (all in KiB)
@@ -248,8 +250,7 @@ bool GetInts(GLenum pname, GLint* v) {
     }
 }
 
-bool GetFloats(GLenum pname, GLfloat* v) {
-    const State& s = g->st;
+bool GetFloats(const State& s, GLenum pname, GLfloat* v) {
     switch (pname) {
         case GL_MAX_TEXTURE_MAX_ANISOTROPY: v[0] = g->maxAniso; return true;
         case GL_COLOR_CLEAR_VALUE: std::copy(s.clearColor, s.clearColor + 4, v); return true;
@@ -262,7 +263,7 @@ bool GetFloats(GLenum pname, GLfloat* v) {
         case GL_MAX_TEXTURE_LOD_BIAS: v[0] = g->props.limits.maxSamplerLodBias; return true;
         default: {
             GLint iv[4] = {0, 0, 0, 0};
-            if (!GetInts(pname, iv)) return false;
+            if (!GetInts(s, pname, iv)) return false;
             for (int i = 0; i < 4; ++i) v[i] = static_cast<GLfloat>(iv[i]);
             return true;
         }
@@ -329,14 +330,14 @@ void APIENTRY X_glHint(GLenum, GLenum) {}
 // State queries.
 void APIENTRY X_glGetIntegerv(GLenum pname, GLint* v) {
     if (!v) return;
-    if (!GetInts(pname, v)) {
+    if (!GetInts(g->st, pname, v)) {
         LogOnce("glGetIntegerv " + std::to_string(pname));
         v[0] = 0;
     }
 }
 void APIENTRY X_glGetFloatv(GLenum pname, GLfloat* v) {
     if (!v) return;
-    if (!GetFloats(pname, v)) {
+    if (!GetFloats(g->st, pname, v)) {
         LogOnce("glGetFloatv " + std::to_string(pname));
         v[0] = 0;
     }
@@ -344,13 +345,13 @@ void APIENTRY X_glGetFloatv(GLenum pname, GLfloat* v) {
 void APIENTRY X_glGetBooleanv(GLenum pname, GLboolean* v) {
     if (!v) return;
     GLint iv[4] = {0, 0, 0, 0};
-    if (!GetInts(pname, iv)) LogOnce("glGetBooleanv " + std::to_string(pname));
+    if (!GetInts(g->st, pname, iv)) LogOnce("glGetBooleanv " + std::to_string(pname));
     const int n = pname == GL_COLOR_WRITEMASK ? 4 : 1;
     for (int i = 0; i < n; ++i) v[i] = iv[i] ? GL_TRUE : GL_FALSE;
 }
-GLboolean APIENTRY X_glIsEnabled(GLenum cap) { return GetCap(cap) ? GL_TRUE : GL_FALSE; }
-void APIENTRY X_glEnable(GLenum cap) { SetCap(cap, true); }
-void APIENTRY X_glDisable(GLenum cap) { SetCap(cap, false); }
+GLboolean APIENTRY X_glIsEnabled(GLenum cap) { return GetCap(g->st, cap) ? GL_TRUE : GL_FALSE; }
+void APIENTRY X_glEnable(GLenum cap) { SetCap(g->st, cap, true); }
+void APIENTRY X_glDisable(GLenum cap) { SetCap(g->st, cap, false); }
 
 // Fixed-function state.
 void APIENTRY X_glViewport(GLint x, GLint y, GLsizei w, GLsizei h) {
@@ -426,6 +427,9 @@ void APIENTRY X_glDispatchComputeIndirect(GLintptr indirect) {
 }
 void APIENTRY X_glDrawArraysIndirect(GLenum mode, const void* indirect) {
     DrawArraysIndirect(mode, BoundBuffer(GL_DRAW_INDIRECT_BUFFER), reinterpret_cast<GLintptr>(indirect));
+}
+void APIENTRY X_glDrawElementsIndirect(GLenum mode, GLenum type, const void* indirect) {
+    DrawElementsIndirect(mode, type, BoundBuffer(GL_DRAW_INDIRECT_BUFFER), reinterpret_cast<GLintptr>(indirect));
 }
 void APIENTRY X_glMemoryBarrier(GLbitfield) { MarkWritten(); }
 
@@ -954,6 +958,7 @@ void APIENTRY X_glDeleteQueries(GLsizei n, const GLuint* names) {
 Query* QueryObj(GLuint id) {
     auto& q = g->queries[id];
     if (!q) q = std::make_unique<Query>();
+    q->name = id;
     return q.get();
 }
 void APIENTRY X_glBeginQuery(GLenum target, GLuint id) {
@@ -970,10 +975,18 @@ void APIENTRY X_glBeginQuery(GLenum target, GLuint id) {
 void APIENTRY X_glEndQuery(GLenum) {
     const GLuint id = g->st.activeOcclusion;
     if (!id) return;
-    QueryEnd(*QueryObj(id));
+    Query& q = *QueryObj(id);
+    QueryEnd(q);
+    ++q.uses;
+    if (q.ready) PublishQuery(q);
     g->st.activeOcclusion = 0;
 }
-void APIENTRY X_glQueryCounter(GLuint id, GLenum) { QueryTimestamp(*QueryObj(id)); }
+void APIENTRY X_glQueryCounter(GLuint id, GLenum) {
+    Query& q = *QueryObj(id);
+    QueryTimestamp(q);
+    ++q.uses;
+    if (q.ready) PublishQuery(q);
+}
 template <typename T>
 void QueryGet(GLuint id, GLenum pname, T* v) {
     if (!v) return;
@@ -1024,13 +1037,16 @@ struct Timed<F> {
     }
 };
 
+#include "VkGlQueued.inl"
+
 struct FnEntry {
     const char* name;
     void*       plain;
     void*       timed;
+    void*       synced;  // with the queue on, unless kQueued has it
     size_t*     slot;
 };
-#define SE_VKGL_FN(n) FnEntry{#n, reinterpret_cast<void*>(&X_##n), reinterpret_cast<void*>(&Timed<&X_##n>::Call), &Timed<&X_##n>::slot}
+#define SE_VKGL_FN(n) FnEntry{#n, reinterpret_cast<void*>(&X_##n), reinterpret_cast<void*>(&Timed<&X_##n>::Call), reinterpret_cast<void*>(&Synced<&X_##n>::Call), &Timed<&X_##n>::slot}
 const FnEntry kFunctions[] = {
     SE_VKGL_FN(glGetString), SE_VKGL_FN(glGetStringi), SE_VKGL_FN(glGetError), SE_VKGL_FN(glDebugMessageCallback),
     SE_VKGL_FN(glDebugMessageControl), SE_VKGL_FN(glObjectLabel), SE_VKGL_FN(glPushDebugGroup), SE_VKGL_FN(glPopDebugGroup),
@@ -1045,7 +1061,7 @@ const FnEntry kFunctions[] = {
     SE_VKGL_FN(glStencilOp), SE_VKGL_FN(glPixelStorei), SE_VKGL_FN(glClipControl),
     SE_VKGL_FN(glClear), SE_VKGL_FN(glClearBufferfv), SE_VKGL_FN(glDrawArrays), SE_VKGL_FN(glDrawArraysInstanced),
     SE_VKGL_FN(glDrawElements), SE_VKGL_FN(glDrawElementsInstanced), SE_VKGL_FN(glDrawElementsBaseVertex),
-    SE_VKGL_FN(glDrawElementsInstancedBaseVertex), SE_VKGL_FN(glDispatchCompute), SE_VKGL_FN(glDispatchComputeIndirect), SE_VKGL_FN(glMemoryBarrier), SE_VKGL_FN(glDrawArraysIndirect),
+    SE_VKGL_FN(glDrawElementsInstancedBaseVertex), SE_VKGL_FN(glDispatchCompute), SE_VKGL_FN(glDispatchComputeIndirect), SE_VKGL_FN(glMemoryBarrier), SE_VKGL_FN(glDrawArraysIndirect), SE_VKGL_FN(glDrawElementsIndirect),
     SE_VKGL_FN(glGenTextures), SE_VKGL_FN(glDeleteTextures), SE_VKGL_FN(glActiveTexture), SE_VKGL_FN(glBindTexture),
     SE_VKGL_FN(glBindSampler), SE_VKGL_FN(glTexImage2D), SE_VKGL_FN(glTexImage3D), SE_VKGL_FN(glTexStorage2D),
     SE_VKGL_FN(glTexStorage3D), SE_VKGL_FN(glTexSubImage2D), SE_VKGL_FN(glTexSubImage3D),
@@ -1120,11 +1136,18 @@ void* GetProc(const char* name) {
     auto it = table.find(name);
     if (it != table.end()) {
         const FnEntry& e = *it->second;
-        if (!profile) return e.plain;
         if (*e.slot == 0) {
             *e.slot = g_callStats.size();
             g_callStats.push_back({e.name});
         }
+        if (g_queue.On()) {
+            g_profileCalls        = profile;
+            g_syncs[e.slot].first = e.name;
+            for (const QueuedEntry& q : kQueued)
+                if (it->first == q.name) return q.call;
+            return e.synced;
+        }
+        if (!profile) return e.plain;
         return e.timed;
     }
     for (int i = 0; i < g_trapCount; ++i)
@@ -1132,6 +1155,60 @@ void* GetProc(const char* name) {
     if (g_trapCount >= kTraps) return nullptr;
     g_trapNames[g_trapCount] = name;  // glad passes string literals
     return traps[g_trapCount++];
+}
+
+void PublishQuery(const Query& q) {
+    if (!g_queue.On()) return;
+    std::lock_guard lock(g_answersLock);
+    g_answers[q.name] = {q.uses, q.result};
+}
+
+void StartQueue() {
+    const char* v = std::getenv("SE_VK_THREAD");
+    if (v && v[0] == '0') return;
+    g_made = g->st;
+    g_queue.Start();
+}
+
+void DrainQueue() {
+    if (g_queue.On()) g_queue.Drain();
+}
+
+bool QueuePresent(int w, int h) {
+    if (!g_queue.On()) return false;
+    struct Size {
+        int w, h;
+    };
+    *static_cast<Size*>(g_queue.Push(
+        [](void* p) {
+            const Size s = *static_cast<Size*>(p);
+            PresentFrame(s.w, s.h, true);
+            g_presentsDone.fetch_add(1);
+            g_presentsDone.notify_one();
+        },
+        sizeof(Size))) = {w, h};
+    g_queue.Kick();
+    ++g_presentsAsked;
+    // One frame ahead of the worker at most: what is seen is no older than it has to be.
+    const auto t0 = std::chrono::steady_clock::now();
+    for (uint64_t done = g_presentsDone.load(); g_presentsAsked - done > 1; done = g_presentsDone.load()) g_presentsDone.wait(done);
+    g_frameWaitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return true;
+}
+
+void StopQueue() {
+    if (!g_queue.On()) return;
+    g_queue.Stop();
+    const double frames = static_cast<double>(std::max<uint64_t>(g_presentsAsked, 1));
+    std::printf("## vk queue: the calling thread waited %.2f ms a frame for the frame before, %.2f ms for answers%c", g_frameWaitMs / frames,
+                g_syncMs / frames, 10);
+    std::vector<std::pair<uint64_t, const char*>> most;
+    for (const auto& [slot, s] : g_syncs)
+        if (s.second && s.first) most.push_back({s.second, s.first});
+    std::sort(most.rbegin(), most.rend());
+    for (size_t i = 0; i < most.size() && i < 12; ++i)
+        std::printf("## vk queue: %-28s waited for %8.2f times a frame%c", most[i].second, static_cast<double>(most[i].first) / frames, 10);
+    std::fflush(stdout);
 }
 
 void AddPresentTime(double ms) {

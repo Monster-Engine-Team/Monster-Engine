@@ -1,7 +1,7 @@
 #pragma once
 // The GPU's time between marks set through a frame: what each named stretch of work took, as a mean
-// over the frames since Reset. Read two frames late (the timestamps of the frame before last), so
-// nothing waits for the GPU. Off: Mark and Frame do nothing.
+// over the frames since Reset. Read three frames late (two in flight, and the GL calls'
+// own thread a frame behind), so nothing waits for the GPU. Off: Mark and Frame do nothing.
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -10,7 +10,7 @@ namespace se {
 
 class GpuMarks {
 public:
-    // Where the frame's first stretch starts: reads back the set of the frame before last.
+    // Where the frame's first stretch starts: reads back the set of three frames ago.
     void Frame();
     // The stretch since the last mark (or Frame) is `name`'s (a literal: kept by pointer). A name
     // marked twice in a frame has both stretches.
@@ -18,20 +18,23 @@ public:
     struct Mean {
         std::string Name;
         double      Ms     = 0.0;
-        int         Frames = 0;
+        int         Frames = 0;  // that had it
     };
+    // Each name's time a frame, over every frame read (one that ran in a few frames alone, as the
+    // occlusion before the probes are ready, weighs what it cost, not what it costs when it runs).
     std::vector<Mean> Means() const;
     void              Reset();
     void              Release();
     bool              On = false;
 
 private:
-    static constexpr int kMax = 64;
-    uint32_t             queries_[2][kMax + 1] = {};
-    const char*          names_[2][kMax]       = {};
-    int                  count_[2]             = {0, 0};
+    static constexpr int kMax = 96, kLate = 3;
+    uint32_t             queries_[kLate][kMax + 1] = {};
+    const char*          names_[kLate][kMax]       = {};
+    int                  count_[kLate]         = {};
     uint32_t             frame_                = 0;
     int                  slot_                 = -1;
+    int                  read_                 = 0;  // frames read since Reset
     std::vector<Mean>    means_;
 };
 

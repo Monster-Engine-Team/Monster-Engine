@@ -10,6 +10,7 @@
 #include <RmlUi_Vulkan/vk_mem_alloc.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -231,6 +232,8 @@ struct Query {
     uint64_t              submit = 0;  // submit serial that holds the commands
     bool                  ready  = false;
     uint64_t              result = 0;
+    GLuint                name   = 0;
+    uint32_t              uses   = 0;  // how often it was asked (PublishQuery)
 };
 
 struct State {
@@ -316,7 +319,7 @@ struct Ctx {
     std::vector<VkImage>     swapImages;
     std::vector<VkSemaphore> swapDone;  // per swapchain image
     int              swapInterval = 1;
-    bool             swapDirty    = true;
+    std::atomic<bool> swapDirty   = true;  // (the worker finds out, the window's thread acts)
     // frames
     FrameRes         frames[kFrames];
     uint32_t         frameIndex  = 0;
@@ -407,6 +410,14 @@ void            DeferDelete(std::function<void()> fn);
 void            LogOnce(const std::string& what);
 void            BackbufferResize(uint32_t w, uint32_t h);
 FrameRes&       Frame();
+void            PresentFrame(int w, int h, bool queued);  // the window's size; queued: on the worker
+
+// --- VkGlEntry.cpp: the GL calls' own thread (VkGlQueue.h) --------------------------------------
+void StartQueue();
+void StopQueue();
+void DrainQueue();                    // everything called so far has run
+bool QueuePresent(int w, int h);      // false: no such thread
+void PublishQuery(const Query& q);    // its answer, to the thread that asks for it
 
 // --- VkGlResources.cpp ------------------------------------------------------------------------
 Texture*    Tex(GLuint name);
@@ -469,6 +480,9 @@ void        Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, cons
 // glDrawArraysIndirect: one command (count, instances, first, first instance) read by the GPU from
 // `commands` (the bound GL_DRAW_INDIRECT_BUFFER) at byte `offset`.
 void        DrawArraysIndirect(GLenum mode, Buffer* commands, GLintptr offset);
+// glDrawElementsIndirect: the same with the bound vertex array's indices (count, instances, first
+// index, base vertex, first instance).
+void        DrawElementsIndirect(GLenum mode, GLenum indexType, Buffer* commands, GLintptr offset);
 // With `commands` (the bound GL_DISPATCH_INDIRECT_BUFFER): the groups' counts read by the GPU from it
 // at byte `offset`, not x, y, z.
 void        Dispatch(GLuint x, GLuint y, GLuint z, Buffer* commands = nullptr, GLintptr offset = 0);

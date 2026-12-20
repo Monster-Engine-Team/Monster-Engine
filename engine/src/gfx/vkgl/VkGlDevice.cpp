@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <set>
 
 #if SE_HAS_VULKAN
@@ -504,7 +505,9 @@ bool Active() { return g != nullptr; }
 FrameRes& Frame() { return g->frames[g->frameIndex]; }
 
 void LogOnce(const std::string& what) {
+    static std::mutex            lock;  // (the calling thread asks too)
     static std::set<std::string> seen;
+    std::lock_guard              held(lock);
     if (seen.size() < 2048 && seen.insert(what).second) SE_LOG_WARN("[vkgl] {}", what);
 }
 
@@ -682,6 +685,7 @@ bool Install(GLFWwindow* window) {
     }
     if (const char* s = std::getenv("SE_VK_SKIP")) g->skipProgram = static_cast<GLuint>(std::strtoul(s, nullptr, 10));
     if (const char* s = std::getenv("SE_VK_PROFILE")) g->profile = s[0] == '1';
+    StartQueue();
     if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(&GetProc))) {
         SE_LOG_ERROR("[vkgl] glad refused the Vulkan backend's GL entry points");
         Shutdown();
@@ -693,6 +697,7 @@ bool Install(GLFWwindow* window) {
 
 void SetSwapInterval(int interval) {
     if (!g) return;
+    DrainQueue();
     if (interval != g->swapInterval) {
         g->swapInterval = interval;
         g->swapDirty    = true;
@@ -701,16 +706,28 @@ void SetSwapInterval(int interval) {
 
 void Present() {
     if (!g) return;
-    const auto presentStart = std::chrono::steady_clock::now();
-    EndScope();
     int w = 0, h = 0;
     glfwGetFramebufferSize(g->window, &w, &h);
-    if (g->swapDirty || static_cast<uint32_t>(w) != g->swapExtent.width || static_cast<uint32_t>(h) != g->swapExtent.height)
-        CreateSwapchain();
+    // A new swapchain is made by the window's own thread: the driver may send the window messages.
+    static int lastW = -1, lastH = -1;
+    const bool same = w == lastW && h == lastH && !g->swapDirty;
+    lastW = w, lastH = h;
+    if (same && QueuePresent(w, h)) return;
+    DrainQueue();
+    PresentFrame(w, h, false);
+}
+
+void PresentFrame(int w, int h, bool queued) {
+    const auto presentStart = std::chrono::steady_clock::now();
+    EndScope();
+    if (g->swapDirty || static_cast<uint32_t>(w) != g->swapExtent.width || static_cast<uint32_t>(h) != g->swapExtent.height) {
+        if (queued) g->swapDirty = true;  // (the next Present makes it)
+        else CreateSwapchain();
+    }
     FrameRes& f      = Frame();
     uint32_t  idx    = 0;
     bool      have   = false;
-    if (g->swapchain && g->swapExtent.width && g->swapExtent.height) {
+    if (g->swapchain && g->swapExtent.width && g->swapExtent.height && !(queued && g->swapDirty)) {
         VkResult r = vkAcquireNextImageKHR(g->dev, g->swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &idx);
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) have = true;
         if (r != VK_SUCCESS) g->swapDirty = true;
@@ -813,6 +830,7 @@ void*                   DeadProc(const char* name) {
 
 void Shutdown() {
     if (!g) return;
+    StopQueue();
     PrintShaderStats();
     PrintProgramStatistics();
     PrintFrameStats();

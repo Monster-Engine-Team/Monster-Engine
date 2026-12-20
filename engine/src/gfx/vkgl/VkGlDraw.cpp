@@ -822,7 +822,7 @@ void Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, const void*
     }
 }
 
-void DrawArraysIndirect(GLenum mode, Buffer* cmd, GLintptr offset) {
+static void DrawIndirect(GLenum mode, GLenum indexType, bool indexed, Buffer* cmd, GLintptr offset) {
     auto pit = g->programs.find(g->st.program);
     if (pit == g->programs.end() || !pit->second->linked || pit->second->compute) return;
     Program& p = *pit->second;
@@ -831,9 +831,19 @@ void DrawArraysIndirect(GLenum mode, Buffer* cmd, GLintptr offset) {
         LogOnce("indirect draw without a GL_DRAW_INDIRECT_BUFFER skipped");
         return;
     }
+    Buffer* ib = nullptr;
+    if (indexed) {
+        VertexArray* va = Vao(g->st.vao);
+        ib              = va && va->elementBuffer ? Buf(va->elementBuffer) : nullptr;
+        if (!ib || !ib->cur.buf) {
+            LogOnce("indexed indirect draw without an element buffer skipped");
+            return;
+        }
+    }
     ++g_drawCount;
     { SectionTimer t(0); Prepare(p); }
     UseBuffer(*cmd);
+    if (ib) UseBuffer(*ib);
     {
         SectionTimer t(1);
         if (!EnsureScope()) return;
@@ -848,8 +858,17 @@ void DrawArraysIndirect(GLenum mode, Buffer* cmd, GLintptr offset) {
         if (!BindDescriptors(p, VK_PIPELINE_BIND_POINT_GRAPHICS)) return;
     }
     SectionTimer t(6);
+    if (ib) {
+        const VkIndexType it = indexType == GL_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : indexType == GL_UNSIGNED_BYTE ? VK_INDEX_TYPE_UINT8 : VK_INDEX_TYPE_UINT32;
+        vkCmdBindIndexBuffer(c, ib->cur.buf, ib->cur.offset, it);
+        vkCmdDrawIndexedIndirect(c, cmd->cur.buf, cmd->cur.offset + static_cast<VkDeviceSize>(offset), 1, 5 * sizeof(uint32_t));
+        return;
+    }
     vkCmdDrawIndirect(c, cmd->cur.buf, cmd->cur.offset + static_cast<VkDeviceSize>(offset), 1, 4 * sizeof(uint32_t));
 }
+
+void DrawArraysIndirect(GLenum mode, Buffer* cmd, GLintptr offset) { DrawIndirect(mode, 0, false, cmd, offset); }
+void DrawElementsIndirect(GLenum mode, GLenum indexType, Buffer* cmd, GLintptr offset) { DrawIndirect(mode, indexType, true, cmd, offset); }
 
 void Dispatch(GLuint x, GLuint y, GLuint z, Buffer* cmd, GLintptr offset) {
     auto pit = g->programs.find(g->st.program);
@@ -1021,6 +1040,7 @@ bool QueryResult(Query& q, bool wait) {
     }
     q.result = (!timestamp && q.target == GL_ANY_SAMPLES_PASSED) ? (acc ? 1 : 0) : acc;
     q.ready  = true;
+    PublishQuery(q);
     return true;
 }
 

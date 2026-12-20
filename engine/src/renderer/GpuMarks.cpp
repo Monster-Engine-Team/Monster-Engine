@@ -9,13 +9,14 @@ namespace se {
 void GpuMarks::Frame() {
     slot_ = -1;
     if (!On) return;
-    if (!queries_[0][0]) glGenQueries(2 * (kMax + 1), &queries_[0][0]);
-    const int slot = static_cast<int>(frame_ & 1u);
+    if (!queries_[0][0]) glGenQueries(kLate * (kMax + 1), &queries_[0][0]);
+    const int slot = static_cast<int>(frame_ % kLate);
     const int n    = count_[slot];
-    if (frame_ >= 2 && n > 0) {
+    if (frame_ >= kLate && n > 0) {
         GLint ready = 0;
         glGetQueryObjectiv(queries_[slot][n], GL_QUERY_RESULT_AVAILABLE, &ready);
         if (ready) {
+            ++read_;
             GLuint64 at[kMax + 1] = {};
             for (int i = 0; i <= n; ++i) glGetQueryObjectui64v(queries_[slot][i], GL_QUERY_RESULT, &at[i]);
             // (Each name once a frame: its stretches added up.)
@@ -47,16 +48,16 @@ void GpuMarks::Mark(const char* name) {
 
 std::vector<GpuMarks::Mean> GpuMarks::Means() const {
     std::vector<Mean> out = means_;
-    for (Mean& m : out) m.Ms = m.Frames > 0 ? m.Ms / m.Frames : 0.0;
+    for (Mean& m : out) m.Ms = read_ > 0 ? m.Ms / read_ : 0.0;
     return out;
 }
 
-void GpuMarks::Reset() { means_.clear(); }
+void GpuMarks::Reset() { means_.clear(), read_ = 0; }
 
 void GpuMarks::Release() {
-    if (queries_[0][0]) glDeleteQueries(2 * (kMax + 1), &queries_[0][0]);
+    if (queries_[0][0]) glDeleteQueries(kLate * (kMax + 1), &queries_[0][0]);
     std::memset(queries_, 0, sizeof queries_);
-    count_[0] = count_[1] = 0;
+    std::memset(count_, 0, sizeof count_);
     frame_ = 0, slot_ = -1;
 }
 
