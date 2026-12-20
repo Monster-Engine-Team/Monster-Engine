@@ -50,6 +50,7 @@ struct RenderStats {
     uint32_t OcclusionCulled  = 0;
     uint32_t VisibleObjects   = 0;
     uint32_t InstancedBatches = 0;
+    uint32_t DepthReused      = 0;  // 1: the scene pass shaded what the G-buffer had laid into the depth (SetDepthFromGBuffer)
     uint32_t InstancedObjects = 0;
     // The sun's shadow maps: what was drawn into the cascades (all of them together), what was
     // left out of a cascade as outside it, and whether the single wide map was drawn as well.
@@ -79,6 +80,7 @@ struct RenderStats {
         OcclusionCulled  = 0;
         VisibleObjects   = 0;
         InstancedBatches = 0;
+        DepthReused      = 0;
         InstancedObjects = 0;
         CascadeCasters   = 0;
         CascadeCulled    = 0;

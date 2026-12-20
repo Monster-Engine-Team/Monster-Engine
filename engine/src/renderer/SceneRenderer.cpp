@@ -3383,7 +3383,7 @@ void SceneRenderer::RenderGBufferPass() {
     gbufferInstancedShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
     
     for (const auto& instanced : instancedSubmissions_) {
-        if (!instanced.instancedMesh) continue;
+        if (!instanced.instancedMesh || !instanced.material || !instanced.material->GetShader()) continue;  // (as the scene pass)
         if (instanced.instancedMesh->GetInstanceCount() == 0) continue;
         
         // Use per-submission emissive values
@@ -3969,9 +3969,9 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
 
 // The G-buffer's depth into the bound target's, the nearer kept (SetDepthFromGBuffer). Only when
 // the G-buffer holds exactly what the scene pass will draw, at its size: drawn this frame, its
-// cut-outs with their holes, and no old-style instanced meshes (drawn by their own shaders).
+// cut-outs with their holes.
 bool SceneRenderer::CopyGBufferDepth() {
-    if (!depthFromGBuffer_ || !gbufferDrawn_ || !gbuffer_ || !gbuffer_->IsInitialized() || !instancedSubmissions_.empty()) return false;
+    if (!depthFromGBuffer_ || !gbufferDrawn_ || !gbuffer_ || !gbuffer_->IsInitialized()) return false;
     if (!gbufferShader_ || !gbufferShader_->Variant("SE_CUTOUT")) return false;
     GLint view[4];
     glGetIntegerv(GL_VIEWPORT, view);
@@ -4053,6 +4053,7 @@ void SceneRenderer::RenderScenePass() {
     // Or the whole depth from the G-buffer, if it was drawn this frame (SetDepthFromGBuffer).
     cutoutPrepassDone_ = false;
     depthReused_       = CopyGBufferDepth();
+    stats_.DepthReused = depthReused_ ? 1 : 0;
     std::shared_ptr<Shader> pre = cutoutPrepass_ && !depthReused_ && gbufferShader_ ? gbufferShader_->Variant("SE_CUTOUT") : nullptr;
     if (pre && std::any_of(sceneData_.Submissions.begin(), sceneData_.Submissions.end(), [](const Submission& s) { return Prepassed(s); })) {
         SE_PROFILE_GPU_COLOR("CutoutDepth", ProfilerColors::Carrot);
@@ -4281,7 +4282,10 @@ void SceneRenderer::RenderScenePass() {
         shader->setFloat("uGIIntensity", giIntensity);
 
         // Single draw call for all instances in this batch
+        GLint depthFunc = GL_LESS;
+        if (depthReused_) glGetIntegerv(GL_DEPTH_FUNC, &depthFunc), glDepthFunc(GL_LEQUAL), glDepthMask(GL_FALSE);
         instanced.instancedMesh->DrawWithoutMaterial();
+        if (depthReused_) glDepthFunc(static_cast<GLenum>(depthFunc)), glDepthMask(GL_TRUE);
 
         stats_.InstancedBatches++;
         stats_.InstancedObjects += instanceCount;

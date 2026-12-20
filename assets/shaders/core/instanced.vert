@@ -22,6 +22,7 @@ out vec3 v_Normal;
 out vec3 v_FragPos;
 out vec4 v_LightSpacePos;
 out float f_SpecularStrenght;
+invariant gl_Position;  // (gbuffer_instanced.vert lays the depth that this shades)
 
 void main() {
     mat4 model = a_InstanceTransform;

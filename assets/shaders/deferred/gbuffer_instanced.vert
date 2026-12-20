@@ -17,6 +17,7 @@ layout(location = 7) in vec4 a_InstanceColor;  // Float4 in InstanceData
 out vec3 v_WorldPos;
 out vec3 v_Normal;
 out vec3 v_Color;
+invariant gl_Position;  // (instanced.vert's: the scene pass shades what this laid into the depth)
 
 uniform mat4 uView;
 uniform mat4 uProj;
