@@ -794,6 +794,8 @@ class SceneRenderer {
     float                               giVoxelSize_ = 0.0f;  // 0: the default
     int                                 giVoxelRes_  = 0;
     std::unique_ptr<class BouncePass> bouncePass_;
+    // Which way each still lamp is shut in (LampReach.h); off: SE_LAMP_REACH=0.
+    std::unique_ptr<class LampReach> lampReach_;
     uint32_t historyTexture_ = 0;
     int      historyWidth_ = 0, historyHeight_ = 0, historyFormat_ = 0;
     Matrix4  historyViewProj_{1.0f};
@@ -821,6 +823,7 @@ class SceneRenderer {
     int      occluderCount_ = 0;
     void     RenderSpotShadowPass();
     void     RenderOmniShadowPass();
+    void     UpdateLampReach();  // which way each still lamp is shut in, before the scene is lit
     struct OmniSlot {
         Vector3  position{0.0f};
         float    range = 0.0f;

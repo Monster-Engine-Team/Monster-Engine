@@ -35,6 +35,7 @@
 #include "engine/renderer/Texture.h"
 #include "engine/renderer/SSGIPass.h"
 #include "engine/renderer/BouncePass.h"
+#include "engine/renderer/LampReach.h"
 #include "engine/renderer/LensPass.h"
 #include "engine/renderer/SSAOPass.h"
 #include "engine/renderer/VolumetricPass.h"
@@ -658,6 +659,7 @@ void SceneRenderer::RenderLightPasses() {
     }
     RenderSpotShadowPass();  // the lamps' own shadows (they need no sun)
     RenderOmniShadowPass();
+    UpdateLampReach();
     ++lampBlockAge_;         // (which lamps have a map: in their block)
     // The bounce of light that moves: its probes, for this frame.
     if (localGiSet_ && localGiOn_ && (localGi_ || !localGiPatches_.empty())) {
@@ -2465,6 +2467,8 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
             extra[i]   = Vector4(spotShadowCount_ > 0 && spotShadowOf_[i] >= 0 && spotShadowOf_[i] < spotShadowCount_ ? static_cast<float>(spotShadowOf_[i] + 1) : 0.0f,
                                  omniShadowArray_ != 0 && omniShadowOf_[i] >= 0 ? static_cast<float>(omniShadowOf_[i] + 1) : 0.0f, BeamKind(l), BeamCore(l));
             lampCubes_ = lampCubes_ || extra[i].y > 0.5f;
+            // With no map of either kind: how far it sees past what stands still, if that is known.
+            if (const int reach = lampReach_ ? lampReach_->LayerOf(static_cast<size_t>(i)) : -1; reach >= 0 && extra[i].x < 0.5f && extra[i].y < 0.5f) extra[i].y = -static_cast<float>(reach + 1);
         }
         const GLsizeiptr bytes = static_cast<GLsizeiptr>(block.size() * sizeof(Vector4));
         if (!lampBlock_) {
@@ -2482,6 +2486,11 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
     if (lampCubes_) {  // the cubes of the lamps that shine all round (unit 25, named in point_lights.glsl)
         glActiveTexture(GL_TEXTURE25);
         glBindTexture(GL_TEXTURE_CUBE_MAP_ARRAY, omniShadowArray_);
+        glActiveTexture(GL_TEXTURE0);
+    }
+    if (lampReach_ && lampReach_->Texture()) {  // (unit 41, named in point_lights.glsl)
+        glActiveTexture(GL_TEXTURE0 + 41);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, lampReach_->Texture());
         glActiveTexture(GL_TEXTURE0);
     }
     // The matrices that take a point of the world into each layer of the spots' maps.
@@ -4944,6 +4953,19 @@ struct LampView {
     }
 };
 }  // namespace
+
+void SceneRenderer::UpdateLampReach() {
+    static const bool on = [] {
+        const char* e = std::getenv("SE_LAMP_REACH");
+        return !e || std::atoi(e) != 0;
+    }();
+    if (!on || (occluderCount_ <= 0 && !lampReach_)) return;
+    if (!lampReach_) lampReach_ = std::make_unique<LampReach>();
+    static thread_local std::vector<LampReach::Lamp> lamps;
+    lamps.clear();
+    for (const PointLightData& l : pointLights_) lamps.push_back({l.Position, l.Range, !l.Bounce});
+    lampReach_->Update(lamps, occluderNodes_, occluderShapes_, occluderCount_, occluderStamp_);
+}
 
 void SceneRenderer::RenderOmniShadowPass() {
     for (int i = 0; i < kMaxPointLights; ++i) omniShadowOf_[i] = -1;

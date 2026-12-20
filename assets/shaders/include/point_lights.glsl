@@ -9,6 +9,7 @@
 #include "traced_shadow.glsl"
 #include "contact_shadow.glsl"
 #include "light_profile.glsl"
+#include "lamp_reach.glsl"
 
 #define MAX_POINT_LIGHTS 256  // (SceneRenderer::kMaxPointLights)
 // Which lamps reach which part of the view (SceneRenderer::BuildLightClusters): the view cut
@@ -30,7 +31,8 @@ layout(std140, binding = 2) uniform PointLightBlock {
     // the cone's half angle.
     vec4 uPointLightDirCone[MAX_POINT_LIGHTS];
     // x: 0 for a light without a shadow map, else 1 + its layer in uSpotShadowMap. y: the same for
-    // a lamp that shines all round, in uOmniShadowMap (a cube of depth each). z: 1 for light a
+    // a lamp that shines all round, in uOmniShadowMap (a cube of depth each); below 0, for a lamp
+    // with no map: -1 - its layer in uLampReach. z: 1 for light a
     // surface sends on (PointLightData::Bounce): no shadow at all, sent as from a matte patch
     // facing the spot's direction; 2 + the rest of the cone's share for a beam with a core (a
     // torch), w then 2 + the cosine of the core's half angle; 4 + its layer for a spot with a light
@@ -38,6 +40,7 @@ layout(std140, binding = 2) uniform PointLightBlock {
     vec4 uPointLightExtra[MAX_POINT_LIGHTS];
 };
 layout(binding = 25) uniform samplerCubeArrayShadow uOmniShadowMap;
+layout(binding = 41) uniform sampler2DArray uLampReach;  // lamp_reach.glsl
 #define MAX_SPOT_SHADOWS 8
 uniform int  uSpotShadowCount;
 uniform mat4 uSpotShadowMatrix[MAX_SPOT_SHADOWS];
@@ -180,6 +183,8 @@ vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, 
             sum += uPhysical == 1 ? bounced : min(bounced, uPointLightColor[i].rgb * (uPointLightColor[i].w * light.attenuation * 3.0));
             continue;
         }
+        // Behind a wall: dark by one reading, with no ray.
+        if (uPointLightExtra[i].y < -0.5 && lampReachDark(uLampReach, -uPointLightExtra[i].y - 1.0, -toLight)) continue;
         bool  sure;
         float visible = uPointLightDirCone[i].w < 0.5 ? omniShadow(i, worldPos, normal, light.NoL, sure) : spotShadow(i, worldPos, normal, light.NoL, sure);
         // Where the map cannot tell: a ray from just off the surface to just short of the lamp
