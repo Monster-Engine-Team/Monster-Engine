@@ -134,9 +134,10 @@ void Rope::Collide(glm::vec3& p, glm::vec3& prev, const std::vector<RopeCapsule>
     for (const RopeCapsule& c : colliders) {
         const glm::vec3 on   = ClosestOnSegment(c.a, c.b, p);
         glm::vec3       d    = p - on;
-        const float     dist = glm::length(d);
         const float     r    = c.radius + s_.thickness;
-        if (dist >= r) continue;
+        const float     d2   = glm::dot(d, d);
+        if (d2 >= r * r) continue;
+        const float     dist = std::sqrt(d2);
         // Straight out from the line through the middle (a point right on it goes up).
         const glm::vec3 n = dist > 1e-6f ? d / dist : glm::vec3(0.0f, 1.0f, 0.0f);
         p                 = on + n * r;
