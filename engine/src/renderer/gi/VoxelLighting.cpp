@@ -226,6 +226,9 @@ vec4 voxPlane(int k, ivec3 c, int side) {
     vec4 nd = texelFetch(uVoxNormal, ivec3(c.x + side * uVoxRes, c.y, c.z + k * uVoxRes), 0);
     return vec4(normalize(nd.xyz * 2.0 - 1.0), nd.a * 2.0 - 1.0);
 }
+// (voxBack: a surface was met from behind on the way, which only a ray from inside a wall does, or one
+// through a thing with a single side. It goes on, as if nothing were there.)
+bool voxBack = false;
 bool voxFront(int k, ivec3 c, vec3 o, vec3 d) {
     uint m = voxSides(k, c);
     vec3 p = (o - uVoxLevel[k].xyz) / uVoxLevel[k].w - vec3(c) - 0.5;
@@ -233,7 +236,8 @@ bool voxFront(int k, ivec3 c, vec3 o, vec3 d) {
         if ((m & (1u << uint(side))) == 0u) continue;
         vec4  plane = voxPlane(k, c, side);
         float down = -dot(plane.xyz, d), above = dot(p, plane.xyz) - plane.w;
-        if (down < 0.03 || above <= 0.02) continue;
+        bool  back = down < -0.03 && above < -0.02;
+        if (!back && (down < 0.03 || above <= 0.02)) continue;
         vec3 q = p + d * (above / down);
         // (a quarter of a voxel over: round a bend each voxel has its own mean plane, and they do not meet)
         if (any(greaterThan(abs(q), vec3(0.75)))) continue;
@@ -246,7 +250,8 @@ bool voxFront(int k, ivec3 c, vec3 o, vec3 d) {
             next[other / 2] += (other & 1) == 1 ? 1 : -1;
             there = (voxSides(k, next) & (1u << uint(side))) != 0u;
         }
-        if (there) return true;
+        if (there && !back) return true;
+        if (there) voxBack = true;
     }
     return false;
 }
@@ -280,7 +285,7 @@ const char* kBounceHead = R"(
 layout(rgba16f, binding = 0) uniform image3D uBounceOut;
 layout(std430, binding = 5) buffer BounceJobs { uvec4 args; uvec4 count; uint jobs[]; };  // groups; sides (x)
 uniform samplerCube uSky;
-uniform int   uLevel, uMaxFrames, uHasSky, uPass, uShare, uMips, uFresh;
+uniform int   uLevel, uMaxFrames, uHasSky, uPass, uShare, uMips, uFresh, uBuried;
 uniform uint  uTurn;
 uniform ivec3 uFirst, uWasFirst;  // the level's lowest voxel in the world's count of them, now and before
 uniform float uSkyLod, uSkyScale, uMaxRay, uMaxDistance, uScale;
@@ -341,10 +346,12 @@ void main() {
 const char* kBounceSource = R"(
 layout(local_size_x = 64) in;  // four sides, 16 rays each
 shared vec3 sLight[64];
+shared uint sBack[64];  // the ray came out through a surface's back
 void main() {
     uint n0 = gl_WorkGroupID.x * 4u + gl_LocalInvocationID.x / 16u;
     int  i  = int(gl_LocalInvocationID.x % 16u);
     sLight[gl_LocalInvocationID.x] = vec3(0.0);
+    sBack[gl_LocalInvocationID.x]  = 0u;
     bool  here = n0 < min(count.x, uint(jobs.length()));
     uint  job  = here ? jobs[n0] : 0u;
     ivec3 b    = ivec3(job & 255u, (job >> 8u) & 255u, (job >> 16u) & 255u);
@@ -387,14 +394,23 @@ void main() {
         float top = max(max(l.r, l.g), l.b);
         if (top > uMaxRay) l *= uMaxRay / top;
         if (!any(isnan(l)) && !any(isinf(l))) sLight[gl_LocalInvocationID.x] = l;
+        sBack[gl_LocalInvocationID.x] = voxBack ? 1u : 0u;
     }
     memoryBarrierShared();
     barrier();
     if (i != 0 || !here) return;
-    vec3 sum = vec3(0.0);
-    for (uint j = 0u; j < 16u; ++j) sum += sLight[gl_LocalInvocationID.x + j];
+    vec3 sum   = vec3(0.0);
+    uint backs = 0u;
+    for (uint j = 0u; j < 16u; ++j) sum += sLight[gl_LocalInvocationID.x + j], backs += sBack[gl_LocalInvocationID.x + j];
     ivec3 texel = ivec3(at.x + side * h, at.y, at.z + uLevel * h);
     vec4  was   = imageLoad(uBounceOut, texel);
+    // A voxel inside a wall (the floor under it, the faces of two boxes that touch): its rays leave
+    // through the wall's back and find the sky, which a shut room then had along all its edges. The
+    // block keeps what its other voxels gave; with none, it has no light and is left out (voxBounce).
+    if (uBuried == 1 && backs >= 12u) {
+        imageStore(uBounceOut, texel, vec4(was.rgb * uScale, was.a));
+        return;
+    }
     float kept  = min(was.a, float(uMaxFrames - 1));
     imageStore(uBounceOut, texel, vec4(mix(was.rgb * uScale, sum / 16.0, 1.0 / (kept + 1.0)), kept + 1.0));
 }
@@ -1294,6 +1310,9 @@ void VoxelLighting::RunBounce(int level, int pass, const glm::ivec3& wasFirst) {
     bounce_->SetFloat("uSkyLod", skyLod_);
     bounce_->SetFloat("uSkyScale", skyScale_);
     bounce_->SetInt("uMaxFrames", !hurried_.empty() && still_ < config_.HurryFresh ? 1 : std::max(1, config_.BounceFrames));
+    // (SE_GI_BURIED=0: what is inside a wall lights it, as before, for checks.)
+    static const bool buried = [] { const char* v = std::getenv("SE_GI_BURIED"); return !(v && v[0] == '0'); }();
+    bounce_->SetInt("uBuried", buried ? 1 : 0);
     bounce_->SetFloat("uMaxRay", config_.BounceMaxRay);
     bounce_->SetFloat("uMaxDistance", 200.0f);
     bounce_->SetFloat("uScale", bounceExposure_[level] > 0.0f ? exposure_ / bounceExposure_[level] : 1.0f);
