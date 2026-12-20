@@ -2324,25 +2324,34 @@ bool SceneRenderer::ClusterSpheres(const Matrix4& view, const Matrix4& projectio
     static thread_local std::vector<std::vector<uint32_t>> cells;
     cells.resize(static_cast<size_t>(kX) * kY * kZ);
     for (auto& c : cells) c.clear();
+    // Each slice's depths, and the cells' sides there.
+    float zLo[kZ], zHi[kZ], xLo[kZ][kX], xHi[kZ][kX], yLo[kZ][kY], yHi[kZ][kY];
+    for (int z = 0; z < kZ; ++z) {
+        // (The last slice goes on for ever: what is further than 100 m is in it.)
+        const float d0 = zLo[z] = kNear * std::exp(step * static_cast<float>(z)), d1 = zHi[z] = z == kZ - 1 ? 1e6f : kNear * std::exp(step * static_cast<float>(z + 1));
+        auto sides = [&](int cell, int of, float p, float& lo, float& hi) {
+            const float a = (static_cast<float>(cell) / static_cast<float>(of) * 2.0f - 1.0f) / p, b = (static_cast<float>(cell + 1) / static_cast<float>(of) * 2.0f - 1.0f) / p;
+            lo = std::min(std::min(a * d0, a * d1), std::min(b * d0, b * d1)), hi = std::max(std::max(a * d0, a * d1), std::max(b * d0, b * d1));
+        };
+        for (int x = 0; x < kX; ++x) sides(x, kX, px, xLo[z][x], xHi[z][x]);
+        for (int y = 0; y < kY; ++y) sides(y, kY, py, yLo[z][y], yHi[z][y]);
+    }
+    const float offX = std::sqrt(px * px + 1.0f), offY = std::sqrt(py * py + 1.0f);
     for (int i = 0; i < count; ++i) {
         const Vector4& l = spheres[static_cast<size_t>(i)];
         const Vector3  c = Vector3(view * Vector4(Vector3(l), 1.0f));
         const float    ahead = -c.z, r = l.w;
         if (ahead + r <= kNear) continue;  // all of it behind the eye
+        if (std::abs(c.x) * px - ahead > r * offX || std::abs(c.y) * py - ahead > r * offY) continue;  // ... or off one side of the view
         const int z0 = std::clamp(static_cast<int>(std::floor(std::log(std::max(ahead - r, kNear) / kNear) / step)), 0, kZ - 1);
         const int z1 = std::clamp(static_cast<int>(std::floor(std::log(std::max(ahead + r, kNear) / kNear) / step)), 0, kZ - 1);
         for (int z = z0; z <= z1; ++z) {
-            // (The last slice goes on for ever: what is further than 100 m is in it.)
-            const float d0 = kNear * std::exp(step * static_cast<float>(z)), d1 = z == kZ - 1 ? 1e6f : kNear * std::exp(step * static_cast<float>(z + 1));
+            const float dz = ahead - std::clamp(ahead, zLo[z], zHi[z]);
             for (int y = 0; y < kY; ++y) {
-                const float ya = (static_cast<float>(y) / kY * 2.0f - 1.0f) / py, yb = (static_cast<float>(y + 1) / kY * 2.0f - 1.0f) / py;
-                const float lo = std::min(std::min(ya * d0, ya * d1), std::min(yb * d0, yb * d1)), hi = std::max(std::max(ya * d0, ya * d1), std::max(yb * d0, yb * d1));
-                const float dy = c.y - std::clamp(c.y, lo, hi);
+                const float dy = c.y - std::clamp(c.y, yLo[z][y], yHi[z][y]);
                 if (dy * dy > r * r) continue;
                 for (int x = 0; x < kX; ++x) {
-                    const float xa = (static_cast<float>(x) / kX * 2.0f - 1.0f) / px, xb = (static_cast<float>(x + 1) / kX * 2.0f - 1.0f) / px;
-                    const float xl = std::min(std::min(xa * d0, xa * d1), std::min(xb * d0, xb * d1)), xh = std::max(std::max(xa * d0, xa * d1), std::max(xb * d0, xb * d1));
-                    const float dx = c.x - std::clamp(c.x, xl, xh), dz = ahead - std::clamp(ahead, d0, d1);
+                    const float dx = c.x - std::clamp(c.x, xLo[z][x], xHi[z][x]);
                     if (dx * dx + dy * dy + dz * dz <= r * r) cells[static_cast<size_t>(x + kX * (y + kY * z))].push_back(static_cast<uint32_t>(i));
                 }
             }
