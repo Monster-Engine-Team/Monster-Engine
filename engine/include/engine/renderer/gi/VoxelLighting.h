@@ -54,6 +54,14 @@ struct VoxelLightingConfig {
     int   LightShare     = 4;
     int   BounceRest     = 4;      // ... and the bounce's share this many times smaller once no lamp has changed for RestAfter updates
     int   RestAfter      = 240;
+    // For HurryFor updates after a lamp has changed, what it reaches comes first: the level it is in
+    // three updates in four, every block in its reach lit and its bounce traced each time, so that the
+    // light goes a bounce further an update (in turn each bounce waited 16 updates, and a room took
+    // 1.4 s to follow a lamp). The rest of the level waits BounceRest times longer meanwhile. For
+    // the first HurryFresh of them nothing of the old bounce is kept. 0: no hurry.
+    int   HurryFor       = 24;
+    int   HurryFresh     = 10;
+    float MoverReach     = 10.0f;  // m round a lamp that changed or a door that moves: lit again first
     float BounceMaxRay   = 40.0f;  // pre-exposed (Radiosity.MaxRayIntensity)
 };
 
@@ -80,6 +88,22 @@ class VoxelLighting {
         glm::vec3 Albedo{0.5f}, Glow{0.0f};
         glm::vec4 Sphere{0.0f, 0.0f, 0.0f, -1.0f};
     };
+    // What moves and is as big as a door, where it is now: rays meet it as a box (Box: from a cube
+    // of -1 to 1 to the world), for it is not in the voxels. Moved: it has since the last frame. For
+    // the next Update; kMaxMovers of them, the first ones.
+    static constexpr size_t kMaxMovers = 8;
+    struct Mover {
+        glm::mat4 Box{1.0f};
+        bool      Moved = false;
+        bool      Panel = false;  // thin, as a door: moving, it lets light in or keeps it out
+    };
+    void SetMovers(const std::vector<Mover>& movers);
+    // What stands still has changed between lo and hi (a door left its place, or came to rest): the
+    // voxels there are filled again at the next Update, the rest kept.
+    void Refresh(const glm::vec3& lo, const glm::vec3& hi) {
+        if (refresh_.size() < 16) refresh_.push_back({lo, hi});
+        else refresh_.back() = {glm::min(refresh_.back().lo, lo), glm::max(refresh_.back().hi, hi)};  // (many at once: one box round the rest)
+    }
     // The plain meshes for the next Update (kept by pointer until then; null: none) and a number
     // that changes when the set does.
     void SetPlain(const std::vector<PlainMesh>* meshes, uint64_t signature) { plain_ = meshes, plainWanted_ = signature; }
@@ -146,8 +170,12 @@ class VoxelLighting {
     bool LastShared() const { return lastShared_; }
 
    private:
-    void Fill(ClusterRenderer& clusters, int level);
-    void FillPlain(int level);
+    struct Box {
+        glm::vec3 lo, hi;
+    };
+    void Fill(ClusterRenderer& clusters, int level, const Box* part = nullptr);  // part: only what is in it
+    void FillPlain(int level, const Box* part);
+    std::vector<Box> refresh_;
     // The empty voxels' distance to the nearest that is not, for the march to go past empty space
     // (Lumen's global distance field, from the voxels): after each fill of a level.
     void BuildDistance(int level);
@@ -166,6 +194,17 @@ class VoxelLighting {
     uint32_t lightTurn_[kMaxLevels]{};
     bool     lastShared_ = false;
     int      still_ = 0;  // updates since a lamp or the sun changed
+    // The lamps that changed in the last HurryFor updates, each with the updates left to it.
+    struct Hurried {
+        Lamp lamp;
+        int  left = 0;
+    };
+    std::vector<Hurried> hurried_;
+    uint32_t             hurryBuf_ = 0, hurryTurn_ = 0, bounceLevelTurn_[kMaxLevels]{};
+    size_t               hurryCapacity_ = 0;
+    std::vector<glm::vec4> movers_;  // three rows each, the world to its box
+    void                 Hurry(const glm::vec3& at, float reach);  // what is in reach of `at` first, for HurryFor updates
+    int                  HurryLevel() const;  // the finest level the last of them is in, -1: none
     // pass 0: the rays of a level's blocks; 1: those that were not in it when its lowest voxel was wasFirst begin anew
     void RunBounce(int level, int pass, const glm::ivec3& wasFirst);
     void Materials(ClusterRenderer& clusters);

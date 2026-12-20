@@ -350,8 +350,13 @@ void ClusterRenderer::PlaceAt(int mesh, uint32_t firstBucket, const glm::mat4& w
 void ClusterRenderer::LeafClustersIn(const glm::vec3& lo, const glm::vec3& hi, std::vector<glm::uvec2>& out) const {
     out.clear();
     auto apart = [&](const glm::vec3& c, float r) { return glm::any(glm::lessThan(c + r, lo)) || glm::any(glm::greaterThan(c - r, hi)); };
+    size_t moves = 0;
     for (size_t i = 0; i < copies_.size(); ++i) {
         const GpuCopy& c = copies_[i];
+        if (moves < moving_.size() && moving_[moves] == i) {
+            ++moves;
+            continue;
+        }
         if ((c.mesh.z >> 1) != 0 || apart(glm::vec3(c.sphere), c.sphere.w)) continue;  // skinned: where it is depends on the pose
         const float scale = MaxScale(c.world);
         for (uint32_t k = c.mesh.x; k < c.mesh.x + c.mesh.y; ++k) {
@@ -370,6 +375,7 @@ glm::vec4 ClusterRenderer::ListSphere(int b) const {
 
 void ClusterRenderer::BeginScene() {
     copies_.clear();
+    moving_.clear();
     bones_.clear();
     skinnedCopies_ = 0;
     for (int b : drawnBuckets_) bucketUsed_[static_cast<size_t>(b)] = 0;

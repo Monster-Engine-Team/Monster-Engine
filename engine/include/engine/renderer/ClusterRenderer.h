@@ -177,6 +177,8 @@ class ClusterRenderer {
     // The clusters of original triangles (level 0) of this frame's copies that are not skinned and
     // whose sphere reaches the box lo..hi: (copy, cluster) pairs.
     void   LeafClustersIn(const glm::vec3& lo, const glm::vec3& hi, std::vector<glm::uvec2>& out) const;
+    // The copy placed last moves: LeafClustersIn leaves it out, till the next BeginScene.
+    void LastMoves() { if (!copies_.empty()) moving_.push_back(static_cast<uint32_t>(copies_.size() - 1)); }
     size_t BucketCount() const { return buckets_.size(); }
 
     Stats ReadStats();  // waits for the GPU: for tools and tests
@@ -251,6 +253,7 @@ class ClusterRenderer {
     std::vector<MeshInfo>   meshes_;
     std::vector<Bucket>     buckets_;
     std::vector<GpuCopy>    copies_;
+    std::vector<uint32_t> moving_;  // the copies that move, in order (LastMoves)
     // The copies that moved since the last frame (cluster_fetch.glsl's seClusterMoved): for each copy
     // 0 or which + 1; where those were, and their bones then.
     struct GpuWas {

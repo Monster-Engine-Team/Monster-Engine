@@ -70,7 +70,21 @@ class VertexArray {
     ClusterSlot&       Cluster() { return cluster_; }
     const ClusterSlot& Cluster() const { return cluster_; }
 
+    // Where each copy of the mesh was drawn this frame and the last, for how many frames it has stood
+    // there and whether it has moved lately (SceneRenderer::TrackMover).
+    struct PlacesKept {
+        struct One {
+            glm::mat4 world{1.0f};
+            int       frames = 0;
+            bool      moves  = false;
+        };
+        std::vector<One> now, was;
+        uint64_t         frame = 0;
+    };
+    PlacesKept& Places() { return places_; }
+
    private:
+    PlacesKept                                 places_;
     glm::vec3                                  boundsMin_{0.0f}, boundsMax_{0.0f};
     bool                                       hasBounds_ = false;
     uint32_t                                   rendererId_;

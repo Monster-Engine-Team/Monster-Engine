@@ -726,6 +726,12 @@ class SceneRenderer {
     void DrawShadowClusters(int view, const Matrix4& lightSpace);
     std::shared_ptr<Shader> ClusterVariant(const Shader& shader) const;
 
+    bool TrackMover(VertexArray& mesh, const glm::mat4& world);
+    std::vector<gi::VoxelLighting::Mover>       moversNow_;     // this frame's
+    std::vector<std::pair<glm::vec3, glm::vec3>> moverRefresh_;  // boxes of the voxels to fill again
+    uint64_t                                    placeFrame_ = 1;
+    std::vector<glm::vec3>                      panelsMoved_;  // doors that moved this frame, for the screen probes
+
     struct SceneData {
         Matrix4                 ViewMatrix;
         Matrix4                 ProjectionMatrix;
