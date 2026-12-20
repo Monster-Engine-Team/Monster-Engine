@@ -50,6 +50,11 @@ uniform int uClusterBucket;  // the material list drawn
 uvec4 seClusterViz = uvec4(0xFFFFFFFFu);
 // The vertex seClusterFetch read (seClusterExtras[seClusterVertex].lightUV: its place in the lightmap).
 uint seClusterVertex = 0u;
+#ifdef SE_CLUSTER_TINT
+// Each material list's tint (TextureMaterial::Tint): a draw may hold lists that differ in it alone.
+layout(std430, binding = 10) readonly buffer SeClusterTints { vec4 seClusterTints[]; };
+vec3 seClusterTint = vec3(1.0);
+#endif
 
 // This vertex's: false for one of a triangle its cluster does not have (put it at gl_Position = seClusterNowhere()).
 bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2 uv, out vec3 tangent, out vec3 bitangent) {
@@ -61,6 +66,9 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
     uvec4     g     = floatBitsToUint(c.groupLodBounds);
     seClusterViz    = uvec4(seClusterDraws[at + 1u], corner / 3u, g.x * 73856093u ^ g.y * 19349663u ^ g.z * 83492791u ^ g.w, (c.packed >> 20u) & 15u);
     world           = seClusterCopies[copy].world;
+#ifdef SE_CLUSTER_TINT
+    seClusterTint   = seClusterTints[seClusterCopies[copy].mesh.w + (c.packed & 0xFFFFFu)].rgb;
+#endif
     seClusterVertex = seClusterIndices[c.firstIndex + min(corner, 3u * tris - 1u)];
     SeClusterVertex x = seClusterVertices[seClusterVertex];
     position        = x.posU.xyz;

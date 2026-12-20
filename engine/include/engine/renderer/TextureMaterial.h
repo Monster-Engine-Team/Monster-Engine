@@ -23,6 +23,11 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
 
     glm::vec4 BaseColor{1.0f};
     glm::vec3 EmissiveColor{0.0f};
+    // What the colour map is multiplied by (linear, 0..1). TintOf: the material this one is, but for
+    // its Tint and BaseColor (a map must be set): cluster geometry draws all the tints of one
+    // material with one command, each in its own colour (ClusterRenderer::Group).
+    glm::vec3 Tint{1.0f};
+    std::shared_ptr<TextureMaterial> TintOf;
     float MetallicFactor = 0.0f;
     float RoughnessFactor = 0.5f;
     float Shininess = 32.0f;

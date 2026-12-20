@@ -1,0 +1,53 @@
+#version 430 core
+// cluster_view.comp - the shadow clusters one shadow map can hold, in one list: a lamp's, a cube face's
+// or a cascade's draws all of its plain casters with one command (ClusterRenderer::CullView).
+// Step 0 empties the frame's views; step 1, a thread a cluster cluster_select.comp chose for the
+// shadows, keeps those of a merged material list whose sphere reaches into the view's planes.
+layout(local_size_x = 64) in;
+
+#define SE_CLUSTER_SELECT
+#include "../include/cluster_fetch.glsl"
+
+layout(std430, binding = 0) readonly buffer SeClusterVisible {
+    uint  seVisibleCount;
+    uint  seVisibleTriangles;
+    uint  seVisiblePad[2];
+    uvec2 seVisible[];  // (copy, cluster)
+};
+layout(std430, binding = 1) readonly buffer SeClusterMerged { uint seMerged[]; };    // a material list's: 1 drawn this way
+layout(std430, binding = 2) buffer SeClusterViewCommands { uint seCommand[]; };      // a view's glDrawArraysIndirect command
+layout(std430, binding = 15) buffer SeClusterViewDraws { uint seViewDraws[]; };      // [view]: where its pairs start; then the pairs
+
+uniform int  uStep;
+uniform int  uViews;      // how many a frame has room for
+uniform int  uRoom;       // pairs each has room for (never fewer than the shadows' list holds)
+uniform int  uView;
+uniform vec4 uPlanes[6];  // inside: dot(xyz, p) + w >= 0
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (uStep == 0) {
+        if (i >= uint(uViews)) return;
+        seViewDraws[i]        = uint(uViews) + 2u * uint(uRoom) * i;
+        seCommand[4u * i]      = 384u;  // 128 triangles' corners
+        seCommand[4u * i + 1u] = 0u;
+        seCommand[4u * i + 2u] = 0u;
+        seCommand[4u * i + 3u] = 0u;
+        return;
+    }
+    if (i >= min(seVisibleCount, uint(uRoom))) return;
+    uvec2         e    = seVisible[i];
+    SeClusterCopy copy = seClusterCopies[e.x];
+    SeCluster     c    = seClusters[e.y];
+    if (seMerged[copy.mesh.w + (c.packed & 0xFFFFFu)] == 0u) return;
+    vec4 at = copy.sphere;
+    if ((copy.mesh.z >> 1u) == 0u) {  // (a skinned cluster is where its pose puts it: only the copy is culled)
+        float s = max(length(copy.world[0].xyz), max(length(copy.world[1].xyz), length(copy.world[2].xyz)));
+        at      = vec4((copy.world * vec4(c.bounds.xyz, 1.0)).xyz, c.bounds.w * s);
+    }
+    for (int p = 0; p < 6; ++p)
+        if (dot(uPlanes[p].xyz, at.xyz) + uPlanes[p].w < -at.w) return;
+    uint slot = uint(uViews) + 2u * (uint(uRoom) * uint(uView) + atomicAdd(seCommand[4 * uView + 1], 1u));
+    seViewDraws[slot]      = e.x;
+    seViewDraws[slot + 1u] = e.y;
+}

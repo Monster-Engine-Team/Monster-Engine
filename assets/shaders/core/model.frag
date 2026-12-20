@@ -107,6 +107,7 @@ uniform int uHasMetallicRoughness;
 
 // Core PBR Parameters
 uniform vec4 uBaseColor;
+flat in vec3 v_Tint;  // TextureMaterial::Tint (a cluster's own material's)
 uniform float uMetallicFactor;
 uniform float uRoughnessFactor;
 uniform float uReflectance;
@@ -243,7 +244,7 @@ MaterialInputs getMaterialInputs(vec3 normal) {
     // Base Color
     if (uHasAlbedo == 1) {
         m.baseColor = seMap(uAlbedoMap);
-        m.baseColor.rgb = pow(m.baseColor.rgb, vec3(2.2)); // sRGB to linear
+        m.baseColor.rgb = pow(m.baseColor.rgb, vec3(2.2)) * v_Tint; // sRGB to linear
     } else {
         m.baseColor = uBaseColor;
         if (length(m.baseColor.rgb) < 0.01) {

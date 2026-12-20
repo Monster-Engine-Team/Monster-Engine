@@ -704,8 +704,9 @@ layout(local_size_x = 1) in;
 layout(std430, binding = 5) buffer VoxM { vec4 mats[]; };
 uniform sampler2D uMap, uGlowMap;
 uniform int  uIndex, uHasMap, uHasGlowMap;
+uniform vec3 uTint;
 void main() {
-    if (uHasMap == 1) mats[2 * uIndex].rgb = pow(max(textureLod(uMap, vec2(0.5), 20.0).rgb, vec3(0.0)), vec3(2.2));
+    if (uHasMap == 1) mats[2 * uIndex].rgb = pow(max(textureLod(uMap, vec2(0.5), 20.0).rgb, vec3(0.0)), vec3(2.2)) * uTint;
     if (uHasGlowMap == 1) mats[2 * uIndex + 1].rgb *= pow(max(textureLod(uGlowMap, vec2(0.5), 20.0).rgb, vec3(0.0)), vec3(2.2));
 }
 )";
@@ -865,6 +866,7 @@ void VoxelLighting::Materials(ClusterRenderer& clusters) {
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, glowMap ? look->Emissive->GetId() : 0);
         mean_->SetInt("uIndex", static_cast<int>(b));
+        mean_->SetVec3("uTint", look->Tint);
         mean_->SetInt("uHasMap", map ? 1 : 0);
         mean_->SetInt("uHasGlowMap", glowMap ? 1 : 0);
         mean_->Dispatch(1, 1, 1);
@@ -993,6 +995,7 @@ glm::vec3 VoxelLighting::MeanColour(uint32_t texture) {
     mean_->SetInt("uMap", 0);
     mean_->SetInt("uGlowMap", 1);
     mean_->SetInt("uIndex", 0);
+    mean_->SetVec3("uTint", glm::vec3(1.0f));
     mean_->SetInt("uHasMap", 1);
     mean_->SetInt("uHasGlowMap", 0);
     mean_->Dispatch(1, 1, 1);

@@ -689,6 +689,8 @@ void SceneRenderer::RenderLightPasses() {
     if (clusters_ && clusters_->Copies() > 0 && ClusterRenderer::Enabled()) {
         clusters_->Select(sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, static_cast<float>(viewport[3]),
                           std::max(cascadeFar_, sceneData_.ShadowDistance));
+        static thread_local std::vector<uint32_t> mergedLists;  // which of them a shadow map draws all at once
+        mergedLists.assign(clusters_->BucketCount(), 0u);
         for (int list : clusters_->Lists()) {
             const ClusterRenderer::Bucket& b = clusters_->GetBucket(list);
             Submission                     s;
@@ -705,8 +707,11 @@ void SceneRenderer::RenderLightPasses() {
             s.BoundingRadius  = sphere.w;
             s.BoundsKnown     = true;
             s.Cluster         = list;
+            s.Merged          = s.CastsShadows && !IsCutout(s) && !IsImpostor(s);
+            mergedLists[static_cast<size_t>(list)] = s.Merged ? 1u : 0u;
             sceneData_.Submissions.push_back(std::move(s));
         }
+        clusters_->SetMerged(mergedLists);
     }
     giMarks_.Frame();  // (from here: the sun's cascades are marked too)
     if (sceneData_.ShadowsEnabled) { 
@@ -901,7 +906,7 @@ void SceneRenderer::RenderLightPasses() {
                     if (tm && (tm->AlphaCutoff > 0.0f || tm->Shading == TextureMaterial::kShadingFoliage || tm->Shading == TextureMaterial::kShadingImpostor)) continue;
                     // (the colour as the G-buffer pass takes it, times the map's mean where there is one)
                     glm::vec3 albedo = s.UseCustomPBR ? glm::vec3(s.BaseColor) : tm ? (tm->HasAlbedo() ? glm::vec3(1.0f) : glm::vec3(tm->BaseColor)) : glm::vec3(0.5f);
-                    if (tm && tm->HasAlbedo()) albedo *= voxelLighting_->MeanColour(tm->Albedo->GetId());
+                    if (tm && tm->HasAlbedo()) albedo *= voxelLighting_->MeanColour(tm->Albedo->GetId()) * tm->Tint;
                     const glm::vec3 glow = s.EmissiveColor * s.EmissiveFactor;
                     if (s.Batch >= 0 && s.Batch < static_cast<int>(batches_.size())) {
                         const BatchRun& run = batches_[s.Batch];
@@ -3091,6 +3096,17 @@ Shader& SceneRenderer::ShaderFor(Shader& shader, const Submission& s) const {
     return clusters ? *clusters : shader;
 }
 
+int SceneRenderer::CullShadowClusters(const Vector4 planes[6]) { return clusters_ ? clusters_->CullView(planes) : -1; }
+
+void SceneRenderer::DrawShadowClusters(int view, const Matrix4& lightSpace) {
+    if (view < 0 || !sceneData_.ShadowShader) return;
+    const std::shared_ptr<Shader> shader = ClusterVariant(*sceneData_.ShadowShader);
+    if (!shader) return;
+    shader->bind();
+    shader->setMat4("uLightSpaceMatrix", lightSpace);
+    clusters_->DrawView(*shader, view);
+}
+
 void SceneRenderer::InitializeShadowResources() {
     SE_LOG_INFO("Creating shadow resources ({}x{})", sceneData_.ShadowMapSize.x,
                 sceneData_.ShadowMapSize.y);
@@ -3680,6 +3696,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
 
     // Bind PBR texture uniforms if TextureMaterial is present
     auto texMat = submission.textureMaterial;
+    shader->setVec3("uTintCut", texMat ? glm::vec3(1.0f) - texMat->Tint : glm::vec3(0.0f));
     if (texMat) {
         int hasAlbedo = 0, hasNormal = 0, hasSpecular = 0, hasAO = 0;
         int hasMetallic = 0, hasRoughness = 0, hasEmissive = 0;
@@ -4130,9 +4147,9 @@ void SceneRenderer::RenderScenePass() {
         uint32_t instanceCount = instanced.instancedMesh->GetInstanceCount();
         if (instanceCount == 0) continue;
 
-        instanced.material->Bind();
         auto shader = instanced.material->GetShader();
         if (!shader) continue;
+        instanced.material->Bind();
 
         // Set uniforms (same as normal rendering, but no uModel - that comes from instance buffer)
         shader->setMat4("uView", sceneData_.ViewMatrix);
@@ -4736,6 +4753,17 @@ bool SceneRenderer::RenderCSMPass() {
             if (!sceneData_.ShadowShader) return;
             Shader* bound     = nullptr;
             bool    anyCutout = false;
+            int     clusterView = -1;
+            if (which != 1 && cascadeCulling_) {
+                // The cascade's sides and its far end alone. (Not withinReach's band: a point reads the
+                // finest cascade that covers it across the sun, wherever it is along it
+                // (sun_shadow.glsl), so one well past the slice still needs its caster here.)
+                glm::vec4 planes[6];
+                ClusterRenderer::ViewPlanes(lightSpaceMatrix, planes);
+                planes[4] = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);  // (towards the sun: no end, as InLightView)
+                clusterView = CullShadowClusters(planes);
+                DrawShadowClusters(clusterView, lightSpaceMatrix);
+            }
             for (const auto& submission : sceneData_.Submissions) {
                 if (!submission.CastsShadows) continue;
                 if (!submission.vertex_array) continue;
@@ -4753,6 +4781,7 @@ bool SceneRenderer::RenderCSMPass() {
                 }
                 stats_.CascadeCasters += copies(submission);
                 count(submission);
+                if (submission.Merged && clusterView >= 0) continue;  // (drawn above, all at once)
                 Shader& shader = ShaderFor(*sceneData_.ShadowShader, submission);
                 if (&shader != bound) {
                     shader.bind();
@@ -5221,12 +5250,15 @@ void SceneRenderer::RenderOmniShadowPass() {
     const Vector3 look[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
     const Vector3 up[6]   = {{0, -1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, -1, 0}};
     // One face: what stands still, or what moves within the lamp's reach.
+    int  clusterView = -1;  // the face's clusters (CullShadowClusters)
     auto drawOnce = [&](const Matrix4& lightSpace, const PointLightData& l, bool moves) {
         Shader* bound = nullptr;
         Frustum inView;  // only what is in this face's view
         inView.ExtractPlanes(lightSpace);
+        if (!moves) DrawShadowClusters(clusterView, lightSpace);
         for (const auto& submission : sceneData_.Submissions) {
             if (!submission.CastsShadows || !submission.vertex_array || IsImpostor(submission) || still(submission.Transform) == moves) continue;
+            if (submission.Merged && clusterView >= 0) continue;
             if (moves && glm::length(Vector3(submission.Transform[3]) - l.Position) > l.Range + 2.0f) continue;
             if (submission.BoundsKnown && !inView.IsSphereInside(submission.Center, submission.BoundingRadius)) continue;
             Shader& shader = ShaderFor(*sceneData_.ShadowShader, submission);
@@ -5267,6 +5299,11 @@ void SceneRenderer::RenderOmniShadowPass() {
     // a wall then bounds how far its near side can be pushed: however thin the wall, what stands
     // behind it is behind its far side, and stays in its shadow where the two meet.
     auto draw = [&](const Matrix4& lightSpace, const PointLightData& l, bool moves) {
+        if (!moves) {
+            Vector4 planes[6];
+            ClusterRenderer::ViewPlanes(lightSpace, planes);
+            clusterView = CullShadowClusters(planes);
+        }
         glEnable(GL_CULL_FACE);
         glCullFace(GL_BACK);
         glEnable(GL_POLYGON_OFFSET_FILL);
@@ -5396,13 +5433,21 @@ void SceneRenderer::RenderSpotShadowPass() {
         // the whole level it was, the cone's share of it now).
         Frustum inView;
         inView.ExtractPlanes(lightSpace);
+        int clusterView = -1;
+        if (!moves) {
+            Vector4 planes[6];
+            ClusterRenderer::ViewPlanes(lightSpace, planes);
+            clusterView = CullShadowClusters(planes);
+        }
         for (int side = 0; side < 2; ++side) {
             glEnable(GL_CULL_FACE);
             glCullFace(side == 0 ? GL_BACK : GL_FRONT);
             if (side == 0) glEnable(GL_POLYGON_OFFSET_FILL);
             else glDisable(GL_POLYGON_OFFSET_FILL);
+            if (clusterView >= 0) DrawShadowClusters(clusterView, lightSpace), bound = nullptr;
             for (const auto& submission : sceneData_.Submissions) {
                 if (!submission.CastsShadows || !submission.vertex_array || IsImpostor(submission) || still(submission.Transform) == moves) continue;
+                if (submission.Merged && clusterView >= 0) continue;
                 if (moves && glm::length(Vector3(submission.Transform[3]) - l.Position) > l.Range + 2.0f) continue;
                 if (submission.BoundsKnown && !inView.IsSphereInside(submission.Center, submission.BoundingRadius)) continue;
                 Shader& shader = ShaderFor(*sceneData_.ShadowShader, submission);

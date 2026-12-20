@@ -122,7 +122,8 @@ class ClusterRenderer {
     // Chooses, on the GPU, what is drawn this frame: after every copy is placed, before any pass.
     // `shadowReach`: how far from the eye a cluster can still cast a shadow that is drawn.
     void Select(const glm::mat4& view, const glm::mat4& projection, float viewportHeight, float shadowReach);
-    // The material lists with copies this frame, and what each is.
+    // The material lists with copies this frame, and what each is. Plain lists that look the same
+    // are one (groupOf_), whatever their meshes and tints: a level cut into pieces is a draw a material.
     const std::vector<int>& Lists() const { return drawnBuckets_; }
     const Bucket&           GetBucket(int b) const { return buckets_[static_cast<size_t>(b)]; }
     // A sphere around this frame's copies in list `b` (each pass leaves out a list none of whose
@@ -130,6 +131,15 @@ class ClusterRenderer {
     glm::vec4 ListSphere(int b) const;
     // Draws list `bucket` with `shader` (bound, its pass's uniforms set): the shadows' clusters or the camera's.
     void Draw(Shader& shader, int bucket, bool shadow);
+    // What one shadow map can hold of the lists `merged` says yes to (one entry a list): culled on the
+    // GPU cluster by cluster against `planes` (inside: dot(xyz, p) + w >= 0) and drawn by DrawView
+    // with one command, where Draw takes one a list. CullView goes before the map's draws; -1 when
+    // it cannot (off, too many views this frame, a scene past kViewRoom clusters): Draw each list.
+    void SetMerged(const std::vector<uint32_t>& merged);
+    int  CullView(const glm::vec4 planes[6]);
+    void DrawView(Shader& shader, int view);
+    // A projection x view's six planes, as CullView takes them.
+    static void ViewPlanes(const glm::mat4& viewProjection, glm::vec4 out[6]);
     // A vertex array that stands for a list in a submission (it draws nothing of its own).
     const std::shared_ptr<VertexArray>& Stub();
 
@@ -163,6 +173,8 @@ class ClusterRenderer {
     enum ViewMode { kViewOff, kViewTriangles, kViewClusters, kViewGroups, kViewLevels, kViewModes };
     static int&        View();
     static const char* ViewName(int mode);
+    static constexpr int    kViews    = 48;     // shadow maps culled a frame
+    static constexpr size_t kViewRoom = 65536;  // clusters a shadow list may have room for and still be culled so
 
    private:
     struct GpuVertex {
@@ -230,6 +242,17 @@ class ClusterRenderer {
     std::vector<uint8_t>    bucketUsed_;
     std::vector<glm::vec3>  bucketLo_, bucketHi_;  // this frame's copies' spheres, list by list
     std::vector<int>        drawnBuckets_;
+    // The list each list is drawn in: the first with the same look, or itself (glass, what is cut
+    // out: culled list by list by the passes). Off past kViewRoom clusters, where the shadow maps
+    // still cull list by list.
+    using GroupKey = std::tuple<const void*, const void*, float, float, float, float, bool>;
+    std::map<GroupKey, uint32_t> groups_;
+    std::vector<uint32_t>        groupOf_, sentGroups_;
+    std::vector<glm::vec4>       tints_, sentTints_;  // each list's TextureMaterial::Tint
+    uint32_t                     groupBuf_ = 0, tintBuf_ = 0;
+    bool                         grouping_ = true;
+    void                         Group();  // the lists added since the last time
+    void                         Regroup() { groups_.clear(), groupOf_.clear(), tints_.clear(); Group(); }
     std::map<LookKey, uint32_t> looks_;  // a look's lists, after the mesh's own
     size_t                  deadMeshes_ = 0, deadVertices_ = 0, deadBuckets_ = 0;
     Sent                    sentVertices_, sentExtras_, sentIndices_, sentClusters_;
@@ -245,6 +268,12 @@ class ClusterRenderer {
     uint32_t SkinnedCopies() const { return skinnedCopies_; }  // placed copies that move with bones
 
    private:
+    void DrawFrom(Shader& shader, uint32_t draws, uint32_t commands, int list, bool shadow);
+    uint32_t              mergedBuf_ = 0, viewCommands_ = 0, viewDraws_ = 0;
+    std::vector<uint32_t> merged_;
+    size_t                viewRoom_ = 0;
+    int                   views_    = -1;  // culled this frame; -1: none may be (no Select yet, or too large a scene)
+    std::shared_ptr<ComputeShader> cullView_;
     std::shared_ptr<ComputeShader> select_;
     std::shared_ptr<VertexArray>   stub_;
 };

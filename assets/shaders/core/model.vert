@@ -23,7 +23,9 @@ uniform float uShadingTime;  // s
 #define OW_VERTEX
 #include "../include/ocean_waves.glsl"
 #include "../include/impostor.glsl"
+uniform vec3 uTintCut;  // 1 - TextureMaterial::Tint (so a program nobody set it in tints nothing)
 #ifdef SE_CLUSTERS  // (SceneRenderer::ShaderFor: the variant cluster lists are drawn with)
+#define SE_CLUSTER_TINT
 #include "../include/cluster_fetch.glsl"
 #endif
 
@@ -35,6 +37,7 @@ out vec4 v_LightSpacePos;
 out mat3 v_TBN;
 out vec2 v_LightUV;
 flat out float v_LodFade;
+flat out vec3  v_Tint;     // what the colour map is multiplied by
 out vec2 v_Atlas2;         // an impostor: the next picture's place, blended in by
 flat out float v_Share2;   // its share (0: the one picture alone; impostor.glsl)
 flat out uvec4 v_ClusterViz;  // cluster geometry: cluster, triangle, group, level (the debug view; all ones: not a cluster)
@@ -50,6 +53,7 @@ void main() {
     float view  = 0.0;  // an impostor's picture (a copy's own: its transform's [1][3])
     float share = 0.0;  // ... and the next one's share ([2][3])
     v_LodFade   = uLodFade;
+    v_Tint      = vec3(1.0) - uTintCut;
     if (uInstanced == 1) {
         model       = a_Instance;
         v_LodFade   = model[0][3];
@@ -67,6 +71,7 @@ void main() {
         }
         inLightUV    = seClusterExtras[seClusterVertex].lightUV;
         v_ClusterViz = seClusterViz;
+        v_Tint       = seClusterTint;
     }
 #endif
 

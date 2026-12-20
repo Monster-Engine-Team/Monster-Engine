@@ -707,12 +707,17 @@ class SceneRenderer {
         int                          Batch   = -1;    // SubmitBatch's: its copies are batches_[Batch]
         bool                         Seen    = true;  // false: drawn into the shadow maps only
         int                          Cluster = -1;    // >= 0: a ClusterRenderer material list (vertex_array a stand-in)
+        bool                         Merged  = false; // ... drawn with the rest of them by a shadow map (CullShadowClusters)
     };
     // The program to draw a submission with: for a cluster list the shader's SE_CLUSTERS variant (its
     // vertex shader reads cluster geometry, cluster_fetch.glsl; and SE_CLUSTER_BONES while skinned
     // copies are placed), else the shader itself. That code in every program held registers at every
     // vertex of every draw (the shadow's: 90 of them, 23 without).
     Shader&                 ShaderFor(Shader& shader, const Submission& s) const;
+    // The plain cluster casters in a shadow map's planes, culled on the GPU (-1: not this time, each
+    // list is drawn on its own); then drawn with one command.
+    int  CullShadowClusters(const Vector4 planes[6]);
+    void DrawShadowClusters(int view, const Matrix4& lightSpace);
     std::shared_ptr<Shader> ClusterVariant(const Shader& shader) const;
 
     struct SceneData {
