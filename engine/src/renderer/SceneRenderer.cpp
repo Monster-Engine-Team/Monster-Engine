@@ -781,6 +781,9 @@ void SceneRenderer::RenderLightPasses() {
                        (ssgiPass_ && ssgiPass_->IsReady()) || screenProbeGi_ || taaOn_ ||
                        (ssaoEnabled_ && ssaoPass_);
     
+    const bool hadProbeGi = screenProbeReady_;
+    if (hadProbeGi && !screenProbeGi_) historyValid_ = false;
+    screenProbeReady_ = false;
     gbufferDrawn_ = false;
     if (gbuffer_ && gbuffer_->IsInitialized() && needGBuffer) {
         SE_PROFILE_GPU_COLOR("GBufferPass", ProfilerColors::Carrot);
@@ -839,8 +842,7 @@ void SceneRenderer::RenderLightPasses() {
             giMarks_.Mark("ssgi");
         }
         // Screen probes (Lumen's gather): the voxels lit first, then the probes' rays.
-        screenProbeReady_ = false;
-        if (screenProbeGi_ && historyValid_ && historyTexture_ != 0 && debugMode_ == 0) {
+        if (screenProbeGi_ && debugMode_ == 0) {
             SE_PROFILE_GPU_COLOR("ScreenProbeGi", ProfilerColors::PeterRiver);
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
             if (!screenProbes_) screenProbes_ = std::make_unique<ScreenProbeGather>();
@@ -1015,7 +1017,7 @@ void SceneRenderer::RenderLightPasses() {
             in.Depth        = gbuffer_->GetDepthTexture();
             in.Normal       = gbuffer_->GetNormalTexture();
             in.Moved        = gbuffer_->GetMovedTexture();
-            in.History      = historyTexture_;
+            in.History      = hadProbeGi && historyValid_ && screenProbeIntensity_ <= 1.0f ? historyTexture_ : 0;
             in.HistoryScale = preExposure_ / std::max(historyPreExposure_, 1e-12f);
             in.Sky          = iblData_.PrefilteredCubemap;
             in.SkyLod       = 0.35f * static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0));
@@ -1126,6 +1128,19 @@ void SceneRenderer::RenderLightPasses() {
             if (StageDump::Active()) StageDump::Write("ao", ssaoTexture_, GL_TEXTURE_2D, 0, 1);
         } else {
             ssaoTexture_ = 0;  // No SSAO available
+        }
+    }
+
+    // A mode change or failed gather breaks the history shared by reflections and TAA.
+    if (hadProbeGi != screenProbeReady_) {
+        historyValid_ = false;
+        if (taaResolve_) taaResolve_->Reset();
+        if (viewResolve_) viewResolve_->Reset();
+        if (!screenProbeReady_) {
+            if (screenProbes_) screenProbes_->ResetHistory();
+            if (temporalResolve_) temporalResolve_->Reset();
+            if (temporalResolveSpec_) temporalResolveSpec_->Reset();
+            if (fogGi_) fogGi_->Reset();
         }
     }
 
@@ -2599,20 +2614,22 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
     // The screen probes' light, for what is drawn outside the scene pass too (skinned meshes): the
     // scene pass sets the same again, or another GI's map, after this.
     const bool probeGi = screenProbeReady_ && screenProbes_;
+    if (uniforms) shader.setInt("uGIMap", 8);
+    if (uniforms) shader.setInt("uGISpecMap", 37);
     if (probeGi) {
         glActiveTexture(GL_TEXTURE8);
         glBindTexture(GL_TEXTURE_2D, probeGiTexture_);
         glActiveTexture(GL_TEXTURE0 + 37);
         glBindTexture(GL_TEXTURE_2D, probeGiSpecTexture_);
         glActiveTexture(GL_TEXTURE0);
-        if (uniforms) shader.setInt("uGIMap", 8);
-        if (uniforms) shader.setInt("uGISpecMap", 37);
-        if (uniforms) shader.setFloat("uGIIntensity", 1.0f);
+        if (uniforms) shader.setFloat("uGIIntensity", screenProbeIntensity_);
     }
     if (uniforms) shader.setInt("uHasGI", probeGi ? 1 : 0);
     if (uniforms) shader.setInt("uGIFull", probeGi ? 1 : 0);
-    if (uniforms) shader.setInt("uProbeOn", probeOn_ ? 1 : 0);
-    if (probeOn_) {
+    // A zero lightmap asks the shader to sample the volume. Both must yield to the full gather.
+    const bool bakedProbes = probeOn_ && !probeGi;
+    if (uniforms) shader.setInt("uProbeOn", bakedProbes ? 1 : 0);
+    if (bakedProbes) {
         // The sampler names its own unit (15) in scene_light.glsl.
         glActiveTexture(GL_TEXTURE15);
         glBindTexture(GL_TEXTURE_3D, probeTexture_);
@@ -2685,7 +2702,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, decalBuffer_);
         if (decalCells_) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, decalCellBuffer_);
     }
-    if (uniforms) shader.setVec3("uGroundBounce", debugMode_ == 0 ? groundBounce_ : Vector3(0.0f));
+    if (uniforms) shader.setVec3("uGroundBounce", !probeGi && debugMode_ == 0 ? groundBounce_ : Vector3(0.0f));
     if (uniforms) shader.setVec4("uBakedScale", bakedScale_);
     // Light bounced off what is not baked (unit 30).
     const bool bounced = bounceReady_ && bouncePass_ && debugMode_ == 0;
@@ -3515,6 +3532,10 @@ void SceneRenderer::RenderGBufferPass() {
     gbuffer_->Bind();
     gbuffer_->Clear();
     
+    // G-Buffer targets carry packed data (e.g. skinned normal alpha is -speed <= 0, baked albedo
+    // alpha can be 0); blending left on by 2D UI or HUD at the end of the previous frame discarded
+    // character normals and let background wall normals bleed through into AO and GI.
+    glDisable(GL_BLEND);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
@@ -4036,7 +4057,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
 
     // Baked light for this mesh, where its material names a lightmap (unit 23, scene_light.glsl).
     {
-        const uint32_t lightmap = texMat ? texMat->Lightmap : 0;
+        const uint32_t lightmap = texMat && !screenProbeReady_ ? texMat->Lightmap : 0;
         shader->setInt("uHasLightmap", lightmap != 0 ? 1 : 0);
         if (lightmap != 0) {
             glActiveTexture(GL_TEXTURE23);
@@ -4163,6 +4184,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         if (pass) shader->setInt("uGIMap", 8);
         if (pass) shader->setInt("uGISpecMap", 37);
         hasGI = 1, giFull = 1;
+            giIntensity = screenProbeIntensity_;
     } else if (radianceCascades_ && radianceCascades_->IsEnabled()) {
         uint32_t giTex = radianceCascades_->GetRadianceTexture();
         if (giTex != 0) {
@@ -4518,6 +4540,7 @@ void SceneRenderer::RenderScenePass() {
             shader->setInt("uGIMap", 8);
             shader->setInt("uGISpecMap", 37);
             hasGI = 1, giFull = 1;
+            giIntensity = screenProbeIntensity_;
         } else if (radianceCascades_ && radianceCascades_->IsEnabled()) {
             uint32_t giTex = radianceCascades_->GetRadianceTexture();
             if (giTex != 0) {

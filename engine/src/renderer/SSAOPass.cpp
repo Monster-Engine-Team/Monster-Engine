@@ -87,6 +87,8 @@ void SSAOPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     // Save previous framebuffer state
     GLint previousFramebuffer;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
+    const GLboolean wasBlend = glIsEnabled(GL_BLEND);
+    glDisable(GL_BLEND);
 
     // Pass 1: Generate SSAO
     glBindFramebuffer(GL_FRAMEBUFFER, ssaoFBO_);
@@ -145,6 +147,7 @@ void SSAOPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     RenderQuad();
 
     // Restore previous framebuffer
+    if (wasBlend) glEnable(GL_BLEND);
     glBindFramebuffer(GL_FRAMEBUFFER, previousFramebuffer);
 }
 

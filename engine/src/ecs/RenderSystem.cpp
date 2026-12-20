@@ -692,9 +692,10 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
 
         shader->bind();
 
-        // Set view/projection matrices
+        // Set view/projection matrices (use SceneRenderer's jittered projection so skinned pixels
+        // align with the G-buffer, screen-probe GI, short-range AO, and TAA)
         shader->setMat4("uView", camera.getViewMatrix());
-        shader->setMat4("uProj", projection);
+        shader->setMat4("uProj", sceneRenderer.GetProjectionMatrix());
 
         // Set bone matrices
         bool hasBones = animComp && animComp->HasBones();
@@ -725,8 +726,19 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         shader->setFloat("uAmbientStrength", 0.3f);
         shader->setFloat("uReceiveShadows", skinnedComp.ReceiveShadows ? 1.0f : 0.0f);
         shader->setFloat("uShadowsEnabled", sceneRenderer.IsShadowsEnabled() ? 1.0f : 0.0f);
-        shader->setFloat("uAOStrength", 0.5f);
-        shader->setFloat("uAORadius", 1.0f);
+        shader->setFloat("uAOStrength", sceneRenderer.GetAOStrength());
+        shader->setFloat("uAORadius", sceneRenderer.GetAORadius());
+        shader->setInt("uDebugMode", sceneRenderer.GetDebugMode());
+        shader->setInt("uSSAOTexture", 13);
+        if (const uint32_t ssao = sceneRenderer.GetSSAOTexture(); ssao != 0 && !sceneRenderer.IsShortRangeAOActive()) {
+            glActiveTexture(GL_TEXTURE13);
+            glBindTexture(GL_TEXTURE_2D, ssao);
+            glActiveTexture(GL_TEXTURE0);
+            shader->setInt("uHasSSAO", 1);
+            shader->setVec2("uScreenSize", glm::vec2(sceneRenderer.GetScreenWidth(), sceneRenderer.GetScreenHeight()));
+        } else {
+            shader->setInt("uHasSSAO", 0);
+        }
         
         // Bind shadow map texture (from previous frame for receive shadows)
         shader->setMat4("uLightSpaceMatrix", sceneRenderer.GetLightSpaceMatrix());
@@ -743,7 +755,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         shader->setFloat("uIBLIntensity", iblData.Intensity);
         shader->setVec3("uSkyColor", iblData.SkyColor);
         shader->setVec3("uGroundColor", iblData.GroundColor);
-        shader->setFloat("uExposure", 1.0f);
+        shader->setFloat("uExposure", sceneRenderer.GetExposure());
 
         // Set default texture uniforms
         shader->setInt("uHasAlbedo", 0);

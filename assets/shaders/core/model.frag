@@ -604,7 +604,7 @@ void main() {
         vec2  giUv   = clamp(gl_FragCoord.xy / vec2(textureSize(uGISpecMap, 0)), vec2(0.001), vec2(0.999));
         vec2  giDfg  = prefilteredDFG_Karis(shading.NoV, pixel.perceptualRoughness);
         float traced = saturate((0.4 - pixel.perceptualRoughness) / 0.1);
-        skySpecular  = mix(texture(uGISpecMap, giUv).rgb * (pixel.f0 * giDfg.x + vec3(pixel.f90 * giDfg.y)), skySpecular, traced);
+        skySpecular  = mix(texture(uGISpecMap, giUv).rgb * uGIIntensity * (pixel.f0 * giDfg.x + vec3(pixel.f90 * giDfg.y)), skySpecular, traced);
     }
     float skyOpen;
     vec3  roomMirror    = mix(pixel.f0, vec3(pixel.f90), pow(1.0 - saturate(shading.NoV), 5.0)) * (1.0 - pixel.roughness);
@@ -679,7 +679,7 @@ void main() {
         
         // (The screen probes' alpha: their short range AO, its bounces as Lumen takes them, from
         // a colour no lighter than 0.5: r.Lumen.ScreenProbeGather.ShortRangeAO.MaxMultibounceAlbedo.)
-        if (uGIFull == 1) indirectLight += giContribution * pixel.diffuseColor * aoColor * multiBounceAO(giSample.a, min(pixel.diffuseColor, vec3(0.5)));
+        if (uGIFull == 1) indirectLight += giContribution * uGIIntensity * pixel.diffuseColor * aoColor * multiBounceAO(giSample.a, min(pixel.diffuseColor, vec3(0.5)));
         else indirectLight += giContribution * uGIIntensity * mix(pixel.diffuseColor, vec3(0.04), material.metallic);
     }
     

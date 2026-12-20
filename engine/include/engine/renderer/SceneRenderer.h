@@ -510,6 +510,12 @@ class SceneRenderer {
     // Shadow map access (for external renderers like SkinnedModel)
     uint32_t GetShadowDepthTexture() const;
     Matrix4 GetLightSpaceMatrix() const;
+    const Matrix4& GetProjectionMatrix() const { return sceneData_.ProjectionMatrix; }
+    float GetAOStrength() const { return sceneData_.AOStrength; }
+    float GetAORadius() const { return sceneData_.AORadius; }
+    uint32_t GetSSAOTexture() const { return ssaoTexture_; }
+    int GetScreenWidth() const { return screenWidth_; }
+    bool IsShortRangeAOActive() const { return screenProbeReady_ && screenProbes_ && screenProbes_->Config().ShortRangeAO; }
     bool IsShadowsEnabled() const;
     void SetShadowsEnabled(bool enabled) { sceneData_.ShadowsEnabled = enabled; }
     void SetSSAOEnabled(bool enabled) { ssaoEnabled_ = enabled; }
@@ -580,6 +586,11 @@ class SceneRenderer {
     // sky's diffuse light and the fills (its rays that meet nothing see the sky), and of SSGI.
     void SetScreenProbeGi(bool on) { screenProbeGi_ = on; }
     bool IsScreenProbeGi() const { return screenProbeGi_; }
+    // The screen probes' light on every surface times this (1: as gathered). Above 1 their rays leave
+    // the last picture out and take the voxels' light alone: that picture has the light so multiplied
+    // in it, and it would grow from frame to frame.
+    void  SetScreenProbeIntensity(float times) { screenProbeIntensity_ = times > 0.0f ? times : 0.0f; }
+    float GetScreenProbeIntensity() const { return screenProbeIntensity_; }
     // The voxels' own glow (gi::VoxelLighting::SetGlow): off where the lamps stand for what glows.
     void SetScreenProbeGlow(bool on) { screenProbeGlow_ = on; }
     bool ScreenProbeGiDrawn() const { return screenProbeReady_; }  // this frame
@@ -812,6 +823,7 @@ class SceneRenderer {
     std::vector<Decal> decals_;
     bool     bounceReady_ = false;
     bool     ssgiReady_   = false;  // SSGI traced this frame (it needs last frame's picture)
+    float    screenProbeIntensity_ = 1.0f;
     bool     screenProbeGi_ = false, screenProbeReady_ = false, screenProbeGlow_ = true;
     float    historyPreExposure_ = 1.0f;  // the pre-exposure the history picture was drawn at
     std::unique_ptr<ScreenProbeGather>  screenProbes_;
