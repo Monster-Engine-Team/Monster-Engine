@@ -18,7 +18,7 @@ cmake --build build --config RelWithDebInfo --target third_person_game
 
 `-T v143,version=14.44` picks the toolset Vulkan needs. Drop it for an OpenGL-only build.
 
-Other targets: `animation_test`, `ssgi_test`, `map_editor`, `ui_editor`, `animation_editor`, `se_lod_tool`.
+Other targets: `animation_test`, `ssgi_test`, `crowd_sample`, `sponza_sample`, `map_editor`, `ui_editor`, `animation_editor`, `se_lod_tool`.
 
 ## Run
 

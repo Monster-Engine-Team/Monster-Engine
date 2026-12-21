@@ -46,6 +46,15 @@ Clusters draw through the normal material shaders (hardware raster, one indirect
 | `SE_SKINNED_CLUSTERS=1` | Experimental: skinned meshes too. |
 | `SE_CLUSTER_VIEW=clusters` | Debug colors: `triangles`, `clusters`, `groups`, `levels`. |
 
+## Samples
+
+Both run from `build\apps\cluster_samples`. The panel has the debug colors and the drawn triangle count.
+
+- `crowd_sample`: 400 animated figures (BodyKun, CC0) as skinned clusters. Figures on the same frame of the same clip share one pose. `--count 2000` for more.
+- `sponza_sample`: 20 x 20 copies of Sponza, 105 million triangles. Its licence keeps the model out of the repository: download `Models/Sponza` from [glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) into `assets/models/sponza` and build, or pass `--model <path to Sponza.gltf>`.
+
+`--capture shot.bmp` saves the window after 8 seconds (`--after`), prints the counts and quits.
+
 ## Limits
 
 - Simplifier is meshoptimizer: it keeps a subset of the original vertices, so a level has a bit more error per triangle than an optimal one.

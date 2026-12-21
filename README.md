@@ -25,7 +25,7 @@ Your first app: [Getting started](docs/GettingStarted.md).
 | Folder | Holds |
 |--------|-------|
 | `engine/` | The library (`simple_engine`): headers in `include/engine/`, sources in `src/` with the same folders, `third_party/`, `tools/lod_tool`. |
-| `apps/` | Samples: `third_person_game`, `animation_test`, `ssgi_test`. |
+| `apps/` | Samples: `third_person_game`, `animation_test`, `ssgi_test`, `cluster_samples` (`crowd_sample`, `sponza_sample`). |
 | `tools/` | Editors: `map_editor`, `ui_editor`, `animation_editor`. |
 | `assets/` | Shaders, fonts, textures and maps shared by every app. |
 | `libs/` | `mmath`. |

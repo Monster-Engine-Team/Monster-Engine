@@ -1,0 +1,6 @@
+BodyKun.glb: CC0 1.0 Universal (public domain dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Figure: BodyKun by vinchau (BlendSwap 23521), moved onto a game skeleton.
+Clips (idle, walk, jog, sprint): Universal Animation Library by Quaternius,
+retargeted to the figure at 30 frames a second.

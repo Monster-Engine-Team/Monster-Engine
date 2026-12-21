@@ -24,3 +24,6 @@ build_log.txt
 build_errors.txt
 assets/imgui*.ini
 engine/include/Version.h
+
+# Sponza (sponza_sample): Crytek licence, each one downloads it
+assets/models/sponza/
