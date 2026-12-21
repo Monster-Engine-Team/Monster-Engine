@@ -65,6 +65,12 @@ class RadianceCache {
     GpuMarks* Marks = nullptr;  // (each pass's GPU time, when set)
     uint32_t ProbesKept() const { return kept_; }
     uint32_t ProbesTraced() const { return traced_; }
+    // For a view of the cache (ScreenProbeGather's 18 to 20): whether there is one to read, the frame of
+    // the last Update (a probe's state.y is the frame it was last traced at), and the frames a probe
+    // waits for its turn when nothing has changed.
+    bool     Live() const { return ready_ && atlas_ != 0 && capacity_ > 0; }
+    uint32_t Frame() const { return frame_; }
+    int      Round() const { return config_.TraceBudget > 0 && capacity_ > config_.TraceBudget ? capacity_ / config_.TraceBudget : 1; }
 
    private:
     bool Init();

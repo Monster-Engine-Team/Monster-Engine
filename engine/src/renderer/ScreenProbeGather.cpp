@@ -3,6 +3,7 @@
 #include <glad/glad.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 #include "engine/Log.h"
@@ -1095,35 +1096,193 @@ void main() {
 }
 )";
 
+// The world probes' cache (gi::RadianceCache) as it is after this frame's update, for views 18 to 20.
+// 18: the light it holds for the surface under each pixel: 16 directions spread by the cosine round
+// the normal, each from the probes round the place that exist and are traced, whatever stands between
+// (the gather itself leaves out those its screen probe does not see). Dim magenta: none there.
+// 19: how old that light is: the oldest of the eight probes round the place, green traced this frame,
+// yellow a round of the schedule ago (uRound frames), red two rounds and over, of those that have light;
+// magenta stripes where some of the eight are missing or not yet traced, wider the more (all magenta:
+// none has light yet); dark violet where there is none (nothing reads the cache there); dark grey
+// outside every grid. A cell in two is darker, and each coarser grid.
+// 20: the atlas itself, square in the middle of the screen: the first uShown x uShown probes, a tile
+// each (uRcRes texels a side, octahedral), the tiles of free probes black, texels with no light (met something nearer than the
+// probe's own cell) dark blue.
+const char* kCacheView = R"(
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
+uniform sampler2D uDepth, uNormal;
+uniform mat4  uInvViewProj;
+uniform ivec2 uScreen;
+uniform int   uView, uRound, uShown;
+uniform uint  uFrameNo;
+// A probe of the eight round g (in cells of grid c): its place in the list + 1, 0 none; traced: it has light.
+uint cvProbe(ivec3 a, int c, out bool traced) {
+    traced = false;
+    uint v = rcIndirect[rcSlot(a, c)];
+    if (v == 0u || v == kTaken || rcProbes[v - 1u].cell != ivec4(a, c)) return 0u;
+    traced = rcProbes[v - 1u].state.y != 0u;
+    return v;
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uScreen))) return;
+    if (uView == 20) {
+        // (the first uShown x uShown probes of the list, the lowest first: they are given out from there)
+        int   side = min(uScreen.x, uScreen.y);
+        ivec2 in1  = px - (uScreen - side) / 2;
+        vec3  shown = vec3(0.0);
+        if (all(greaterThanEqual(in1, ivec2(0))) && all(lessThan(in1, ivec2(side)))) {
+            vec2  g  = vec2(in1) * float(uShown) / float(side);
+            ivec2 of = min(ivec2(g), ivec2(uShown - 1));
+            int   q  = of.y * uShown + of.x;
+            ivec2 at = ivec2(q % uRcSide, q / uRcSide) * uRcRes + min(ivec2(fract(g) * float(uRcRes)), ivec2(uRcRes - 1));
+            if (q < uRcSide * uRcSide && rcProbes[q].cell.w >= 0) {
+                vec4 t = texelFetch(uRcAtlasMap, at, 0);
+                shown  = t.a > 0.0 ? t.rgb : vec3(0.0, 0.0, 0.004);
+            }
+        }
+        imageStore(uOut, px, vec4(shown, 1.0));
+        return;
+    }
+    vec2  uv    = (vec2(px) + 0.5) / vec2(uScreen);
+    float depth = textureLod(uDepth, uv, 0.0).r;
+    vec3  n     = textureLod(uNormal, uv, 0.0).xyz;
+    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) { imageStore(uOut, px, vec4(0.0)); return; }
+    n = normalize(n);
+    vec4 w = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec3 p = w.xyz / w.w, g;
+    int  c = rcClipmap(p, g);
+    if (c < 0) { imageStore(uOut, px, vec4(0.03, 0.03, 0.03, 1.0)); return; }
+    ivec3 lo = ivec3(floor(g - 0.5));
+    vec3  f  = g - 0.5 - vec3(lo);
+    uint  at8[8];
+    int   none = 0, never = 0;
+    uint  oldest = 0u;
+    for (int k = 0; k < 8; ++k) {
+        bool traced;
+        at8[k] = cvProbe(uRcCorner[c].xyz + lo + ivec3(k & 1, (k >> 1) & 1, k >> 2), c, traced);
+        if (at8[k] == 0u) ++none;
+        else if (!traced) ++never, at8[k] = 0u;
+        else oldest = max(oldest, uFrameNo - rcProbes[at8[k] - 1u].state.y);
+    }
+    vec3 shown;
+    if (uView == 19) {
+        if (none + never == 8) shown = none == 8 ? vec3(0.10, 0.0, 0.14) : vec3(0.9, 0.0, 0.9);
+        else {
+            float t = float(oldest) / float(max(uRound, 1));
+            shown   = t < 1.0 ? vec3(t, 0.8, 0.1) : vec3(0.9, max(0.8 * (2.0 - t), 0.0), 0.05);
+            // (stripes of magenta, wider the more of the eight are missing or not yet traced)
+            if (fract((float(px.x) + float(px.y)) / 16.0) < float(none + never) / 16.0) shown = vec3(0.9, 0.0, 0.9);
+        }
+        ivec3 cell = ivec3(floor(g));
+        if (((cell.x ^ cell.y ^ cell.z) & 1) == 1) shown *= 0.8;
+        shown *= 1.0 - 0.12 * float(c);
+    } else {
+        vec3  u = normalize(abs(n.y) < 0.9 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0))), v = cross(n, u);
+        vec3  sum = vec3(0.0);
+        float all1 = 0.0;
+        for (int i = 0; i < 16; ++i) {
+            float r2 = (float(i % 4) + 0.5) / 4.0, a = 6.2831853 * (float(i / 4) + 0.5) / 4.0;
+            vec3  d  = normalize(sqrt(r2) * (cos(a) * u + sin(a) * v) + sqrt(1.0 - r2) * n);
+            for (int k = 0; k < 8; ++k) {
+                if (at8[k] == 0u) continue;
+                vec3 t = mix(vec3(1.0) - f, f, vec3(k & 1, (k >> 1) & 1, k >> 2));
+                vec4 l = rcProbeLight(at8[k] - 1u, d) * (t.x * t.y * t.z);
+                sum += l.rgb, all1 += l.a;
+            }
+        }
+        shown = all1 > 1e-4 ? sum / all1 : vec3(0.05, 0.0, 0.05);
+    }
+    imageStore(uOut, px, vec4(shown, 1.0));
+}
+)";
+
 // The debug views of the gather itself: 7 where the rays of the probe nearest each pixel got their
 // light (red the screen, green the voxels and the world probes, blue the sky); 8 how much the light
 // shown changed from the last frame's (black none, red 10 %, yellow 20 % and over); 9 the history
 // (green by the frames kept, blue by the fast update, red where it was lost); 10 the surfaces the
 // gather is given (the G-buffer's normal as a colour; black: none there, the sky; magenta: a normal
-// that is not a number; red: no normal).
+// that is not a number; red: no normal). 13 to 17: the header.
 const char* kGatherView = R"(
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
-uniform sampler2D uDepth, uSource, uDebug, uNormal, uPicture, uGi, uMoved, uVoxels, uAge;
+uniform sampler2D uDepth, uSource, uDebug, uNormal, uPicture, uGi, uMoved, uVoxels, uAge, uTraced, uFiltered, uNow, uProbePos, uProbeScreen;
 uniform ivec2 uScreen, uProbes;
 uniform vec2  uProj;
 uniform int   uView, uTile;
-float spLum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 float aheadAt(ivec2 q) { return uProj.y / (texelFetch(uDepth, q, 0).r * 2.0 - 1.0 + uProj.x); }
+// The grid's probe that stands nearest the pixel on the screen, whatever surface it is on (-1: none
+// round it; the adaptive probes are left out).
+ivec2 nearestProbe(ivec2 px) {
+    ivec2 tile = px / uTile, best = ivec2(-1);
+    float near = 1.0e9;
+    for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i) {
+            ivec2 q = tile + ivec2(i, j);
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uProbes)) || texelFetch(uProbePos, q, 0).w <= 0.0) continue;
+            vec2  off = texelFetch(uProbeScreen, q, 0).xy - vec2(px);
+            float by  = dot(off, off);
+            if (by < near) near = by, best = q;
+        }
+    return best;
+}
+// What the integrate pass would make of one probe's 64 texels alone for a surface facing n: the harmonics of
+// the project pass and their cosine, over pi.
+vec3 gathered(ivec2 probe, vec3 n, bool filtered) {
+    float yn[9], yd[9];
+    shBasis(n, yn);
+    vec3 e = vec3(0.0);
+    for (int j = 0; j < 64; ++j) {
+        ivec2 t = ivec2(j & 7, j >> 3), at = probe * 8 + t;
+        shBasis(octDir((vec2(t) + 0.5) / 8.0), yd);
+        float w = 0.0;
+        for (int i = 0; i < 9; ++i) w += (i == 0 ? kPi : (i < 4 ? 2.0 * kPi / 3.0 : kPi / 4.0)) * yn[i] * yd[i];
+        e += (filtered ? texelFetch(uFiltered, at, 0).rgb : texelFetch(uTraced, at, 0).rgb) * w;
+    }
+    return max(e * (4.0 * kPi / 64.0), vec3(0.0)) / kPi;
+}
 void main() {
-    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(px, uScreen))) return;
-    if (texelFetch(uDepth, px, 0).r >= 0.99999) { imageStore(uOut, px, vec4(texelFetch(uPicture, px, 0).rgb, 1.0)); return; }
-    vec3 shown = vec3(0.0);
+    ivec2 to = ivec2(gl_GlobalInvocationID.xy), px = to;
+    if (any(greaterThanEqual(to, uScreen))) return;
+    int view = uView;
+    if (view == 17) {
+        const int kSix[6] = int[6](15, 1, 5, 2, 13, 14);  // (rows from the bottom)
+        ivec2 cell = uScreen / 3, in6 = to - ivec2(0, (uScreen.y - 2 * cell.y) / 2);
+        ivec2 c    = in6 / max(cell, ivec2(1));
+        if (in6.y < 0 || c.x > 2 || c.y > 1) { imageStore(uOut, to, vec4(0.0, 0.0, 0.0, 1.0)); return; }
+        view = kSix[c.y * 3 + c.x];
+        px   = min((in6 - c * cell) * 3 + 1, uScreen - 1);
+    }
+    if (view == 20) { imageStore(uOut, to, vec4(texelFetch(uVoxels, px, 0).rgb, 1.0)); return; }  // (the cache's atlas: not the scene)
+    if (texelFetch(uDepth, px, 0).r >= 0.99999) { imageStore(uOut, to, vec4(texelFetch(uPicture, px, 0).rgb, 1.0)); return; }
+    vec3  shown = vec3(0.0);
+    float alpha = 1.0;
     vec4 gi    = texelFetch(uGi, px, 0), d = texelFetch(uDebug, px, 0);
-    if (uView == 1) shown = gi.rgb;
-    else if (uView == 4) shown = vec3(gi.a);
-    else if (uView == 5) shown = gi.rgb * gi.a;
-    else if (uView == 2 || uView == 3 || uView == 6) shown = texelFetch(uVoxels, px, 0).rgb;
-    else if (uView == 10) {
+    if (view == 1) shown = gi.rgb;
+    else if (view == 4) shown = vec3(gi.a);
+    else if (view == 5) shown = gi.rgb * gi.a;
+    else if (view == 2 || view == 3 || view == 6 || view == 18 || view == 19) shown = texelFetch(uVoxels, px, 0).rgb;
+    else if (view == 10) {
         vec3 n = texelFetch(uNormal, px, 0).xyz;
         shown  = any(isnan(n)) ? vec3(1.0, 0.0, 1.0) : dot(n, n) < 1e-4 ? vec3(1.0, 0.0, 0.0) : normalize(n) * 0.5 + 0.5;
-    } else if (uView == 7) {
+    } else if (view == 13 || view == 14) {
+        ivec2 probe = nearestProbe(px);
+        vec3  n     = texelFetch(uNormal, px, 0).xyz;
+        if (probe.x >= 0 && dot(n, n) > 1e-4 && !any(isnan(n))) shown = gathered(probe, normalize(n), view == 14);
+    } else if (view == 15) {
+        shown = texelFetch(uNow, px, 0).rgb;
+    } else if (view == 16) {
+        ivec2 probe = nearestProbe(px);
+        float top = 0.0, sum = 0.0;
+        for (int j = 0; j < 64 && probe.x >= 0; ++j) {
+            float l = spLum(texelFetch(uTraced, probe * 8 + ivec2(j & 7, j >> 3), 0).rgb);
+            top = max(top, l), sum += l;
+        }
+        alpha   = sum > 0.0 ? top * 64.0 / sum : 1.0;
+        float h = clamp(log2(alpha) / 2.0, 0.0, 3.0);  // 1, 4, 16, 64 at 0, 1, 2, 3
+        shown   = h < 1.0 ? vec3(0.0, 0.0, h) : h < 2.0 ? vec3(0.0, h - 1.0, 2.0 - h) : vec3(h - 2.0, 3.0 - h, 0.0);
+    } else if (view == 7) {
         ivec2 probe = clamp(px / uTile, ivec2(0), uProbes - 1);
         vec4  from  = vec4(0.0);
         for (int j = 0; j < 8; ++j)
@@ -1132,7 +1291,7 @@ void main() {
                 if (s > 0) from[s - 1] += 1.0;
             }
         shown = vec3(from.x, from.y + from.z, from.w) / max(from.x + from.y + from.z + from.w, 1.0);
-    } else if (uView == 11) {
+    } else if (view == 11) {
         // What was uncovered in the last 32 frames, against the same surface round it that was not: the
         // rest is plain grey, so that only a trail has a colour.
         float ahead = aheadAt(px), sum = 0.0, w = 0.0;
@@ -1150,15 +1309,15 @@ void main() {
             float off = w > 0.0 ? clamp((spLum(gi.rgb) * w / max(sum, 1e-6) - 1.0) / 0.2, -1.0, 1.0) : 0.0;
             shown += off > 0.0 ? vec3(off, 0.0, 0.0) : vec3(0.0, -0.4 * off, -off);
         }
-    } else if (uView == 12) {
+    } else if (view == 12) {
         float by = length(texelFetch(uMoved, px, 0).xyz);
         shown = d.a > 0.9 ? vec3(1.0, 0.0, 0.0) : d.a > 0.5 ? vec3(1.0, 0.35, 0.0) : vec3(0.9, 0.7, 0.0) * (1.0 - clamp(d.g, 0.0, 1.0));
         shown += vec3(0.0, 0.0, clamp(sqrt(by * 50.0), 0.0, 1.0));
-    } else if (uView == 8) {
+    } else if (view == 8) {
         float h = clamp(d.r * 5.0, 0.0, 1.0);
         shown = vec3(min(h * 2.0, 1.0), max(h * 2.0 - 1.0, 0.0), 0.0);
     } else shown = d.a > 0.5 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, d.g, d.b);
-    imageStore(uOut, px, vec4(shown, 1.0));
+    imageStore(uOut, to, vec4(shown, alpha));
 }
 )";
 
@@ -1211,7 +1370,8 @@ bool ScreenProbeGather::Init() {
     temporal_  = Make(common + kTemporal, "temporal");
     shortAo_   = Make(common + kShortAo, "short range AO");
     surface_   = Make(std::string(gi::VoxelLighting::TraceGlsl()) + kSurface, "voxel view");
-    gatherView_ = Make(kGatherView, "gather view");
+    cacheView_ = Make(std::string(gi::RadianceCache::SampleGlsl()) + kCacheView, "cache view");
+    gatherView_ = Make(common + kGatherView, "gather view");
     ready_     = place_ && generate_ && trace_ && traceScreen_ && composite_ && filter_ && project_ && integrate_ && temporal_ && shortAo_ && movingShare_ && mark_ && spawn_;
     return ready_;
 }
@@ -1219,7 +1379,7 @@ bool ScreenProbeGather::Init() {
 void ScreenProbeGather::Destroy() {
     if (statsBuffer_) glDeleteBuffers(1, &statsBuffer_), statsBuffer_ = 0;
     if (adaptiveBuffer_) glDeleteBuffers(1, &adaptiveBuffer_), adaptiveBuffer_ = 0;
-    for (uint32_t* t : {&probePos_[0], &probePos_[1], &probeNormal_, &rayInfo_, &rays_[0], &rays_[1], &rays_[2], &rays_[3], &sh_, &now_, &history_[0], &history_[1], &geo_[0], &geo_[1], &aoNow_, &frames_[0], &frames_[1], &moving_, &probeMoving_, &specNow_, &spec_[0], &spec_[1], &probeScreen_, &tileHeader_, &tileList_, &placeMask_, &source_, &debug_, &view_, &viewOut_})
+    for (uint32_t* t : {&probePos_[0], &probePos_[1], &probeNormal_, &rayInfo_, &rays_[0], &rays_[1], &rays_[2], &rays_[3], &sh_, &now_, &history_[0], &history_[1], &geo_[0], &geo_[1], &aoNow_, &frames_[0], &frames_[1], &moving_, &probeMoving_, &specNow_, &spec_[0], &spec_[1], &probeScreen_, &tileHeader_, &tileList_, &placeMask_, &source_, &debug_, &view_, &viewOut_, &traced_})
         if (*t) glDeleteTextures(1, t), *t = 0;
     width_ = height_ = 0;
     historyValid_ = probeHistory_ = false;
@@ -1227,7 +1387,7 @@ void ScreenProbeGather::Destroy() {
 
 void ScreenProbeGather::Shutdown() {
     Destroy();
-    mark_.reset(), spawn_.reset(), movingShare_.reset(), place_.reset(), generate_.reset(), trace_.reset(), traceScreen_.reset(), composite_.reset(), filter_.reset(), project_.reset(), integrate_.reset(), temporal_.reset(), shortAo_.reset(), surface_.reset(), gatherView_.reset();
+    mark_.reset(), spawn_.reset(), movingShare_.reset(), place_.reset(), generate_.reset(), trace_.reset(), traceScreen_.reset(), composite_.reset(), filter_.reset(), project_.reset(), integrate_.reset(), temporal_.reset(), shortAo_.reset(), surface_.reset(), cacheView_.reset(), gatherView_.reset();
     cache_.reset();
     ready_ = false;
 }
@@ -1451,6 +1611,11 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     composite_->Dispatch(probesX_, totalY_, 1);
     if (Marks) Marks->Mark("probes: composite");
     glMemoryBarrier(wrote);
+    if (config_.KeepTraced || config_.DebugView == 13 || config_.DebugView == 16 || config_.DebugView == kViewGrid) {
+        if (!traced_) traced_ = Make2D(GL_RGBA16F, probesX_ * 8, totalY_ * 8);
+        glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
+        glCopyImageSubData(rays_[a], GL_TEXTURE_2D, 0, 0, 0, 0, traced_, GL_TEXTURE_2D, 0, 0, 0, 0, probesX_ * 8, totalY_ * 8, 1);
+    }
 
     movingShare_->Bind();
     glBindImageTexture(0, probeMoving_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
@@ -1563,24 +1728,11 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     if (Marks) Marks->Mark("probes: temporal");
     glMemoryBarrier(wrote | GL_BUFFER_UPDATE_BARRIER_BIT);
     // The voxel views (2, 3, 6) and, with the counts on, how many surfaces have a voxel.
-    const int  view      = config_.DebugView;
-    const bool voxelView = view == 2 || view == 3 || view == 6;
+    const int  view       = config_.DebugView == kViewGrid ? 2 : config_.DebugView;
+    const bool voxelView  = view == 2 || view == 3 || view == 6;
     const bool haveVoxels = surface_ && voxels && voxels->Ready();
     if (haveVoxels && (voxelView || config_.Stats)) {
-        surface_->Bind();
-        voxels->Bind(*surface_, 6);
-        glActiveTexture(GL_TEXTURE8);
-        glBindTexture(GL_TEXTURE_3D, voxels->AlbedoTexture());
-        surface_->SetInt("uVoxAlbedo", 8);
-        glBindImageTexture(0, view_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-        Bind2D(0, in.Depth), Bind2D(1, in.Normal);
-        surface_->SetInt("uDepth", 0), surface_->SetInt("uNormal", 1);
-        surface_->SetMat4("uInvViewProj", inv);
-        surface_->SetVec3("uEye", glm::vec3(glm::inverse(in.View)[3]));
-        surface_->SetInt("uView", voxelView ? view : 0);
-        surface_->SetInt("uStatsOn", config_.Stats ? 1 : 0);
-        glUniform2i(glGetUniformLocation(surface_->GetID(), "uScreen"), width, height);
-        surface_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+        DrawVoxels(in, *voxels, voxelView ? view : 0, config_.Stats);
         if (Marks) Marks->Mark("probes: surface view");
         glMemoryBarrier(wrote | GL_BUFFER_UPDATE_BARRIER_BIT);
     }
@@ -1620,14 +1772,59 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     return true;
 }
 
-uint32_t ScreenProbeGather::DrawView(const Inputs& in, uint32_t picture, uint32_t gi, uint32_t age) {
-    if (config_.DebugView <= 0 || !gatherView_ || !ready_ || !picture || !gi) return 0;
+// The voxels where each surface is, into view_ (view 0: counted only).
+void ScreenProbeGather::DrawVoxels(const Inputs& in, const gi::VoxelLighting& voxels, int view, bool count) {
+    surface_->Bind();
+    voxels.Bind(*surface_, 6);
+    glActiveTexture(GL_TEXTURE8);
+    glBindTexture(GL_TEXTURE_3D, voxels.AlbedoTexture());
+    surface_->SetInt("uVoxAlbedo", 8);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, statsBuffer_);
+    glBindImageTexture(0, view_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    Bind2D(0, in.Depth), Bind2D(1, in.Normal);
+    surface_->SetInt("uDepth", 0), surface_->SetInt("uNormal", 1);
+    surface_->SetMat4("uInvViewProj", glm::inverse(in.Projection * in.View));
+    surface_->SetVec3("uEye", glm::vec3(glm::inverse(in.View)[3]));
+    surface_->SetInt("uView", view);
+    surface_->SetInt("uStatsOn", count ? 1 : 0);
+    glUniform2i(glGetUniformLocation(surface_->GetID(), "uScreen"), width_, height_);
+    surface_->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
+}
+
+bool ScreenProbeGather::DrawCache(const Inputs& in, int view) {
+    if (!cacheView_ || !cache_ || !cache_->Live()) return false;
+    cacheView_->Bind();
+    cache_->Bind(*cacheView_, 2);
+    glBindImageTexture(0, view_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    Bind2D(0, in.Depth), Bind2D(1, in.Normal);
+    cacheView_->SetInt("uDepth", 0), cacheView_->SetInt("uNormal", 1);
+    cacheView_->SetMat4("uInvViewProj", glm::inverse(in.Projection * in.View));
+    cacheView_->SetInt("uView", view);
+    cacheView_->SetInt("uRound", cache_->Round());
+    // (As many tiles a side as hold the probes in use, when they are counted: with Stats. Else 16.)
+    const int kept = static_cast<int>(cache_->ProbesKept());
+    cacheView_->SetInt("uShown", kept > 0 ? std::clamp(static_cast<int>(std::ceil(std::sqrt(kept * 1.5f))), 8, std::max(8, cache_->Config().AtlasProbes)) : 16);
+    glUniform1ui(glGetUniformLocation(cacheView_->GetID(), "uFrameNo"), cache_->Frame());
+    glUniform2i(glGetUniformLocation(cacheView_->GetID(), "uScreen"), width_, height_);
+    cacheView_->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
+    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    return true;
+}
+
+uint32_t ScreenProbeGather::DrawView(const Inputs& in, uint32_t picture, uint32_t gi, uint32_t age, int view, const gi::VoxelLighting* voxels) {
+    if (view <= 0) view = config_.DebugView;
+    if (view <= 0 || !gatherView_ || !ready_ || !picture || !gi) return 0;
+    if (view >= 18 && view <= 20 && !DrawCache(in, view)) return 0;  // (no cache: the picture as it is)
+    if (const int of = view == kViewGrid ? 2 : view; voxels && voxels->Ready() && surface_ && (of == 2 || of == 3 || of == 6)) {
+        DrawVoxels(in, *voxels, of, false);
+        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    }
     gatherView_->Bind();
     glBindImageTexture(0, viewOut_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-    const char*    names[] = {"uDepth", "uSource", "uDebug", "uNormal", "uPicture", "uGi", "uMoved", "uVoxels", "uAge"};
-    const uint32_t maps[]  = {in.Depth, source_, debug_, in.Normal, picture, gi, in.Moved, view_, age ? age : frames_[cur_]};
-    for (int i = 0; i < 9; ++i) Bind2D(i, maps[i]), gatherView_->SetInt(names[i], i);
-    gatherView_->SetInt("uView", config_.DebugView);
+    const char*    names[] = {"uDepth", "uSource", "uDebug", "uNormal", "uPicture", "uGi", "uMoved", "uVoxels", "uAge", "uTraced", "uFiltered", "uNow", "uProbePos", "uProbeScreen"};
+    const uint32_t maps[]  = {in.Depth, source_, debug_, in.Normal, picture, gi, in.Moved, view_, age ? age : frames_[cur_], traced_, rays_[finalRays_], now_, probePos_[pos_], probeScreen_};
+    for (int i = 0; i < 14; ++i) Bind2D(i, maps[i]), gatherView_->SetInt(names[i], i);
+    gatherView_->SetInt("uView", view);
     gatherView_->SetInt("uTile", std::max(4, config_.TileSize));
     gatherView_->SetVec2("uProj", glm::vec2(in.Projection[2][2], in.Projection[3][2]));
     glUniform2i(glGetUniformLocation(gatherView_->GetID(), "uScreen"), width_, height_);

@@ -140,9 +140,23 @@ struct ScreenProbeConfig {
     // 11 the trail: what was uncovered in the last 32 frames against the same surface beside it that
     // was not (red: brighter, blue: darker, by 20 % or more; all the rest grey);
     // 12 the history lost this frame (orange: begun from the light round it, red: from this frame
-    // alone) and since when (yellow, to black once it is whole), and what moves by itself (blue). Drawn over the finished
-    // picture (DrawView): what is gathered does not know of them.
+    // alone) and since when (yellow, to black once it is whole), and what moves by itself (blue).
+    // The passes in between, in view 1's units, each what the frame computed: 13 the rays as traced (the composite
+    // pass's texels of the grid probe nearest each pixel on the screen, gathered for the pixel's normal with the weights the
+    // integrate pass gives them: the harmonics' cosine; a plain mean over the sphere would be half of view
+    // 1's under even light); 14 the same after the spatial filter; 15 each pixel's light as integrated, before
+    // the short range AO and the history. (1 is after the history and, with it on, the light's temporal
+    // resolve.) 16 how uneven that probe's rays are: the brightest over their mean, from 1 (black) by 4
+    // (blue) and 16 (green) to 64 (red: all the light in one of the 64), the number itself in alpha.
+    // 17 six at once, each a third as wide: 2, 13, 14 over 15, 1, 5.
+    // The world probes' cache (gi::RadianceCache), as this frame's update left it: 18 the light it holds for the
+    // surface under each pixel, 19 how old that light is (green fresh, yellow a round of its schedule, red
+    // older, magenta where probes are missing), 20 its atlas, a probe a tile. With the cache off: the picture.
+    // Drawn over the finished picture (DrawView): what is gathered does not know of them.
     int DebugView = 0;
+    // Keeps the composite pass's texels, which the filter writes over, for views 13, 16 and 17 to be drawn after the
+    // frame (SceneRenderer::DrawProbeViews). DebugView at one of them keeps them by itself.
+    bool KeepTraced = false;
 };
 
 class ScreenProbeGather {
@@ -177,7 +191,11 @@ class ScreenProbeGather {
     // had it; gi: the light as the surfaces were given it; age: the
     // frames each pixel has been in sight for, in green (TemporalResolve::GetMemory; 0: not known). After the picture is kept for the next
     // frame: the rays read that one as light, and a view in it would be gathered as if it were.
-    uint32_t DrawView(const Inputs& in, uint32_t picture, uint32_t gi, uint32_t age);
+    // view: another one than Config().DebugView (0: that), of the same frame; for the voxels' views it needs voxels.
+    uint32_t DrawView(const Inputs& in, uint32_t picture, uint32_t gi, uint32_t age, int view = 0, const gi::VoxelLighting* voxels = nullptr);
+    // Whether a view shows light (shown as the picture is: exposed) and not a colour that stands for something.
+    static bool ViewIsLight(int view) { return view == 1 || view == 2 || view == 5 || (view >= 13 && view <= 15) || view == kViewGrid || view == 18 || view == 20; }
+    static constexpr int kViewGrid = 17, kViewLast = 20;
     // The probes' light along the way each pixel's surface mirrors the eye (irradiance / pi about
     // that way): what a rough surface reflects (Lumen's RoughSpecularIndirect, its
     // ROUGH_SPECULAR_ALONG_REFLECTION_DIRECTION path).
@@ -213,6 +231,8 @@ class ScreenProbeGather {
     bool Init();
     void Resize(int width, int height);
     void Destroy();
+    void DrawVoxels(const Inputs& in, const gi::VoxelLighting& voxels, int view, bool count);
+    bool DrawCache(const Inputs& in, int view);  // views 18 to 20 into view_ (false: no cache this frame)
 
     ScreenProbeConfig config_;
     bool              ready_ = false, historyValid_ = false;
@@ -225,10 +245,10 @@ class ScreenProbeGather {
     Stats             stats_;
     // rays_[0] the traced rays; 1 to 3 the texels, in turn (one kept for the next frame's sampling).
     uint32_t          probePos_[2] = {0, 0}, probeNormal_ = 0, rayInfo_ = 0, rays_[4] = {0, 0, 0, 0}, sh_ = 0, now_ = 0, history_[2] = {0, 0}, geo_[2] = {0, 0};
-    uint32_t          source_ = 0, debug_ = 0, view_ = 0, viewOut_ = 0;  // each ray's source; the temporal pass's numbers; the voxels' views; the view drawn
+    uint32_t          source_ = 0, debug_ = 0, view_ = 0, viewOut_ = 0, traced_ = 0;  // each ray's source; the temporal pass's numbers; the voxels' views; the view drawn; the texels before the filter (KeepTraced)
     uint32_t          aoNow_ = 0, frames_[2] = {0, 0}, moving_ = 0, probeMoving_ = 0, specNow_ = 0, spec_[2] = {0, 0};  // moving_: 1 where a ray's light is changing; probeMoving_: each probe's share of such rays
     std::unique_ptr<gi::RadianceCache> cache_;
-    std::shared_ptr<ComputeShader> place_, generate_, trace_, traceScreen_, composite_, filter_, project_, shortAo_, integrate_, temporal_, surface_, gatherView_, movingShare_, mark_, spawn_;
+    std::shared_ptr<ComputeShader> place_, generate_, trace_, traceScreen_, composite_, filter_, project_, shortAo_, integrate_, temporal_, surface_, cacheView_, gatherView_, movingShare_, mark_, spawn_;
 };
 
 }  // namespace se
