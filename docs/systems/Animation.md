@@ -30,6 +30,20 @@ animComp.speed = 1.2f;           // playback rate
 
 The scene advances animators in `scene->OnUpdate(dt)`, after physics and before your components' `Update`.
 
+## Many figures on the same clips: the pose bank
+
+`se::PoseBank` works each clip's frames out once (30 a second by default) and hands every figure on the same frame the same matrices.
+
+```cpp
+#include "engine/animation/PoseBank.h"
+
+se::PoseBank bank;                                                    // one for each skeleton
+se::Animator maker(model->GetModelData().get());                      // makes its poses
+figure.GetComponent<se::AnimatorComponent>().sharedPose = bank.At(maker, clip, seconds);
+```
+
+For poses from elsewhere, `At(key, duration, seconds, make)` calls `make` once a frame of the bank. See `apps/cluster_samples/src/crowd_sample.cpp`.
+
 ## Blend by a value: blend spaces
 
 Walk to run by speed:
