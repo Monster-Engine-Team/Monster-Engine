@@ -74,6 +74,12 @@ void PlaceWindow() {
 }
 
 void SampleLayer::OnAttach() {
+    // The application draws ImGui in Debug builds only: in the others the sample does.
+    if (!ImGui::GetCurrentContext()) {
+        ownImGui_ = std::make_unique<se::ImGuiLayer>("cluster_samples");
+        ownImGui_->SetWindow(static_cast<GLFWwindow*>(se::Application::Get().GetWindow().GetNativeWindow()));
+        ownImGui_->OnAttach();
+    }
     scene_ = std::make_unique<se::Scene>(GetName(), se::SceneSettings{.EnablePhysics = false});
     se::Application::Get().SetActiveScene(scene_.get());
     scene_->SetActiveCamera(&camera_);
@@ -97,6 +103,8 @@ void SampleLayer::OnDetach() {
     Renderer().SetSubmitHook(nullptr);
     se::Application::Get().SetActiveScene(nullptr);
     scene_.reset();
+    if (ownImGui_) ownImGui_->OnDetach();
+    ownImGui_.reset();
 }
 
 // A clear day: the atmosphere drawn, and the scene lit by the same air.
@@ -171,6 +179,11 @@ void SampleLayer::OnUpdate(float dt) {
 
 void SampleLayer::OnRender() {
     scene_->OnRender();
+    if (ownImGui_) {
+        ownImGui_->Begin();
+        DrawPanel();
+        ownImGui_->End();
+    }
     if (!Args().capture.empty() && time_ >= Args().after) Capture();
 }
 
@@ -181,6 +194,10 @@ void SampleLayer::Floor(se::SceneRenderer& r, float top, float half, const glm::
 }
 
 void SampleLayer::OnImGuiRender() {
+    if (!ownImGui_) DrawPanel();
+}
+
+void SampleLayer::DrawPanel() {
     ImGui::SetNextWindowPos({12.0f, 12.0f}, ImGuiCond_FirstUseEver);
     ImGui::Begin(GetName().c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::Text("%.1f ms a frame (%.0f a second)", ms_, 1000.0f / std::max(ms_, 0.01f));

@@ -5,6 +5,7 @@
 #include <string>
 
 #include "engine/Camera.h"
+#include "engine/ImGuiLayer.h"
 #include "engine/Layer.h"
 #include "engine/ecs/Entity.h"
 #include "engine/ecs/Scene.h"
@@ -15,7 +16,8 @@ namespace samples {
 
 // The command line, for both samples:
 //   --count n         figures, or copies along each side of the field
-//   --view n          the camera's place (the keys 1, 2... in the window)
+//   --view n          the camera's place (the panel's buttons)
+//   --at x,y,z,yaw,pitch   the camera anywhere else
 //   --clusters n      the cluster view: 1 triangles, 2 clusters, 3 groups, 4 levels
 //   --model file      the scene file to open (sponza_sample)
 //   --capture x.bmp   saves the window after --after seconds (8), prints the counts and ends;
@@ -59,6 +61,9 @@ class SampleLayer : public se::Layer {
     float                         speed_ = 6.0f;
 
    private:
+    std::unique_ptr<se::ImGuiLayer> ownImGui_;  // where the application draws no ImGui
+
+    void DrawPanel();
     void Light();
     void Fly(float dt);
     void Capture();
