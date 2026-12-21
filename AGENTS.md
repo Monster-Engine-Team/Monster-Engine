@@ -40,6 +40,15 @@ works is in `docs/` (the wiki).
 - A new `SE_` environment variable gets a row in `docs/EnvironmentVariables.md`.
 - Only engine code lives here. A game uses the engine as a library from its own repository.
 
+## Models
+
+- `assets/models/sponza/` is not in the repository and must never be committed: Crytek's licence.
+  `sponza_sample` needs it: download `Models/Sponza` from
+  https://github.com/KhronosGroup/glTF-Sample-Assets into that folder and build again. Without it
+  the sample opens empty and its panel says so.
+- `assets/models/bodykun/` (CC0) is in the repository; `crowd_sample` runs from a fresh clone.
+- A new model is committed only when its licence allows it, with a `LICENSE.txt` beside it.
+
 ## Docs and wiki
 
 - `docs/` is the source of the GitHub wiki. `docs/planning/` (plans, todo lists),
