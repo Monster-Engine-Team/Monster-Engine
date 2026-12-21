@@ -32,6 +32,21 @@ auto sky = model.MakeSky(0.002f, air.ToSun, air.SunLight, air.ToMoon, air.MoonLi
 glm::vec3 up = sky.Radiance({0.0f, 1.0f, 0.0f});                      // light from straight up
 ```
 
+### A clear day in three lines
+
+`se::ClearDay` is a sun and a haze; the engine makes the air and the light that go with them.
+
+```cpp
+#include "engine/renderer/SkyLight.h"
+
+se::ClearDay day;
+day.ToSun = {0.4f, 1.0f, 0.3f};
+renderer.SetAtmosphere(se::ClearDayAir(day));                         // the sky that is drawn
+renderer.SetEnvironmentLighting(se::MakeSkyIbl(day));                 // what it lights
+```
+
+Add the sun as a `DirectionalLightComponent` with `day.SunLight`. For a sky of your own, `MakeSkyPanorama` gives the panorama and `SkyIrradiance` the nine irradiance numbers of any panorama. While the day moves, feed panoramas to `IBLRefresher` in place of calling `MakeSkyIbl` again.
+
 ## Clouds
 
 A sky layer, local banks or smoke, ray-marched.
@@ -72,4 +87,4 @@ Lamps scatter in the air by `PointLightData::Volumetric` (1 = full, 0 = none).
 
 `se::OceanSurface::Create(waves)` builds a camera-following water grid from `se::OceanWaves` (physics module, so floating bodies feel the same waves). `SetUnderwater(...)` draws the view below the surface.
 
-Headers: `engine/renderer/AtmospherePass.h`, `AtmosphereModel.h`, `CloudPass.h`, `OceanSurface.h`.
+Headers: `engine/renderer/AtmospherePass.h`, `AtmosphereModel.h`, `SkyLight.h`, `CloudPass.h`, `OceanSurface.h`.
