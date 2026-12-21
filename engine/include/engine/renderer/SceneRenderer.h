@@ -599,6 +599,17 @@ class SceneRenderer {
         return *screenProbes_;
     }
     gi::VoxelLighting*  GetVoxelLighting() { return voxelLighting_.get(); }
+    // The screen probes' GI as it is in a game just begun: the voxels made anew round the eye at the next frame,
+    // no history. (Moved with the eye instead, a level stays where it was filled until the eye has gone
+    // some voxels: what a place reads then depends, by some 3 %, on where the eye came from.)
+    void ResetGi();
+    // The frame just drawn, once more in each of these views of the screen probes (ScreenProbeConfig::
+    // DebugView's numbers): `shown` gets each finished picture as it would have been with that view on (RGB
+    // rows from the bottom, w x h). Called between two frames, the frame's textures still as it left them;
+    // nothing of it reaches the next one. With StageDump active each view's light goes there too, linear and
+    // pre-exposed (view_NN), and view 16's number (spread). Views 13, 16 and 17 need KeepTraced set
+    // before the frame. Not steadied with TAA on. Reads the GPU back: for captures. False: nothing to draw.
+    bool DrawProbeViews(const std::vector<int>& views, const std::function<void(int view, std::vector<uint8_t> pixels, int w, int h)>& shown);
     // The screen probes' light steadied from frame to frame before it is used (TemporalResolve.h):
     // what hides the noise they leave where they cut their history short.
     void SetTemporalResolve(bool on) { temporalResolveOn_ = on; }
@@ -827,6 +838,8 @@ class SceneRenderer {
     bool     screenProbeGi_ = false, screenProbeReady_ = false, screenProbeGlow_ = true;
     float    historyPreExposure_ = 1.0f;  // the pre-exposure the history picture was drawn at
     std::unique_ptr<ScreenProbeGather>  screenProbes_;
+    // The post passes over hdrColorTexture_ into a framebuffer, set for a view of the probes (0: the picture).
+    void RunPost(int giView, uint32_t framebuffer, int width, int height);
     std::unique_ptr<gi::VoxelLighting>  voxelLighting_;
     // The lamps as the GI last saw them, in the order given (the same lamp at the same place in the
     // list: else it moved), and the voxel levels lit since a lamp was last switched on or off.

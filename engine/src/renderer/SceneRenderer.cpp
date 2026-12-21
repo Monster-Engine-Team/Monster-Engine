@@ -1859,7 +1859,7 @@ void SceneRenderer::FinishFrame() {
         if (screenProbeReady_ && screenProbes_ && screenProbes_->Config().DebugView > 0 && hdrColorTexture_ != 0) {
             ScreenProbeGather::Inputs in;
             in.Depth = gbuffer_->GetDepthTexture(), in.Normal = gbuffer_->GetNormalTexture(), in.Moved = gbuffer_->GetMovedTexture();
-            in.Projection = sceneData_.ProjectionMatrix;
+            in.View = sceneData_.ViewMatrix, in.Projection = sceneData_.ProjectionMatrix;
             if (uint32_t view = screenProbes_->DrawView(in, hdrColorTexture_, probeGiTexture_, temporalResolveOn_ && temporalResolve_ ? temporalResolve_->GetMemory() : 0)) {
                 const int kind = screenProbes_->Config().DebugView;
                 if (taaOn_ && (kind == 1 || kind == 4 || kind == 5)) {
@@ -1876,31 +1876,8 @@ void SceneRenderer::FinishFrame() {
             viewResolve_->Reset();
         }
 
-        // Temporarily disable Bloom when debug mode is active
-        auto* bloomPass = postProcessPipeline_->GetPass<BloomPass>();
-        bool bloomWasEnabled = bloomPass ? bloomPass->IsEnabled() : false;
-        // (The probes' views that are colours, not light: the same from frame to frame, whatever the
-        // exposure does.)
-        const int  giView  = screenProbeReady_ && screenProbes_ ? screenProbes_->Config().DebugView : 0;
-        const bool colours = giView == 3 || giView == 4 || giView >= 6;
-        if (auto* tone = postProcessPipeline_->GetPass<TonemappingPass>()) tone->SetFixedExposure(colours ? 1.0f : 0.0f);
-        if (bloomPass && (debugMode_ > 0 || colours)) {
-            bloomPass->SetEnabled(false);
-        }
-        
-        // Execute all post-process passes - output to original (external) FBO
-        // Pass the target viewport dimensions for correct final output size
-        postProcessPipeline_->Marks = giMarks_.On ? &giMarks_ : nullptr;
-        postProcessPipeline_->Execute(hdrColorTexture_, 0, originalFBO_, 
-                                       storedViewport_[2], storedViewport_[3]);
-        
-        // Restore viewport for any subsequent rendering (grid, gizmos, etc.)
-        
-        // Restore Bloom state
-        if (bloomPass) {
-            bloomPass->SetEnabled(bloomWasEnabled);
-        }
-        
+        RunPost(screenProbeReady_ && screenProbes_ ? screenProbes_->Config().DebugView : 0, static_cast<uint32_t>(originalFBO_), storedViewport_[2], storedViewport_[3]);
+
         // Clean up texture bindings to prevent interference with next frame
         for (int i = 0; i < 8; ++i) {
             glActiveTexture(GL_TEXTURE0 + i);
@@ -1911,6 +1888,82 @@ void SceneRenderer::FinishFrame() {
     afterSpan_.End();
 }
 
+
+void SceneRenderer::RunPost(int giView, uint32_t framebuffer, int width, int height) {
+    // Temporarily disable Bloom when debug mode is active
+    auto* bloomPass       = postProcessPipeline_->GetPass<BloomPass>();
+    bool  bloomWasEnabled = bloomPass ? bloomPass->IsEnabled() : false;
+    // (The probes' views that are colours, not light: the same from frame to frame, whatever the
+    // exposure does.)
+    const bool colours = giView > 0 && !ScreenProbeGather::ViewIsLight(giView);
+    if (auto* tone = postProcessPipeline_->GetPass<TonemappingPass>()) tone->SetFixedExposure(colours ? 1.0f : 0.0f);
+    if (bloomPass && (debugMode_ > 0 || colours)) bloomPass->SetEnabled(false);
+    postProcessPipeline_->Marks = giMarks_.On ? &giMarks_ : nullptr;
+    postProcessPipeline_->Execute(hdrColorTexture_, 0, framebuffer, width, height);
+    if (bloomPass) bloomPass->SetEnabled(bloomWasEnabled);
+}
+
+void SceneRenderer::ResetGi() {
+    voxelLighting_.reset();
+    if (screenProbes_) screenProbes_->ResetHistory();
+}
+
+bool SceneRenderer::DrawProbeViews(const std::vector<int>& views, const std::function<void(int view, std::vector<uint8_t> pixels, int w, int h)>& shown) {
+    if (!screenProbeReady_ || !screenProbes_ || !postProcessPipeline_ || !postProcessEnabled_ || hdrColorTexture_ == 0 || !gbuffer_) return false;
+    GLint viewport[4], framebuffer = 0, format = 0, pack = 4;
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &pack);
+    const int w = storedViewport_[2], h = storedViewport_[3];
+    // The frame's own light put aside, and a target the size of the window.
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, hdrColorTexture_);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
+    GLuint made[2] = {0, 0}, target = 0;
+    glGenTextures(2, made);
+    glBindTexture(GL_TEXTURE_2D, made[0]);
+    glTexStorage2D(GL_TEXTURE_2D, 1, static_cast<GLenum>(format), screenWidth_, screenHeight_);
+    glBindTexture(GL_TEXTURE_2D, made[1]);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glGenFramebuffers(1, &target);
+    glBindFramebuffer(GL_FRAMEBUFFER, target);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, made[1], 0);
+    const auto copy = [&](uint32_t from, uint32_t to) { glCopyImageSubData(from, GL_TEXTURE_2D, 0, 0, 0, 0, to, GL_TEXTURE_2D, 0, 0, 0, 0, screenWidth_, screenHeight_, 1); };
+    copy(hdrColorTexture_, made[0]);
+
+    ScreenProbeGather::Inputs in;
+    in.Depth = gbuffer_->GetDepthTexture(), in.Normal = gbuffer_->GetNormalTexture(), in.Moved = gbuffer_->GetMovedTexture();
+    in.View = sceneData_.ViewMatrix, in.Projection = sceneData_.ProjectionMatrix;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    for (int view : views) {
+        const uint32_t drawn = screenProbes_->DrawView(in, made[0], probeGiTexture_, temporalResolveOn_ && temporalResolve_ ? temporalResolve_->GetMemory() : 0, view, voxelLighting_.get());
+        if (!drawn) continue;
+        if (StageDump::Active()) {
+            StageDump::Write(("view_" + std::string(view < 10 ? "0" : "") + std::to_string(view)).c_str(), drawn, GL_TEXTURE_2D, 0, 3);
+            if (view == 16) StageDump::Write("spread", drawn, GL_TEXTURE_2D, 3, 1);
+        }
+        copy(drawn, hdrColorTexture_);
+        RunPost(view, target, w, h);
+        std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 3);
+        glBindFramebuffer(GL_FRAMEBUFFER, target);
+        glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+        shown(view, std::move(pixels), w, h);
+    }
+    copy(made[0], hdrColorTexture_);
+
+    glPixelStorei(GL_PACK_ALIGNMENT, pack);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(framebuffer));
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    glDeleteFramebuffers(1, &target);
+    glDeleteTextures(2, made);
+    for (int i = 0; i < 16; ++i) {
+        glActiveTexture(GL_TEXTURE0 + i);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    return true;
+}
 
 namespace {
 // A submission whose mesh knows the box its vertices lie in: the sphere round that box, placed by
