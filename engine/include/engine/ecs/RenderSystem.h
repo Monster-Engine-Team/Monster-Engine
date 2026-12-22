@@ -54,6 +54,7 @@ class RenderSystem {
    private:
     RenderSystem() = delete;
     static bool initialized_;
+    static bool sunFromScene_;  // the renderer has the directional light of a scene
 
     // Instancing cache - reused each frame to avoid allocations
     using InstanceBatchMap =

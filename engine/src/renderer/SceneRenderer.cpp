@@ -2381,6 +2381,10 @@ void SceneRenderer::ClearDirectionalLight() {
     sceneData_.LightSpaceMatrix  = Matrix4(1.0f);
 }
 
+uint32_t SceneRenderer::GetSceneDepthTexture() const {
+    return gbufferDrawn_ && gbuffer_ ? gbuffer_->GetDepthTexture() : 0;
+}
+
 SceneRenderer::DirectionalLightData SceneRenderer::GetDirectionalLight() const {
     return sceneData_.directional_light;
 }

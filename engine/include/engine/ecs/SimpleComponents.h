@@ -193,6 +193,15 @@ struct DirectionalLightComponent {
     DirectionalLightComponent(const DirectionalLightComponent&) = default;
 };
 
+// ==================== Sky Component ====================
+// A clear day's sky over the scene, and its light on everything. The sun is the scene's
+// directional light: turn it and the hour changes.
+struct SkyComponent {
+    bool    Enabled = true;
+    float   Haze    = 0.05f;               // 0.02 very clear, 0.05 clear, 0.2 hazy
+    Vector3 Ground{0.2f, 0.2f, 0.2f};      // the colour of the land under the horizon
+};
+
 // ==================== Camera Component ====================
 // Looks along the entity's forward. The scene draws through the first active one, unless code set
 // a camera with Scene::SetActiveCamera.

@@ -16,6 +16,7 @@
 #include "engine/ecs/Scene.h"
 #include "engine/ecs/SimpleComponents.h"
 #include "engine/ecs/SkinnedModelComponent.h"
+#include "engine/ecs/SkySystem.h"
 #include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/AutoLod.h"
 #include "engine/renderer/InstancedMesh.h"
@@ -33,6 +34,7 @@
 namespace se {
 
 bool                             RenderSystem::initialized_ = false;
+bool                             RenderSystem::sunFromScene_ = false;
 RenderSystem::InstanceBatchMap   RenderSystem::instanceBatches_;
 RenderSystem::InstancedMeshCache RenderSystem::instancedMeshCache_;
 uint32_t                         RenderSystem::lastBatchCount_       = 0;
@@ -161,6 +163,7 @@ void RenderSystem::Shutdown() {
     if (!initialized_) return;
 
     SE_LOG_INFO("Shutting down RenderSystem");
+    SkySystem::Shutdown();
     instanceBatches_.clear();
     instancedMeshCache_.clear();
     instancedMaterial_.reset();
@@ -191,6 +194,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
     SceneRenderer& sceneRenderer = ServiceLocator::Get().GetSceneRenderer();
 
     // Configure lighting from scene entities (only if entities exist)
+    bool lit       = false;
     auto lightView = scene.GetAllEntitiesWith<TransformComponent, DirectionalLightComponent>();
     for (auto entity : lightView) {
         auto& transform = lightView.get<TransformComponent>(entity);
@@ -209,8 +213,13 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         lightData.CastShadows = light.CastShadows;
         lightData.Active      = true;
         sceneRenderer.SetDirectionalLight(lightData);
+        lit = true;
         break;  // Only use first enabled light
     }
+    // The sun of the scene drawn before does not stay; one that code gave the renderer does.
+    if (sunFromScene_ && !lit) sceneRenderer.ClearDirectionalLight();
+    sunFromScene_ = lit;
+    SkySystem::Apply(scene, sceneRenderer);
 
     // Begin frame rendering (binds HDR FBO if post-process is enabled)
     sceneRenderer.BeginFrame();

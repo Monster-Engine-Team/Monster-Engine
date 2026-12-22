@@ -117,6 +117,12 @@ void RegisterEngineComponents(ComponentRegistry& r) {
         .Field("enabled", &DirectionalLightComponent::Enabled)
         .Field("castShadows", &DirectionalLightComponent::CastShadows);
 
+    r.Register<SkyComponent>("Sky")
+        .Category("Rendering")
+        .Field("enabled", &SkyComponent::Enabled)
+        .Field("haze", &SkyComponent::Haze).Range(0, 1).Step(0.005f)
+        .Field("ground", &SkyComponent::Ground).Color();
+
     r.Register<CameraComponent>("Camera")
         .Category("Rendering")
         .Field("fieldOfView", &CameraComponent::FieldOfView).Range(1, 90).Step(0.25f)
