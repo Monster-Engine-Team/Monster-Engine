@@ -337,8 +337,6 @@ bool SceneFile::Read(Scene& scene, std::string_view text, std::string* error,
                 (type->behaviour ? behaviours : data).push_back({made[i], type, &c.value});
                 continue;
             }
-            SE_LOG_WARN("SceneFile: '{}' has a component of an unknown type, {}. It is kept.",
-                        Text(list[i]["name"]), Text(c.name));
             rapidjson::StringBuffer                    json;
             rapidjson::Writer<rapidjson::StringBuffer> w(json);
             c.value.Accept(w);
@@ -388,8 +386,16 @@ bool SceneFile::Load(Scene& scene, const fs::path& path, std::string* error,
     if (!in) return Fail(error, "cannot read " + path.string());
     std::stringstream text;
     text << in.rdbuf();
-    std::string why;
+    std::string         why;
+    std::vector<Entity> own;
+    if (!entities) entities = &own;
     if (!Read(scene, text.str(), &why, entities)) return Fail(error, path.string() + ": " + why);
+    for (Entity& entity : *entities) {
+        if (!entity.HasComponent<UnknownComponents>()) continue;
+        for (const auto& unknown : entity.GetComponent<UnknownComponents>().list)
+            SE_LOG_WARN("{}: '{}' has a component of an unknown type, {}. It is kept.", path.string(),
+                        entity.GetComponent<NameComponent>().Name, unknown.name);
+    }
     return true;
 }
 

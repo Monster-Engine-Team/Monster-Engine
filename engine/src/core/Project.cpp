@@ -122,6 +122,24 @@ fs::path ProgramDir() {
 #endif
 }
 
+bool Write(const fs::path& file, const ProjectInfo& info, std::string* error) {
+    rapidjson::StringBuffer                          json;
+    rapidjson::PrettyWriter<rapidjson::StringBuffer> w(json);
+    w.SetIndent(' ', 2);
+    w.StartObject();
+    w.Key("format"), w.Int(kFormat);
+    w.Key("name"), w.String(info.name.c_str());
+    w.Key("engine"), w.String(info.engineVersion.c_str());
+    w.Key("startScene"), w.String(info.startScene.c_str());
+    w.EndObject();
+
+    std::ofstream out(file, std::ios::binary);
+    out << json.GetString() << '\n';
+    out.close();
+    if (!out) return Fail(error, "cannot write " + file.string());
+    return true;
+}
+
 }  // namespace
 
 bool Project::Create(const fs::path& dir, const ProjectInfo& info, std::string* error) {
@@ -132,30 +150,27 @@ bool Project::Create(const fs::path& dir, const ProjectInfo& info, std::string* 
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
         if (it->path().extension() == kExtension)
             return Fail(error, "the folder already holds a project: " + dir.string());
-    for (const char* sub : {"assets/maps", "src"}) {
+    for (const char* sub : {"assets/scenes", "src"}) {
         fs::create_directories(dir / sub, ec);
         if (ec) return Fail(error, "cannot create " + (dir / sub).string() + ": " + ec.message());
     }
 
-    rapidjson::StringBuffer                          json;
-    rapidjson::PrettyWriter<rapidjson::StringBuffer> w(json);
-    w.SetIndent(' ', 2);
-    w.StartObject();
-    w.Key("format"), w.Int(kFormat);
-    w.Key("name"), w.String(info.name.c_str());
-    w.Key("engine"), w.String(info.engineVersion.empty() ? SIMPLEENGINE_VERSION_STRING
-                                                         : info.engineVersion.c_str());
-    w.Key("startScene"), w.String(info.startScene.c_str());
-    w.EndObject();
-
-    const fs::path file = dir / (info.name + kExtension);
-    std::ofstream  out(file, std::ios::binary);
-    out << json.GetString() << '\n';
-    out.close();
-    if (!out) return Fail(error, "cannot write " + file.string());
+    ProjectInfo written = info;
+    if (written.engineVersion.empty()) written.engineVersion = SIMPLEENGINE_VERSION_STRING;
+    if (!Write(dir / (info.name + kExtension), written, error)) return false;
 
     if (!fs::exists(dir / ".gitignore", ec))
         std::ofstream(dir / ".gitignore", std::ios::binary) << "build/\nsaved/\n";
+    return true;
+}
+
+bool Project::SetStartScene(const std::string& scene, std::string* error) {
+    if (!IsOpen()) return Fail(error, "no project is open");
+    ProjectInfo info = S().info;
+    info.startScene    = scene;
+    info.engineVersion = SIMPLEENGINE_VERSION_STRING;
+    if (!Write(S().root / (info.name + kExtension), info, error)) return false;
+    S().info = std::move(info);
     return true;
 }
 

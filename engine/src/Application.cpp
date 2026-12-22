@@ -303,8 +303,11 @@ int Application::Run() {
         window_->SwapBuffers();
 
         if (window_->ShouldClose()) {
-            Close();
-            break;
+            if (!may_close_ || may_close_()) {
+                Close();
+                break;
+            }
+            glfwSetWindowShouldClose(window_->GetNativeWindow(), GLFW_FALSE);
         }
     }
 
@@ -339,7 +342,7 @@ bool Application::OnWindowMinimize(const WindowMinimizeEvent& e) {
 }
 
 bool Application::OnWindowClose(const WindowCloseEvent& e) {
-    Close();
+    if (!may_close_) Close();  // (else the main loop asks, at the end of the frame)
     return false;
 }
 

@@ -4,7 +4,7 @@
  *
  *   MyGame/
  *     MyGame.mstproj   name, engine version, first scene (JSON)
- *     assets/          the game's maps, models, materials
+ *     assets/          the game's scenes, models, materials
  *     src/             the game's code
  *     saved/           this machine only: cache, logs, layout, key bindings (not in git)
  *
@@ -30,7 +30,7 @@ class Project {
    public:
     static constexpr const char* kExtension = ".mstproj";
 
-    // Makes the folder `dir` a new project: the file, assets/maps, src and a .gitignore. Fails if
+    // Makes the folder `dir` a new project: the file, assets/scenes, src and a .gitignore. Fails if
     // the name is not a letter followed by letters, digits or '_', or if `dir` holds a project.
     static bool Create(const std::filesystem::path& dir, const ProjectInfo& info,
                        std::string* error = nullptr);
@@ -45,6 +45,9 @@ class Project {
 
     // Opens the project given as "--project <path>". True if there is none to open.
     static bool OpenFromArgs(int argc, char** argv, std::string* error = nullptr);
+
+    // Writes the open project's file with another first scene.
+    static bool SetStartScene(const std::string& scene, std::string* error = nullptr);
 
     static void Close();
     static bool IsOpen();

@@ -49,6 +49,16 @@ auto& bus      = app.GetEventBus();                        // see Events page
 app.Close();                                               // quit after this frame
 ```
 
+To ask before the window closes, in a tool with unsaved work:
+
+```cpp
+app.SetCloseGuard([this] {
+    if (!unsaved_) return true;
+    ask_ = true;           // show the question; its answer calls app.Close()
+    return false;
+});
+```
+
 ## Time
 
 ```cpp

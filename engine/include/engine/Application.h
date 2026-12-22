@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -36,6 +37,12 @@ class Application {
 
     int  Run();
     void Close();
+
+    // Asked when the user closes the window; false keeps it open. For a tool with unsaved work,
+    // which asks first and then calls Close.
+    void SetCloseGuard(std::function<bool()> mayClose) {
+        may_close_ = std::move(mayClose);
+    }
 
     template <typename T>
     void PushLayer() {
@@ -94,6 +101,8 @@ class Application {
 
     std::vector<std::unique_ptr<Layer>> layer_stack_;
     unsigned int                        layer_insert_index_ = 0;
+
+    std::function<bool()> may_close_;
 
     bool running_   = false;
     bool minimized_ = false;

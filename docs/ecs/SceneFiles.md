@@ -32,7 +32,7 @@ if (!SceneFile::Load(*level, "assets/scenes/level1.mstscene", &error)) SE_LOG_ER
 }
 ```
 
-A field that is missing gets its default. A component of an unknown type is kept and written back.
+A field that is missing gets its default. A component of an unknown type is kept and written back; `Load` logs a warning.
 
 ## Your own components
 
