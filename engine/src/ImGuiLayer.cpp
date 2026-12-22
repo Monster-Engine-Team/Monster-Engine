@@ -4,6 +4,7 @@
 #include <imgui.h>
 
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 #include "backends/imgui_impl_glfw.h"
 #include "engine/gfx/VkGl.h"
 #include "backends/imgui_impl_opengl3.h"
@@ -33,8 +34,8 @@ void ImGuiLayer::OnAttach() {
     ImGuiIO& io = ImGui::GetIO();
     (void)io;
 
-    // Use per-application ini file (e.g., assets/imgui_map_editor.ini)
-    iniFilePath_ = "assets/imgui_" + appName_ + ".ini";
+    // One layout file per application, in the project when there is one
+    iniFilePath_ = (Project::IsOpen() ? Project::SavedDir() : std::filesystem::path("assets")).string() + "/imgui_" + appName_ + ".ini";
     io.IniFilename = iniFilePath_.c_str();
     SE_LOG_INFO("ImGui ini file: {}", iniFilePath_);
 

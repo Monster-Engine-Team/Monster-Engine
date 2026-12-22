@@ -16,7 +16,8 @@
  *
  * Open maps the file into memory (no copy: what the GPU is given can come straight from it).
  *
- * Where: SE_CACHE_DIR, else "cache/derived" under the working directory. SE_CACHE=0 turns it off
+ * Where: SE_CACHE_DIR, else "saved/cache" in the open project, else "cache/derived" under the
+ * working directory. SE_CACHE=0 turns it off
  * (every read a miss, nothing written); SE_CACHE=refresh reads nothing and writes everything.
  */
 #include <atomic>
@@ -92,7 +93,7 @@ class DiskCache {
     static Mode                  GetMode();
     static void                  SetMode(Mode mode);  // (tests; otherwise from SE_CACHE)
     static std::filesystem::path Dir();
-    static void                  SetDir(const std::filesystem::path& dir);  // (tests; otherwise SE_CACHE_DIR or cache/derived)
+    static void                  SetDir(const std::filesystem::path& dir);  // (tests)
     static std::filesystem::path PathFor(const char* kind, uint32_t version, uint64_t key);
 
     static CacheBlob Open(const char* kind, uint32_t version, uint64_t key);

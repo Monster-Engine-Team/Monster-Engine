@@ -1,6 +1,7 @@
 #include "engine/ui/native/font/UIFont.h"
 #include "engine/ui/native/font/UIFontManager.h"
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -30,7 +31,7 @@ bool UIFont::Load() {
         return false;
     }
     
-    FT_Error error = FT_New_Face(ftLib, fontPath_.c_str(), 0, &ftFace_);
+    FT_Error error = FT_New_Face(ftLib, ResolveAsset(fontPath_).string().c_str(), 0, &ftFace_);
     if (error == FT_Err_Unknown_File_Format) {
         SE_LOG_ERROR("[UIFont] Unsupported font format: {}", fontPath_);
         return false;

@@ -9,6 +9,7 @@
 #include "commands/EntityCommands.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 #include "engine/input/InputManager.h"
 
 namespace mst {
@@ -37,6 +38,9 @@ void MapEditorLayer::OnAttach() {
     
     SetupEventHandlers();
     
+    const std::string& start = se::Project::Info().startScene;
+    if (!start.empty()) context_->GetDocument().Open((se::Project::Root() / start).string());
+
     SE_LOG_INFO("MapEditorLayer: Initialized with new architecture");
 }
 

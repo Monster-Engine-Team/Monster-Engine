@@ -2,6 +2,8 @@
 
 All build with the engine (`cmake --build build --config RelWithDebInfo --target <name>`). Run from `build\tools\<name>` so the copied `assets/` folder is found.
 
+The three editors take `--project <folder>` to work in a [project](core/Project.md). `map_editor` then opens its start scene.
+
 | Target | What it edits | Files |
 |--------|---------------|-------|
 | `map_editor` | Levels: place meshes and models, materials, colliders, sun, player start. | `.mstmap`, `.mstmat` |

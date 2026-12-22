@@ -7,6 +7,7 @@
 #include <gtc/type_ptr.hpp>
 
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 
 namespace se {
 
@@ -126,7 +127,7 @@ int ComputeShader::GetUniformLocation(const std::string& name) const {
 std::shared_ptr<ComputeShader> ComputeShader::CreateFromFile(const std::string& path) {
     SE_LOG_INFO("Loading compute shader from: {}", path);
     
-    std::ifstream file(path);
+    std::ifstream file(ResolveAsset(path));
     if (!file.is_open()) {
         SE_LOG_ERROR("Failed to open compute shader file: {}", path);
         return nullptr;

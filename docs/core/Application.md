@@ -80,7 +80,7 @@ A job on `LoadJobs()` must not wait for another job on it: the pool fills with w
 
 ## Disk cache
 
-Work done once from a source file (decoded textures, mesh LODs, shader programs) goes to `cache/derived`.
+Work done once from a source file (decoded textures, mesh LODs, shader programs) goes to `cache/derived`, or `saved/cache` in an open [project](Project.md).
 Key = hash of everything the result depends on. Change the source, get a new key.
 
 ```cpp

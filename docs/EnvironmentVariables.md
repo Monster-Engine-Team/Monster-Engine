@@ -54,5 +54,5 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | Variable | Default | Values |
 |----------|---------|--------|
 | `SE_CACHE` | on | `0`/`off`: no disk cache. `refresh`: rebuild all |
-| `SE_CACHE_DIR` | `cache/derived` | folder |
+| `SE_CACHE_DIR` | `cache/derived`, or `saved/cache` in a [project](core/Project.md) | folder |
 | `SE_CONSOLE_OPEN` | off | `1`: console open at start |

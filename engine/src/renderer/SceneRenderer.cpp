@@ -19,6 +19,7 @@
 
 #include "engine/Log.h"
 #include "engine/ShaderPreprocessor.h"
+#include "engine/core/Project.h"
 #include "engine/debug/FrameProfiler.h"
 #include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/ClusterRenderer.h"
@@ -4738,9 +4739,8 @@ void SceneRenderer::InitSkybox() {
     if (skyboxInitialized_) return;
     
     namespace fs = std::filesystem;
-    fs::path assetsPath = fs::current_path() / "assets";
-    fs::path vertPath = assetsPath / "shaders" / "environment" / "skybox.vert";
-    fs::path fragPath = assetsPath / "shaders" / "environment" / "skybox.frag";
+    fs::path vertPath = ResolveAsset("assets/shaders/environment/skybox.vert");
+    fs::path fragPath = ResolveAsset("assets/shaders/environment/skybox.frag");
     
     if (!fs::exists(vertPath) || !fs::exists(fragPath)) {
         SE_LOG_WARN("[Skybox] Shaders not found, skybox disabled");

@@ -4,6 +4,7 @@
 #include <gtc/type_ptr.hpp>
 
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 #include "engine/resources/MaterialManager.h"
 
 namespace mst {
@@ -22,9 +23,8 @@ EditorGrid::~EditorGrid() {
 }
 
 void EditorGrid::LoadShader() {
-    fs::path assetsPath = fs::current_path() / "assets";
-    fs::path vertPath = assetsPath / "shaders" / "utility" / "grid.vert";
-    fs::path fragPath = assetsPath / "shaders" / "utility" / "grid.frag";
+    fs::path vertPath = se::ResolveAsset("assets/shaders/utility/grid.vert");
+    fs::path fragPath = se::ResolveAsset("assets/shaders/utility/grid.frag");
 
     if (!fs::exists(vertPath) || !fs::exists(fragPath)) {
         SE_LOG_ERROR("EditorGrid: Grid shaders not found at {}", vertPath.string());

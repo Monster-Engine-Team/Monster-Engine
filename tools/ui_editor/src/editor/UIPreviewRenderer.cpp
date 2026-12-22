@@ -3,6 +3,7 @@
 #include <sstream>
 
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 #include "core/UIWidgetTree.h"
 
 namespace ued {
@@ -42,7 +43,7 @@ void UIPreviewRenderer::Initialize(int width, int height) {
         }
         
         // Load default font for preview
-        if (!Rml::LoadFontFace("assets/fonts/LatoLatin-Regular.ttf")) {
+        if (!Rml::LoadFontFace(se::ResolveAsset("assets/fonts/LatoLatin-Regular.ttf").string())) {
             SE_LOG_WARN("UIPreviewRenderer: Could not load LatoLatin-Regular.ttf, trying system font");
             // Try a Windows system font as fallback
             Rml::LoadFontFace("C:/Windows/Fonts/arial.ttf");

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <glad/glad.h>
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 #include "engine/core/ServiceLocator.h"
 #include "engine/core/Time.h"
 #include "engine/debug/FrameProfiler.h"
@@ -68,15 +69,8 @@ void RenderSystem::EnsureInstancedMaterial() {
 
     namespace fs = std::filesystem;
 
-    // Try to find assets folder relative to current working directory
-    fs::path assetsPath = fs::current_path() / "assets";
-    if (!fs::exists(assetsPath)) {
-        SE_LOG_ERROR("Cannot find assets folder at: {}", assetsPath.string());
-        return;
-    }
-
-    fs::path vertPath = assetsPath / "shaders" / "core" / "instanced.vert";
-    fs::path fragPath = assetsPath / "shaders" / "core" / "instanced.frag";
+    fs::path vertPath = ResolveAsset("assets/shaders/core/instanced.vert");
+    fs::path fragPath = ResolveAsset("assets/shaders/core/instanced.frag");
 
     if (!fs::exists(vertPath) || !fs::exists(fragPath)) {
         SE_LOG_ERROR("Instanced shaders not found at: {}", vertPath.string());
@@ -103,14 +97,8 @@ void RenderSystem::EnsureModelMaterial() {
 
     namespace fs = std::filesystem;
 
-    fs::path assetsPath = fs::current_path() / "assets";
-    if (!fs::exists(assetsPath)) {
-        SE_LOG_ERROR("Cannot find assets folder at: {}", assetsPath.string());
-        return;
-    }
-
-    fs::path vertPath = assetsPath / "shaders" / "core" / "model.vert";
-    fs::path fragPath = assetsPath / "shaders" / "core" / "model.frag";
+    fs::path vertPath = ResolveAsset("assets/shaders/core/model.vert");
+    fs::path fragPath = ResolveAsset("assets/shaders/core/model.frag");
 
     if (!fs::exists(vertPath) || !fs::exists(fragPath)) {
         SE_LOG_ERROR("Model shaders not found at: {}", vertPath.string());
@@ -137,14 +125,8 @@ void RenderSystem::EnsureSkinnedMaterial() {
 
     namespace fs = std::filesystem;
 
-    fs::path assetsPath = fs::current_path() / "assets";
-    if (!fs::exists(assetsPath)) {
-        SE_LOG_ERROR("Cannot find assets folder at: {}", assetsPath.string());
-        return;
-    }
-
-    fs::path vertPath = assetsPath / "shaders" / "core" / "skinned_model.vert";
-    fs::path fragPath = assetsPath / "shaders" / "core" / "skinned_model.frag";
+    fs::path vertPath = ResolveAsset("assets/shaders/core/skinned_model.vert");
+    fs::path fragPath = ResolveAsset("assets/shaders/core/skinned_model.frag");
 
     if (!fs::exists(vertPath) || !fs::exists(fragPath)) {
         SE_LOG_ERROR("Skinned model shaders not found at: {}", vertPath.string());
