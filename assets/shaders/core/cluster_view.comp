@@ -56,7 +56,7 @@ void main() {
     uvec2         e    = seVisible[i];
     SeClusterCopy copy = seClusterCopies[e.x];
     SeCluster     c    = seClusters[e.y];
-    if (seMerged[copy.mesh.w + (c.packed & 0xFFFFFu)] == 0u) return;
+    if (seMerged[copy.mesh.w + (c.bits & 0xFFFFFu)] == 0u) return;
     vec4 at = copy.sphere;
     if ((copy.mesh.z >> 1u) == 0u) {  // (a skinned cluster is where its pose puts it: only the copy is culled)
         float s = max(length(copy.world[0].xyz), max(length(copy.world[1].xyz), length(copy.world[2].xyz)));

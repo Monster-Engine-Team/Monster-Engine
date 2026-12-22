@@ -17,7 +17,7 @@ struct SeCluster {
     vec4 groupLodBounds;  // ... and its group's, for the error of what the group became
     vec2 errors;          // its own error, the group's simplified version's
     uint firstIndex;      // into seClusterIndices
-    uint packed;          // triangles << 24 | its level << 20 | the material list (bucket) it is drawn in
+    uint bits;            // triangles << 24 | its level << 20 | the material list (bucket) it is drawn in
 };
 struct SeClusterCopy {
     mat4  world;
@@ -74,16 +74,16 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
     uint      at    = seClusterDraws[uClusterBucket] + 2u * seClusterPlace();
     uint      copy  = seClusterDraws[at];
     SeCluster c     = seClusters[seClusterDraws[at + 1u]];
-    uint      tris  = c.packed >> 24u;
+    uint      tris  = c.bits >> 24u;
     uint      corner = uClusters == 2 ? uint(gl_VertexID) & 511u : uint(gl_VertexID);
     uvec4     g     = floatBitsToUint(c.groupLodBounds);
-    seClusterViz    = uvec4(seClusterDraws[at + 1u], corner / 3u, g.x * 73856093u ^ g.y * 19349663u ^ g.z * 83492791u ^ g.w, (c.packed >> 20u) & 15u);
+    seClusterViz    = uvec4(seClusterDraws[at + 1u], corner / 3u, g.x * 73856093u ^ g.y * 19349663u ^ g.z * 83492791u ^ g.w, (c.bits >> 20u) & 15u);
     world           = seClusterCopies[copy].world;
 #ifdef SE_CLUSTER_SURFACE
-    if (uClusterSurface == 1) seClusterSurface = seClusterSurfaces[seClusterCopies[copy].mesh.w + (c.packed & 0xFFFFFu)];
+    if (uClusterSurface == 1) seClusterSurface = seClusterSurfaces[seClusterCopies[copy].mesh.w + (c.bits & 0xFFFFFu)];
 #endif
 #ifdef SE_CLUSTER_TINT
-    seClusterTint   = seClusterTints[seClusterCopies[copy].mesh.w + (c.packed & 0xFFFFFu)].rgb;
+    seClusterTint   = seClusterTints[seClusterCopies[copy].mesh.w + (c.bits & 0xFFFFFu)].rgb;
 #endif
     seClusterVertex = seClusterIndices[c.firstIndex + min(corner, 3u * tris - 1u)];
     SeClusterVertex x = seClusterVertices[seClusterVertex];
