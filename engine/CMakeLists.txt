@@ -36,6 +36,9 @@ endif ()
 # ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 # ┃                 DEPENDENCY DIRECTORY SETUP              ┃
 # ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+# The engine as a DLL, so an editor and the game code it loads share one engine. Off: a static library.
+option(SE_ENGINE_SHARED "Build the engine as a shared library" OFF)
+
 set(third_party_dir third_party)
 set(spdlog_DIR ${third_party_dir}/spdlog)
 set(imgui_DIR ${third_party_dir}/imgui)
@@ -58,11 +61,30 @@ add_library(stb STATIC
 # ┃                 IMPORT EXTERNAL PROJECTS                ┃
 # ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
 add_subdirectory(${spdlog_DIR})
-add_subdirectory(${imgui_DIR})
-add_subdirectory(${imguizmo_DIR})
+if (SE_ENGINE_SHARED)
+    # Programs call these too, and they keep state (the ImGui context, GL's function pointers, GLFW's
+    # windows): one copy each, as DLLs. RmlUi, below, as well.
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(BUILD_SHARED_LIBS ON)
+    add_subdirectory(${imgui_DIR})
+    add_subdirectory(${glfw_DIR})
+    add_subdirectory(${glad_DIR})
+    unset(BUILD_SHARED_LIBS)
+    target_compile_definitions(glad PUBLIC GLAD_GLAPI_EXPORT PRIVATE GLAD_GLAPI_EXPORT_BUILD)
+    if (WIN32)
+        target_compile_definitions(ImGui PRIVATE "IMGUI_API=__declspec(dllexport)" INTERFACE "IMGUI_API=__declspec(dllimport)")
+    endif ()
+    # ImGuizmo exports through IMGUI_API, so it goes into ImGui's DLL.
+    target_sources(ImGui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/${imguizmo_DIR}/ImGuizmo.cpp)
+    add_library(ImGuizmo INTERFACE)
+    target_link_libraries(ImGuizmo INTERFACE ImGui)
+else ()
+    add_subdirectory(${imgui_DIR})
+    add_subdirectory(${imguizmo_DIR})
+    add_subdirectory(${glfw_DIR})
+    add_subdirectory(${glad_DIR})
+endif ()
 add_subdirectory(${imnodes_DIR})
-add_subdirectory(${glfw_DIR})
-add_subdirectory(${glad_DIR})
 add_subdirectory(${entt_DIR})
 add_subdirectory(${bullet_DIR})
 
@@ -93,7 +115,13 @@ add_library(Freetype::Freetype ALIAS freetype)
 # RmlUi Configuration
 set(RMLUI_NO_THIRDPARTY_CONTAINERS ON CACHE BOOL "" FORCE)
 set(RMLUI_FONT_ENGINE "freetype" CACHE STRING "" FORCE)
-add_subdirectory(${rmlui_DIR})
+if (SE_ENGINE_SHARED)
+    set(BUILD_SHARED_LIBS ON)
+    add_subdirectory(${rmlui_DIR})
+    unset(BUILD_SHARED_LIBS)
+else ()
+    add_subdirectory(${rmlui_DIR})
+endif ()
 
 # Assimp Configuration
 set(ASSIMP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -114,17 +142,35 @@ file(GLOB_RECURSE PROJECT_SRCS CONFIGURE_DEPENDS
 set(meshoptimizer_DIR ${third_party_dir}/meshoptimizer)
 file(GLOB MESHOPTIMIZER_SRCS "${CMAKE_CURRENT_SOURCE_DIR}/${meshoptimizer_DIR}/*.cpp")
 
-add_library(simple_engine STATIC
+if (SE_ENGINE_SHARED)
+    set(SE_ENGINE_LIBRARY SHARED)
+else ()
+    set(SE_ENGINE_LIBRARY STATIC)
+endif ()
+add_library(simple_engine ${SE_ENGINE_LIBRARY}
         ${PROJECT_SRCS}
         ${MESHOPTIMIZER_SRCS}
 )
+if (SE_ENGINE_SHARED)
+    # Every function is exported; data programs reach through the headers is marked SE_API (core/Api.h).
+    set_target_properties(simple_engine PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    target_compile_definitions(simple_engine PUBLIC SE_SHARED PRIVATE SE_ENGINE_BUILD)
+    if (MSVC)
+        # No _PchSym_ symbol in the precompiled header's object: the export list cannot hold its name.
+        target_compile_options(simple_engine PRIVATE /Yl-)
+    endif ()
+    # Delay loading is the DLL's own business, not that of the programs that link it.
+    set(SE_DELAYLOAD_SCOPE PRIVATE)
+else ()
+    set(SE_DELAYLOAD_SCOPE INTERFACE)
+endif ()
 
 # METIS 5.2.1 and the GKlib it runs on (both Apache 2.0, third_party/metis/LICENSE.txt): graph
 # partitioning for the cluster geometry's clusters and groups (renderer/ClusterMesh.h). Prebuilt
 # release libraries (/MD).
 set(metis_DIR ${CMAKE_CURRENT_SOURCE_DIR}/${third_party_dir}/metis)
 target_include_directories(simple_engine PRIVATE ${metis_DIR}/include)
-target_link_libraries(simple_engine PUBLIC ${metis_DIR}/lib/metis.lib ${metis_DIR}/lib/GKlib.lib)
+target_link_libraries(simple_engine PRIVATE ${metis_DIR}/lib/metis.lib ${metis_DIR}/lib/GKlib.lib)
 
 target_include_directories(simple_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -172,12 +218,35 @@ target_link_libraries(simple_engine PUBLIC
 # OpenAL32.dll is loaded the first time audio is used, so programs without sound run without it.
 # A program that plays sound calls se_copy_audio_runtime(<target>) to get the DLL beside it.
 if (MSVC)
-    target_link_options(simple_engine INTERFACE "/DELAYLOAD:$<TARGET_FILE_NAME:OpenAL>")
+    target_link_options(simple_engine ${SE_DELAYLOAD_SCOPE} "/DELAYLOAD:$<TARGET_FILE_NAME:OpenAL>")
     target_link_libraries(simple_engine PUBLIC delayimp)
 endif ()
 function(se_copy_audio_runtime target)
     add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:OpenAL> $<TARGET_FILE_DIR:${target}>)
+endfunction()
+
+# se_copy_engine_dlls(<target>): the engine's DLL and those it needs, beside the program. Does nothing
+# when the engine is a static library. Programs of one folder share the copy, so they can build at once.
+function(se_copy_engine_dlls target)
+    if (NOT SE_ENGINE_SHARED OR NOT WIN32)
+        return()
+    endif ()
+    get_filename_component(folder ${CMAKE_CURRENT_BINARY_DIR} NAME)
+    # (Not TARGET_FILE_DIR: the copy would wait for the program, which waits for the copy.)
+    get_property(configs GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    set(to ${CMAKE_CURRENT_BINARY_DIR}$<$<BOOL:${configs}>:/$<CONFIG>>)
+    set(copy copy_engine_dlls_${folder})
+    if (NOT TARGET ${copy})
+        add_custom_target(${copy}
+                COMMAND ${CMAKE_COMMAND} -E make_directory ${to}
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:simple_engine> $<TARGET_RUNTIME_DLLS:simple_engine> ${to}
+                COMMAND_EXPAND_LISTS
+                COMMENT "Copying the engine's DLLs to ${folder}")
+        add_dependencies(${copy} simple_engine)
+    endif ()
+    add_dependencies(${target} ${copy})
 endfunction()
 
 # Compile definitions every user of the engine needs
@@ -200,7 +269,7 @@ elseif (SE_VULKAN_SDK AND EXISTS "${SE_VULKAN_SDK}/Include/vulkan/vulkan.h")
     set(_vk "${SE_VULKAN_SDK}/Lib")
     target_compile_definitions(simple_engine PUBLIC SE_HAS_VULKAN=1)
     target_include_directories(simple_engine PRIVATE "${SE_VULKAN_SDK}/Include" ${rmlui_DIR}/Backends)
-    target_link_libraries(simple_engine PUBLIC
+    target_link_libraries(simple_engine PRIVATE
             "${_vk}/vulkan-1.lib"
             "$<IF:$<CONFIG:Debug>,${_vk}/glslangd.lib,${_vk}/glslang.lib>"
             "$<IF:$<CONFIG:Debug>,${_vk}/SPIRVd.lib,${_vk}/SPIRV.lib>"
@@ -210,7 +279,7 @@ elseif (SE_VULKAN_SDK AND EXISTS "${SE_VULKAN_SDK}/Include/vulkan/vulkan.h")
     # Loaded at the first Vulkan call, so a PC without a Vulkan driver still starts (on OpenGL).
     # 4199: a program that never draws (loco_tests) has no Vulkan import to delay.
     if (MSVC)
-        target_link_options(simple_engine INTERFACE "/DELAYLOAD:vulkan-1.dll" "/IGNORE:4199")
+        target_link_options(simple_engine ${SE_DELAYLOAD_SCOPE} "/DELAYLOAD:vulkan-1.dll" "/IGNORE:4199")
     endif ()
 else ()
     message(STATUS "Vulkan backend: off (no Vulkan SDK)")
@@ -240,6 +309,7 @@ target_link_libraries(ImGui PUBLIC
 # ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 # ┃            IMGUIZMO CONSUMER CONFIGURATION              ┃
 # ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+if (NOT SE_ENGINE_SHARED)
 target_include_directories(ImGuizmo PUBLIC
         ${imgui_DIR}
         ${glad_DIR}/include
@@ -252,6 +322,7 @@ target_link_libraries(ImGuizmo PUBLIC
         ${OPENGL_LIBRARIES}
         ${CMAKE_DL_LIBS}
 )
+endif ()
 
 # ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 # ┃            IMNODES CONSUMER CONFIGURATION              ┃

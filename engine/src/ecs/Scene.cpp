@@ -35,13 +35,14 @@ Scene::Scene(const std::string& name, const SceneSettings& settings) : name_(nam
 }
 
 Scene::~Scene() {
-    Clear();
-
-    // Shutdown ComponentSystem first (components may reference physics)
+    // ComponentSystem first: it calls OnDestroy on components the registry owns, so they must still
+    // exist, and so must physics, which they may reference.
     if (component_system_) {
         component_system_.reset();
         SE_LOG_INFO("Scene '{}' component system shutdown", name_);
     }
+
+    Clear();
 
     if (physics_system_) {
         physics_system_->Shutdown();

@@ -693,7 +693,7 @@ void voxWrite(vec3 p0, vec3 p1, vec3 p2, vec3 nv, vec3 albedo, vec3 glow) {
 const char* kVoxelizeHead = R"(
 layout(local_size_x = 128) in;
 struct Vtx { vec4 posU; vec4 normalV; vec4 tangent; };
-struct Clu { vec4 bounds; vec4 lodBounds; vec4 groupLodBounds; vec2 errors; uint firstIndex; uint packed; };
+struct Clu { vec4 bounds; vec4 lodBounds; vec4 groupLodBounds; vec2 errors; uint firstIndex; uint bits; };
 struct Cpy { mat4 world; uvec4 mesh; vec4 sphere; };
 layout(std430, binding = 0) readonly buffer VoxV { Vtx vtx[]; };
 layout(std430, binding = 1) readonly buffer VoxI { uint idx[]; };
@@ -710,9 +710,9 @@ void main() {
     uvec2 job = work[w];
     Clu   c   = clu[job.y];
     uint  t   = gl_LocalInvocationID.x;
-    if (t >= (c.packed >> 24u)) return;
+    if (t >= (c.bits >> 24u)) return;
     Cpy  cp     = cpy[job.x];
-    uint bucket = cp.mesh.w + (c.packed & 0xFFFFFu);
+    uint bucket = cp.mesh.w + (c.bits & 0xFFFFFu);
     vec4 albedo = mats[2u * bucket];
     if (albedo.a < 0.5) return;
     vec3 glow = mats[2u * bucket + 1u].rgb;

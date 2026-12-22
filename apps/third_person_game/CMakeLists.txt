@@ -21,6 +21,7 @@ target_link_libraries(third_person_game
         simple_engine
         ImGui
 )
+se_copy_engine_dlls(third_person_game)
 
 set(ASSETS_SOURCE_DIR "${CMAKE_SOURCE_DIR}/assets")
 

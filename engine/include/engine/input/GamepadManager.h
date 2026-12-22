@@ -12,10 +12,7 @@ class EventBus;
 
 class GamepadManager {
    public:
-    static GamepadManager& Get() {
-        static GamepadManager instance;
-        return instance;
-    }
+    static GamepadManager& Get();
 
     void Init(EventBus* eventBus = nullptr);
     void Shutdown();

@@ -56,10 +56,7 @@ struct InputActionMap {
 
 class InputManager {
    public:
-    static InputManager& Get() {
-        static InputManager instance;
-        return instance;
-    }
+    static InputManager& Get();
 
     void Init(EventBus* eventBus = nullptr);
     void Shutdown();

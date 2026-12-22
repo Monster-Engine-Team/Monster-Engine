@@ -49,6 +49,6 @@ class Input {
    private:
     static WindowHandle window_;
 
-    inline static std::unordered_map<KeyCode, KeyData> key_states_;
+    static std::unordered_map<KeyCode, KeyData> key_states_;
 };
 }  // namespace se

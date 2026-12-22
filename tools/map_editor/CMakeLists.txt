@@ -23,6 +23,7 @@ target_link_libraries(map_editor PRIVATE
     simple_engine
     ImGui
 )
+se_copy_engine_dlls(map_editor)
 
 # Copy assets from both global assets and local map_editor assets
 set(GLOBAL_ASSETS_DIR "${CMAKE_SOURCE_DIR}/assets")

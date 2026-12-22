@@ -60,7 +60,7 @@ struct Spv {
         for (size_t i = 5; i < w.size();) {
             const uint32_t op = w[i] & 0xFFFF, n = w[i] >> 16;
             if (n == 0) break;
-            const uint32_t* o = &w[i + 1];
+            const uint32_t* o = w.data() + i + 1;
             if (op == OpFunction) inFunction = true;
             if (inFunction) used.insert(o, o + n - 1);
             switch (op) {

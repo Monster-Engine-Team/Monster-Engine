@@ -20,6 +20,18 @@ cmake --build build --config RelWithDebInfo --target third_person_game
 
 Other targets: `animation_test`, `ssgi_test`, `crowd_sample`, `sponza_sample`, `map_editor`, `ui_editor`, `animation_editor`, `se_lod_tool`.
 
+## Engine as a DLL
+
+The engine is a static library. To build it as a DLL, so a program and the DLLs it loads share one engine, use a build folder of its own:
+
+```powershell
+cmake -S . -B build/dll -G "Visual Studio 17 2022" -A x64 -T v143,version=14.44 -DSE_ENGINE_SHARED=ON
+cmake --build build/dll --config RelWithDebInfo --target third_person_game
+```
+
+- Each program's `CMakeLists.txt` calls `se_copy_engine_dlls(<target>)`: it puts the DLLs beside the program, and does nothing in a static build.
+- Shared state goes in a `.cpp`. A static in a header gets one copy per module. Data that inline code in a header reads is marked `SE_API` (`engine/core/Api.h`).
+
 ## Run
 
 Each app copies `assets/` next to its project at build time. Run from there:
@@ -39,6 +51,7 @@ Wrong folder = no shaders = blank window. `SE_GFX=gl` forces OpenGL.
 add_executable(hello src/main.cpp)
 target_link_libraries(hello PUBLIC simple_engine)
 set_property(TARGET hello PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+se_copy_engine_dlls(hello)
 add_custom_command(TARGET hello POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "${CMAKE_CURRENT_BINARY_DIR}/assets")
 ```

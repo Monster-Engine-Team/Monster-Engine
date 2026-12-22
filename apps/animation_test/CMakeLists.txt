@@ -12,6 +12,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set_property(TARGET animation_test PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
 target_link_libraries(animation_test PUBLIC simple_engine)
+se_copy_engine_dlls(animation_test)
 
 target_compile_definitions(animation_test PUBLIC PROJECT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 

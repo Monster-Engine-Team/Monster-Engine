@@ -38,7 +38,7 @@ void main() {
     if (uPhase == 1 && seSeen[i] != 0u) return;
     uvec2         e    = seVisible[i];
     SeClusterCopy copy = seClusterCopies[e.x];
-    uint          packed0 = seClusters[e.y].packed;
+    uint          packed0 = seClusters[e.y].bits;
     bool          kept = true;
     if (uKnown == 1) {
         if ((copy.mesh.z >> 1u) != 0u) kept = inFront(copy.sphere.xyz, vec3(copy.sphere.w), mat4(1.0));  // (skinned: the copy's own sphere)

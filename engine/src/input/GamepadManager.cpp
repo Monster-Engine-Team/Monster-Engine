@@ -11,6 +11,11 @@ namespace se {
 
 static GamepadManager* s_Instance = nullptr;
 
+GamepadManager& GamepadManager::Get() {
+    static GamepadManager instance;
+    return instance;
+}
+
 void GamepadManager::Init(EventBus* eventBus) {
     if (initialized_) {
         SE_LOG_WARN("GamepadManager already initialized");
