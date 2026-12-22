@@ -1,0 +1,52 @@
+#pragma once
+/**
+ * EditorLayer.h - the editor's window: menus, toolbar, panels, status bar, shortcuts, and the
+ * questions it asks.
+ */
+#include <functional>
+#include <memory>
+
+#include "Editor.h"
+#include "engine/Layer.h"
+#include "panels/Panels.h"
+
+namespace mst {
+
+class EditorLayer : public se::Layer {
+   public:
+    EditorLayer() : Layer("Editor") {}
+
+    void OnAttach() override;
+    void OnDetach() override;
+    void OnUpdate(float dt) override;
+    void OnRender() override;
+    void OnImGuiRender() override;
+
+   private:
+    void Menus();
+    void Toolbar();
+    void StatusBar();
+    void DefaultLayout(unsigned dockspace);
+    void Shortcuts();
+    void Questions();
+    void Title();
+
+    void IfSaved(std::function<void()> then);  // asks about unsaved changes first
+    bool Save();
+    bool SaveAs();
+    void Play();
+    void Quit();
+
+    std::unique_ptr<ConsolePanel> console_;  // (first: it shows what the rest logs)
+    std::unique_ptr<Editor>       editor_;
+    HierarchyPanel                hierarchy_;
+    InspectorPanel                inspector_;
+    ViewportPanel                 viewport_;
+    ContentPanel                  content_;
+
+    std::function<void()> afterQuestion_;
+    bool        ask_ = false, about_ = false, resetLayout_ = false, focusViewport_ = false;
+    std::string title_;
+};
+
+}  // namespace mst

@@ -1,0 +1,471 @@
+#include "EditorLayer.h"
+
+#include <ImGuizmo.h>
+#include <Version.h>
+#include <imgui_internal.h>
+
+#include "ProjectList.h"
+#include "engine/Application.h"
+#include "engine/Log.h"
+#include "engine/core/Project.h"
+#include "engine/debug/DebugTools.h"
+#include "engine/ecs/SceneFile.h"
+#include "engine/ecs/SimpleComponents.h"
+#include "engine/gfx/VkGl.h"
+#include "engine/input/InputManager.h"
+#include "engine/ui/ImGuiTheme.h"
+
+namespace fs = std::filesystem;
+
+namespace mst {
+
+void EditorLayer::OnAttach() {
+    console_ = std::make_unique<ConsolePanel>();
+    editor_  = std::make_unique<Editor>();
+#if SE_ENABLE_DEBUG_TOOLS
+    se::debug::DebugToolsManager::Get().SetVisible(false);  // (its windows would cover the panels)
+#endif
+    editor_->game.LoadAtStart();
+    editor_->openScene = [this](const fs::path& path) {
+        IfSaved([this, path] {
+            std::string error;
+            if (!editor_->document.Open(path, &error)) SE_LOG_ERROR("{}", error);
+        });
+    };
+
+    const std::string start = se::Project::Info().startScene;
+    std::error_code   ec;
+    std::string       error;
+    if (!start.empty() && fs::exists(FromUtf8(start), ec) &&
+        !editor_->document.Open(FromUtf8(start), &error))
+        SE_LOG_ERROR("{}", error);
+
+    se::Application::Get().SetCloseGuard([this] {
+        if (!editor_->document.Unsaved()) return true;
+        Quit();
+        return false;
+    });
+    // A project of an older engine is this one's from now on.
+    if (OlderVersion(se::Project::Info().engineVersion, SIMPLEENGINE_VERSION_STRING) &&
+        !se::Project::SetStartScene(se::Project::Info().startScene, &error))
+        SE_LOG_ERROR("{}", error);
+    se::Logger()->info("Project '{}' open", se::Project::Info().name);
+}
+
+void EditorLayer::OnDetach() {
+    // The scenes go while the game's code is still there.
+    if (editor_) editor_->document.LetGo();
+    editor_.reset();
+    console_.reset();
+}
+
+void EditorLayer::OnUpdate(float dt) {
+    editor_->game.Update(editor_->document);
+    if (auto next = std::exchange(editor_->next, nullptr)) next();
+    Title();
+    // The game hears the keys only while its picture has the focus.
+    auto&      input      = se::InputManager::Get();
+    const bool suppressed = input.IsInputSuppressed();
+    if (editor_->document.Playing() && !viewport_.Focused()) input.SetInputSuppressed(true);
+    editor_->document.Update(dt);
+    input.SetInputSuppressed(suppressed);
+}
+
+void EditorLayer::OnRender() {
+    viewport_.Render(*editor_);
+}
+
+void EditorLayer::Title() {
+    const auto& document = editor_->document;
+    std::string title    = se::Project::Info().name + " - " + document.Name() +
+                        (document.Unsaved() ? "*" : "") + " - Monster Editor";
+    if (title == title_) return;
+    title_ = title;
+    glfwSetWindowTitle(se::Application::Get().GetWindow().GetNativeWindow(), title_.c_str());
+}
+
+// ---- files
+
+void EditorLayer::IfSaved(std::function<void()> then) {
+    editor_->next = [this, then = std::move(then)] {
+        editor_->document.Stop();
+        if (!editor_->document.Unsaved()) {
+            then();
+            return;
+        }
+        afterQuestion_ = then;
+        ask_           = true;
+    };
+}
+
+bool EditorLayer::Save() {
+    if (editor_->document.Path().empty()) return SaveAs();
+    std::string error;
+    if (!editor_->document.Save(editor_->document.Path(), &error)) {
+        SE_LOG_ERROR("{}", error);
+        return false;
+    }
+    viewport_.SavePicture(ThumbnailOf(se::Project::Root()));
+    se::Logger()->info("Saved {}", ToUtf8(editor_->document.Path()));
+    return true;
+}
+
+bool EditorLayer::SaveAs() {
+    std::error_code ec;
+    fs::create_directories("assets/scenes", ec);
+    const auto& path   = editor_->document.Path();
+    const auto  picked = PickSaveFile("Save the scene", {"Scenes", se::SceneFile::kExtension},
+                                     path.empty() ? fs::path("assets/scenes") : path.parent_path(),
+                                      editor_->document.Name());
+    if (picked.empty()) return false;
+    const fs::path inside = fs::relative(picked, fs::current_path(), ec);
+    if (ec || inside.empty() || *inside.begin() == "..") {
+        SE_LOG_ERROR("A scene is saved inside the project's folder: {}", ToUtf8(picked));
+        return false;
+    }
+    std::string error;
+    if (!editor_->document.Save(inside, &error)) {
+        SE_LOG_ERROR("{}", error);
+        return false;
+    }
+    if (se::Project::Info().startScene.empty() &&
+        !se::Project::SetStartScene(ToUtf8(inside), &error))
+        SE_LOG_ERROR("{}", error);
+    viewport_.SavePicture(ThumbnailOf(se::Project::Root()));
+    se::Logger()->info("Saved {}", ToUtf8(inside));
+    return true;
+}
+
+void EditorLayer::Quit() {
+    IfSaved([] { se::Application::Get().Close(); });
+}
+
+void EditorLayer::Play() {
+    if (editor_->document.Playing()) {
+        editor_->document.Stop();
+    } else {
+        editor_->document.Play();
+        focusViewport_ = true;
+    }
+}
+
+// ---- window
+
+void EditorLayer::Menus() {
+    auto&      e        = *editor_;
+    auto&      document = e.document;
+    const bool editing  = !document.Playing();
+    if (!ImGui::BeginMainMenuBar()) return;
+    if (ImGui::BeginMenu("File")) {
+        if (ImGui::MenuItem("New scene", "Ctrl+N")) IfSaved([&document] { document.New(); });
+        if (ImGui::MenuItem("Open scene...", "Ctrl+O")) {
+            e.next = [this] {
+                const auto picked =
+                    PickFiles("Open a scene", {"Scenes and maps", ".mstscene .mstmap"}, "assets");
+                if (!picked.empty()) editor_->openScene(fs::relative(picked[0]));
+            };
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Save", "Ctrl+S", false, editing)) e.next = [this] { Save(); };
+        if (ImGui::MenuItem("Save as...", "Ctrl+Shift+S", false, editing))
+            e.next = [this] { SaveAs(); };
+        const std::string path = ToUtf8(document.Path());
+        if (ImGui::MenuItem("Open this scene at start", nullptr,
+                            !path.empty() && se::Project::Info().startScene == path,
+                            !path.empty())) {
+            std::string error;
+            if (!se::Project::SetStartScene(path, &error)) SE_LOG_ERROR("{}", error);
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Open another project...")) {
+            std::string error;
+            if (!StartProgram(ProgramFolder() / "monster_hub.exe", {}, &error))
+                SE_LOG_ERROR("Cannot start the hub: {}", error);
+        }
+        if (ImGui::MenuItem("Exit")) Quit();
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Edit")) {
+        const auto selected = document.Selected();
+        if (ImGui::MenuItem("Undo", "Ctrl+Z", false, document.CanUndo()))
+            e.next = [&document] { document.Undo(); };
+        if (ImGui::MenuItem("Redo", "Ctrl+Y", false, document.CanRedo()))
+            e.next = [&document] { document.Redo(); };
+        ImGui::Separator();
+        if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, selected.IsValid()))
+            e.next = [&document, selected] { document.Select(document.Duplicate(selected)); };
+        if (ImGui::MenuItem("Rename", "F2", false, selected.IsValid())) e.renameSelected = true;
+        if (ImGui::MenuItem("Delete", "Del", false, selected.IsValid()))
+            e.next = [&e, selected] { e.Delete(selected); };
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Create")) {
+        CreateMenu(e);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("View")) {
+        for (const char* name :
+             {"Hierarchy", "Viewport", "Inspector", "Content Browser", "Console"})
+            if (ImGui::MenuItem(name)) ImGui::SetWindowFocus(name);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Back to the default layout")) resetLayout_ = true;
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Tools")) {
+        if (ImGui::MenuItem("Build game code", "Ctrl+B", false,
+                            GameCode::Supported() && e.game.HasSource() && !e.game.Building()))
+            e.game.Build();
+        if (ImGui::MenuItem("Show the project's folder")) ShowInFolder(se::Project::Root());
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Help")) {
+        if (ImGui::MenuItem("About")) about_ = true;
+        ImGui::EndMenu();
+    }
+    const std::string title = se::Project::Info().name + "  /  " + document.Name() +
+                              (document.Unsaved() ? "  (unsaved)" : "");
+    const float wide = ImGui::CalcTextSize(title.c_str()).x;
+    ImGui::SameLine(
+        std::max(ImGui::GetCursorPosX() + ui::Em(), (ImGui::GetWindowWidth() - wide) * 0.5f));
+    ImGui::TextUnformatted(title.c_str());
+    const char* version = "Monster Engine " SIMPLEENGINE_VERSION_STRING;
+    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(version).x - ui::Em(0.8f));
+    ImGui::TextDisabled("%s", version);
+    ImGui::EndMainMenuBar();
+}
+
+void EditorLayer::Toolbar() {
+    auto&       e        = *editor_;
+    auto&       document = e.document;
+    const bool  playing  = document.Playing();
+    const float pad      = ui::Em(0.4f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui::Em(0.5f), pad));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
+    const bool open = ImGui::BeginViewportSideBar(
+        "##toolbar", ImGui::GetMainViewport(), ImGuiDir_Up, ImGui::GetFrameHeight() + pad * 2,
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar(2);
+    if (open) {
+        if (ui::IconButton("##save", ui::Icon::Save, "Save (Ctrl+S)", false, !playing))
+            e.next = [this] { Save(); };
+        ui::Space(0.1f);
+        if (ui::IconButton("##undo", ui::Icon::Undo, "Undo (Ctrl+Z)", false, document.CanUndo()))
+            e.next = [&document] { document.Undo(); };
+        ui::Space(0.1f);
+        if (ui::IconButton("##redo", ui::Icon::Redo, "Redo (Ctrl+Y)", false, document.CanRedo()))
+            e.next = [&document] { document.Redo(); };
+        ui::VerticalLine();
+        const auto tool = [&](const char* id, ui::Icon icon, const char* tip, Tool which) {
+            if (ui::IconButton(id, icon, tip, e.tool == which)) e.tool = which;
+            ui::Space(0.1f);
+        };
+        tool("##select", ui::Icon::Select, "Select (Q)", Tool::Select);
+        tool("##move", ui::Icon::Move, "Move (W)", Tool::Move);
+        tool("##rotate", ui::Icon::Rotate, "Rotate (E)", Tool::Rotate);
+        tool("##scale", ui::Icon::Scale, "Scale (R)", Tool::Scale);
+        ui::VerticalLine();
+        if (ui::TextButton(e.worldSpace ? "World###space" : "Local###space", ui::Icon::Globe))
+            e.worldSpace = !e.worldSpace;
+        ui::Tip("The axes to move and rotate along (X)");
+
+        const float middle = ui::ButtonWidth(playing ? "Stop" : "Play", ui::Icon::Play);
+        const float side   = ImGui::GetFrameHeight() * 1.15f;
+        ImGui::SameLine((ImGui::GetWindowWidth() - middle) * 0.5f);
+        if (ui::TextButton(playing ? "Stop###play" : "Play###play",
+                           playing ? ui::Icon::Stop : ui::Icon::Play, playing))
+            e.next = [this] { Play(); };
+        ui::Tip(playing ? "Stop (Esc)" : "Run the scene (Ctrl+P)");
+        ui::Space(0.3f);
+        if (ui::IconButton("##pause", ui::Icon::Pause, "Pause", document.Paused(), playing))
+            document.SetPaused(!document.Paused());
+        ui::Space(0.1f);
+        if (ui::IconButton("##step", ui::Icon::Step, "One frame", false, document.Paused()))
+            document.StepOnce();
+
+        const bool  code = e.game.HasSource();
+        const float right =
+            (code ? ui::ButtonWidth("Build game code", ui::Icon::Build) + ui::Em(0.4f) : 0) +
+            ui::ButtonWidth("Layout: Default", ui::Icon::Layout) + ui::Em(0.5f);
+        ImGui::SameLine(std::max((ImGui::GetWindowWidth() + middle) * 0.5f + side * 3,
+                                 ImGui::GetWindowWidth() - right));
+        if (code) {
+            if (ui::TextButton(
+                    e.game.Building() ? "Building...###build" : "Build game code###build",
+                    ui::Icon::Build, false, GameCode::Supported() && !e.game.Building()))
+                e.game.Build();
+            ui::Tip(GameCode::Supported() ? "Compile src/ and load it (Ctrl+B)"
+                                          : "This editor was built without SE_ENGINE_SHARED");
+            ui::Space(0.4f);
+        }
+        if (ui::TextButton("Layout: Default", ui::Icon::Layout)) resetLayout_ = true;
+        ui::Tip("Put the panels back in their places");
+    }
+    ImGui::End();
+}
+
+void EditorLayer::StatusBar() {
+    const auto& document = editor_->document;
+    const bool  playing  = document.Playing();
+    const float pad      = ui::Em(0.15f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui::Em(0.8f), pad));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, playing ? se::theme::Hex(0x5a4420) : se::theme::Bar);
+    if (ImGui::BeginViewportSideBar(
+            "##status", ImGui::GetMainViewport(), ImGuiDir_Down,
+            ImGui::GetTextLineHeight() + pad * 2 + ui::Em(0.3f),
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings)) {
+        const auto        selected = document.Selected();
+        const std::string left =
+            playing ? (document.Paused() ? "Paused" : "Playing")
+            : selected.IsValid()
+                ? "Selected: " +
+                      const_cast<se::Entity&>(selected).GetComponent<se::NameComponent>().Name
+                : "Nothing selected";
+        ImGui::TextUnformatted(left.c_str());
+        char right[160];
+        std::snprintf(right, sizeof(right), "%s     %s     %.0f FPS",
+                      editor_->game.Status().c_str(), se::vkgl::Active() ? "Vulkan" : "OpenGL",
+                      ImGui::GetIO().Framerate);
+        ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(right).x - ui::Em(0.8f));
+        ImGui::TextUnformatted(right);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
+}
+
+void EditorLayer::DefaultLayout(unsigned dockspace) {
+    ImGui::DockBuilderRemoveNode(dockspace);
+    ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
+    ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->WorkSize);
+    ImGuiID center = dockspace;
+    ImGuiID right = 0, bottom = 0, left = 0;
+    ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.23f, &right, &center);
+    ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.30f, &bottom, &center);
+    ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.22f, &left, &center);
+    ImGui::DockBuilderDockWindow("Hierarchy", left);
+    ImGui::DockBuilderDockWindow("Viewport", center);
+    ImGui::DockBuilderDockWindow("Inspector", right);
+    ImGui::DockBuilderDockWindow("Content Browser", bottom);
+    ImGui::DockBuilderDockWindow("Console", bottom);
+    ImGui::DockBuilderFinish(dockspace);
+}
+
+void EditorLayer::Shortcuts() {
+    auto&          e        = *editor_;
+    auto&          document = e.document;
+    const ImGuiIO& io       = ImGui::GetIO();
+    if (document.Playing()) {
+        // The rest of the keyboard is the game's.
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) e.next = [&document] { document.Stop(); };
+        return;
+    }
+    if (io.WantTextInput ||
+        ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+        return;
+    const auto pressed  = [](ImGuiKey key) { return ImGui::IsKeyPressed(key, false); };
+    const auto selected = document.Selected();
+    if (io.KeyCtrl) {
+        if (pressed(ImGuiKey_S)) e.next = [this, as = io.KeyShift] { as ? SaveAs() : Save(); };
+        if (pressed(ImGuiKey_N)) IfSaved([&document] { document.New(); });
+        if (pressed(ImGuiKey_P)) e.next = [this] { Play(); };
+        if (pressed(ImGuiKey_B)) e.game.Build();
+        if (pressed(ImGuiKey_D) && selected.IsValid())
+            e.next = [&document, selected] { document.Select(document.Duplicate(selected)); };
+        if (ImGui::IsKeyPressed(ImGuiKey_Z))
+            e.next = [&document, redo = io.KeyShift] { redo ? document.Redo() : document.Undo(); };
+        if (ImGui::IsKeyPressed(ImGuiKey_Y)) e.next = [&document] { document.Redo(); };
+        if (pressed(ImGuiKey_O)) {
+            e.next = [this] {
+                const auto picked =
+                    PickFiles("Open a scene", {"Scenes and maps", ".mstscene .mstmap"}, "assets");
+                if (!picked.empty()) editor_->openScene(fs::relative(picked[0]));
+            };
+        }
+        return;
+    }
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Right))
+        return;  // (flying: the letters move the camera)
+    if (pressed(ImGuiKey_Q)) e.tool = Tool::Select;
+    if (pressed(ImGuiKey_W)) e.tool = Tool::Move;
+    if (pressed(ImGuiKey_E)) e.tool = Tool::Rotate;
+    if (pressed(ImGuiKey_R)) e.tool = Tool::Scale;
+    if (pressed(ImGuiKey_X)) e.worldSpace = !e.worldSpace;
+    if (pressed(ImGuiKey_F)) e.focusSelected = true;
+    if (e.filesFocused) return;  // (the Content Browser's own F2 and Del)
+    if (pressed(ImGuiKey_F2)) e.renameSelected = true;
+    if (pressed(ImGuiKey_Delete) && selected.IsValid())
+        e.next = [&e, selected] { e.Delete(selected); };
+}
+
+void EditorLayer::Questions() {
+    const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    if (ask_) ImGui::OpenPopup("Unsaved changes");
+    ask_ = false;
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, {0.5f, 0.5f});
+    if (ImGui::BeginPopupModal("Unsaved changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Save the changes to '%s'?", editor_->document.Name().c_str());
+        ImGui::Dummy({ui::Em(24), ui::Em(0.5f)});
+        const auto end = [this](bool go) {
+            if (go) editor_->next = afterQuestion_;
+            afterQuestion_ = nullptr;
+            ImGui::CloseCurrentPopup();
+        };
+        if (ui::PrimaryButton("Save", {ui::Em(7), 0})) {
+            const auto then = afterQuestion_;
+            end(false);
+            editor_->next = [this, then] {
+                if (Save()) then();
+            };
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Don't save", {ui::Em(7), 0})) end(true);
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", {ui::Em(7), 0})) end(false);
+        ImGui::EndPopup();
+    }
+    if (about_) ImGui::OpenPopup("About");
+    about_ = false;
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, {0.5f, 0.5f});
+    if (ImGui::BeginPopupModal("About", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Monster Engine " SIMPLEENGINE_VERSION_STRING);
+        ImGui::TextDisabled("%s, %s", SIMPLEENGINE_GIT_HASH, MST_CONFIG);
+        ImGui::Dummy({ui::Em(16), ui::Em(0.5f)});
+        if (ImGui::Button("Close", {ui::Em(7), 0})) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
+void EditorLayer::OnImGuiRender() {
+    ImGuizmo::BeginFrame();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigWindowsMoveFromTitleBarOnly =
+        true;  // (a drag in the viewport is the camera's or the gizmo's)
+    // While the game has the keyboard, the arrows and Space must not move through the panels.
+    const bool gameKeys = editor_->document.Playing() && viewport_.Focused();
+    io.ConfigFlags      = gameKeys ? io.ConfigFlags & ~ImGuiConfigFlags_NavEnableKeyboard
+                                   : io.ConfigFlags | ImGuiConfigFlags_NavEnableKeyboard;
+
+    Menus();
+    Toolbar();
+    StatusBar();
+    const ImGuiID dockspace = ImGui::GetID("Editor");
+    if (resetLayout_ || !ImGui::DockBuilderGetNode(dockspace)) DefaultLayout(dockspace);
+    resetLayout_ = false;
+    ImGui::DockSpaceOverViewport(dockspace, ImGui::GetMainViewport());
+
+    // The inspector first: what is typed in it is finished before another panel selects something
+    // else.
+    inspector_.Draw(*editor_);
+    hierarchy_.Draw(*editor_);
+    if (std::exchange(focusViewport_, false)) ImGui::SetNextWindowFocus();
+    viewport_.Draw(*editor_);
+    content_.Draw(*editor_);
+    console_->Draw();
+    Questions();
+    Shortcuts();
+    editor_->document.EndFrame(ImGui::IsAnyItemActive() || ImGuizmo::IsUsing());
+}
+
+}  // namespace mst

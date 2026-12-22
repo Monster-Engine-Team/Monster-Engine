@@ -1,0 +1,61 @@
+#pragma once
+/**
+ * Editor.h - what the panels share.
+ */
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <string>
+
+#include "Document.h"
+#include "GameCode.h"
+#include "ui/Widgets.h"
+
+namespace mst {
+
+enum class Tool { Select, Move, Rotate, Scale };
+
+struct Editor {
+    Document document;
+    GameCode game;
+
+    Tool  tool       = Tool::Move;
+    bool  worldSpace = true;
+    bool  snap       = false;
+    float snapMove = 0.5f, snapAngle = 15.0f, snapScale = 0.1f;
+
+    // Set by a panel, carried out by the layer between frames: they replace the scene.
+    std::function<void()> next;
+
+    bool focusSelected  = false;  // the viewport moves to the selected entity
+    bool renameSelected = false;  // the hierarchy opens its name for typing
+    bool filesFocused   = false;  // F2 and Del are for the Content Browser's file
+
+    // Opens a scene, asking about unsaved changes first.
+    std::function<void(const std::filesystem::path&)> openScene;
+
+    // Adds an entity where the viewport looks, and selects it.
+    se::Entity Create(const std::string& name, const std::string& component = "",
+                      const std::string& mesh = "");
+    se::Entity CreateFromAsset(const std::filesystem::path& file, const se::Vector3& at);
+    void       Delete(se::Entity entity);
+
+    se::Vector3 newEntityAt{0.0f};
+};
+
+// The entries of the Create menu; carried out by editor.next.
+void CreateMenu(Editor& editor);
+
+// Sets the entity's own values so that it is there in the world, whatever its parent.
+void PlaceInWorld(se::Entity entity, const glm::mat4& world, bool position, bool rotation,
+                  bool scale);
+
+// The icon of an entity in lists.
+ui::Icon IconOf(se::Entity entity);
+
+// Names of dragged things: ImGui::SetDragDropPayload.
+inline constexpr const char* kDragEntity = "MST_ENTITY";  // entt::entity
+inline constexpr const char* kDragAsset  = "MST_ASSET";   // the path, UTF-8, ended by 0
+
+}  // namespace mst

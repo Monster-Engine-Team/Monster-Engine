@@ -1,0 +1,44 @@
+cmake_minimum_required(VERSION 3.16)
+
+project(monster_editor LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(SHARED_DIR ${CMAKE_SOURCE_DIR}/tools/shared)
+
+file(GLOB_RECURSE EDITOR_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/src/*.h)
+file(GLOB SHARED_SOURCES CONFIGURE_DEPENDS ${SHARED_DIR}/*.cpp ${SHARED_DIR}/ui/*.cpp ${SHARED_DIR}/viewport/*.cpp)
+
+add_executable(monster_editor ${EDITOR_SOURCES} ${SHARED_SOURCES})
+target_include_directories(monster_editor PRIVATE src ${SHARED_DIR})
+target_link_libraries(monster_editor PRIVATE simple_engine ImGui)
+
+# How to build a project's own code: as this engine was built.
+target_compile_definitions(monster_editor PRIVATE
+        MST_CONFIG="$<CONFIG>"
+        MST_CMAKE="${CMAKE_COMMAND}"
+        MST_GENERATOR="${CMAKE_GENERATOR}"
+        MST_PLATFORM="${CMAKE_GENERATOR_PLATFORM}"
+        MST_TOOLSET="${CMAKE_GENERATOR_TOOLSET}"
+        MST_SDK="${CMAKE_BINARY_DIR}/sdk")
+
+foreach (target monster_editor)
+    target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/engine/third_party/glfw/deps)  # stb_image_write.h
+    if (MSVC)
+        set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        target_compile_options(${target} PRIVATE /utf-8)
+    endif ()
+    if (WIN32)
+        target_link_libraries(${target} PRIVATE shell32 ole32)
+    endif ()
+    se_copy_engine_dlls(${target})
+endforeach ()
+
+# The engine's assets beside the program.
+file(GLOB_RECURSE ENGINE_SHADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/assets/shaders/*)
+add_custom_target(copy_editor_assets ALL DEPENDS ${ENGINE_SHADERS}
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets/shaders ${CMAKE_CURRENT_BINARY_DIR}/assets/shaders
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets/fonts ${CMAKE_CURRENT_BINARY_DIR}/assets/fonts
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets/config ${CMAKE_CURRENT_BINARY_DIR}/assets/config
+        VERBATIM)
+add_dependencies(monster_editor copy_editor_assets)

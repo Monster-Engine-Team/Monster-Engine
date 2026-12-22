@@ -1,0 +1,52 @@
+#pragma once
+/**
+ * GameCode.h - the open project's own code: builds it with CMake in the background, loads the DLL,
+ * and puts a new one in the place of the old without closing the scene.
+ */
+#include <filesystem>
+#include <string>
+
+#include "Platform.h"
+#include "engine/core/GameModule.h"
+
+namespace mst {
+
+class Document;
+
+class GameCode {
+   public:
+    // The project has code to build.
+    bool HasSource() const;
+    // This editor can load game code (it was built with SE_ENGINE_SHARED).
+    static bool Supported();
+
+    bool Loaded() const {
+        return module_.IsLoaded();
+    }
+    bool Building() const {
+        return step_ != Step::None;
+    }
+    // What to show: "Game code loaded", "Building game code...", ...
+    const std::string& Status() const {
+        return status_;
+    }
+
+    void LoadAtStart() {  // the DLL of the last build, before a scene is open; without one, builds
+        Load(false);
+    }
+    void Build();
+    void Update(Document& document);  // every frame
+
+   private:
+    void Load(bool built);
+    enum class Step { None, Configure, Compile };
+    void Run(Step step);
+    void Swap(Document& document);
+
+    se::GameModule module_;
+    Command        command_;
+    Step           step_   = Step::None;
+    std::string    status_ = "No game code";
+};
+
+}  // namespace mst
