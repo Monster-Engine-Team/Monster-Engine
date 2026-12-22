@@ -17,6 +17,7 @@ class SkinnedModelManager;
 // Supports loading models directly via LoadModel() - engine handles everything automatically.
 struct SkinnedModelComponent {
     std::shared_ptr<SkinnedModel> model;
+    std::string File;  // what the model came from, for scene files (ComponentRegistry)
     bool IsVisible = true;
     bool CastShadows = true;
     bool ReceiveShadows = true;

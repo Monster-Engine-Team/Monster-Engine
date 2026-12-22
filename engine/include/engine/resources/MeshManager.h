@@ -23,6 +23,9 @@ class MeshManager {
 
     // Get or create primitive mesh (cached)
     static std::shared_ptr<VertexArray> GetPrimitive(PrimitiveMeshType type);
+    // By name: "Cube", "Sphere", "Capsule", "Cylinder", "Plane". Null if there is no such one.
+    static std::shared_ptr<VertexArray> GetPrimitive(const std::string& name);
+    static const char* PrimitiveName(PrimitiveMeshType type);
 
     // Clear all cached meshes
     static void ClearCache();
