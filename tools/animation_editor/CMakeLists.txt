@@ -24,6 +24,7 @@ target_link_libraries(animation_editor PRIVATE
     ImGui
     imnodes
 )
+se_copy_engine_dlls(animation_editor)
 
 # Copy assets from global assets
 set(GLOBAL_ASSETS_DIR "${CMAKE_SOURCE_DIR}/assets")

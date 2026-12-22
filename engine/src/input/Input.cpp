@@ -7,6 +7,7 @@
 namespace se {
 
 WindowHandle Input::window_ = nullptr;
+std::unordered_map<KeyCode, KeyData> Input::key_states_;
 
 void Input::SetWindow(WindowHandle window) {
     window_ = window;

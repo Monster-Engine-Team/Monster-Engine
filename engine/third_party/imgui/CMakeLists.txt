@@ -33,8 +33,8 @@ set(IMGUI_SOURCES
         backends/imgui_impl_glfw.cpp
 )
 
-# Create static library
-add_library(ImGui STATIC ${IMGUI_SOURCES})
+# Static unless BUILD_SHARED_LIBS is set
+add_library(ImGui ${IMGUI_SOURCES})
 
 # Include directories - root folder so backends can find imgui.h
 target_include_directories(ImGui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

@@ -23,6 +23,7 @@ target_link_libraries(ui_editor PRIVATE
     simple_engine
     ImGui
 )
+se_copy_engine_dlls(ui_editor)
 
 # Copy assets from both global assets and local ui_editor assets
 set(GLOBAL_ASSETS_DIR "${CMAKE_SOURCE_DIR}/assets")

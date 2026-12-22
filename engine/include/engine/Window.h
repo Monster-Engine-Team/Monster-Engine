@@ -91,7 +91,7 @@ class Window {
     int target_fps_ = 0;  // 0 = unlimited
     std::chrono::high_resolution_clock::time_point last_frame_time_;
 
-    inline static EventBus* event_bus_ = nullptr;
+    static EventBus* event_bus_;
 };
 
 }  // namespace se

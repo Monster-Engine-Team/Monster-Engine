@@ -180,6 +180,11 @@ std::vector<std::string> SplitCommands(const std::string& line) {
 
 }  // namespace
 
+ConsoleSystem& ConsoleSystem::Get() {
+    static ConsoleSystem instance;
+    return instance;
+}
+
 void ConsoleSystem::Init() {
     if (initialized_) return;
 

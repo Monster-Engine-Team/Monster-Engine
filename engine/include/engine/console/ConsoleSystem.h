@@ -50,10 +50,7 @@ struct ConsoleVar {
 
 class ConsoleSystem {
    public:
-    static ConsoleSystem& Get() {
-        static ConsoleSystem instance;
-        return instance;
-    }
+    static ConsoleSystem& Get();
 
     void Init();
     void Shutdown();

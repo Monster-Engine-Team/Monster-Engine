@@ -114,6 +114,11 @@ bool TryParseBindingKind(const std::string& token, InputBindingKind* outKind) {
 
 }  // namespace
 
+InputManager& InputManager::Get() {
+    static InputManager instance;
+    return instance;
+}
+
 void InputManager::Init(EventBus* eventBus) {
     eventBus_ = eventBus;
 

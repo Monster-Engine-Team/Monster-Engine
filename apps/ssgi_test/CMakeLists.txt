@@ -20,6 +20,7 @@ target_link_libraries(ssgi_test
         simple_engine
         ImGui
 )
+se_copy_engine_dlls(ssgi_test)
 
 set(ASSETS_SOURCE_DIR "${CMAKE_SOURCE_DIR}/assets")
 

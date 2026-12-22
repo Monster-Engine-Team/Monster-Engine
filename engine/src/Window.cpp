@@ -30,6 +30,8 @@ static void GLFWErrorCallback(int error, const char* description) {
     SE_LOG_ERROR("GLFW Error ({}): {}", error, description);
 }
 
+EventBus* Window::event_bus_ = nullptr;
+
 Window::Window(const WindowSpec& spec) : spec_(spec) {}
 
 Window::~Window() {
