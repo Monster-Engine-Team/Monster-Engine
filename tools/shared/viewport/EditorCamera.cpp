@@ -1,4 +1,4 @@
-#include "editor/EditorCamera.h"
+#include "viewport/EditorCamera.h"
 
 #include <algorithm>
 #include <cmath>

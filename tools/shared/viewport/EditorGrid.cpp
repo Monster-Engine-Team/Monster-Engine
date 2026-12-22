@@ -1,4 +1,4 @@
-#include "editor/EditorGrid.h"
+#include "viewport/EditorGrid.h"
 
 #include <filesystem>
 #include <gtc/type_ptr.hpp>
@@ -79,18 +79,12 @@ void EditorGrid::CreateGridMesh() {
     SE_LOG_INFO("EditorGrid: Created grid mesh");
 }
 
-void EditorGrid::Render(const glm::mat4& view, const glm::mat4& projection) {
+void EditorGrid::Draw(const glm::mat4& view, const glm::mat4& projection, GLuint depth, const glm::vec2& size) {
     if (!shader_ || !vao_) return;
 
     // Enable blending for transparency
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    
-    // Enable depth testing - grid will be occluded by objects in front of it
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LESS);
-    // Keep depth writing enabled so grid properly occludes/is occluded
-    glDepthMask(GL_TRUE);
 
     shader_->bind();
     shader_->setMat4("uView", view);
@@ -100,6 +94,11 @@ void EditorGrid::Render(const glm::mat4& view, const glm::mat4& projection) {
     shader_->setVec3("uGridColor", gridColor_);
     shader_->setVec3("uAxisXColor", axisXColor_);
     shader_->setVec3("uAxisZColor", axisZColor_);
+    shader_->setFloat("uHasSceneDepth", depth ? 1.0f : 0.0f);
+    shader_->setVec2("uViewSize", size);
+    shader_->setInt("uSceneDepth", 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, depth);
 
     glBindVertexArray(vao_);
     glDrawElements(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, 0);
@@ -107,6 +106,23 @@ void EditorGrid::Render(const glm::mat4& view, const glm::mat4& projection) {
 
     // Restore state
     glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
+}
+
+void EditorGrid::Render(const glm::mat4& view, const glm::mat4& projection) {
+    // Depth testing: the grid is hidden by what is in front of it, and hides what is behind.
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    Draw(view, projection, 0, glm::vec2(1.0f));
+}
+
+void EditorGrid::RenderOver(const glm::mat4& view, const glm::mat4& projection, GLuint depth, const glm::vec2& size) {
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDepthMask(GL_FALSE);
+    Draw(view, projection, depth, size);
+    glEnable(GL_DEPTH_TEST);
 }
 
 }  // namespace mst
