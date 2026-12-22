@@ -1,0 +1,77 @@
+# Editor and hub
+
+`monster_hub` lists your projects and makes new ones. `monster_editor` opens one.
+
+## Start
+
+Game code needs the engine as a DLL, so build them in the DLL build:
+
+```powershell
+cmake -S . -B build/dll -G "Visual Studio 17 2022" -A x64 -T v143,version=14.44 -DSE_ENGINE_SHARED=ON
+cmake --build build/dll --config RelWithDebInfo --target monster_hub monster_editor
+build\dll\tools\editor\RelWithDebInfo\monster_hub.exe
+```
+
+In a static build both run, but the editor does not load game code.
+
+## Hub
+
+- **New project**: pick a template (Empty, Third person, Crowd), a name and a location. The editor opens and builds the game code.
+- **Open folder**: a project made elsewhere, such as one just cloned.
+- **Remove from the list** leaves the files alone. **Locate** finds a project whose folder moved.
+- An older project says *Will be upgraded*: opening it writes this engine's version in its file.
+
+The editor alone: `monster_editor --project <folder>`. Two projects can be open at once, each in its own editor.
+
+## Panels
+
+| Panel | Does |
+|-------|------|
+| Hierarchy | The scene's entities. Drag one onto another to make it a child. |
+| Viewport | The scene. Click to select, drag the arrows, drop models from the Content Browser. |
+| Inspector | The selected entity's components. **Game code** marks the project's own. |
+| Content Browser | The project's `assets/`. Double-click a scene to open it. Delete sends files to the recycle bin. |
+| Console | Log, build output, [console commands](core/Console.md). |
+
+Drag a tab to move a panel. *View > Back to the default layout* undoes that.
+
+## Keys
+
+| Key | Does |
+|-----|------|
+| Right mouse + W A S D, Q E | Fly; Shift is faster, the wheel sets the speed |
+| Middle mouse, wheel | Pan, zoom |
+| F | Look at the selected entity |
+| Q W E R | Select, move, rotate, scale |
+| X | World or local axes |
+| Ctrl+S, Ctrl+O, Ctrl+N | Save, open, new scene |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| Ctrl+D | Duplicate |
+| F2, Del | Rename, delete: the selected entity, or the file when the Content Browser has the focus |
+| Ctrl+P, Esc | Play, stop |
+| Ctrl+B | Build the game code |
+
+## Play
+
+Play runs a copy of the scene: physics, components, the scene's camera. **Stop throws the copy away**, so changes made while playing are lost. Pause holds it, the button beside it goes one frame on.
+
+The game hears the keyboard while the viewport has the focus. `NativeUi` screens cover the whole window, not only the viewport.
+
+Scenes are `.mstscene` ([Scene files](ecs/SceneFiles.md)). `.mstmap` files of the map editor open too. *File > Open this scene at start* sets the project's `startScene`.
+
+## A template of your own
+
+A folder in `tools/editor/templates/`:
+
+```
+my_template/
+  template.json   name, about, order, assets
+  files/          copied into the new project
+  preview.png     320 x 180
+```
+
+```json
+{ "name": "My template", "about": "What it has.", "order": 4, "assets": ["assets/models/bodykun"] }
+```
+
+`assets` are engine files to copy. `@PROJECT@` in a text file becomes the project's name.

@@ -5,7 +5,7 @@ A project is a game's own folder, apart from the engine's.
 ```
 MyGame/
   MyGame.mstproj   name, engine version, first scene
-  assets/          maps, models, materials
+  assets/          scenes, models, materials
   src/             game code
   saved/           this machine only: cache, logs, layout, key bindings
 ```
@@ -17,7 +17,7 @@ MyGame/
   "format": 1,
   "name": "MyGame",
   "engine": "0.2.0",
-  "startScene": "assets/maps/main.mstmap"
+  "startScene": "assets/scenes/main.mstscene"
 }
 ```
 
@@ -49,11 +49,19 @@ A project opens in one program at a time. A second one gets an error. Two differ
 ```cpp
 se::ProjectInfo info;
 info.name       = "MyGame";                    // a letter, then letters, digits, '_'
-info.startScene = "assets/maps/main.mstmap";
+info.startScene = "assets/scenes/main.mstscene";
 se::Project::Create("C:/Games/MyGame", info, &error);
 
 se::Project::Read("C:/Games/MyGame", info, &error);   // does not open it
 ```
+
+Another first scene for the open project, also writing this engine's version in the file:
+
+```cpp
+se::Project::SetStartScene("assets/scenes/menu.mstscene", &error);
+```
+
+The [hub](../Editor.md) makes projects with a scene and game code to start from.
 
 ## Engine files
 

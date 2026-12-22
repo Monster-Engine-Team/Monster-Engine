@@ -7,12 +7,14 @@ Draws with Vulkan 1.4 by default, OpenGL 4.3 as fallback. Physics on Bullet, sou
 
 1. [Getting Started](GettingStarted.md): build, run a sample, write a first app.
 2. [Architecture](Architecture.md): folders, modules, one frame step by step.
-3. [Scene and entities](ecs/Scene.md): how game objects work.
+3. [Editor and hub](Editor.md): make a project, edit a scene, play it.
+4. [Scene and entities](ecs/Scene.md): how game objects work.
 
 ## Pages
 
 | Area | Pages |
 |------|-------|
+| Editor | [Editor and hub](Editor.md), [Game code](GameCode.md) |
 | Core | [Application and layers](core/Application.md), [Projects](core/Project.md), [Input](core/Input.md), [Events](core/Events.md), [Console](core/Console.md) |
 | ECS | [Scene and entities](ecs/Scene.md), [Built-in components](ecs/Components.md), [Scene files](ecs/SceneFiles.md) |
 | Rendering | [Renderer](renderer/Renderer.md), [Materials](renderer/Materials.md), [Lighting](renderer/Lighting.md), [Sky and air](renderer/Sky.md), [Post-process](renderer/PostProcess.md), [Level of detail](renderer/LevelOfDetail.md), [Cluster geometry](renderer/ClusterGeometry.md), [Graphics backends](renderer/Backends.md) |

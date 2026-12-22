@@ -2,10 +2,14 @@
 
 All build with the engine (`cmake --build build --config RelWithDebInfo --target <name>`). Run from `build\tools\<name>` so the copied `assets/` folder is found.
 
-The three editors take `--project <folder>` to work in a [project](core/Project.md). `map_editor` then opens its start scene.
+`monster_hub` and `monster_editor` have [a page of their own](Editor.md). They run from any folder.
+
+The other three editors take `--project <folder>` to work in a [project](core/Project.md). `map_editor` then opens its start scene.
 
 | Target | What it edits | Files |
 |--------|---------------|-------|
+| `monster_hub` | The list of projects; makes new ones. | `.mstproj` |
+| `monster_editor` | Scenes of a project, with its game code. | `.mstscene` |
 | `map_editor` | Levels: place meshes and models, materials, colliders, sun, player start. | `.mstmap`, `.mstmat` |
 | `ui_editor` | RmlUi screens. | `.rml`, `.rcss` |
 | `animation_editor` | Animator assets: states, clips, transitions. | `.json` |
