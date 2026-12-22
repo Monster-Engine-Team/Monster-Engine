@@ -25,7 +25,7 @@ if (!SceneFile::Load(*level, "assets/scenes/level1.mstscene", &error)) SE_LOG_ER
       "name": "Box",
       "components": {
         "Transform": { "position": [0, 1, 0], "rotation": [0, 45, 0], "scale": [1, 1, 1] },
-        "MeshRenderer": { "mesh": "Cube", "material": "", "color": [0.8, 0.2, 0.1] }
+        "MeshRenderer": { "mesh": "Cube", "material": "", "color": [0.8, 0.2, 0.1, 1] }
       }
     }
   ]
