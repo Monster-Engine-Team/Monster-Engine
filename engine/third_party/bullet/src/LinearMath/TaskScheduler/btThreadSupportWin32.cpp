@@ -343,10 +343,12 @@ void btThreadSupportWin32::startThreads(const ConstructionInfo& threadConstructi
 		threadStatus.m_userPtr = 0;
 
 		sprintf(threadStatus.m_eventStartHandleName, "es%.8s%d%d", threadConstructionInfo.m_uniqueName, uniqueId, i);
-		threadStatus.m_eventStartHandle = CreateEventA(0, false, false, threadStatus.m_eventStartHandleName);
+		// Unnamed: a named event is shared by every process that opens the same name, so two programs
+		// using Bullet at once would wake each other's threads.
+		threadStatus.m_eventStartHandle = CreateEventA(0, false, false, NULL);
 
 		sprintf(threadStatus.m_eventCompleteHandleName, "ec%.8s%d%d", threadConstructionInfo.m_uniqueName, uniqueId, i);
-		threadStatus.m_eventCompleteHandle = CreateEventA(0, false, false, threadStatus.m_eventCompleteHandleName);
+		threadStatus.m_eventCompleteHandle = CreateEventA(0, false, false, NULL);
 
 		m_completeHandles[i] = threadStatus.m_eventCompleteHandle;
 
