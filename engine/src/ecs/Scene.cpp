@@ -1,5 +1,7 @@
 #include "engine/ecs/Scene.h"
 
+#include <cmath>
+
 #include "engine/Application.h"
 #include "engine/Camera.h"
 #include "engine/Log.h"
@@ -14,9 +16,10 @@ namespace se {
 Scene::Scene(const std::string& name, const SceneSettings& settings) : name_(name) {
     SE_LOG_INFO("Scene '{}' created", name_);
 
-    // Initialize ComponentSystem (always enabled)
-    component_system_ = std::make_unique<ComponentSystem>(this);
-    SE_LOG_INFO("Scene '{}' component system enabled", name_);
+    if (settings.RunComponents) {
+        component_system_ = std::make_unique<ComponentSystem>(this);
+        SE_LOG_INFO("Scene '{}' component system enabled", name_);
+    }
 
     if (settings.EnablePhysics) {
         physics_system_ = std::make_unique<PhysicsSystem>(this);
@@ -64,14 +67,33 @@ Entity Scene::CreateEntity(const std::string& name) {
 }
 
 void Scene::DestroyEntity(Entity entity) {
-    if (!entity.IsValid()) {
+    if (!entity.IsValid() || !registry_.valid(entity.GetHandle())) {
         SE_LOG_WARN("Attempted to destroy invalid entity");
         return;
     }
+    if (updating_) {
+        pending_destroy_.push_back(entity);
+    } else {
+        DestroyNow(entity);
+    }
+}
 
-    auto& nameComp = entity.GetComponent<NameComponent>();
-    SE_LOG_INFO("Entity '{}' destroyed", nameComp.Name);
+namespace {
+struct BeingDestroyed {};  // (its OnDestroy may ask for the entity's destruction again)
+}  // namespace
 
+void Scene::DestroyNow(Entity entity) {
+    if (!registry_.valid(entity.GetHandle()) || registry_.all_of<BeingDestroyed>(entity.GetHandle())) return;
+    registry_.emplace<BeingDestroyed>(entity.GetHandle());
+    SE_LOG_INFO("Entity '{}' destroyed", entity.GetComponent<NameComponent>().Name);
+
+    for (Entity child : entity.GetChildren()) DestroyNow(child);
+    if (entity.HasParent()) entity.SetParent({});
+    if (component_system_ && entity.HasComponent<ScriptComponent>()) {
+        // (A copy: OnDestroy may add or remove components.)
+        const auto components = entity.GetComponent<ScriptComponent>().components;
+        for (const auto& component : components) component_system_->UnregisterComponent(component);
+    }
     registry_.destroy(entity.GetHandle());
 }
 
@@ -131,6 +153,8 @@ void Scene::UpdateTransforms() {
 }
 
 void Scene::OnUpdate(float deltaTime) {
+    updating_ = true;
+
     // Process pending component starts before physics
     if (component_system_) {
         component_system_->ProcessPendingStarts();
@@ -143,7 +167,7 @@ void Scene::OnUpdate(float deltaTime) {
     if (physics_system_) { physics_system_->Update(deltaTime); }
 
     // Animation system - tick all AnimatorComponents
-    AnimationSystem::Update(*this, deltaTime);
+    if (component_system_) AnimationSystem::Update(*this, deltaTime);
 
     // Update transforms BEFORE component Update() so components can read current WorldMatrix
     UpdateTransforms();
@@ -154,6 +178,11 @@ void Scene::OnUpdate(float deltaTime) {
         component_system_->LateUpdate(deltaTime);
     }
     
+    updating_ = false;
+    // (Destroying may ask for more.)
+    for (size_t i = 0; i < pending_destroy_.size(); ++i) DestroyNow(pending_destroy_[i]);
+    pending_destroy_.clear();
+
     // Update transforms AFTER logic to ensure any component changes are reflected for rendering
     UpdateTransforms();
 
@@ -164,6 +193,24 @@ void Scene::OnUpdate(float deltaTime) {
     // Update transforms again ONLY if we have attachments to ensure they are rendered correctly.
     // In a more complex engine, this would be part of a dependency-sorted update.
     UpdateTransforms();
+
+    UpdateEntityCamera();
+}
+
+void Scene::UpdateEntityCamera() {
+    entity_camera_on_ = false;
+    for (auto [entity, transform, lens] : registry_.view<TransformComponent, CameraComponent>().each()) {
+        if (!lens.Active) continue;
+        const Vector3 forward = glm::normalize(-Vector3(transform.WorldMatrix[2]));
+        if (!entity_camera_) entity_camera_ = std::make_unique<Camera>();
+        entity_camera_->SetPosition(Vector3(transform.WorldMatrix[3]));
+        entity_camera_->SetYaw(glm::degrees(std::atan2(forward.z, forward.x)));
+        entity_camera_->SetPitch(glm::degrees(std::asin(glm::clamp(forward.y, -1.0f, 1.0f))));
+        entity_camera_->SetZoom(lens.FieldOfView);
+        entity_camera_->SetClip(lens.Near, lens.Far);
+        entity_camera_on_ = true;
+        return;
+    }
 }
 
 void Scene::OnRender(const Camera& camera, float aspectRatio) {
@@ -173,7 +220,8 @@ void Scene::OnRender(const Camera& camera, float aspectRatio) {
 }
 
 void Scene::OnRender() {
-    if (!active_camera_) {
+    const Camera* camera = GetActiveCamera();
+    if (!camera) {
         SE_LOG_WARN("Scene::OnRender() called but no active camera set!");
         return;
     }
@@ -181,12 +229,16 @@ void Scene::OnRender() {
     auto& window      = Application::Get().GetWindow();
     float aspectRatio = static_cast<float>(window.GetWidth()) / static_cast<float>(window.GetHeight());
 
-    OnRender(*active_camera_, aspectRatio);
+    OnRender(*camera, aspectRatio);
 }
 
 void Scene::Clear() {
     SE_LOG_INFO("Clearing scene '{}'", name_);
+    if (component_system_) component_system_->Clear();
+    pending_destroy_.clear();
     registry_.clear();
+    entity_camera_on_ = false;
+    if (physics_system_) physics_system_->FlushPendingBodies();
 }
 
 }  // namespace se

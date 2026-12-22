@@ -11,35 +11,13 @@ namespace se {
 
 template <typename T, typename... Args>
 T& Entity::AddLifecycleComponent(Args&&... args) {
-    // Ensure ScriptComponent exists on the entity
-    if (!HasComponent<ScriptComponent>()) {
-        scene_->registry_.emplace<ScriptComponent>(entityHandle_);
-    }
-
-    auto& sc = GetComponent<ScriptComponent>();
-
-    // Check if component already exists
-    if (sc.Has<T>()) {
+    if (HasComponent<T>()) {
         SE_LOG_WARN("Entity already has component of type!");
-        return *sc.Get<T>();
+        return GetComponent<T>();
     }
-
-    // Create the component
-    auto script_ptr = std::make_shared<T>(std::forward<Args>(args)...);
-    T& script_ref = *script_ptr;
-
-    // Initialize internal state with entity ID and scene
-    script_ptr->InitializeInternal(GetID(), scene_);
-
-    // Store in ScriptComponent
-    sc.components.push_back(script_ptr);
-
-    // Register with ComponentSystem for lifecycle updates
-    if (scene_->GetComponentSystem()) {
-        scene_->GetComponentSystem()->RegisterComponent(script_ptr.get());
-    }
-
-    return script_ref;
+    auto component = std::make_shared<T>(std::forward<Args>(args)...);
+    AttachComponent(component);
+    return *component;
 }
 
 template <typename T>
@@ -79,12 +57,7 @@ void Entity::RemoveLifecycleComponent() {
         return;
     }
 
-    // Unregister from ComponentSystem
-    if (scene_->GetComponentSystem()) {
-        scene_->GetComponentSystem()->UnregisterComponent(script);
-    }
-
-    sc.Remove<T>();
+    DetachComponent(script);
 }
 
 // ==================== Component Template Implementations ====================

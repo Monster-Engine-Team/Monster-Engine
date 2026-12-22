@@ -2,7 +2,9 @@
 
 #include <cstdint>
 #include <entt.hpp>
+#include <memory>
 #include <type_traits>
+#include <vector>
 #include <glm.hpp>
 
 namespace se {
@@ -40,6 +42,11 @@ class Entity {
     // Remove component from entity
     template <typename T>
     void RemoveComponent();
+
+    // Adds a lifecycle-managed component made elsewhere, and removes one: what AddComponent and
+    // RemoveComponent do, without the type.
+    void AttachComponent(const std::shared_ptr<Component>& component);
+    void DetachComponent(Component* component);
 
     // Find a lifecycle-managed component by type (returns nullptr if not found)
     template <typename T>

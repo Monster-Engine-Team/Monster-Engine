@@ -7,6 +7,29 @@
 
 namespace se {
 
+void Entity::AttachComponent(const std::shared_ptr<Component>& component) {
+    if (!IsValid() || !component) {
+        SE_LOG_WARN("Cannot add a component to an invalid entity");
+        return;
+    }
+    component->Bind(GetID(), scene_);
+    ComponentSystem* system = scene_->GetComponentSystem();
+    if (system) component->Awake();
+    // (After Awake, which may add components of its own.)
+    scene_->registry_.get_or_emplace<ScriptComponent>(entityHandle_).components.push_back(component);
+    if (system) system->RegisterComponent(component.get());
+}
+
+void Entity::DetachComponent(Component* component) {
+    if (!component || !HasComponent<ScriptComponent>()) return;
+    auto&      components = GetComponent<ScriptComponent>().components;
+    const auto it = std::find_if(components.begin(), components.end(), [component](const auto& c) { return c.get() == component; });
+    if (it == components.end()) return;
+    const std::shared_ptr<Component> removed = *it;
+    components.erase(it);
+    if (auto* system = scene_->GetComponentSystem()) system->UnregisterComponent(removed);
+}
+
 void Entity::SetParent(Entity parent) {
     if (!IsValid()) {
         SE_LOG_WARN("Cannot SetParent on invalid entity");

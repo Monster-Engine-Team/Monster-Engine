@@ -156,6 +156,10 @@ struct MeshRenderComponent {
     Vector3                      EmissiveColor{0.0f, 0.0f, 0.0f};  // RGB emissive color
     float                        EmissiveFactor = 0.0f;             // Emission intensity multiplier
     
+    // What the mesh and the material came from, for scene files (ComponentRegistry). Empty: made in code.
+    std::string                  Mesh;          // a primitive, "Cube" (MeshManager::GetPrimitive)
+    std::string                  MaterialFile;  // a .mstmat
+
     // New unified material system
     MaterialInstance*            materialInstance = nullptr;  // Non-owning, from MaterialLibrary
     
@@ -187,6 +191,16 @@ struct DirectionalLightComponent {
 
     DirectionalLightComponent()                                 = default;
     DirectionalLightComponent(const DirectionalLightComponent&) = default;
+};
+
+// ==================== Camera Component ====================
+// Looks along the entity's forward. The scene draws through the first active one, unless code set
+// a camera with Scene::SetActiveCamera.
+struct CameraComponent {
+    float FieldOfView = 60.0f;  // degrees, vertical
+    float Near        = 0.1f;
+    float Far         = 500.0f;
+    bool  Active      = true;
 };
 
 // ==================== Spring Arm Component ====================

@@ -71,7 +71,10 @@ class Component {
     friend class ComponentSystem;
     friend class Entity;
 
-    void InitializeInternal(uint32_t entity_id, Scene* scene);
+    void Bind(uint32_t entity_id, Scene* scene) {
+        owner_entity_id_ = entity_id;
+        scene_           = scene;
+    }
 
     void MarkAsStarted() {
         has_started_ = true;
