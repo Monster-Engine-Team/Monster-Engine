@@ -97,6 +97,10 @@ constexpr ImVec4 kWhite{1, 1, 1, 1};
 
 void HubLayer::OnAttach() {
     templates_ = LoadTemplates();
+    if (templates_.empty()) {
+        message_ = "No project templates were found beside the hub. Build monster_hub again.";
+        failed_  = true;
+    }
     for (const auto& one : templates_) previews_.push_back(Picture(one.Preview()));
     Reload();
     location_ =
