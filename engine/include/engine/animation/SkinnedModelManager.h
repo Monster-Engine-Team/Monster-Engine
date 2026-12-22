@@ -30,9 +30,10 @@ public:
     // Clear all cached models
     static void ClearCache();
     
-private:
+    // A model from data already loaded (and changed: engine/animation/SkinFit.h), not cached.
     static std::shared_ptr<SkinnedModel> CreateFromData(std::shared_ptr<SkinnedModelData> data);
     
+private:
     static std::unordered_map<std::string, std::shared_ptr<SkinnedModel>> cache_;
     static bool initialized_;
 };

@@ -34,7 +34,7 @@ std::string FindTexture(const aiMaterial* material, aiTextureType type, const st
 }
 }  // namespace
 
-std::unique_ptr<SkinnedModelData> SkinnedModelLoader::Load(const std::string& path) {
+std::unique_ptr<SkinnedModelData> SkinnedModelLoader::Load(const std::string& path, bool everyJoint) {
     SE_LOG_INFO("SkinnedModelLoader: Loading '{}'", path);
     
     Assimp::Importer importer;
@@ -77,6 +77,8 @@ std::unique_ptr<SkinnedModelData> SkinnedModelLoader::Load(const std::string& pa
     
     // Process nodes and meshes
     ProcessNode(scene->mRootNode, scene, *data, directory);
+    
+    if (everyJoint) AddEmptyJoints(scene, *data);
     
     // Build bone hierarchy
     ProcessBoneHierarchy(scene->mRootNode, *data, -1);
@@ -204,6 +206,40 @@ void SkinnedModelLoader::ExtractBones(const void* meshPtr, SkinnedModelData& dat
             if (vertexId < vertices.size()) {
                 vertices[vertexId].AddBoneData(boneId, weight);
             }
+        }
+    }
+}
+
+void SkinnedModelLoader::AddEmptyJoints(const void* scenePtr, SkinnedModelData& data) {
+    const aiScene* scene = static_cast<const aiScene*>(scenePtr);
+    
+    struct Visit {
+        const aiNode* node;
+        glm::mat4 nodes;   // the nodes from the nearest bone above down to here
+        int bone;          // that bone, -1 above the skeleton
+    };
+    std::vector<Visit> open{{scene->mRootNode, glm::mat4(1.0f), -1}};
+    while (!open.empty()) {
+        const Visit at = open.back();
+        open.pop_back();
+        const std::string name = at.node->mName.C_Str();
+        int bone = data.GetBoneIndex(name);
+        glm::mat4 nodes(1.0f);
+        if (bone < 0) {
+            nodes = at.nodes * ConvertMatrix(at.node->mTransformation);
+            if (at.bone >= 0 && at.node->mNumMeshes == 0 && !name.empty()) {
+                // Where it rests: as far from the bone above it as the file's nodes have it.
+                BoneInfo joint;
+                joint.Name = name;
+                joint.Id = bone = static_cast<int>(data.Bones.size());
+                joint.OffsetMatrix = glm::inverse(glm::inverse(data.Bones[at.bone].OffsetMatrix) * nodes);
+                data.Bones.push_back(joint);
+                data.BoneNameToIndex[name] = bone;
+                nodes = glm::mat4(1.0f);
+            }
+        }
+        for (unsigned int i = 0; i < at.node->mNumChildren; ++i) {
+            open.push_back({at.node->mChildren[i], nodes, bone >= 0 ? bone : at.bone});
         }
     }
 }
