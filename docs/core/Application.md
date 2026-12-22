@@ -12,7 +12,8 @@ spec.WindowHeight   = 900;
 spec.VSync          = true;
 spec.StartMaximized = false;
 spec.Fullscreen     = false;
-spec.EnableImGui    = true;
+spec.EnableImGui    = true;        // default: Debug builds only
+spec.CloseOnEscape  = false;       // default: true
 se::Application app(spec);
 ```
 
@@ -28,7 +29,7 @@ public:
     void OnDetach() override {}            // removed: free things
     void OnUpdate(float dt) override {}    // every frame, dt in seconds
     void OnRender() override {}            // every frame, after all updates
-    void OnImGuiRender() override {}       // debug windows
+    void OnImGuiRender() override {}       // ImGui windows, with EnableImGui
 };
 
 app.PushLayer<GameLayer>();     // below overlays

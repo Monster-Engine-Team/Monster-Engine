@@ -5,6 +5,7 @@
 
 #include "engine/Log.h"
 #include "engine/core/Project.h"
+#include "engine/ui/ImGuiTheme.h"
 #include "backends/imgui_impl_glfw.h"
 #include "engine/gfx/VkGl.h"
 #include "backends/imgui_impl_opengl3.h"
@@ -44,15 +45,11 @@ void ImGuiLayer::OnAttach() {
     // Windows outside the main one need a GL context each; the Vulkan backend has a single swapchain.
     if (!vkgl::Active()) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
 
-    // Setup Dear ImGui style
-    ImGui::StyleColorsDark();
-
-    // When viewports are enabled we tweak WindowRounding/WindowBg so platform windows can look
-    // identical to regular ones.
-    ImGuiStyle& style = ImGui::GetStyle();
+    float scale = 1.0f;
+    glfwGetWindowContentScale(window_, &scale, nullptr);
+    theme::Apply(scale);
     if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
-        style.WindowRounding              = 0.0f;
-        style.Colors[ImGuiCol_WindowBg].w = 1.0f;
+        ImGui::GetStyle().WindowRounding = 0.0f;  // (as the windows outside the main one)
     }
 
     // Setup Platform/Renderer backends

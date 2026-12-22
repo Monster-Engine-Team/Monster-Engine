@@ -24,7 +24,7 @@
 namespace se {
 Application* Application::s_Instance = nullptr;
 
-Application::Application(const ApplicationSpecification& specification) {
+Application::Application(const ApplicationSpecification& specification) : specification_(specification) {
     if (s_Instance) {
         SE_LOG_ERROR("Application already exists!");
         return;
@@ -83,12 +83,12 @@ Application::Application(const ApplicationSpecification& specification) {
                                                            static_cast<float>(winH));
     }
 
-    // Create and attach ImGui layer with app name for per-app ini file (Debug only)
-#if SE_DEBUG
-    imguiLayer_ = std::make_shared<ImGuiLayer>(specification.Name);
-    imguiLayer_->SetWindow(window_->GetNativeWindow());
-    imguiLayer_->OnAttach();
-#endif
+    // One layout file per app name
+    if (specification.EnableImGui) {
+        imguiLayer_ = std::make_shared<ImGuiLayer>(specification.Name);
+        imguiLayer_->SetWindow(window_->GetNativeWindow());
+        imguiLayer_->OnAttach();
+    }
 
     // Register event listeners with the new EventBus
     event_bus_->AddListener<WindowResizeEvent>(SE_BIND_EVENT_FN(OnWindowResize));
@@ -130,10 +130,7 @@ Application::Application(const ApplicationSpecification& specification) {
 Application::~Application() {
     SE_LOG_INFO("Shutting down Simple Engine");
 
-    // Detach ImGui (Debug only)
-#if SE_DEBUG
     if (imguiLayer_) { imguiLayer_->OnDetach(); }
-#endif
     
     // Shutdown console before input, because it persists bindings through InputManager.
     ConsoleSystem::Get().Shutdown();
@@ -173,7 +170,7 @@ int Application::Run() {
 
     while (running_) {
         // Check for window close
-        if (!ConsoleSystem::Get().IsVisible() && InputManager::Get().IsKeyDown(Key::Escape)) {
+        if (specification_.CloseOnEscape && !ConsoleSystem::Get().IsVisible() && InputManager::Get().IsKeyDown(Key::Escape)) {
             window_->RequestClose();
         }
 
@@ -272,9 +269,7 @@ int Application::Run() {
         // Native UI (console, retained widgets) over the finished frame, under ImGui.
         ui::NativeUiRenderer::Get().Render();
 
-        // ImGui rendering (Debug only)
-#if SE_DEBUG
-        {
+        if (imguiLayer_) {
             SE_PROFILE_SCOPE_COLOR("ImGui", ProfilerColors::SunFlower);
             
             {
@@ -297,7 +292,6 @@ int Application::Run() {
                 imguiLayer_->End();
             }
         }
-#endif
         
         // End debug profiling frame
         SE_DEBUG_TOOLS_FRAME_END();

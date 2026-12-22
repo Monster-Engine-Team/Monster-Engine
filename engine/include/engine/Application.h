@@ -8,6 +8,7 @@
 #include "engine/Layer.h"
 #include "engine/Renderer.h"
 #include "engine/Window.h"
+#include "engine/debug/DebugConfig.h"
 #include "engine/events/EventBus.h"
 #include "engine/events/Events.h"
 #include "engine/renderer/RenderSettingsSystem.h"
@@ -23,7 +24,8 @@ struct ApplicationSpecification {
     std::string           WorkingDirectory;
     bool                  StartMaximized = true;
     bool                  Resizable      = true;
-    bool                  EnableImGui    = true;
+    bool                  EnableImGui    = SE_DEBUG != 0;  // debug windows; a tool sets it for every build
+    bool                  CloseOnEscape  = true;
     std::filesystem::path IconPath;
 };
 
