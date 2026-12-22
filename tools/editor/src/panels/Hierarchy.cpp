@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 
 #include "Panels.h"
 #include "engine/ecs/SceneFile.h"
@@ -48,25 +49,42 @@ bool AcceptEntity(Editor& editor, se::Entity parent) {
 
 }  // namespace
 
-void HierarchyPanel::Row(Editor& editor, se::Entity entity) {
-    const auto        children = entity.GetChildren();
-    const std::string name     = entity.GetComponent<se::NameComponent>().Name;
-    const bool        chosen   = editor.document.Selected() == entity;
+void HierarchyPanel::List(se::Entity entity, int depth) {
+    const auto children = entity.GetChildren();
+    lines_.push_back({entity, depth, !children.empty()});
+    if (closed_.contains(entity.GetHandle())) return;
+    for (se::Entity child : children) List(child, depth + 1);
+}
+
+void HierarchyPanel::Row(Editor& editor, const Line& line) {
+    se::Entity        entity = line.entity;
+    const std::string name   = entity.GetComponent<se::NameComponent>().Name;
+    const bool        chosen = editor.document.Selected() == entity;
 
     ImGui::PushID(static_cast<int>(entt::to_integral(entity.GetHandle())));
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
+    const float indent = ui::Em(0.4f) + ImGui::GetStyle().IndentSpacing * line.depth;
+    ImGui::Indent(indent);
 
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
                                ImGuiTreeNodeFlags_OpenOnDoubleClick |
-                               ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_DefaultOpen |
-                               ImGuiTreeNodeFlags_FramePadding;
-    if (children.empty()) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+                               ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_FramePadding |
+                               ImGuiTreeNodeFlags_NoTreePushOnOpen;
+    if (!line.parent) flags |= ImGuiTreeNodeFlags_Leaf;
     if (chosen) flags |= ImGuiTreeNodeFlags_Selected;
     const bool typing = renaming_ == entity.GetHandle();
     if (chosen) ImGui::PushStyleColor(ImGuiCol_Header, se::theme::Selection);
     if (typing) flags |= ImGuiTreeNodeFlags_AllowOverlap;
+    ImGui::SetNextItemOpen(!closed_.contains(entity.GetHandle()));
     const bool open = ImGui::TreeNodeEx("##row", flags);
+    if (ImGui::IsItemToggledOpen()) {
+        if (open) {
+            closed_.erase(entity.GetHandle());
+        } else {
+            closed_.insert(entity.GetHandle());
+        }
+    }
     if (chosen) ImGui::PopStyleColor();
 
     if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen())
@@ -129,10 +147,24 @@ void HierarchyPanel::Row(Editor& editor, se::Entity entity) {
         ImGui::TextUnformatted(name.c_str());
     }
 
-    if (open && !children.empty()) {
-        for (se::Entity child : children) Row(editor, child);
-        ImGui::TreePop();
-    }
+    ImGui::Unindent(indent);
+    ImGui::PopID();
+}
+
+void HierarchyPanel::Found(Editor& editor, se::Entity entity) {
+    const std::string& name = entity.GetComponent<se::NameComponent>().Name;
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::PushID(static_cast<int>(entt::to_integral(entity.GetHandle())));
+    const ImVec2 row = ImGui::GetCursorScreenPos();
+    if (ImGui::Selectable("##found", editor.document.Selected() == entity,
+                          ImGuiSelectableFlags_None, {0, ImGui::GetFrameHeight()}))
+        editor.document.Select(entity);
+    ui::DrawIcon(ImGui::GetWindowDrawList(), IconOf(entity),
+                 {row.x + ui::Em(0.8f), row.y + ImGui::GetFrameHeight() * 0.5f}, ui::Em(),
+                 ImGui::GetColorU32(se::theme::TextMuted));
+    ImGui::GetWindowDrawList()->AddText({row.x + ui::Em(1.7f), row.y + ui::Em(0.2f)},
+                                        ImGui::GetColorU32(se::theme::Text), name.c_str());
     ImGui::PopID();
 }
 
@@ -163,7 +195,9 @@ void HierarchyPanel::Draw(Editor& editor) {
 
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ui::Em(0.3f), ui::Em(0.2f)));
+    // Lines of whole pixels: the clipper takes every line to be as high as the first.
+    const float space = (std::round(ui::Em(1.4f)) - ui::Em()) * 0.5f;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ui::Em(0.3f), space));
     if (ImGui::BeginTable("tree", 1, ImGuiTableFlags_ScrollY)) {
         // The scene itself: drop on it to take an entity out of its parent.
         ImGui::TableNextRow();
@@ -180,32 +214,46 @@ void HierarchyPanel::Draw(Editor& editor) {
         ImGui::GetWindowDrawList()->AddText({at.x + ui::Em(1.7f), at.y + ui::Em(0.2f)},
                                             ImGui::GetColorU32(se::theme::Text), title.c_str());
 
-        const auto all = se::SceneFile::InOrder(scene);
-        if (search_.empty()) {
-            ImGui::Indent(ui::Em(0.4f));
-            for (se::Entity entity : all)
-                if (!entity.HasParent()) Row(editor, entity);
-            ImGui::Unindent(ui::Em(0.4f));
-        } else {
-            for (se::Entity entity : all) {
-                const std::string& name = entity.GetComponent<se::NameComponent>().Name;
-                if (!Contains(name, search_)) continue;
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::PushID(static_cast<int>(entt::to_integral(entity.GetHandle())));
-                const ImVec2 row    = ImGui::GetCursorScreenPos();
-                const bool   chosen = editor.document.Selected() == entity;
-                if (ImGui::Selectable("##found", chosen, ImGuiSelectableFlags_None,
-                                      {0, ImGui::GetFrameHeight()}))
-                    editor.document.Select(entity);
-                ui::DrawIcon(ImGui::GetWindowDrawList(), IconOf(entity),
-                             {row.x + ui::Em(0.8f), row.y + ImGui::GetFrameHeight() * 0.5f},
-                             ui::Em(), ImGui::GetColorU32(se::theme::TextMuted));
-                ImGui::GetWindowDrawList()->AddText({row.x + ui::Em(1.7f), row.y + ui::Em(0.2f)},
-                                                    ImGui::GetColorU32(se::theme::Text),
-                                                    name.c_str());
-                ImGui::PopID();
+        // Something selected elsewhere, as in the viewport: its parents open to show it.
+        const se::Entity selected = editor.document.Selected();
+        if (!selected.IsValid()) {
+            shown_ = entt::null;
+        } else if (shown_ != selected.GetHandle()) {
+            for (se::Entity e = selected.GetParent(); e.IsValid(); e = e.GetParent())
+                closed_.erase(e.GetHandle());
+        }
+        lines_.clear();
+        for (se::Entity entity : se::SceneFile::InOrder(scene)) {
+            if (search_.empty()) {
+                if (!entity.HasParent()) List(entity, 0);
+            } else if (Contains(entity.GetComponent<se::NameComponent>().Name, search_)) {
+                lines_.push_back({entity});
             }
+        }
+        // Only the lines in view are drawn, and the one being renamed.
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(lines_.size()));
+        int reveal = -1;
+        for (size_t i = 0; i < lines_.size(); ++i) {
+            const entt::entity handle = lines_[i].entity.GetHandle();
+            if (handle == renaming_) clipper.IncludeItemByIndex(static_cast<int>(i));
+            if (lines_[i].entity == selected && handle != shown_) reveal = static_cast<int>(i);
+        }
+        while (clipper.Step()) {
+            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                if (search_.empty()) {
+                    Row(editor, lines_[i]);
+                } else {
+                    Found(editor, lines_[i].entity);
+                }
+            }
+        }
+        if (reveal >= 0) {
+            shown_             = selected.GetHandle();
+            const float height = clipper.ItemsHeight, view = ImGui::GetWindowHeight();
+            const float y = height * static_cast<float>(reveal + 1);  // (after the scene's line)
+            if (y < ImGui::GetScrollY() || y + height > ImGui::GetScrollY() + view)
+                ImGui::SetScrollY(std::max(0.0f, y - view * 0.5f));
         }
         // The empty space below.
         ImGui::TableNextRow();

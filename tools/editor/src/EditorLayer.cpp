@@ -4,6 +4,10 @@
 #include <Version.h>
 #include <imgui_internal.h>
 
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+
 #include "ProjectList.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
@@ -18,6 +22,24 @@
 namespace fs = std::filesystem;
 
 namespace mst {
+
+namespace {
+
+// The user's own, for every project.
+fs::path LayoutsFolder() {
+    return UserDataFolder() / "layouts";
+}
+
+std::vector<fs::path> SavedLayouts() {
+    std::vector<fs::path> files;
+    std::error_code       ec;
+    for (fs::directory_iterator it(LayoutsFolder(), ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().extension() == ".ini") files.push_back(it->path());
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+}  // namespace
 
 void EditorLayer::OnAttach() {
     console_ = std::make_unique<ConsolePanel>();
@@ -208,7 +230,10 @@ void EditorLayer::Menus() {
              {"Hierarchy", "Viewport", "Inspector", "Content Browser", "Console"})
             if (ImGui::MenuItem(name)) ImGui::SetWindowFocus(name);
         ImGui::Separator();
-        if (ImGui::MenuItem("Back to the default layout")) resetLayout_ = true;
+        if (ImGui::BeginMenu("Layout")) {
+            LayoutMenu();
+            ImGui::EndMenu();
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Tools")) {
@@ -285,7 +310,7 @@ void EditorLayer::Toolbar() {
         const bool  code = e.game.HasSource();
         const float right =
             (code ? ui::ButtonWidth("Build game code", ui::Icon::Build) + ui::Em(0.4f) : 0) +
-            ui::ButtonWidth("Layout: Default", ui::Icon::Layout) + ui::Em(0.5f);
+            ui::ButtonWidth("Layout", ui::Icon::Layout) + ui::Em(0.5f);
         ImGui::SameLine(std::max((ImGui::GetWindowWidth() + middle) * 0.5f + side * 3,
                                  ImGui::GetWindowWidth() - right));
         if (code) {
@@ -297,8 +322,12 @@ void EditorLayer::Toolbar() {
                                           : "This editor was built without SE_ENGINE_SHARED");
             ui::Space(0.4f);
         }
-        if (ui::TextButton("Layout: Default", ui::Icon::Layout)) resetLayout_ = true;
-        ui::Tip("Put the panels back in their places");
+        if (ui::TextButton("Layout", ui::Icon::Layout)) ImGui::OpenPopup("layouts");
+        ui::Tip("Where the panels are");
+        if (ImGui::BeginPopup("layouts")) {
+            LayoutMenu();
+            ImGui::EndPopup();
+        }
     }
     ImGui::End();
 }
@@ -350,6 +379,28 @@ void EditorLayer::DefaultLayout(unsigned dockspace) {
     ImGui::DockBuilderDockWindow("Content Browser", bottom);
     ImGui::DockBuilderDockWindow("Console", bottom);
     ImGui::DockBuilderFinish(dockspace);
+}
+
+void EditorLayer::LayoutMenu() {
+    if (ImGui::MenuItem("Default")) resetLayout_ = true;
+    const auto saved = SavedLayouts();
+    for (const fs::path& file : saved) {
+        // (Read between two frames: the panels move at once.)
+        if (ImGui::MenuItem(ToUtf8(file.stem()).c_str()))
+            editor_->next = [file] {
+                std::ifstream     in(file, std::ios::binary);
+                const std::string text{std::istreambuf_iterator<char>(in), {}};
+                if (!text.empty()) ImGui::LoadIniSettingsFromMemory(text.c_str(), text.size());
+            };
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Save this layout...")) askLayout_ = true;
+    if (ImGui::BeginMenu("Delete", !saved.empty())) {
+        for (const fs::path& file : saved)
+            if (ImGui::MenuItem(ToUtf8(file.stem()).c_str()) && !MoveToTrash(file))
+                SE_LOG_ERROR("Cannot delete {}", ToUtf8(file));
+        ImGui::EndMenu();
+    }
 }
 
 void EditorLayer::Shortcuts() {
@@ -423,6 +474,31 @@ void EditorLayer::Questions() {
         if (ImGui::Button("Don't save", {ui::Em(7), 0})) end(true);
         ImGui::SameLine();
         if (ImGui::Button("Cancel", {ui::Em(7), 0})) end(false);
+        ImGui::EndPopup();
+    }
+    if (askLayout_) ImGui::OpenPopup("Save the layout");
+    askLayout_ = false;
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, {0.5f, 0.5f});
+    if (ImGui::BeginPopupModal("Save the layout", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(ui::Em(20));
+        const bool enter =
+            ui::InputText("##name", layoutName_, "Name", ImGuiInputTextFlags_EnterReturnsTrue);
+        const bool valid =
+            !layoutName_.empty() && layoutName_.find_first_of("\\/:*?\"<>|") == std::string::npos;
+        if (ui::PrimaryButton("Save", {ui::Em(7), 0}, valid) || (enter && valid)) {
+            std::error_code ec;
+            fs::create_directories(LayoutsFolder(), ec);
+            const fs::path file = LayoutsFolder() / FromUtf8(layoutName_ + ".ini");
+            std::ofstream  out(file, std::ios::binary);
+            out << ImGui::SaveIniSettingsToMemory();
+            out.close();
+            if (!out) SE_LOG_ERROR("Cannot write {}", ToUtf8(file));
+            layoutName_.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", {ui::Em(7), 0})) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
     if (about_) ImGui::OpenPopup("About");

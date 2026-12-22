@@ -27,6 +27,7 @@ class EditorLayer : public se::Layer {
     void Toolbar();
     void StatusBar();
     void DefaultLayout(unsigned dockspace);
+    void LayoutMenu();
     void Shortcuts();
     void Questions();
     void Title();
@@ -46,7 +47,8 @@ class EditorLayer : public se::Layer {
 
     std::function<void()> afterQuestion_;
     bool        ask_ = false, about_ = false, resetLayout_ = false, focusViewport_ = false;
-    std::string title_;
+    bool        askLayout_ = false;
+    std::string title_, layoutName_;
 };
 
 }  // namespace mst

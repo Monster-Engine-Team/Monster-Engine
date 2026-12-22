@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "../Editor.h"
@@ -22,7 +23,18 @@ class HierarchyPanel {
     void Draw(Editor& editor);
 
    private:
-    void Row(Editor& editor, se::Entity entity);
+    struct Line {
+        se::Entity entity;
+        int        depth  = 0;
+        bool       parent = false;
+    };
+    void List(se::Entity entity, int depth);
+    void Row(Editor& editor, const Line& line);
+    void Found(Editor& editor, se::Entity entity);
+
+    std::vector<Line>                lines_;               // what the open entities show
+    std::unordered_set<entt::entity> closed_;              // their children are hidden
+    entt::entity                     shown_ = entt::null;  // the selection it last scrolled to
 
     std::string  search_;
     entt::entity renaming_ = entt::null;

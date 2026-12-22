@@ -1,6 +1,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cmath>
 
 #include "Panels.h"
 #include "engine/Log.h"
@@ -136,7 +137,7 @@ void ContentPanel::Tile(Editor& editor, const Item& item, float width) {
     const Look   look    = LookOf(item.path, item.folder);
     const float  picture = width * 0.62f;
     const ImVec2 at      = ImGui::GetCursorScreenPos();
-    const ImVec2 size{width, picture + ui::Em(2.7f)};
+    const ImVec2 size{width, std::round(picture + ui::Em(2.7f))};  // (whole, for the clipper)
     ImGui::PushID(ToUtf8(item.path).c_str());
     ImGui::InvisibleButton("##tile", size);
     const bool   over = ImGui::IsItemHovered(), chosen = selected_ == item.path;
@@ -318,14 +319,20 @@ void ContentPanel::Draw(Editor& editor) {
         ImGui::EndChild();
         ImGui::TableNextColumn();
         if (ImGui::BeginChild("tiles")) {
-            const float width = ui::Em(7.6f), gap = ui::Em(0.5f);
+            const float width = ui::Em(7.6f), gap = std::round(ui::Em(0.5f));
             const int   columns = std::max(
                 1, static_cast<int>((ImGui::GetContentRegionAvail().x + gap) / (width + gap)));
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, gap));
-            const auto items = items_;
-            for (size_t i = 0; i < items.size(); ++i) {
-                if (i % static_cast<size_t>(columns)) ImGui::SameLine();
-                Tile(editor, items[i], width);
+            const auto       items = items_;
+            const int        count = static_cast<int>(items.size());
+            ImGuiListClipper clipper;  // (only the rows in view are drawn)
+            clipper.Begin((count + columns - 1) / columns);
+            while (clipper.Step()) {
+                const int end = std::min(count, clipper.DisplayEnd * columns);
+                for (int i = clipper.DisplayStart * columns; i < end; ++i) {
+                    if (i % columns) ImGui::SameLine();
+                    Tile(editor, items[i], width);
+                }
             }
             ImGui::PopStyleVar();
             if (items.empty())
