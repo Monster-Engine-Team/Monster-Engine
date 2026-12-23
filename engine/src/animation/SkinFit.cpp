@@ -1,9 +1,13 @@
 #include "engine/animation/SkinFit.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <map>
+#include <memory>
+#include <numeric>
 #include <queue>
 #include <unordered_map>
 
@@ -198,6 +202,445 @@ int BindLooseSkin(SkinnedModelData& data, const RetargetBody& body) {
     return loose;
 }
 
+namespace {
+
+// The nearest of a set of points, by cells.
+class Nearest {
+   public:
+    Nearest(const std::vector<glm::vec3>& at, const std::vector<size_t>& of, float cell) : at_(at), cell_(cell) { Add(of); }
+    void Add(const std::vector<size_t>& of) {
+        for (size_t i : of) {
+            const glm::ivec3 c = Cell(at_[i]);
+            cells_[Key(c)].push_back(i), low_ = glm::min(low_, c), high_ = glm::max(high_, c);
+        }
+    }
+    // (away: how far; none: at.size())
+    size_t Find(const glm::vec3& p, float& away, float reach = 1e9f) const {
+        const glm::ivec3 c     = Cell(p);
+        const glm::ivec3 off   = glm::max(glm::max(low_ - c, c - high_), glm::ivec3(0)), span = high_ - low_;
+        const int        first = std::max({off.x, off.y, off.z}), last = first + std::max({span.x, span.y, span.z}) + 1;
+        size_t           found = at_.size();
+        away                   = std::numeric_limits<float>::max();
+        for (int r = first; r <= last && static_cast<float>(r - 1) * cell_ <= std::min(away, reach); ++r)
+            for (int x = -r; x <= r; ++x)
+                for (int y = -r; y <= r; ++y)
+                    for (int z = -r; z <= r; z += std::abs(x) == r || std::abs(y) == r ? 1 : std::max(2 * r, 1))
+                        if (const auto it = cells_.find(Key(c + glm::ivec3(x, y, z))); it != cells_.end())
+                            for (size_t i : it->second)
+                                if (const float d = glm::distance(at_[i], p); d < away) away = d, found = i;
+        return found;
+    }
+
+   private:
+    glm::ivec3      Cell(const glm::vec3& p) const { return glm::ivec3(glm::floor(p / cell_)); }
+    static uint64_t Key(const glm::ivec3& c) {
+        const auto part = [](int v) { return static_cast<uint64_t>(v + (1 << 20)) & 0x1fffffu; };
+        return part(c.x) | part(c.y) << 21 | part(c.z) << 42;
+    }
+    const std::vector<glm::vec3>&                     at_;
+    float                                             cell_;
+    glm::ivec3                                        low_{1 << 19}, high_{-(1 << 19)};
+    std::unordered_map<uint64_t, std::vector<size_t>> cells_;
+};
+
+// The ends of a bone: its joint, and the next one's (a last one goes on as long as the one before it).
+std::pair<glm::vec3, glm::vec3> Ends(const RetargetBody& body, int bone) {
+    const glm::vec3 from = body.rest[static_cast<size_t>(bone)].pos;
+    glm::vec3       sum(0.0f);
+    int             n = 0;
+    for (int b = 0; b < static_cast<int>(body.parents.size()); ++b) {
+        int   driver = -1, tip = -1;
+        float share = 0.0f;
+        if (body.parents[static_cast<size_t>(b)] != bone || TwistShare(body, b, driver, tip, share)) continue;
+        sum += body.rest[static_cast<size_t>(b)].pos, ++n;
+    }
+    if (n > 0) return {from, sum / static_cast<float>(n)};
+    const int up = body.parents[static_cast<size_t>(bone)];
+    return {from, up < 0 ? from : from + (from - body.rest[static_cast<size_t>(up)].pos)};
+}
+
+// Whether that skin goes round the bone (three quarters of the way at least): a sleeve does, the side of
+// a jacket beside it does not.
+bool GoesRound(const std::vector<glm::vec3>& at, const std::vector<size_t>& skin, const std::pair<glm::vec3, glm::vec3>& bone, float reach) {
+    const glm::vec3 d = bone.second - bone.first;
+    const float     l = glm::length(d);
+    if (l < 1e-5f) return false;
+    const glm::vec3      u = d / l, a = glm::normalize(glm::cross(u, std::abs(u.y) < 0.8f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0))), b = glm::cross(u, a);
+    std::array<bool, 12> seen{};
+    for (size_t i : skin) {
+        const glm::vec3 v = at[i] - bone.first;
+        const float     t = glm::dot(v, u), x = glm::dot(v, a), y = glm::dot(v, b), r = std::sqrt(x * x + y * y);
+        if (t <= 0.0f || t >= l || r >= reach || r < 1e-5f) continue;
+        seen[static_cast<size_t>((std::atan2(y, x) + 3.14159265f) / 6.2831853f * 12.0f) % 12] = true;
+    }
+    return std::count(seen.begin(), seen.end(), true) >= 9;
+}
+
+// The parts of `of` that hang together among those `in` takes, the largest first.
+std::vector<std::vector<size_t>> Parts(const Net& net, const std::vector<size_t>& of, const std::function<bool(size_t)>& in) {
+    std::vector<std::vector<size_t>> out;
+    std::vector<char>                seen(net.at.size(), 0);
+    for (size_t i : of) {
+        if (seen[i] || !in(i)) continue;
+        std::vector<size_t> part{i};
+        seen[i] = 1;
+        for (size_t k = 0; k < part.size(); ++k)
+            for (const auto& [to, l] : net.next[part[k]])
+                if (const size_t o = static_cast<size_t>(to); !seen[o] && in(o)) seen[o] = 1, part.push_back(o);
+        out.push_back(std::move(part));
+    }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.size() > b.size(); });
+    return out;
+}
+
+// From one corner of the box round it to the other.
+float Span(const Net& net, const std::vector<size_t>& piece) {
+    glm::vec3 low(std::numeric_limits<float>::max()), high(-low);
+    for (size_t i : piece) low = glm::min(low, net.at[i]), high = glm::max(high, net.at[i]);
+    return piece.empty() ? 0.0f : glm::distance(low, high);
+}
+
+// How large the body is, of a grown person.
+float SizeOf(const RetargetBody& body) { return std::max(body.rest[static_cast<size_t>(body.map.hips)].pos.y, 1e-3f) / 0.92f; }
+
+// The weights of each knot, a row of all the bones, adding up to one (or all none).
+std::vector<float> OwnOf(const Net& net, size_t bones) {
+    std::vector<float> own(net.at.size() * bones, 0.0f);
+    for (size_t i = 0; i < net.vertices.size(); ++i)
+        for (int k = 0; k < MAX_BONE_INFLUENCE; ++k)
+            if (const SkinnedVertex& v = *net.vertices[i]; v.BoneIds[k] >= 0 && v.BoneIds[k] < static_cast<int>(bones)) own[static_cast<size_t>(net.knot[i]) * bones + static_cast<size_t>(v.BoneIds[k])] += v.BoneWeights[k];
+    for (size_t i = 0; i < net.at.size(); ++i) {
+        float* row = &own[i * bones];
+        if (const float total = std::accumulate(row, row + bones, 0.0f); total > 0.0f)
+            for (size_t b = 0; b < bones; ++b) row[b] /= total;
+    }
+    return own;
+}
+
+int Store(Net& net, const std::vector<float>& own, const std::vector<char>& touched, const RetargetBody& body) {
+    const size_t             bones   = body.rest.size();
+    const std::vector<float> bends   = Bends(body);
+    int                      changed = 0;
+    for (size_t i = 0; i < net.vertices.size(); ++i) {
+        const size_t k = static_cast<size_t>(net.knot[i]);
+        if (!touched[k]) continue;
+        Weights w;
+        for (size_t b = 0; b < bones; ++b)
+            if (own[k * bones + b] > 1e-3f) w.push_back({static_cast<int>(b), own[k * bones + b]});
+        if (w.empty()) continue;
+        Trim(w, body.parents, bends);
+        Write(w, *net.vertices[i]);
+        ++changed;
+    }
+    return changed;
+}
+
+}  // namespace
+
+int FreeStraySkin(SkinnedModelData& data, const RetargetBody& body) {
+    const size_t bones = body.rest.size();
+    if (bones == 0 || body.map.hips < 0) return 0;
+    const float       size = SizeOf(body);
+    Net               net  = NetOf(data, body);
+    const size_t      knots = net.at.size();
+    std::vector<float> own  = OwnOf(net, bones);
+    std::vector<char>  touched(knots, 0);
+
+    // The pieces the mesh is in: those that lie on larger ones, and the rest.
+    std::vector<size_t> all(knots), base;
+    std::iota(all.begin(), all.end(), size_t{0});
+    std::vector<std::vector<size_t>> held, riders;
+    Nearest                          ground(net.at, {}, 0.03f * size);
+    // (The largest first by what it spans: a button of many triangles lies on a sleeve of few.)
+    auto pieces = Parts(net, all, [](size_t) { return true; });
+    std::stable_sort(pieces.begin(), pieces.end(), [&](const auto& a, const auto& b) { return Span(net, a) > Span(net, b); });
+    for (auto& piece : pieces) {
+        size_t on = 0;
+        float  gap = 0.0f;
+        if (!base.empty())
+            for (size_t i : piece) on += ground.Find(net.at[i], gap, 0.02f * size) < knots && gap < 0.02f * size;
+        if (static_cast<float>(on) > 0.6f * static_cast<float>(piece.size())) {
+            riders.push_back(std::move(piece));
+            continue;
+        }
+        ground.Add(piece);
+        base.insert(base.end(), piece.begin(), piece.end());
+        held.push_back(std::move(piece));
+    }
+
+    // `row` made even along a piece: each knot half its own, half its neighbours'.
+    std::vector<size_t> place(knots);
+    const auto          smooth = [&](const std::vector<size_t>& piece, std::vector<float>& full, int passes) {
+        std::vector<size_t> used;
+        for (size_t b = 0; b < bones; ++b)
+            for (size_t k = 0; k < piece.size(); ++k)
+                if (full[k * bones + b] > 0.0f) {
+                    used.push_back(b);
+                    break;
+                }
+        const size_t       wide = used.size();
+        std::vector<float> row(piece.size() * wide), now(row.size());
+        for (size_t k = 0; k < piece.size(); ++k) {
+            place[piece[k]] = k;
+            for (size_t b = 0; b < wide; ++b) row[k * wide + b] = full[k * bones + used[b]];
+        }
+        for (int pass = 0; pass < passes; ++pass) {
+            for (size_t k = 0; k < piece.size(); ++k) {
+                const auto& next = net.next[piece[k]];
+                for (size_t b = 0; b < wide; ++b) now[k * wide + b] = row[k * wide + b] * (next.empty() ? 1.0f : 0.5f);
+                for (const auto& [to, l] : next) {
+                    const float* from = &row[place[static_cast<size_t>(to)] * wide];
+                    for (size_t b = 0; b < wide; ++b) now[k * wide + b] += 0.5f * from[b] / static_cast<float>(next.size());
+                }
+            }
+            row.swap(now);
+        }
+        for (size_t k = 0; k < piece.size(); ++k)
+            for (size_t b = 0; b < wide; ++b) full[k * bones + used[b]] = row[k * wide + b];
+    };
+
+    // The arms keep to the skin they are in: from the hand up, so that what one gives back the next has.
+    std::vector<char>  beyond(bones), arm(knots, 0);
+    std::vector<float> share(knots, 0.0f), away(knots);
+    const auto         shareOf = [&](size_t i) {
+        float x = 0.0f;
+        for (size_t b = 0; b < bones; ++b)
+            if (beyond[b]) x += own[i * bones + b];
+        return x;
+    };
+    for (int s = 0; s < 2; ++s)
+        for (const int joint : {body.map.hand[s], body.map.lowerArm[s], body.map.upperArm[s]}) {
+            if (joint < 0) continue;
+            for (size_t b = 0; b < bones; ++b) beyond[b] = Under(body.parents, static_cast<int>(b), joint);
+            const glm::vec3 at = body.rest[static_cast<size_t>(joint)].pos;
+            // Its own part of each piece.
+            std::vector<size_t> sleeve;
+            for (const auto& piece : held) {
+                for (size_t i : piece) share[i] = shareOf(i), away[i] = std::numeric_limits<float>::max();
+                for (const auto& part : Parts(net, piece, [&](size_t i) { return share[i] >= 0.5f; })) {
+                    bool round = false;
+                    for (size_t b = 0; b < bones && !round; ++b) round = beyond[b] && GoesRound(net.at, part, Ends(body, static_cast<int>(b)), 0.15f * size);
+                    if (!round) continue;
+                    for (size_t i : part) {
+                        away[i] = 0.0f, sleeve.push_back(i);
+                        if (joint == body.map.upperArm[s]) arm[i] = 1;
+                    }
+                }
+            }
+            const Nearest seam(net.at, sleeve, 0.03f * size);
+            for (const auto& piece : held) {
+                float most = 0.0f;
+                bool  has  = false;
+                for (size_t i : piece) most = std::max(most, share[i]), has = has || away[i] <= 0.0f;
+                if (most < 1e-3f) continue;
+                // How far the rest is from it along the skin. Of a piece with none, the edge that meets the arm's
+                // at the joint is where it begins (a vest and its sleeves, a sleeve and its glove).
+                using Step = std::pair<float, size_t>;
+                std::priority_queue<Step, std::vector<Step>, std::greater<>> open;
+                for (size_t i : piece) {
+                    float gap = 0.0f;
+                    if (!has && glm::distance(net.at[i], at) < 0.10f * size && seam.Find(net.at[i], gap, 0.015f * size) < knots && gap < 0.015f * size) away[i] = std::max(gap, 1e-4f);
+                    if (away[i] < 1e9f) open.push({away[i], i});
+                }
+                while (!open.empty()) {
+                    const auto [d, i] = open.top();
+                    open.pop();
+                    if (d > away[i]) continue;
+                    for (const auto& [to, l] : net.next[i])
+                        if (d + l < away[static_cast<size_t>(to)]) away[static_cast<size_t>(to)] = d + l, open.push({d + l, static_cast<size_t>(to)});
+                }
+                std::vector<std::pair<size_t, float>> over;  // (place in the piece, the share it may have)
+                for (size_t k = 0; k < piece.size(); ++k) {
+                    const size_t i = piece[k];
+                    if (away[i] <= 0.0f) continue;
+                    // (From half at the edge to none. Twice that way left the arm a tenth of a coat's hem, half a
+                    // metre from the shoulder.)
+                    const float h = std::max(0.45f * glm::distance(net.at[i], at), 0.12f * size), t = 0.5f + 0.5f * std::min(away[i] / h, 1.0f);
+                    if (const float to = 1.0f - t * t * (3.0f - 2.0f * t); share[i] - to > 1e-3f) over.push_back({k, to});
+                }
+                if (over.empty()) continue;
+                // What is taken off it goes to the bones the skin there has besides, made even along the piece:
+                // of a vertex nearly all on the arm the little it has of others says nothing.
+                std::vector<float> rest(piece.size() * bones);
+                for (size_t k = 0; k < piece.size(); ++k)
+                    for (size_t b = 0; b < bones; ++b) rest[k * bones + b] = beyond[b] ? 0.0f : own[piece[k] * bones + b];
+                smooth(piece, rest, 8);
+                std::unique_ptr<Nearest> free;
+                for (const auto& [k, to] : over) {
+                    const size_t i     = piece[k];
+                    float*       r     = &rest[k * bones];
+                    float        total = std::accumulate(r, r + bones, 0.0f);
+                    if (total < 1e-2f) {
+                        // None far and wide: those of the nearest skin that has.
+                        if (!free) {
+                            std::vector<size_t> others;
+                            for (size_t o : base)
+                                if (shareOf(o) < 0.5f) others.push_back(o);
+                            free = std::make_unique<Nearest>(net.at, others, 0.03f * size);
+                        }
+                        float        gap  = 0.0f;
+                        const size_t like = free->Find(net.at[i], gap);
+                        if (like >= knots) continue;
+                        for (size_t b = 0; b < bones; ++b) r[b] = beyond[b] ? 0.0f : own[like * bones + b];
+                        total = std::accumulate(r, r + bones, 0.0f);
+                    }
+                    if (total < 1e-4f) continue;
+                    for (size_t b = 0; b < bones; ++b)
+                        if (float& w = own[i * bones + b]; beyond[b]) w *= to / share[i];
+                        else w += (share[i] - to) * r[b] / total;
+                    touched[i] = 1;
+                }
+            }
+        }
+
+    // What lies on something is on the arm as far as that is. One piece, one thing under it: a pouch between
+    // the jacket and the sleeve is on the one it is nearest to.
+    for (size_t b = 0; b < bones; ++b) beyond[b] = (body.map.upperArm[0] >= 0 && Under(body.parents, static_cast<int>(b), body.map.upperArm[0])) || (body.map.upperArm[1] >= 0 && Under(body.parents, static_cast<int>(b), body.map.upperArm[1]));
+    std::array<std::vector<size_t>, 2> on;  // the trunk and the legs; the arms
+    for (size_t i : base) on[arm[i] ? 1 : 0].push_back(i);
+    const std::array<Nearest, 2> under = {Nearest(net.at, on[0], 0.03f * size), Nearest(net.at, on[1], 0.03f * size)};
+    for (const auto& piece : riders) {
+        const auto close = [&](int side) {
+            std::vector<float> g(piece.size());
+            for (size_t k = 0; k < piece.size(); ++k) under[static_cast<size_t>(side)].Find(net.at[piece[k]], g[k], 0.06f * size);
+            const size_t n = std::max<size_t>(g.size() / 4, 1);
+            std::nth_element(g.begin(), g.begin() + static_cast<std::ptrdiff_t>(n - 1), g.end());
+            return g[n - 1];
+        };
+        const Nearest&     from = under[on[1].empty() || (!on[0].empty() && close(0) <= close(1)) ? 0 : 1];
+        std::vector<float> below(piece.size() * bones);
+        for (size_t k = 0; k < piece.size(); ++k) {
+            float        gap  = 0.0f;
+            const size_t like = from.Find(net.at[piece[k]], gap);
+            std::copy_n(own.begin() + static_cast<std::ptrdiff_t>(like * bones), bones, below.begin() + static_cast<std::ptrdiff_t>(k * bones));
+        }
+        // (Two neighbours may have found skin some way apart: made even over 4 cm.)
+        float length = 0.0f;
+        int   edges = 0;
+        for (size_t i : piece)
+            for (const auto& [to, l] : net.next[i]) length += l, ++edges;
+        const float steps = edges > 0 && length > 0.0f ? 0.04f * size * static_cast<float>(edges) / length : 0.0f;
+        smooth(piece, below, static_cast<int>(std::clamp(steps * steps, 8.0f, 80.0f)));
+        std::vector<float> want(piece.size(), 0.0f);
+        float              most = 0.0f;
+        for (size_t k = 0; k < piece.size(); ++k) {
+            for (size_t b = 0; b < bones; ++b)
+                if (beyond[b]) want[k] += below[k * bones + b];
+            const float has = shareOf(piece[k]);
+            // (A little of an arm is much where there is none of it: a belt is half a metre from the shoulder.)
+            most = std::max(most, want[k] < 0.01f && has > 0.02f ? 1.0f : std::abs(want[k] - has));
+        }
+        if (most < 0.1f) continue;
+        for (size_t k = 0; k < piece.size(); ++k) {
+            const size_t i   = piece[k];
+            const float  has = shareOf(i);
+            const bool   off = want[k] < has;  // off the arm, or onto it
+            const float  given = off ? has : 1.0f - has, keeps = off ? want[k] : 1.0f - want[k], gets = off ? 1.0f - want[k] : want[k];
+            if (given < 1e-4f || gets < 1e-4f) continue;
+            for (size_t b = 0; b < bones; ++b)
+                if (float& w = own[i * bones + b]; (beyond[b] != 0) == off) w *= keeps / given;
+                else w += std::abs(want[k] - has) * below[k * bones + b] / gets;
+            touched[i] = 1;
+        }
+    }
+    return Store(net, own, touched, body);
+}
+
+int StiffenSmallPieces(SkinnedModelData& data, const RetargetBody& body) {
+    const size_t bones = body.rest.size();
+    if (bones == 0 || body.map.hips < 0) return 0;
+    const float         size = SizeOf(body);
+    Net                 net  = NetOf(data, body);
+    std::vector<float>  own  = OwnOf(net, bones);
+    std::vector<char>   touched(net.at.size(), 0);
+    std::vector<size_t> all(net.at.size());
+    std::iota(all.begin(), all.end(), size_t{0});
+    for (const auto& piece : Parts(net, all, [](size_t) { return true; })) {
+        if (piece.size() < 2 || Span(net, piece) > 0.03f * size) continue;
+        std::vector<float> mean(bones, 0.0f);
+        for (size_t i : piece)
+            for (size_t b = 0; b < bones; ++b) mean[b] += own[i * bones + b] / static_cast<float>(piece.size());
+        float most = 0.0f;
+        for (size_t i : piece) {
+            float off = 0.0f;
+            for (size_t b = 0; b < bones; ++b) off += 0.5f * std::abs(own[i * bones + b] - mean[b]);
+            most = std::max(most, off);
+        }
+        if (most < 0.02f) continue;
+        for (size_t i : piece) std::copy(mean.begin(), mean.end(), own.begin() + static_cast<std::ptrdiff_t>(i * bones)), touched[i] = 1;
+    }
+    return Store(net, own, touched, body);
+}
+
+int SoftenCliffs(SkinnedModelData& data, const RetargetBody& body, float most) {
+    const size_t bones = body.rest.size();
+    if (bones == 0 || body.map.hips < 0 || most <= 0.0f) return 0;
+    const float              shortest = 0.004f * SizeOf(body);
+    Net                      net      = NetOf(data, body);
+    const size_t             knots    = net.at.size();
+    std::vector<float>       own      = OwnOf(net, bones);
+    std::vector<char>        touched(knots, 0);
+    const std::vector<float> bends = Bends(body);
+    std::vector<float>       swing(bones);  // how far a joint takes what is 1 m from it
+    for (size_t b = 0; b < bones; ++b) swing[b] = 2.0f * std::sin(0.5f * bends[b]);
+    // How much of each knot turns with each joint.
+    std::vector<float> with(knots * bones, 0.0f);
+    const auto         gather = [&](size_t i) {
+        float* row = &with[i * bones];
+        std::fill(row, row + bones, 0.0f);
+        for (size_t b = 0; b < bones; ++b)
+            if (const float w = own[i * bones + b]; w > 0.0f)
+                for (int x = static_cast<int>(b); x >= 0; x = body.parents[static_cast<size_t>(x)]) row[x] += w;
+    };
+    for (size_t i = 0; i < knots; ++i) gather(i);
+    // By how many times its length the edge is drawn out, every joint as far as it goes.
+    const auto drawn = [&](size_t a, size_t b, float l) {
+        float sum = 0.0f;
+        for (size_t k = 0; k < bones; ++k)
+            if (const float d = std::abs(with[a * bones + k] - with[b * bones + k]); d > 1e-3f) sum += d * swing[k] * glm::distance(net.at[a], body.rest[k].pos);
+        return sum / std::max(l, shortest);
+    };
+    std::vector<size_t> look(knots), torn;
+    std::iota(look.begin(), look.end(), size_t{0});
+    std::vector<char>  listed(knots, 0);
+    std::vector<float> now;
+    for (int pass = 0; pass < 200; ++pass) {
+        torn.clear();
+        for (size_t i : look)
+            for (const auto& [to, l] : net.next[i])
+                if (drawn(i, static_cast<size_t>(to), l) > most) {
+                    torn.push_back(i);
+                    break;
+                }
+        if (torn.empty()) break;
+        now.assign(torn.size() * bones, 0.0f);
+        for (size_t k = 0; k < torn.size(); ++k) {
+            const auto& next = net.next[torn[k]];
+            float*      row  = &now[k * bones];
+            for (size_t b = 0; b < bones; ++b) row[b] = 0.5f * own[torn[k] * bones + b];
+            for (const auto& [to, l] : next)
+                for (size_t b = 0; b < bones; ++b) row[b] += 0.5f * own[static_cast<size_t>(to) * bones + b] / static_cast<float>(next.size());
+        }
+        std::fill(listed.begin(), listed.end(), char{0});
+        look.clear();
+        for (size_t k = 0; k < torn.size(); ++k) {
+            const size_t i = torn[k];
+            Weights      w;
+            for (size_t b = 0; b < bones; ++b)
+                if (now[k * bones + b] > 1e-3f) w.push_back({static_cast<int>(b), now[k * bones + b]});
+            float total = 0.0f;
+            for (const auto& [b, x] : w) total += x;
+            std::fill_n(own.begin() + static_cast<std::ptrdiff_t>(i * bones), bones, 0.0f);
+            for (const auto& [b, x] : w) own[i * bones + static_cast<size_t>(b)] = x / total;
+            gather(i), touched[i] = 1;
+            if (!listed[i]) listed[i] = 1, look.push_back(i);
+            for (const auto& [to, l] : net.next[i])
+                if (!listed[static_cast<size_t>(to)]) listed[static_cast<size_t>(to)] = 1, look.push_back(static_cast<size_t>(to));
+        }
+    }
+    return Store(net, own, touched, body);
+}
+
 int EaseWeights(SkinnedModelData& data, const RetargetBody& body, float most) {
     const size_t bones = body.rest.size();
     if (most <= 0.0f || bones == 0) return 0;
@@ -285,7 +728,10 @@ int EaseWeights(SkinnedModelData& data, const RetargetBody& body, float most) {
 SkinRepairs RepairSkin(SkinnedModelData& data, RetargetBody& body) {
     SkinRepairs done;
     done.loose = BindLooseSkin(data, body);
+    done.stray = FreeStraySkin(data, body);
     done.eased = EaseWeights(data, body);
+    done.stiff = StiffenSmallPieces(data, body);
+    done.soft  = SoftenCliffs(data, body);
     done.heels = SettleFootWeights(data, body);  // (after the easing, that would take the sole up the shin)
     done.twist = SpreadTwistWeights(data, body);
     return done;
