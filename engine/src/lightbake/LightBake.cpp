@@ -12,9 +12,8 @@
 #include "engine/lightbake/Scatter.h"
 
 namespace se::bake {
-namespace {
 
-void Check(const Scene& scene) {
+void CheckScene(const Scene& scene) {
     size_t triangles = 0;
     for (const Mesh& m : scene.meshes) {
         const size_t vertices = m.position.size();
@@ -28,6 +27,8 @@ void Check(const Scene& scene) {
     if (!triangles) throw std::runtime_error("The scene has no triangles");
 }
 
+namespace {
+
 Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<BakeStep>& steps) {
     Tracer                  tracer(scene);
     std::unique_ptr<Tracer> recalling;  // once there is a first light: its paths end on it
@@ -40,20 +41,21 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
     ask.near           = [&](std::span<const Place> places) { return tracer.Near(places); };
     ask.glimpse        = [&](std::span<const Place> places) {
         std::vector<float> light;
-        for (const Traced& t : tracer.Trace(places, OneEach(places.size()), {.paths = settings.glimpsePaths, .seed = 77, .batches = 1})) light.push_back(Luminance(t.arriving.light));
+        for (const Traced& t : tracer.Trace(places, OneEach(places.size()), {.paths = settings.glimpsePaths, .seed = 77, .batches = 1, .straight = settings.straight})) light.push_back(Luminance(t.arriving.light));
         return light;
     };
     if (settings.firstPaths)
         ask.keep = [&](const Scene& drawn, const Unwrap& unwrap, const Lightmap& first, const std::vector<uint8_t>& locked) {
             recalling = std::make_unique<Tracer>(drawn);
-            recalling->Recall(KnownOf(unwrap, first, locked));
+            recalling->Recall(KnownOf(drawn, unwrap, first, locked));
         };
-    // `times` 0 is the first look.
+    // `times` 0 is the first look. It holds all the light, or what paths end on would lack the sun.
     const AskArriving arriving = [&](std::span<const Place> places, std::span<const Range> ranges, uint32_t run, uint32_t times) {
         const uint32_t paths = times ? settings.paths * times : settings.firstPaths;
         const auto     got   = (recalling ? *recalling : tracer).Trace(places, ranges, {.paths   = std::min(paths, settings.mostPaths),
                                                                                      .seed    = times ? 1000 + run + 7919 * (times - 1) : 77,
                                                                                      .batches = 1,
+                                                                                     .straight = settings.straight || !times,
                                                                                      .bounces = std::max(settings.bounces, 1u),
                                                                                      .recall  = recalling != nullptr});
         std::vector<Arriving> out(got.size());
@@ -93,8 +95,9 @@ BakedScene Stored(const Scene& scene, const Baked& b, BakedLean lean) {
     for (size_t m = 0; m < b.drawn.meshes.size(); ++m) {
         const Mesh&          mesh = b.drawn.meshes[m];
         const UnwrappedMesh& map  = b.file.unwrap.meshes[m];
+        if (!mesh.mapped) continue;
         BakedMesh&           to   = out.meshes.emplace_back();
-        to.name = mesh.name, to.material = mesh.material, to.index = map.index, to.lightUv = map.uv;
+        to.name = mesh.name, to.material = mesh.material, to.source = mesh.source, to.index = map.index, to.lightUv = map.uv;
         for (uint32_t v : map.source) to.position.push_back(mesh.position[v]), to.normal.push_back(mesh.normal[v]), to.uv.push_back(mesh.uv[v]);
         if (!map.byVertex) continue;
         for (const PackedTexel& t : packed.vertices[m]) {
@@ -110,8 +113,11 @@ BakedScene Stored(const Scene& scene, const Baked& b, BakedLean lean) {
 bool Bake(const Scene& scene, const BakeSettings& settings, BakedScene& baked, BakeReport& report) {
     report = {};
     try {
-        Check(scene);
-        const Baked light = LightOf(scene, settings, report.steps);
+        CheckScene(scene);
+        if (std::ranges::none_of(scene.meshes, [](const Mesh& m) { return m.mapped && !m.index.empty(); })) throw std::runtime_error("The scene has no triangles to bake");
+        Scene whole = scene;
+        for (size_t m = 0; m < whole.meshes.size(); ++m) whole.meshes[m].source = static_cast<int>(m);
+        const Baked light = LightOf(whole, settings, report.steps);
         const auto  start = std::chrono::steady_clock::now();
         baked             = Stored(scene, light, settings.lean);
         report.steps.push_back({"pack", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()});

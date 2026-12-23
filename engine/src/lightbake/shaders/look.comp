@@ -14,16 +14,37 @@ layout(push_constant, scalar) uniform Push {
 void main() {
     if (gl_GlobalInvocationID.x >= push.slots) return;
     const uint pixel = push.firstSlot + gl_GlobalInvocationID.x;
-    const vec2 at    = (vec2(pixel % push.width, pixel / push.width) + 0.5) / vec2(push.width, push.height) * 2.0 - 1.0;
-    const vec3 direction = normalize(push.forward + at.x * push.right - at.y * push.up);
-    Met        met;
-    if (!Nearest(push.from, direction, met)) {
-        push.seen.at[pixel].hit = 0;
+    const vec2 uv    = (vec2(pixel % push.width, pixel / push.width) + 0.5) / vec2(push.width, push.height), at = uv * 2.0 - 1.0;
+    vec3       direction, from = push.from, tint = vec3(1.0);
+    if (push.around != 0) {
+        const float turn = at.x * kPi, up = at.y * 0.5 * kPi;
+        direction        = vec3(cos(up) * cos(turn), sin(up), cos(up) * sin(turn));
+    } else
+        direction = normalize(push.forward + at.x * push.right - at.y * push.up);
+
+    for (int mirrors = 0;; ++mirrors) {
+        Met met;
+        if (!Nearest(from, direction, met)) {
+            push.seen.at[pixel].hit    = 0;
+            push.seen.at[pixel].albedo = vec3(0.0);
+            push.seen.at[pixel].glow   = scene.world.skyWidth != 0 ? tint * SkyAt(SkyUv(direction)) : vec3(0.0);
+            return;
+        }
+        const Point   p       = PointOf(direction, met);
+        const Surface surface = scene.world.surfaces.at[scene.world.triangles.at[met.triangle].material];
+        const vec3    albedo  = surface.albedo * TextureOf(met.triangle, met.weights).rgb;
+        if (push.around != 0 && surface.mirror != 0 && mirrors < 3) {
+            tint *= albedo;
+            direction = reflect(direction, p.normal);
+            from      = p.at;
+            if (dot(direction, p.face) > 0.0) continue;
+        }
+        push.seen.at[pixel].hit         = 1;
+        push.seen.at[pixel].spot.at     = p.at - p.face * Clearance(p.at);
+        push.seen.at[pixel].spot.normal = p.normal;
+        push.seen.at[pixel].spot.face   = p.face;
+        push.seen.at[pixel].albedo      = tint * albedo;
+        push.seen.at[pixel].glow        = tint * surface.glow;
         return;
     }
-    const Point p                   = PointOf(direction, met);
-    push.seen.at[pixel].hit         = 1;
-    push.seen.at[pixel].spot.at     = p.at - p.face * Clearance(p.at);
-    push.seen.at[pixel].spot.normal = p.normal;
-    push.seen.at[pixel].spot.face   = p.face;
 }

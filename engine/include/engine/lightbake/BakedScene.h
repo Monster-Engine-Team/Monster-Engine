@@ -48,6 +48,7 @@ struct BakedTexture {
 struct BakedMesh {
     std::string            name;
     int32_t                material = 0;
+    int32_t                source   = 0;  // the mesh of the scene that was baked it is a part of: a bake cuts meshes in several
     std::vector<glm::vec3> position, normal;
     std::vector<glm::vec2> uv;
     std::vector<uint32_t>  index;  // counter-clockwise from outside

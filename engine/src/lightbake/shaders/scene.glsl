@@ -71,6 +71,21 @@ bool Hole(uint triangle, vec2 weights) {
     return TextureOf(triangle, weights).a < 0.5;
 }
 
+// Whether a ray crosses the triangle as if it were not there: by the bits of the ray, so that one that is
+// asked twice about a triangle answers the same, and others each by themselves.
+bool Crosses(uint triangle, vec3 from, vec3 direction) {
+    const float through = scene.world.surfaces.at[scene.world.triangles.at[triangle].material].through;
+    if (through <= 0.0) return false;
+    uint        h    = triangle * 0x9e3779b9u + 0x7f4a7c15u;
+    const uvec3 bits[2] = {floatBitsToUint(from), floatBitsToUint(direction)};
+    for (int i = 0; i < 6; ++i) {
+        h = (h ^ bits[i / 3][i % 3]) * 747796405u + 2891336453u;
+        h ^= h >> 15;
+    }
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    return float((h ^ (h >> 22u)) >> 8) * (1.0 / 16777216.0) < through;
+}
+
 uint RayTriangle(int geometry, int primitive) {
     return uint(primitive) + (geometry == 0 ? 0 : scene.world.firstHoled);
 }
@@ -83,7 +98,7 @@ bool Nearest(vec3 from, vec3 direction, out Met met) {
     rayQueryInitializeEXT(q, accelerationStructureEXT(scene.world.tree), gl_RayFlagsNoneEXT, 0xff, from, 0.0, direction, 1e30);
     while (rayQueryProceedEXT(q)) {
         const uint triangle = RayTriangle(rayQueryGetIntersectionGeometryIndexEXT(q, false), rayQueryGetIntersectionPrimitiveIndexEXT(q, false));
-        if (!Hole(triangle, rayQueryGetIntersectionBarycentricsEXT(q, false))) rayQueryConfirmIntersectionEXT(q);
+        if (!Hole(triangle, rayQueryGetIntersectionBarycentricsEXT(q, false)) && !Crosses(triangle, from, direction)) rayQueryConfirmIntersectionEXT(q);
     }
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
     met.triangle = RayTriangle(rayQueryGetIntersectionGeometryIndexEXT(q, true), rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
@@ -98,7 +113,7 @@ bool Clear(vec3 from, vec3 direction, float farthest) {
     rayQueryInitializeEXT(q, accelerationStructureEXT(scene.world.tree), gl_RayFlagsTerminateOnFirstHitEXT, 0xff, from, 0.0, direction, farthest);
     while (rayQueryProceedEXT(q)) {
         const uint triangle = RayTriangle(rayQueryGetIntersectionGeometryIndexEXT(q, false), rayQueryGetIntersectionPrimitiveIndexEXT(q, false));
-        if (!Hole(triangle, rayQueryGetIntersectionBarycentricsEXT(q, false))) rayQueryConfirmIntersectionEXT(q);
+        if (!Hole(triangle, rayQueryGetIntersectionBarycentricsEXT(q, false)) && !Crosses(triangle, from, direction)) rayQueryConfirmIntersectionEXT(q);
     }
     return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
 }
@@ -152,6 +167,18 @@ float ConeOf(float radius, float distance2) {
     return s2 / (1.0 + sqrt(1.0 - s2));
 }
 
+// What a lamp's own formula leaves of its light at a point `d` metres off. 1 for a plain one.
+float BulbShare(Bulb bulb, vec3 at, float d) {
+    float share = 1.0;
+    if (bulb.outer >= -1.0) share = smoothstep(bulb.outer, bulb.inner, dot(at - bulb.at, bulb.to) / d);
+    if (bulb.range > 0.0) {
+        const float part = d / bulb.range, window = clamp(1.0 - part * part * part * part, 0.0, 1.0);
+        share *= window * window;
+    }
+    if (d < bulb.least) share *= d * d / (bulb.least * bulb.least);
+    return share;
+}
+
 bool FromBulb(Bulb bulb, vec3 at, vec2 u, out Beam beam) {
     const vec3  to = bulb.at - at;
     const float d2 = dot(to, to);
@@ -160,7 +187,7 @@ bool FromBulb(Bulb bulb, vec3 at, vec2 u, out Beam beam) {
     beam.direction = InCone(to / d, height, u);
     beam.reach     = d * (1.0 - h) - sqrt(max(0.0, bulb.radius * bulb.radius - d2 * h * (2.0 - h)));  // the near side
     beam.density = 1.0 / (2.0 * kPi * height);
-    beam.light   = bulb.radiance / beam.density;
+    beam.light   = bulb.radiance / beam.density * BulbShare(bulb, at, d);
     return true;
 }
 

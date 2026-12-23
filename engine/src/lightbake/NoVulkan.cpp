@@ -35,6 +35,12 @@ std::vector<Nearness> Tracer::Near(std::span<const Place>, uint32_t, uint32_t) {
 std::vector<Place> Tracer::Look(const Camera&, std::vector<uint8_t>&) {
     Missing();
 }
+std::vector<Meeting> Tracer::Around(const glm::vec3&, int, int) {
+    Missing();
+}
+Sight Tracer::See(std::span<const glm::vec3>, int, float) {
+    Missing();
+}
 Tracer::Spent Tracer::Spending() const {
     Missing();
 }

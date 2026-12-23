@@ -64,6 +64,7 @@ bool Recalled(Met met, out vec3 what) {
     const vec3  a = known.corners.at[first], at = a * w.x + known.corners.at[first + 1] * w.y + known.corners.at[first + 2] * w.z;
     what = at;
     if (a.z >= 0.0) return true;
+    if (a.z < -1.5) return false;
     const uvec2 texel = min(uvec2(max(at.xy, vec2(0.0)) * vec2(known.width, known.height)), uvec2(known.width - 1, known.height - 1));
     const vec4  there = known.texels.at[texel.y * known.width + texel.x];
     what = there.rgb;
@@ -86,7 +87,7 @@ bool PickBulb(Point p, bool first, float u, out uint picked, out float chance) {
         if (dot(p.face, to) / d + sine <= 0.0) continue;
         float cosine = clamp(dot(p.normal, to) / d + sine, 0.0, 1.0);
         if (first) cosine = 0.5 * cosine + 0.25;
-        const float weight = Luminance(bulb.radiance) * sine * sine * cosine;
+        const float weight = Luminance(bulb.radiance) * sine * sine * cosine * BulbShare(bulb, p.at, d);
         if (!(weight > 0.0)) continue;
         all += weight;
         const float mine = weight / all;
@@ -116,6 +117,7 @@ void main() {
     for (int i = 0; i < 9; ++i) radiance[i] = push.sums.at[at].radiance[i];
 
     const bool plain = push.plain != 0;
+    const bool lamps = (push.take & kTakeLamps) != 0, sky = (push.take & kTakeSky) != 0, surfaces = (push.take & kTakeSurfaces) != 0;
     Point p;
     vec3  startNormal, startDirection, through, gathered;
     float startDensity;
@@ -146,12 +148,11 @@ void main() {
             Beam  beam;
             float weight = 1.0;
             bool  there  = false;
+            if (first && (source == 0 ? !sky : source == 1 ? !surfaces : !lamps)) continue;
             if (source == 0) {
                 there = FromSky(Numbers(run, use + kSkyAt), beam);
             } else if (source == 1) {
                 there = FromGlower(p.at, Number(run, use + kGlower), Numbers(run, use + kGlowerAt), beam);
-            } else if (first && push.straight == 0) {
-                break;
             } else if (source == 2) {
                 there = FromSun(Numbers(run, use + kSunAt), beam);
             } else {
@@ -185,10 +186,12 @@ void main() {
             }
             Met met;
             if (!Nearest(p.at, direction, met)) {
-                if (scene.world.skyWidth != 0) {
+                if (scene.world.skyWidth != 0 && (sky || !first)) {
                     const vec2 uv = SkyUv(direction);
                     gathered += through * SkyAt(uv) * (plain ? 1.0 : PowerWeight(density, SkyDensity(uv, length(direction.xz))));
                 }
+                alive = false;
+            } else if (first && !surfaces) {
                 alive = false;
             } else {
                 p     = PointOf(direction, met);

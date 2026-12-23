@@ -52,7 +52,7 @@ struct Baked {
 Baked BakeMap(const Scene& scene, const AskArriving& light, const BakeAsk& ask = {});
 
 // The map as the tracer wants it: what was traced and is not dark for the sake of others.
-KnownLight KnownOf(const Unwrap& unwrap, const Lightmap& map, const std::vector<uint8_t>& locked);
+KnownLight KnownOf(const Scene& drawn, const Unwrap& unwrap, const Lightmap& map, const std::vector<uint8_t>& locked);
 
 // The map as the camera sees it, runs x height x width, rows from the top. NaN where nothing is.
 // `bvh` holds `scene`, and that is Baked::drawn.

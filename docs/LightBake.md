@@ -47,6 +47,37 @@ int main() {
 
 `engine/lightbake/Scene.h`. Surfaces are matt and the same on both sides. Light is linear: radiance for the sky and for what glows, irradiance for the sun. Every vertex needs a normal and a uv.
 
+What a game's level needs besides:
+
+- `Mesh::mapped = false`: the mesh stands in the way and sends light back, but gets no texels and is not in the file. For the rest of a level round the part that is baked.
+- `Material::through`: the share of the rays that cross a surface, for a tree's crown that is a simple shape.
+- `Lamp`: a cone, a range and a least distance, as an engine draws its lamps. All off as they come.
+
+`BakedMesh::source` says which of your meshes each one in the file was cut from.
+
+## The air and the reflections
+
+`engine/lightbake/Surroundings.h`, from the same `Scene`. `BakeProbes` gives the light on a grid of points, for what moves; `BakePictures` gives what is seen all round some points, for what mirrors.
+
+```cpp
+se::bake::BakedProbes probes;
+if (se::bake::BakeProbes(scene, {.first = {-4, 0.5f, -4}, .spacing = {1, 1, 1}, .count = {9, 3, 9}}, probes, report)) {
+    se::SceneRenderer::LightProbeVolume volume;
+    volume.Min = probes.min, volume.Max = probes.max;
+    volume.CountX = probes.count.x, volume.CountY = probes.count.y, volume.CountZ = probes.count.z;
+    volume.Red = probes.red, volume.Green = probes.green, volume.Blue = probes.blue;
+    renderer.SetLightProbes(volume);  // Reach: a picture of the tiles in `probes.reach`, side by side
+}
+```
+
+`ProbeSettings::open` is for streets and fields: how much of the sky each point sees goes in `sky`, apart from what surfaces send. A point with more than a quarter of its rays ending on the backs of faces is inside something and takes its neighbours' light.
+
+| Setting | Value | What it limits |
+|---------|-------|----------------|
+| `ProbeSettings::paths` | 4096 | paths a point, about 1 % of noise |
+| `kMostProbes` | 160000 | points of one grid; more are refused |
+| `PictureSettings::paths` | 256 | paths a pixel |
+
 ## Limits
 
 All in `BakeSettings`, so a bake always ends. Those with a star are the numbers of Unreal 5.7's GPU Lightmass.
@@ -61,6 +92,8 @@ All in `BakeSettings`, so a bake always ends. Those with a star are the numbers 
 | `firstPaths` | 64 | paths a texel of the first map, which later paths end on |
 | `glimpsePaths` | 128 * | paths a point of the quick look that says where texels halve |
 | `settlePasses`, `settleRounds` | 4, 24 | least squares over the map: passes in a round, rounds |
+
+`straight = false` leaves out of the map what comes straight from the sun and the lamps, for a program that draws those itself with their shadows. What they light, and what bounces off it, stays.
 
 `lean` says how a texel holds the way the light comes, for normal maps: `LumaSh` (one RGBA8 map more), `RgbSh` (three), `Ahd` (one) or `None`.
 
