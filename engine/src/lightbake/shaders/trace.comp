@@ -167,7 +167,7 @@ void main() {
             const float cosine = dot(p.normal, beam.direction);
             if (!first && cosine <= 0.0) continue;
             if (source < 2 && !last) weight = PowerWeight(beam.density, TurnDensity(p, first, beam.direction));
-            if (!Clear(p.at, beam.direction, beam.reach)) continue;
+            if (!Clear(p.at, beam.direction, beam.reach, beam.pastGlow)) continue;
             if (first)
                 Arrive(p.normal, beam.direction, beam.light * weight);
             else

@@ -107,12 +107,14 @@ bool Nearest(vec3 from, vec3 direction, out Met met) {
     return true;
 }
 
-bool Clear(vec3 from, vec3 direction, float farthest) {
+// `pastGlow`: what glows does not stop it.
+bool Clear(vec3 from, vec3 direction, float farthest, bool pastGlow) {
     ++rays;
     rayQueryEXT q;
     rayQueryInitializeEXT(q, accelerationStructureEXT(scene.world.tree), gl_RayFlagsTerminateOnFirstHitEXT, 0xff, from, 0.0, direction, farthest);
     while (rayQueryProceedEXT(q)) {
         const uint triangle = RayTriangle(rayQueryGetIntersectionGeometryIndexEXT(q, false), rayQueryGetIntersectionPrimitiveIndexEXT(q, false));
+        if (pastGlow && scene.world.surfaces.at[scene.world.triangles.at[triangle].material].glow != vec3(0.0)) continue;
         if (!Hole(triangle, rayQueryGetIntersectionBarycentricsEXT(q, false)) && !Crosses(triangle, from, direction)) rayQueryConfirmIntersectionEXT(q);
     }
     return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
@@ -153,6 +155,7 @@ struct Beam {
     float reach;
     vec3  light;    // radiance over the density it was picked with
     float density;  // by solid angle
+    bool  pastGlow;
 };
 
 // A direction inside the cone around `axis` whose half angle has 1 - cos = height.
@@ -188,6 +191,7 @@ bool FromBulb(Bulb bulb, vec3 at, vec2 u, out Beam beam) {
     beam.reach     = d * (1.0 - h) - sqrt(max(0.0, bulb.radius * bulb.radius - d2 * h * (2.0 - h)));  // the near side
     beam.density = 1.0 / (2.0 * kPi * height);
     beam.light   = bulb.radiance / beam.density * BulbShare(bulb, at, d);
+    beam.pastGlow = bulb.pastGlow != 0;
     return true;
 }
 
@@ -197,6 +201,7 @@ bool FromSun(vec2 u, out Beam beam) {
     beam.reach     = 1e30;
     beam.density   = 1.0 / (2.0 * kPi * scene.world.sunHeight);
     beam.light     = scene.world.sunRadiance / beam.density;
+    beam.pastGlow  = false;
     return true;
 }
 
@@ -233,6 +238,7 @@ bool FromGlower(vec3 at, float choice, vec2 u, out Beam beam) {
     if (along < 1e-6) return false;
     beam.density = GlowerDensity(glow, d2, along);
     beam.light   = glow / beam.density;
+    beam.pastGlow = false;
     return true;
 }
 
@@ -275,6 +281,7 @@ bool FromSky(vec2 u, out Beam beam) {
     beam.reach     = 1e30;
     beam.density   = SkyDensity(uv, cos(up));
     if (!(beam.density > 0.0)) return false;
-    beam.light = SkyAt(uv) / beam.density;
+    beam.light    = SkyAt(uv) / beam.density;
+    beam.pastGlow = false;
     return true;
 }

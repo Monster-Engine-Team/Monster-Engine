@@ -69,9 +69,10 @@ Lists Flatten(const Scene& scene, gpu::World& world) {
         list.normals.insert(list.normals.end(), m.normal.begin(), m.normal.end());
         list.uvs.insert(list.uvs.end(), m.uv.begin(), m.uv.end());
     }
-    const auto Holed = [&](const Mesh& m) {  // rays ask it whether they are stopped
+    const bool pastGlow = std::ranges::any_of(scene.lamps, &Lamp::pastGlow);
+    const auto Holed    = [&](const Mesh& m) {  // rays ask it whether they are stopped
         const Material& of = scene.materials[m.material];
-        return (of.cutout && of.texture >= 0) || of.through > 0.0f;
+        return (of.cutout && of.texture >= 0) || of.through > 0.0f || (pastGlow && of.glow != vec3(0.0f));
     };
     for (const bool holed : {false, true}) {
         if (holed) world.firstHoled = static_cast<uint32_t>(list.triangles.size());
@@ -197,7 +198,7 @@ Tracer::Tracer(const Scene& scene, bool checked) : data_(std::make_unique<Data>(
 
     std::vector<gpu::Bulb> bulbs;
     for (const Lamp& lamp : scene.lamps)
-        bulbs.push_back({lamp.at, lamp.radius, lamp.radiance, Usable(lamp.to) ? glm::normalize(lamp.to) : vec3(0.0f, -1.0f, 0.0f), lamp.outer, std::max(lamp.inner, lamp.outer + 1e-4f), lamp.range, lamp.least});
+        bulbs.push_back({lamp.at, lamp.radius, lamp.radiance, Usable(lamp.to) ? glm::normalize(lamp.to) : vec3(0.0f, -1.0f, 0.0f), lamp.outer, std::max(lamp.inner, lamp.outer + 1e-4f), lamp.range, lamp.least, lamp.pastGlow});
     d.lamps         = bulbs.size();
     world.bulbs     = d.gpu.Make(bulbs).address;
     world.bulbCount = static_cast<uint32_t>(bulbs.size());
