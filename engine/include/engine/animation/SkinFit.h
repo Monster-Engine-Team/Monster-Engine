@@ -5,9 +5,10 @@
  * FitProportions gives it limbs as long as another body's: the skin is drawn out along each limb and
  * keeps its thickness; hands, feet and head keep their size. SpreadTwistWeights gives twist bones that
  * carry no skin their share of the limb, so that a turning hand does not pinch the forearm.
- * BindLooseSkin, EaseWeights and SettleFootWeights mend what a program that skins models gets wrong:
- * vertices on no bone, skin torn between two bones, heels on the shin. RepairSkin does all of it in the
- * order it has to be done in.
+ * BindLooseSkin, FreeStraySkin, EaseWeights, StiffenSmallPieces, SoftenCliffs and SettleFootWeights mend
+ * what a program that skins models gets wrong: vertices on no bone, a jacket's side on the arm that hangs
+ * beside it, skin torn between two bones, buttons torn in half, heels on the shin. RepairSkin does all of
+ * it in the order it has to be done in.
  */
 
 #include "engine/animation/SkeletonRetarget.h"
@@ -30,6 +31,26 @@ int SpreadTwistWeights(SkinnedModelData& data, const RetargetBody& body);
 // along: it gets the weights of the vertices round it. Returns how many there were.
 int BindLooseSkin(SkinnedModelData& data, const RetargetBody& body);
 
+// A program that weighs skin by how near a bone is puts the side of a jacket on the forearm hanging
+// beside it, and a pouch on the belt on the arm: raise the arm and the clothes go up with it. Two things:
+//  - skin follows an arm (upper arm, forearm, hand) only where it goes round it, and, along the skin from
+//    there, as far as the way over from one bone to the other takes;
+//  - a piece of its own that lies on a larger one (a pouch, a strap, a button) is on the arm as far as what
+//    is under it is.
+// What keeps to that already is left as it is. Returns how many vertices changed.
+int FreeStraySkin(SkinnedModelData& data, const RetargetBody& body);
+
+// A piece no larger than a button (3 cm on a grown person) moves as one: all of it has the weights it has on
+// the whole. Half of a stud on the head and half on the collar is torn by a look aside. Returns how many
+// vertices changed.
+int StiffenSmallPieces(SkinnedModelData& data, const RetargetBody& body);
+
+// Two neighbours on bones that part (a collar half on the head and half on the shoulder, fingers grown
+// together): every edge is judged by how far its ends would come apart with each joint turned as far as it
+// goes, and where that is more than `most` times its length the weights there are evened out along the
+// skin until it is not. The rest is left as it is. Returns how many vertices changed. most <= 0: none.
+int SoftenCliffs(SkinnedModelData& data, const RetargetBody& body, float most = 5.0f);
+
 // Where the skin goes over from one bone to another in too short a way it tears when the joint bends,
 // the more the further from the joint (a sleeve that is one with the jacket far under the shoulder).
 // The way over is made as long as it takes for a limb bent as far as it goes to draw no edge out by more
@@ -42,9 +63,9 @@ int EaseWeights(SkinnedModelData& data, const RetargetBody& body, float most = 1
 // as the ankle bends.) Returns how many vertices changed; `body` is brought up to date (its soles).
 int SettleFootWeights(SkinnedModelData& data, RetargetBody& body);
 
-// All of it: loose skin, tears, heels, twist bones. How many vertices each changed.
+// All of it: loose skin, stray skin, tears, heels, twist bones. How many vertices each changed.
 struct SkinRepairs {
-    int loose = 0, eased = 0, heels = 0, twist = 0;
+    int loose = 0, stray = 0, stiff = 0, soft = 0, eased = 0, heels = 0, twist = 0;
 };
 SkinRepairs RepairSkin(SkinnedModelData& data, RetargetBody& body);
 
