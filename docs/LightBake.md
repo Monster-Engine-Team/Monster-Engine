@@ -51,7 +51,7 @@ What a game's level needs besides:
 
 - `Mesh::mapped = false`: the mesh stands in the way and sends light back, but gets no texels and is not in the file. For the rest of a level round the part that is baked.
 - `Material::through`: the share of the rays that cross a surface, for a tree's crown that is a simple shape.
-- `Lamp`: a cone, a range and a least distance, as an engine draws its lamps. All off as they come.
+- `Lamp`: a cone, a range, a least distance, and `pastGlow` for a lamp that what glows does not shade, as an engine draws its lamps. All off as they come.
 
 `BakedMesh::source` says which of your meshes each one in the file was cut from.
 
