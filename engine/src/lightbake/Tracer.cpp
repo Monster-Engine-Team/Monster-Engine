@@ -561,7 +561,7 @@ Sight Tracer::See(std::span<const glm::vec3> points, int tile, float farthest) {
         for (constexpr uint32_t kStep = 1u << 18; step.firstSlot < slots; step.firstSlot += kStep) {
             step.slots = std::min(slots - step.firstSlot, kStep);
             d.spent.seconds += d.gpu.Run(d.sight, &step, sizeof step, Groups(step.slots));
-            d.spent.rays += uint64_t{step.slots} * 16;
+            d.spent.rays += uint64_t{step.slots} * 4;
         }
         d.gpu.Read(to, read.data(), slots * sizeof(vec3));
         d.gpu.Free(from), d.gpu.Free(to);
