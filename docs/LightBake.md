@@ -98,6 +98,20 @@ All in `BakeSettings`, so a bake always ends. Those with a star are the numbers 
 
 `lean` says how a texel holds the way the light comes, for normal maps: `LumaSh` (one RGBA8 map more), `RgbSh` (three), `Ahd` (one) or `None`.
 
+## While a program runs
+
+A bake answers when it is done. To go on meanwhile, start it on a thread with an `Aside` (`Aside.h`):
+
+```cpp
+std::atomic<bool> stop = false;
+auto job = std::async(std::launch::async, [&] {
+    const se::bake::Aside aside(stop);
+    return se::bake::Bake(scene, settings, baked, report);
+});
+```
+
+Its threads let the program's go first. Once `stop` is true the bake gives up, within a second on a free machine, and `report.failed` is `stopped`. The graphics card gets the work in steps of 20 ms on a queue of low priority, so frames get longer: 6.6 ms became 11 ms in a game on an RTX 3070, with some of 40 ms and more.
+
 ## Without the engine, without Vulkan
 
 The library is `se_lightbake`. `simple_engine` links it. A tool that only bakes adds it alone:
