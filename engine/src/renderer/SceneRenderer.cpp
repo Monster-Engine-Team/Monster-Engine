@@ -23,6 +23,7 @@
 #include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/Frustum.h"
+#include "engine/renderer/BakedLight.h"
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/GBufferPass.h"
 #include "engine/renderer/InstancedMesh.h"
@@ -3637,7 +3638,7 @@ void SceneRenderer::RenderGBufferPass() {
         }
         const float smooth = 1.0f - glm::smoothstep(0.1f, 0.5f, roughness);
         shader.setVec3("uBaseColor", Vector3(base));
-        shader.setFloat("uBaked", submission.textureMaterial && submission.textureMaterial->Lightmap != 0 ? 1.0f : 0.0f);
+        shader.setFloat("uBaked", submission.textureMaterial && (submission.textureMaterial->Lightmap != 0 || submission.textureMaterial->Baked) ? 1.0f : 0.0f);
         shader.setFloat("uMirror", std::clamp(metallic, 0.0f, 1.0f) * smooth);
         DrawGeometry(shader, submission, &CameraBatches());
     };
@@ -3904,6 +3905,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         with(kind == TextureMaterial::kShadingTerrain, "SE_TERRAIN");
         with(kind == TextureMaterial::kShadingFoliage, "SE_FOLIAGE");
         with(coat > 0.0f, "SE_COAT");
+        with(look && look->Baked, "SE_BAKED");
     }
     // A cluster list: the same program's SE_CLUSTERS variant (ShaderFor).
     if (submission.Cluster >= 0)
@@ -4108,8 +4110,21 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setFloat("uShininess", 32.0f);
     }
 
-    // Baked light for this mesh, where its material names a lightmap (unit 23, scene_light.glsl).
-    {
+    // Baked light for this mesh, where its material names a lightmap (unit 23, scene_light.glsl), or
+    // that of a baked place (units 46 and 47, baked_light.glsl).
+    if (texMat && texMat->Baked) {
+        const BakedLight& baked = *texMat->Baked;
+        glActiveTexture(GL_TEXTURE0 + 46);
+        glBindTexture(GL_TEXTURE_2D, baked.Map);
+        glActiveTexture(GL_TEXTURE0 + 47);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, baked.Lean);
+        glActiveTexture(GL_TEXTURE0);
+        shader->setInt("uBakedKind", static_cast<int>(baked.Kind));
+        shader->setInt("uBakedCubic", baked.Cubic ? 1 : 0);
+        shader->setInt("uBakedHoldsAll", baked.HoldsSunAndLamps ? 1 : 0);
+        shader->setInt("uBakedReflections", baked.Reflections ? 1 : 0);
+        shader->setFloat("uBakedScaleUp", preExposure_);
+    } else {
         const uint32_t lightmap = texMat && !screenProbeReady_ ? texMat->Lightmap : 0;
         shader->setInt("uHasLightmap", lightmap != 0 ? 1 : 0);
         if (lightmap != 0) {

@@ -250,8 +250,12 @@ vec3 probeLight(vec3 worldPos, vec3 n, vec3 skyLight) {
 // Baked light on the mesh itself (a lightmap, LightBake.h): the light that falls on the surface
 // from everything but the sun's and the lamps' own rays, texel by texel. Where a mesh has it,
 // it takes the probes' place for that surface.
+#ifdef SE_BAKED  // (that material's baked light is the other kind: baked_light.glsl)
+bool bakedHere = false;  // this surface has it: model.frag adds it by itself, and nothing that stands still adds to it
+#else
 uniform int uHasLightmap;
 layout(binding = 23) uniform sampler2D uLightmap;
+#endif
 // -----------------------------------------------------------------------------
 // Local reflections: a room's own picture of itself (a cubemap made at one point
 // of it, blurred by roughness as the sky's is), shown on what is inside the
@@ -533,6 +537,9 @@ vec3 indirectWithProbes(vec3 skyDiffuse, vec3 skySpecular, vec3 worldPos, vec3 n
     // for a wall, none for one looking up. Only where no baked light covers the point (that has
     // its own bounce), and under the sky.
     diffuse += diffuseColor * uGroundBounce * ((1.0 - w) * skyOpen * 0.5 * (1.0 - n.y) * (1.0 / 3.14159265));
+#ifdef SE_BAKED
+    if (bakedHere) diffuse = vec3(0.0);
+#endif
     if (uBounceTexel.x > 0.0) diffuse += diffuseColor * textureLod(uBounce, gl_FragCoord.xy * uBounceTexel, 0.0).rgb * (1.0 / 3.14159265);
     // What the surface mirrors: the surroundings (the room's picture, the sky), or, where the
     // reflected ray meets something that is on the screen, that.
