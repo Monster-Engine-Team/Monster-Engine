@@ -57,7 +57,12 @@ struct KnownLight {
                                      // the light itself. -2 for the third number: none known, the path goes on
     int                    width = 0, height = 0;
     std::vector<glm::vec4> texels;          // the fourth number 0: nothing to read there, the path goes on
+    std::vector<glm::vec4> glowing;         // one for each triangle of the whole scene, mesh after mesh, or none at all.
+                                            // Of one that glows and is in no map: the light on its front, and 1. Paths end
+                                            // there too, and what it sends back goes with its glow. 0: the path goes on
     float                  nearest = 0.05f;  // metres: what is met closer than this is followed on, a map is too coarse for it
+    float                  bright  = 3.0f;   // rays are sent to the texels with over this many times the mean light: a small
+                                             // one that paths only meet by luck makes spots. 0: to none. Changes no mean
 };
 
 // What a ray meets, for a picture: a surface shows its glow plus its albedo times the light at `place`.

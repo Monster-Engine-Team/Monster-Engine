@@ -115,6 +115,34 @@ Baked BakeMap(const Scene& given, const AskArriving& light, const BakeAsk& ask) 
     return out;
 }
 
+std::vector<vec4> LightOnGlowing(const Scene& scene, Tracer& tracer, uint32_t paths) {
+    constexpr int         kPoints = 16;
+    std::vector<vec4>     out;
+    std::vector<Place>    places;
+    std::vector<Range>    ranges;
+    std::vector<uint32_t> of;
+    std::vector<vec3>     most;
+    for (uint32_t m = 0; m < scene.meshes.size(); ++m) {
+        const Mesh&     mesh  = scene.meshes[m];
+        const Material& looks = scene.materials[mesh.material];
+        for (uint32_t t = 0; t * 3 + 2 < mesh.index.size(); ++t, out.emplace_back(0.0f)) {
+            if (mesh.mapped || looks.glow == vec3(0.0f)) continue;
+            const vec3 a = mesh.position[mesh.index[t * 3]], across = glm::cross(mesh.position[mesh.index[t * 3 + 1]] - a, mesh.position[mesh.index[t * 3 + 2]] - a);
+            if (!(glm::dot(across, across) > 0.0f)) continue;
+            ranges.push_back({static_cast<uint32_t>(places.size()), kPoints}), of.push_back(static_cast<uint32_t>(out.size())), most.push_back(looks.glow / glm::max(looks.albedo, vec3(1e-3f)));
+            for (int i = 0; i < kPoints; ++i) {
+                const float root = std::sqrt((static_cast<float>(i / 4) + 0.5f) / 4.0f), along = (static_cast<float>(i % 4) + 0.5f) / 4.0f;
+                places.push_back(RawPlace(scene, {m, t, root * along, 1.0f - root}));
+            }
+        }
+    }
+    if (ranges.empty()) return {};
+    const auto got = tracer.Trace(places, ranges, {.paths = paths, .seed = 79, .batches = 1});
+    for (size_t i = 0; i < got.size(); ++i)
+        if (got[i].arriving.inside < 0.5f && Luminance(got[i].arriving.light) <= Luminance(most[i])) out[of[i]] = vec4(got[i].arriving.light, 1.0f);
+    return out;
+}
+
 KnownLight KnownOf(const Scene& drawn, const Unwrap& unwrap, const Lightmap& map, const std::vector<uint8_t>& locked) {
     KnownLight known{.width = map.width, .height = map.height, .nearest = 1.0f / unwrap.texelsPerMetre};
     for (size_t m = 0; m < unwrap.meshes.size(); ++m) {

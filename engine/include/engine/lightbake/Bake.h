@@ -53,6 +53,11 @@ Baked BakeMap(const Scene& scene, const AskArriving& light, const BakeAsk& ask =
 
 // The map as the tracer wants it: what was traced and is not dark for the sake of others.
 KnownLight KnownOf(const Scene& drawn, const Unwrap& unwrap, const Lightmap& map, const std::vector<uint8_t>& locked);
+// The light on what glows and is in no map, for KnownLight::glowing. The rim of a panel under a ceiling is
+// small, bright and lights the ceiling beside it, that lights it back: paths that went on from there brought
+// its glow several times over, a few in a million of them, and each left a spot. Not of one that sends back
+// more than it glows: a triangle has only one light here, too coarse for a wall that hardly glows.
+std::vector<glm::vec4> LightOnGlowing(const Scene& scene, Tracer& tracer, uint32_t paths);
 
 // The map as the camera sees it, runs x height x width, rows from the top. NaN where nothing is.
 // `bvh` holds `scene`, and that is Baked::drawn.

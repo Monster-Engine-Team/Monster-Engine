@@ -87,7 +87,7 @@ All in `BakeSettings`, so a bake always ends. Those with a star are the numbers 
 | `texelsPerMetre` | 20 | size of a texel |
 | `levels` | 2 | times a texel halves near other surfaces and where the light changes fast |
 | `paths` | 512 * | paths a texel of the largest size, doubled at each finer level |
-| `noise` | 0.02 | share of its light a texel may be off by; where those beside it are off by more, up to 16 times the paths |
+| `noise` | 0.02 | share of its light a texel may be off by; where it and those beside it are off by more, up to 16 times the paths |
 | `mostPaths` | 8192 | paths a texel of any size |
 | `bounces` | 32 * | surfaces one path meets |
 | `firstPaths` | 64 | paths a texel of the first map, which later paths end on |
@@ -128,7 +128,7 @@ Built without the Vulkan SDK, or run without a card that has ray queries, `Bake`
 1. Surfaces are cut where they go on under a thin wall, and by an octree of texel sizes (`Cut.h`, `Octree.h`).
 2. They are unwrapped by xatlas and laid out so that no read of the map mixes two charts (`Layout.h`).
 3. Each texel gets up to 64 points on the surface it covers, none inside anything (`Placement.h`).
-4. A first map takes a few paths a texel. The paths of the second end on it (`Tracer.h`).
+4. A first map takes a few paths a texel. The paths of the second end on it, and rays are sent to its brightest texels, or what is small and bright would leave spots (`Tracer.h`).
 5. Texels move, by least squares, to what makes the cubic filter read the traced light, the same on both sides of a seam (`Finish.h`).
 
 Read the map with the cubic B-spline and the lean with `engine/src/lightbake/shaders/shape.glsl`.

@@ -13,7 +13,7 @@ layout(push_constant, scalar) uniform Push {
 #include "scene.glsl"
 
 // Each surface of a path uses its numbers for these.
-const uint kPlace = 0, kTurn = 1, kBulb = 2, kBulbAt = 3, kSunAt = 4, kGlower = 5, kGlowerAt = 6, kSkyAt = 7, kStop = 8, kUses = 16;
+const uint kPlace = 0, kTurn = 1, kBulb = 2, kBulbAt = 3, kSunAt = 4, kGlower = 5, kGlowerAt = 6, kSkyAt = 7, kStop = 8, kBright = 9, kBrightAt = 10, kUses = 16;
 
 vec3  light;
 vec3  radiance[9];
@@ -58,8 +58,10 @@ vec3 Turn(Point p, bool first, vec2 u) {
 
 // What a map has of the light where the ray met something, `steepness` its cosine with that surface. Paths go
 // by the scene's own triangles. Those of the map have gaps where one was cut and its neighbour was not, so
-// they are only asked which of them is at a place that was met.
-bool Recalled(vec3 from, vec3 direction, Met met, float steepness, out vec3 what) {
+// they are only asked which of them is at a place that was met. `bright`: its number in the list, or kDim.
+const uint kDim = ~0u;
+bool Recalled(vec3 from, vec3 direction, Met met, float steepness, out vec3 what, out uint bright) {
+    bright = kDim;
     Known       known = push.known.known;
     const vec3  most  = max(abs(from + direction * met.distance), abs(from));
     const float slack = max(max(most.x, most.y), most.z) * (8.0 / 16777216.0) / max(abs(steepness), 0.05);  // what the corners' places round away
@@ -86,13 +88,65 @@ bool Recalled(vec3 from, vec3 direction, Met met, float steepness, out vec3 what
     if (a.z < -1.5) return false;
     const uvec2 texel = min(uvec2(max(at.xy, vec2(0.0)) * vec2(known.width, known.height)), uvec2(known.width - 1, known.height - 1));
     const vec4  there = known.texels.at[texel.y * known.width + texel.x];
+    if (there.a > 1.5) bright = uint(there.a) - 2;
     what = there.rgb;
     return there.a > 0.0;
+}
+
+// What a glowing triangle sends back of the light on it. False: not known.
+bool SentBack(uint triangle, vec2 weights, bool back, out vec3 what) {
+    what = vec3(0.0);
+    if (push.recall == 0 || back || uint64_t(push.known.known.glowing) == 0) return false;
+    const vec4 there = push.known.known.glowing.at[triangle];
+    if (there.a == 0.0) return false;
+    what = there.rgb * scene.world.surfaces.at[scene.world.triangles.at[triangle].material].albedo * TextureOf(triangle, weights).rgb;
+    return true;
 }
 
 float PowerWeight(float mine, float other) {
     const float share = other / mine;
     return 1.0 / (1.0 + share * share);
+}
+
+// How likely FromBright is to have picked the way to `at` on that texel, by solid angle. 0 where the texel's
+// square, laid out by one of its triangles, does not reach.
+float BrightDensity(uint number, vec3 at, float distance, float steepness) {
+    const Bright b = push.known.known.brights.at[number];
+    const vec3   from = at - b.corner, across = cross(b.across, b.up);
+    const float  u = dot(from, b.across) / dot(b.across, b.across), v = dot(from, b.up) / dot(b.up, b.up);
+    if (min(u, v) < 0.0 || max(u, v) > 1.0 || abs(dot(from, across)) > 0.05 * length(across) * length(b.across)) return 0.0;
+    return b.odds * distance * distance / max(abs(steepness), 1e-20);
+}
+
+// What one of the bright texels sends to `p`, over the density it was picked with. A ray that finds one by
+// itself is as good: PowerWeight shares the light out between the two.
+bool FromBright(Point p, bool first, float choice, vec2 u, out vec3 direction, out vec3 what) {
+    Known known = push.known.known;
+    uint  low = 0, high = known.brightCount;
+    while (high - low > 1) {
+        const uint middle = (low + high) / 2;
+        if (known.brights.at[middle].below <= choice)
+            low = middle;
+        else
+            high = middle;
+    }
+    const Bright b  = known.brights.at[low];
+    const vec3   to = b.corner + b.across * u.x + b.up * u.y - p.at;
+    const float  d  = length(to);
+    if (d <= known.nearest) return false;
+    direction = to / d;
+    if (dot(p.face, direction) <= 0.0 || (!first && dot(p.normal, direction) <= 0.0)) return false;
+    Met  met;
+    uint bright;
+    if (!Nearest(p.at, direction, met) || met.distance <= known.nearest) return false;
+    const vec3  at        = p.at + direction * met.distance;
+    const float steepness = dot(PointOf(direction, met).face, direction);
+    if (met.back || !Recalled(p.at, direction, met, steepness, what, bright) || bright != low) return false;
+    const float density = BrightDensity(low, at, met.distance, steepness);
+    if (density <= 0.0) return false;
+    what *= scene.world.surfaces.at[scene.world.triangles.at[met.triangle].material].albedo * TextureOf(met.triangle, met.weights).rgb *
+            (PowerWeight(density, TurnDensity(p, first, direction)) / density);
+    return true;
 }
 
 // One lamp, picked by about how much of its light would get here.
@@ -137,6 +191,7 @@ void main() {
 
     const bool plain = push.plain != 0;
     const bool lamps = (push.take & kTakeLamps) != 0, sky = (push.take & kTakeSky) != 0, surfaces = (push.take & kTakeSurfaces) != 0;
+    const bool aims = push.recall != 0 && !plain && push.known.known.brightCount != 0;
     Point p;
     vec3  startNormal, startDirection, through, gathered;
     float startDensity;
@@ -172,6 +227,8 @@ void main() {
                 there = FromSky(Numbers(run, use + kSkyAt), beam);
             } else if (source == 1) {
                 there = FromGlower(p.at, Number(run, use + kGlower), Numbers(run, use + kGlowerAt), beam);
+                vec3 back;
+                if (there && SentBack(beam.triangle, beam.weights, beam.back, back)) beam.light += back / beam.density;
             } else if (source == 2) {
                 there = FromSun(Numbers(run, use + kSunAt), beam);
             } else {
@@ -191,6 +248,14 @@ void main() {
                 Arrive(p.normal, beam.direction, beam.light * weight);
             else
                 gathered += through * beam.light * (weight * cosine / kPi);
+        }
+
+        vec3 toBright, what;
+        if (aims && !last && (!first || surfaces) && FromBright(p, first, Number(run, use + kBright), Numbers(run, use + kBrightAt), toBright, what)) {
+            if (first)
+                Arrive(p.normal, toBright, what);
+            else
+                gathered += through * what * (dot(p.normal, toBright) / kPi);
         }
 
         bool       alive     = true;
@@ -218,13 +283,19 @@ void main() {
                 sound = sound && Finite(p.normal) && Finite(p.at);
                 if (first && met.back) inside += 0.5 / (kPi * density);
                 const Surface surface = scene.world.surfaces.at[scene.world.triangles.at[met.triangle].material];
+                vec3       back;
+                const bool sent = surface.glow != vec3(0.0) && SentBack(met.triangle, met.weights, met.back, back);
                 if (surface.glow != vec3(0.0))
-                    gathered += through * surface.glow *
+                    gathered += through * (sent ? surface.glow + back : surface.glow) *
                                 (plain ? 1.0 : PowerWeight(density, GlowerDensity(surface.glow, met.distance * met.distance, abs(dot(p.face, direction)))));
                 through *= surface.albedo * TextureOf(met.triangle, met.weights).rgb;
                 const float stay = min(max(max(through.x, through.y), through.z), 0.95);
                 vec3        was;
-                if (push.recall != 0 && !met.back && met.distance > push.known.known.nearest && Recalled(from, direction, met, dot(p.face, direction), was)) {
+                uint        bright;
+                if (sent) {
+                    alive = false;
+                } else if (push.recall != 0 && !met.back && met.distance > push.known.known.nearest && Recalled(from, direction, met, dot(p.face, direction), was, bright)) {
+                    if (aims && bright != kDim) was *= PowerWeight(density, BrightDensity(bright, from + direction * met.distance, met.distance, dot(p.face, direction)));
                     gathered += through * was;
                     alive = false;
                 } else if (Number(run, use + kStop) >= stay)

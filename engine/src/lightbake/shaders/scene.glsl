@@ -156,6 +156,9 @@ struct Beam {
     vec3  light;    // radiance over the density it was picked with
     float density;  // by solid angle
     bool  pastGlow;
+    uint  triangle;  // of FromGlower: the one picked, where on it, and whether its back is seen
+    vec2  weights;
+    bool  back;
 };
 
 // A direction inside the cone around `axis` whose half angle has 1 - cos = height.
@@ -228,7 +231,10 @@ bool FromGlower(vec3 at, float choice, vec2 u, out Beam beam) {
     if (triangle >= scene.world.firstHoled && Hole(triangle, weights)) return false;
     const vec3 face = normalize(cross(ab, ac));
     vec3       to   = a + (ab * weights.x + ac * weights.y);
-    to += face * (dot(face, at - to) < 0.0 ? -Clearance(to) : Clearance(to));
+    beam.triangle = triangle;
+    beam.weights  = weights;
+    beam.back     = dot(face, at - to) < 0.0;
+    to += face * (beam.back ? -Clearance(to) : Clearance(to));
     to -= at;
     const float d2 = dot(to, to);
     if (d2 == 0.0) return false;

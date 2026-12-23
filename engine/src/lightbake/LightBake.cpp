@@ -28,8 +28,9 @@ void CheckScene(const Scene& scene) {
 
 namespace {
 
-// How many times the paths of its first look each range takes: 1, 2, 4, 8 or 16. By how far off those beside
-// it in the list are and not by its own: one that happened to miss something bright would think it is done.
+// How many times the paths of its first look each range takes: 1, 2, 4, 8 or 16. By how far off it and those
+// beside it in the list are: by its own alone, one that happened to miss something bright would think it is
+// done; without its own, one that happened to meet it would keep the spot.
 std::vector<uint32_t> TimesNeeded(const std::vector<Traced>& got, float noise) {
     constexpr size_t      kBeside = 6;
     double                mean    = 0.0;
@@ -44,8 +45,7 @@ std::vector<uint32_t> TimesNeeded(const std::vector<Traced>& got, float noise) {
         double       lights = 0.0, squares = 0.0, count = 0.0;
         const size_t last = std::min(i + kBeside + 1, got.size());
         for (size_t k = i - std::min(i, kBeside); k < last; ++k)
-            if (k != i) lights += light[k], squares += square[k], ++count;
-        if (count == 0.0) continue;
+            lights += light[k], squares += square[k], ++count;
         const double allowed = noise * std::max(lights / count, 0.01 * mean);  // where there is next to no light it does not show
         while (times[i] < 16 && squares / count > allowed * allowed * times[i]) times[i] *= 2;
     }
@@ -69,7 +69,9 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
     };
     if (settings.firstPaths)
         ask.keep = [&](const Scene& drawn, const Unwrap& unwrap, const Lightmap& first, const std::vector<uint8_t>& locked) {
-            tracer.Recall(drawn, KnownOf(drawn, unwrap, first, locked));
+            KnownLight light = KnownOf(drawn, unwrap, first, locked);
+            light.glowing    = LightOnGlowing(scene, tracer, 32 * settings.firstPaths);
+            tracer.Recall(drawn, light);
             known = true;
         };
     // `times` 0 is the first look. It holds all the light, or what paths end on would lack the sun.

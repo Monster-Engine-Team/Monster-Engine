@@ -47,6 +47,7 @@ struct Lists {
     std::vector<gpu::Surface>  surfaces;
     std::vector<vec4>          texels;
     std::vector<gpu::Glower>   glowers;
+    std::vector<uint32_t>      order;  // of each triangle, its number in the scene, mesh after mesh
 };
 
 Lists Flatten(const Scene& scene, gpu::World& world) {
@@ -75,12 +76,12 @@ Lists Flatten(const Scene& scene, gpu::World& world) {
     };
     for (const bool holed : {false, true}) {
         if (holed) world.firstHoled = static_cast<uint32_t>(list.triangles.size());
-        uint32_t first = 0;
+        uint32_t first = 0, before = 0;
         for (uint32_t number = 0; const Mesh& m : scene.meshes) {
             if (Holed(m) == holed)
                 for (size_t i = 0; i + 2 < m.index.size(); i += 3)
-                    list.triangles.push_back({first + glm::uvec3(m.index[i], m.index[i + 1], m.index[i + 2]), static_cast<uint32_t>(m.material), number});
-            first += static_cast<uint32_t>(m.position.size()), ++number;
+                    list.order.push_back(before + static_cast<uint32_t>(i / 3)), list.triangles.push_back({first + glm::uvec3(m.index[i], m.index[i + 1], m.index[i + 2]), static_cast<uint32_t>(m.material), number});
+            first += static_cast<uint32_t>(m.position.size()), before += static_cast<uint32_t>(m.index.size() / 3), ++number;
         }
     }
 
@@ -160,8 +161,9 @@ SkyTables SkyChances(const Texture& sky) {
 
 struct Tracer::Data {
     gpu::Gpu          gpu;
-    gpu::Gpu::Buffer  world, known, knownMeshes, knownCorners, knownTexels;
+    gpu::Gpu::Buffer  world, known, knownMeshes, knownCorners, knownTexels, knownBrights, knownGlowing;
     size_t            meshes = 0;
+    std::vector<uint32_t> order;  // Lists'
     gpu::Gpu::Program trace, shares, look, near, sight;
     size_t            lamps     = 0;
     double            traceRate = 1e5, shareRate = 1e6;  // paths a second, learnt on the way
@@ -175,6 +177,7 @@ Tracer::Tracer(const Scene& scene, bool checked) : data_(std::make_unique<Data>(
     gpu::World  world{};
     const Lists list = Flatten(scene, world);
     d.meshes         = scene.meshes.size();
+    d.order          = list.order;
 
     const auto positions = d.gpu.Make(list.positions);
     world.positions      = positions.address;
@@ -301,6 +304,55 @@ double Student95(double freedom) {
 
 constexpr uint32_t kRounds = 10;  // times a range is asked whether it knows enough
 
+// The bright texels, and `texels` told which of them they are. `corners`: three places for each triangle.
+std::vector<gpu::Bright> BrightTexels(const KnownLight& light, std::span<const vec3> positions, std::span<const glm::uvec3> triangles, std::vector<vec4>& texels) {
+    std::vector<gpu::Bright> found;
+    if (light.bright <= 0.0f || light.texels.empty()) return found;
+    const vec2 size(light.width, light.height);
+    const auto Each = [&](auto&& work) {
+        for (size_t i = 0; i < triangles.size(); ++i) {
+            const vec3* corner = &light.corners[3 * i];
+            if (corner[0].z > -1.5f && corner[0].z < 0.0f) {
+                const vec2  a = vec2(corner[0]) * size, ab = vec2(corner[1]) * size - a, ac = vec2(corner[2]) * size - a;
+                const float turn = ab.x * ac.y - ab.y * ac.x;
+                if (std::abs(turn) < 1e-6f) continue;
+                const vec3 at = positions[triangles[i].x], pb = positions[triangles[i].y] - at, pc = positions[triangles[i].z] - at;
+                // What a texel to the right, and one up, is in the world.
+                const vec3       across = (pb * ac.y - pc * ab.y) / turn, up = (pc * ab.x - pb * ac.x) / turn;
+                const auto       Share  = [&](const vec2& p) { const vec2 d = p - a; return vec2(d.x * ac.y - d.y * ac.x, ab.x * d.y - ab.y * d.x) / turn; };
+                const glm::ivec2 low    = glm::max(glm::ivec2(glm::floor(glm::min(a, a + glm::min(ab, ac)))), 0), high = glm::min(glm::ivec2(glm::floor(glm::max(a, a + glm::max(ab, ac)))), glm::ivec2(size) - 1);
+                for (int y = low.y; y <= high.y; ++y)
+                    for (int x = low.x; x <= high.x; ++x) {
+                        vec4& texel = texels[static_cast<size_t>(y) * light.width + x];
+                        if (texel.a > 0.0f) work(texel, static_cast<uint32_t>(y * light.width + x), vec2(x, y), at - across * a.x - up * a.y, across, up, Share);
+                    }
+            }
+        }
+    };
+    const auto Inside = [](const vec2& w) { return w.x >= 0.0f && w.y >= 0.0f && w.x + w.y <= 1.0f; };
+    double     power = 0.0, area = 0.0;
+    Each([&](const vec4& texel, uint32_t, const vec2& p, const vec3&, const vec3& across, const vec3& up, const auto& Share) {
+        if (!Inside(Share(p + 0.5f))) return;
+        const double mine = glm::length(glm::cross(across, up));
+        area += mine, power += mine * Luminance(vec3(texel));
+    });
+    const double least = light.bright * power / std::max(area, 1e-20);
+    double       below = 0.0;
+    Each([&](vec4& texel, uint32_t number, const vec2& p, const vec3& origin, const vec3& across, const vec3& up, const auto& Share) {
+        const double one = Luminance(vec3(texel));
+        if (texel.a > 1.5f || one <= least || !(one > 0.0)) return;
+        for (int k = 0; k < 16; ++k) {
+            if (!Inside(Share(p + (vec2(k % 4, k / 4) + 0.5f) / 4.0f))) continue;
+            found.push_back({origin + across * p.x + up * p.y, across, up, number, static_cast<float>(below), static_cast<float>(one)});
+            below += one * glm::length(glm::cross(across, up));
+            texel.a = static_cast<float>(found.size() + 1);
+            return;
+        }
+    });
+    for (gpu::Bright& b : found) b.below = static_cast<float>(b.below / below), b.odds = static_cast<float>(b.odds / below);
+    return found;
+}
+
 }  // namespace
 
 void Tracer::Recall(const Scene& drawn, const KnownLight& light) {
@@ -314,15 +366,22 @@ void Tracer::Recall(const Scene& drawn, const KnownLight& light) {
         positions.insert(positions.end(), m.position.begin(), m.position.end());
         for (size_t i = 0; i + 2 < m.index.size(); i += 3) triangles.push_back(first + glm::uvec3(m.index[i], m.index[i + 1], m.index[i + 2])), meshes.push_back(static_cast<uint32_t>(m.source));
     }
-    if (light.corners.size() != 3 * triangles.size()) throw std::invalid_argument("known light for another scene");
-    for (auto* b : {&d.known, &d.knownMeshes, &d.knownCorners, &d.knownTexels}) d.gpu.Free(*b);
+    if (light.corners.size() != 3 * triangles.size() || (!light.glowing.empty() && light.glowing.size() != d.order.size())) throw std::invalid_argument("known light for another scene");
+    for (auto* b : {&d.known, &d.knownMeshes, &d.knownCorners, &d.knownTexels, &d.knownBrights, &d.knownGlowing}) d.gpu.Free(*b);
+    std::vector<vec4>              texels  = light.texels.empty() ? std::vector<vec4>(1, vec4(0.0f)) : light.texels;
+    const std::vector<gpu::Bright> brights = BrightTexels(light, positions, triangles, texels);
     auto           at = d.gpu.Make(positions), corners = d.gpu.Make(triangles);
     const uint64_t tree = d.gpu.Tree({.positions = at.address, .indices = corners.address, .vertices = static_cast<uint32_t>(positions.size()), .holed = static_cast<uint32_t>(triangles.size())});
     d.gpu.Free(at), d.gpu.Free(corners);
     d.knownMeshes  = d.gpu.Make(meshes);
     d.knownCorners = d.gpu.Make(light.corners);
-    d.knownTexels  = d.gpu.Make(light.texels.empty() ? std::vector<vec4>(1, vec4(0.0f)) : light.texels);
-    d.known        = d.gpu.Make(std::vector{gpu::Known{tree, d.knownMeshes.address, d.knownCorners.address, d.knownTexels.address, static_cast<uint32_t>(std::max(light.width, 1)), static_cast<uint32_t>(std::max(light.height, 1)), light.nearest}});
+    d.knownTexels  = d.gpu.Make(texels);
+    std::vector<vec4> glowing;
+    if (!light.glowing.empty())
+        for (const uint32_t of : d.order) glowing.push_back(light.glowing[of]);
+    d.knownGlowing = glowing.empty() ? gpu::Gpu::Buffer{} : d.gpu.Make(glowing);
+    d.knownBrights = d.gpu.Make(brights.empty() ? std::vector<gpu::Bright>(1) : brights);
+    d.known        = d.gpu.Make(std::vector{gpu::Known{tree, d.knownMeshes.address, d.knownCorners.address, d.knownTexels.address, d.knownBrights.address, d.knownGlowing.address, static_cast<uint32_t>(brights.size()), static_cast<uint32_t>(std::max(light.width, 1)), static_cast<uint32_t>(std::max(light.height, 1)), light.nearest}});
 }
 
 std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const Range> ranges, const TraceAsk& ask) {

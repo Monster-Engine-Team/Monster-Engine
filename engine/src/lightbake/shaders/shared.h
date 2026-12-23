@@ -53,6 +53,14 @@ struct Glower {
     float below;
 };
 
+// A texel of the known light far brighter than the rest: the ceiling round a lamp, the sun on a floor. Its
+// square, from `corner`; `below` as Glower's, `odds` how likely a place on it is picked, by square metre.
+struct Bright {
+    vec3  corner, across, up;
+    uint  texel;
+    float below, odds;
+};
+
 struct Spot {
     vec3 at, normal, face;
 };
@@ -84,6 +92,7 @@ SE_BAKE_ARRAY(Triangles, Triangle)
 SE_BAKE_ARRAY(Surfaces, Surface)
 SE_BAKE_ARRAY(Bulbs, Bulb)
 SE_BAKE_ARRAY(Glowers, Glower)
+SE_BAKE_ARRAY(Brights, Bright)
 SE_BAKE_ARRAY(Spots, Spot)
 SE_BAKE_ARRAY(Spans, Span)
 SE_BAKE_ARRAY(Sums, Sum)
@@ -133,7 +142,10 @@ struct Known {
     uint64_t tree;
     SE_BAKE_POINTER(Uints, meshes);
     SE_BAKE_POINTER(Vec3s, corners);
-    SE_BAKE_POINTER(Vec4s, texels);  // the fourth number 0: nothing to read there
+    SE_BAKE_POINTER(Vec4s, texels);  // the fourth number 0: nothing to read there; over 1: 2 + its number in `brights`
+    SE_BAKE_POINTER(Brights, brights);
+    SE_BAKE_POINTER(Vec4s, glowing);  // KnownLight's, in the order of the World's triangles. 0: none
+    uint  brightCount;
     uint  width, height;
     float nearest;  // metres: what is met closer than this is followed on
 };
