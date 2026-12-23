@@ -77,6 +77,7 @@ struct Meeting {
 struct Sight {
     std::vector<glm::vec2> reach;            // tile * tile a point, the rows one after the other
     std::vector<float>     inside;           // a point: the share of all its rays that met the back of a face
+    std::vector<float>     leaves;           // and of those that leave more shut things than they enter, where asked
 };
 glm::vec3 Octahedral(const glm::vec2& uv);  // the direction at a place of that square, 0 to 1 each way
 
@@ -108,7 +109,7 @@ class Tracer {
     std::vector<Meeting> Around(const glm::vec3& from, int width, int height);
 
     // Distances up to `farthest`. Surfaces that rays may cross (Material::through) count as not there.
-    Sight See(std::span<const glm::vec3> points, int tile, float farthest);
+    Sight See(std::span<const glm::vec3> points, int tile, float farthest, bool things = false);
 
     struct Spent {
         uint64_t paths = 0, rays = 0;

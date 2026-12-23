@@ -47,7 +47,7 @@ Baked BakeMap(const Scene& given, const AskArriving& light, const BakeAsk& ask) 
     std::vector<uint8_t> byVertex;
     // (A mesh that gets no light goes with those that are not in the map: neither is cut or laid out.)
     for (const Mesh& mesh : whole.meshes) byVertex.push_back(!mesh.mapped || (ask.fine > 0.0f && FinerThanTexels(mesh, ask.texelsPerMetre, ask.fine)));
-    out.drawn = ask.cut ? CutAtWalls(whole, Bvh(whole), ask.texelsPerMetre, ask.filter, byVertex, &out.cut) : whole;
+    out.drawn = ask.cut ? CutAtWalls(whole, Bvh(whole, false), ask.texelsPerMetre, ask.filter, byVertex, &out.cut) : whole;
     done("cut");
     std::vector<float> density;
     if (ask.near && ask.levels.finest > 0) {
@@ -55,7 +55,7 @@ Baked BakeMap(const Scene& given, const AskArriving& light, const BakeAsk& ask) 
         done("levels");
     }
     const Scene& scene = out.drawn;
-    const Bvh    bvh(scene);
+    const Bvh    bvh(scene, false);  // what stands in a case of glass is not inside it
     out.file.room   = scene.name;
     out.file.unwrap = MakeUnwrap(scene, {.texelsPerMetre = ask.texelsPerMetre, .filter = ask.filter, .byVertex = byVertex, .density = density}, &out.layout);
     done("unwrap");

@@ -107,6 +107,23 @@ bool Nearest(vec3 from, vec3 direction, out Met met) {
     return true;
 }
 
+// How many shut things a point is in, as a ray from it tells: the faces it leaves through less those it enters
+// through, all the way out. As Bvh::Depth, but for what rays may cross: a case of glass is not in the way.
+int Depth(vec3 from, vec3 direction) {
+    ++rays;
+    int         depth = 0;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, accelerationStructureEXT(scene.world.tree), gl_RayFlagsNoOpaqueEXT, 0xff, from, 0.0, direction, 1e30);
+    while (rayQueryProceedEXT(q)) {
+        const uint     triangle = RayTriangle(rayQueryGetIntersectionGeometryIndexEXT(q, false), rayQueryGetIntersectionPrimitiveIndexEXT(q, false));
+        const Triangle t        = scene.world.triangles.at[triangle];
+        if (scene.world.surfaces.at[t.material].through > 0.0 || Hole(triangle, rayQueryGetIntersectionBarycentricsEXT(q, false))) continue;
+        const vec3 a = scene.world.positions.at[t.corner.x];
+        depth += dot(cross(scene.world.positions.at[t.corner.y] - a, scene.world.positions.at[t.corner.z] - a), direction) > 0.0 ? 1 : -1;
+    }
+    return depth;
+}
+
 // `pastGlow`: what glows does not stop it.
 bool Clear(vec3 from, vec3 direction, float farthest, bool pastGlow) {
     ++rays;

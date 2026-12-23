@@ -18,7 +18,8 @@ struct Hit {
 
 class Bvh {
    public:
-    explicit Bvh(const Scene& scene);  // keeps a reference: the scene has to outlive it
+    // Keeps a reference: the scene has to outlive it. `crossed`: with what rays may cross (Material::through).
+    explicit Bvh(const Scene& scene, bool crossed = true);
     ~Bvh();
 
     // Cut-out materials let a ray through where their texture is empty. `direction` has length 1.

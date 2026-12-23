@@ -24,7 +24,7 @@ void main() {
     if (gl_GlobalInvocationID.x >= push.slots) return;
     const uint slot = push.firstSlot + gl_GlobalInvocationID.x, texels = push.tile * push.tile, texel = slot % texels;
     const vec3 from = push.points.at[slot / texels];
-    vec3       sum  = vec3(0.0);
+    vec4       sum  = vec4(0.0);
     for (uint i = 0; i < 4; ++i) {
         const vec3 to = Octahedral((vec2(texel % push.tile, texel / push.tile) + (vec2(i % 2, i / 2) + 0.5) * 0.5) / float(push.tile));
         float      far = push.farthest;
@@ -45,6 +45,7 @@ void main() {
             break;
         }
         sum.xy += vec2(far, far * far);
+        if (push.things != 0) sum.w += Depth(from, to) > 0 ? 1.0 : 0.0;
     }
     push.sights.at[slot] = sum / 4.0;
 }

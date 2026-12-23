@@ -203,9 +203,10 @@ struct LookStep {
 struct SightStep {
     SE_BAKE_POINTER(WorldAt, scene);
     SE_BAKE_POINTER(Vec3s, points);
-    SE_BAKE_POINTER(Vec3s, sights);  // tile * tile a point: distance, its square, share of backs
+    SE_BAKE_POINTER(Vec4s, sights);  // tile * tile a point: distance, its square, share of backs, share that leaves things
     uint  firstSlot, slots, tile;
     float farthest;
+    uint  things;  // whether to count the things the rays leave
 };
 
 const uint kTakeLamps = 1u, kTakeSky = 2u, kTakeSurfaces = 4u;  // (the sun goes with the lamps)
