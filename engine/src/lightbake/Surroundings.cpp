@@ -121,7 +121,7 @@ BakedProbes ProbesOf(const Scene& scene, const ProbeSettings& s, BakeReport& rep
     const size_t         texels = static_cast<size_t>(s.tile) * static_cast<size_t>(s.tile);
     out.reach.resize(total * texels * 2);
     for (size_t i = 0; i < total; ++i) {
-        open[i] = far.inside[i] <= s.buried && far.leaves[i] < 0.9f;
+        open[i] = points[i].y >= s.ground && far.inside[i] <= s.buried && far.leaves[i] < 0.9f;
         if (open[i]) lit.push_back(points[i]), which.push_back(i);
         for (size_t k = 0; k < texels; ++k) {
             const vec2 to                        = open[i] ? near.reach[i * texels + k] : vec2(-1.0f, 0.0f);

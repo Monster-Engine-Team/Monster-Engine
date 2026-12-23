@@ -70,11 +70,12 @@ if (se::bake::BakeProbes(scene, {.first = {-4, 0.5f, -4}, .spacing = {1, 1, 1}, 
 }
 ```
 
-`ProbeSettings::open` is for streets and fields: how much of the sky each point sees goes in `sky`, apart from what surfaces send. A point is inside something, and takes its neighbours' light, when more than a quarter of its rays end on the backs of faces, or when nine in ten leave more shut things than they enter. What rays may cross (`Material::through`) does not count.
+`ProbeSettings::open` is for streets and fields: how much of the sky each point sees goes in `sky`, apart from what surfaces send. A point is inside something, and takes its neighbours' light, when more than a quarter of its rays end on the backs of faces, or when nine in ten leave more shut things than they enter. What rays may cross (`Material::through`) does not count. One lower than `ProbeSettings::ground` counts as inside too: give it where a grid goes under a thin floor, for the points in the void there look open, and their dark gets onto what stands at the floor's edge.
 
 | Setting | Value | What it limits |
 |---------|-------|----------------|
 | `ProbeSettings::paths` | 4096 | paths a point, about 1 % of noise |
+| `ProbeSettings::tile` | 8 | directions a side of what each point sees. Walls thinner than a tenth of the spacing want 16 or 32, or light from behind them shows in streaks at their foot |
 | `kMostProbes` | 160000 | points of one grid; more are refused |
 | `PictureSettings::paths` | 256 | paths a pixel |
 
