@@ -109,6 +109,11 @@ find_package(OpenGL REQUIRED)
 file(GLOB_RECURSE PROJECT_SRCS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
 )
+# The light bake is a library of its own, so that a program can use it without the engine.
+list(FILTER PROJECT_SRCS EXCLUDE REGEX "/src/lightbake/")
+if (NOT TARGET se_lightbake)
+    add_subdirectory(src/lightbake)
+endif ()
 
 # meshoptimizer (MIT): mesh simplification for the levels of detail (renderer/MeshLod.h).
 set(meshoptimizer_DIR ${third_party_dir}/meshoptimizer)
@@ -167,6 +172,7 @@ target_link_libraries(simple_engine PUBLIC
         LinearMath
         assimp
         OpenAL
+        se_lightbake
 )
 
 # OpenAL32.dll is loaded the first time audio is used, so programs without sound run without it.

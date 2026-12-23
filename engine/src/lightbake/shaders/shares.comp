@@ -1,0 +1,38 @@
+#version 460
+// How much of one lamp or of the sun each range sees.
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+#include "shared.h"
+
+layout(local_size_x = 64) in;
+layout(push_constant, scalar) uniform Push {
+    ShareStep push;
+};
+#define scene push.scene
+#include "numbers.glsl"
+#include "scene.glsl"
+
+void main() {
+    if (gl_GlobalInvocationID.x >= push.slots) return;
+    const uint slot = push.firstSlot + gl_GlobalInvocationID.x, range = slot / push.batches;
+    const Span span = push.spans.at[range];
+    Run        run;
+    run.key = Mix(Mix(push.seed, push.firstRange + range), slot % push.batches);
+
+    float lit = 0.0, open = 0.0;
+    for (uint i = 0; i < push.paths; ++i) {
+        run.path         = push.firstPath + i;
+        const uint which = min(uint(Number(run, 0) * float(span.count)), span.count - 1);
+        const Spot spot  = push.spots.at[span.first + which];
+        const vec3 at    = spot.at + spot.face * Clearance(spot.at);
+        Beam       beam;
+        const bool there = push.light < 0 ? FromSun(Numbers(run, 1), beam) : FromBulb(scene.world.bulbs.at[push.light], at, Numbers(run, 1), beam);
+        if (!there) continue;
+        const float weight = max(dot(spot.normal, beam.direction), 0.0) / beam.density;
+        if (!(weight > 0.0)) continue;
+        open += weight;  // also what only the surface itself hides, where its normal is smooth: whoever lights it does not know
+        if (dot(spot.face, beam.direction) > 0.0 && Clear(at, beam.direction, beam.reach)) lit += weight;
+    }
+    push.sums.at[slot].lit += lit;
+    push.sums.at[slot].open += open;
+}

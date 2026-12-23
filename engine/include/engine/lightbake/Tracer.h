@@ -1,0 +1,94 @@
+#pragma once
+// The baker's path tracer: ray queries in compute shaders, on the graphics card.
+//
+// What the light does: a surface is matt and the same on both its sides, a face met from behind
+// reflects and glows as from the front. Normals are the vertices' ones between the corners, turned to
+// the side that is met, and nothing comes from below the face. Lamps and the sun only give light.
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "engine/lightbake/Light.h"
+#include "engine/lightbake/Scene.h"
+
+namespace se::bake {
+
+struct TraceAsk {
+    uint32_t paths    = 1024;   // for a range, spread evenly over its places
+    uint32_t seed     = 0;      // another seed gives an independent answer
+    uint32_t batches  = 16;     // independent runs the paths are split in: their spread is the error
+    bool     straight = true;   // false leaves out what comes straight from lamps and the sun
+    bool     plain    = false;  // no rays sent to the sky or to glowing faces, no guiding: slow and simple
+    float    enough   = 0.0f;   // over 0: a range stops once its light is known to this share, 95 % sure in each
+                                // colour; `paths` is then the most it gets
+    float dark = 0.0f;          // where the light is under this, the share is of this
+    uint32_t bounces = 0;       // the most a path takes before it ends; 0: as many as chance gives it
+    bool     recall  = false;   // paths end where Recall has the light
+};
+
+struct Traced {
+    Arriving  arriving;
+    glm::vec3 error{0.0f};  // standard error of arriving.light
+    uint32_t  paths = 0;    // spent
+};
+
+// How much of a lamp or of the sun a range sees, soft edges included: the light that gets there over
+// the light its normals would get with nothing in the way, not even the surface's own flat faces. The
+// lamp worked out with the normal alone, times this, is what arrives. 0 where nothing would.
+struct Share {
+    float share = 0.0f, error = 0.0f;
+};
+constexpr int kSun = -1;
+
+// What stands around a place, over the half sphere above its face, each direction by its cosine.
+struct Nearness {
+    float perMetre = 0.0f;  // the mean of one over the distance, 0 for the sky. h under a ceiling: 2 / (3 h)
+    float open     = 1.0f;  // the mean distance in metres, none counted over one
+    float inside   = 0.0f;  // share of the rays that met the back of a face
+};
+
+// Light worked out before, of all that arrives. A path that ends on it needs no bounces of its own, and
+// brings a mean over many paths in place of what one would find.
+struct KnownLight {
+    std::vector<glm::vec3> corners;  // three for each triangle, mesh after mesh: its place in the map and -1, or the light itself
+    int                    width = 0, height = 0;
+    std::vector<glm::vec4> texels;          // the fourth number 0: nothing to read there, the path goes on
+    float                  nearest = 0.05f;  // metres: what is met closer than this is followed on, a map is too coarse for it
+};
+
+class Tracer {
+   public:
+    // Keeps nothing of the scene. `checked` is for the tests: it runs with Vulkan's validation layers.
+    // Throws std::runtime_error without a card that can, or when the card fails.
+    explicit Tracer(const Scene& scene, bool checked = false);
+    ~Tracer();
+
+    // One answer for each range, in their order. Any number of ranges: they go in pieces.
+    std::vector<Traced> Trace(std::span<const Place> places, std::span<const Range> ranges, const TraceAsk& ask = {});
+
+    // For TraceAsk::recall. The triangles are those of the scene this was made of.
+    void Recall(const KnownLight& light);
+
+    // `light`: a lamp's number in the scene, or kSun.
+    std::vector<Share> Shares(std::span<const Place> places, std::span<const Range> ranges, int light, uint32_t rays = 256, uint32_t seed = 0);
+
+    std::vector<Nearness> Near(std::span<const Place> places, uint32_t rays = 64, uint32_t seed = 0);
+
+    // What each pixel's middle meets, rows from the top. `seen` is 0 where it meets nothing.
+    std::vector<Place> Look(const Camera& camera, std::vector<uint8_t>& seen);
+
+    struct Spent {
+        uint64_t paths = 0, rays = 0;
+        double   seconds = 0.0;  // on the card
+    };
+    Spent Spending() const;  // by Trace and Near, since the start
+
+    int Complaints() const;  // of the validation layers
+
+   private:
+    struct Data;
+    std::unique_ptr<Data> data_;
+};
+
+}  // namespace se::bake

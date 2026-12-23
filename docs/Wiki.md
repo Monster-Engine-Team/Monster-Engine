@@ -15,7 +15,7 @@ Draws with Vulkan 1.4 by default, OpenGL 4.3 as fallback. Physics on Bullet, sou
 |------|-------|
 | Core | [Application and layers](core/Application.md), [Input](core/Input.md), [Events](core/Events.md), [Console](core/Console.md) |
 | ECS | [Scene and entities](ecs/Scene.md), [Built-in components](ecs/Components.md) |
-| Rendering | [Renderer](renderer/Renderer.md), [Materials](renderer/Materials.md), [Lighting](renderer/Lighting.md), [Sky and air](renderer/Sky.md), [Post-process](renderer/PostProcess.md), [Level of detail](renderer/LevelOfDetail.md), [Cluster geometry](renderer/ClusterGeometry.md), [Graphics backends](renderer/Backends.md) |
+| Rendering | [Renderer](renderer/Renderer.md), [Materials](renderer/Materials.md), [Lighting](renderer/Lighting.md), [Sky and air](renderer/Sky.md), [Post-process](renderer/PostProcess.md), [Level of detail](renderer/LevelOfDetail.md), [Cluster geometry](renderer/ClusterGeometry.md), [Light bake](LightBake.md), [Graphics backends](renderer/Backends.md) |
 | Systems | [Animation](systems/Animation.md), [Physics](systems/Physics.md), [Audio](systems/Audio.md), [Navigation](systems/Navigation.md), [AI](systems/AI.md), [UI](systems/UI.md), [Resources](systems/Resources.md) |
 | Reference | [Environment variables](EnvironmentVariables.md), [Tools](Tools.md), [Decision records](adr/ADR-001-native-ui-consolidation.md) |
 

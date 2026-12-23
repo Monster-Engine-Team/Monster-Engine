@@ -1,0 +1,330 @@
+#include "engine/lightbake/Placement.h"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+#include "engine/lightbake/Parallel.h"
+
+namespace se::bake {
+
+using glm::dvec2;
+using glm::dvec3;
+
+namespace {
+
+struct Corners {
+    dvec3 p[3], n[3];
+    dvec3 face;
+};
+Corners CornersOf(const Scene& scene, uint32_t mesh, uint32_t triangle) {
+    const Mesh& m = scene.meshes[mesh];
+    Corners     c;
+    for (int k = 0; k < 3; ++k) {
+        const uint32_t v = m.index[triangle * 3 + k];
+        c.p[k]           = m.position[v];
+        c.n[k]           = m.normal[v];
+    }
+    const dvec3 n = glm::cross(c.p[1] - c.p[0], c.p[2] - c.p[0]);
+    c.face        = glm::length(n) > 0.0 ? glm::normalize(n) : c.n[0];
+    return c;
+}
+
+void Frame(const dvec3& n, dvec3& x, dvec3& y) {
+    x = glm::normalize(glm::cross(std::abs(n.y) < 0.9 ? dvec3(0, 1, 0) : dvec3(1, 0, 0), n));
+    y = glm::cross(n, x);
+}
+
+// Inside something: more than half of what is met is met from behind, and that is a quarter of the
+// view or more. Rays that meet nothing do not vote: below a ground of one sheet half of them do.
+bool Buried(const Bvh& bvh, const dvec3& from, const dvec3& face) {
+    dvec3 x, y;
+    Frame(face, x, y);
+    int        back = 0, front = 0;
+    const auto look = [&](double around, double up) {
+        const double flat = std::sqrt(1.0 - up * up);
+        Hit          hit;
+        if (bvh.Closest(from, glm::normalize(flat * (std::cos(around) * x + std::sin(around) * y) + up * face), 0.0, 1e30, hit)) ++(hit.back ? back : front);
+    };
+    constexpr double kTurn = 2.0 * std::numbers::pi;
+    for (int i = 0; i < 4; ++i) look((i + 0.37) * kTurn / 4.0, 0.05);
+    if (!back) return false;
+    constexpr int kMore = 16;
+    for (int i = 0; i < kMore; ++i) look(i * kTurn * 0.61803398875, (i + 0.5) / kMore);
+    return back > front && back * 4 >= kMore + 4;
+}
+
+float OpenAt(const Bvh& bvh, const dvec3& from, const dvec3& face) {
+    dvec3 x, y;
+    Frame(face, x, y);
+    double        sum   = 0.0;
+    constexpr int kRays = 32;
+    for (int i = 0; i < kRays; ++i) {
+        const double up = std::sqrt((i + 0.5) / kRays), flat = std::sqrt(1.0 - up * up), around = i * 2.0 * std::numbers::pi * 0.61803398875;
+        Hit          hit;
+        const bool   met = bvh.Closest(from, glm::normalize(flat * (std::cos(around) * x + std::sin(around) * y) + up * face), 0.0, 1.0, hit);
+        sum += !met ? 1.0 : hit.back ? 0.0 : double(hit.distance);
+    }
+    return static_cast<float>(sum / kRays);
+}
+
+// Moves a point along its surface until it is `clear` off what stands on it. A ray that starts
+// exactly on a wall does not meet it, and far from the origin many points round to exactly there.
+dvec3 Clear(const Scene& scene, const Bvh& bvh, dvec3 from, const dvec3& face, double clear) {
+    dvec3 x, y;
+    Frame(face, x, y);
+    for (int pass = 0; pass < 3; ++pass) {
+        bool moved = false;
+        for (int i = 0; i < 8; ++i) {
+            const double around = (i + 0.21) * std::numbers::pi / 4.0;
+            const dvec3  d      = std::cos(around) * x + std::sin(around) * y;
+            Hit          hit;
+            if (!bvh.Closest(from - 1.2 * clear * d, d, 0.0, 2.4 * clear, hit)) continue;
+            const Corners c     = CornersOf(scene, hit.mesh, hit.triangle);
+            const dvec3   side  = c.face - glm::dot(c.face, face) * face;
+            const double  slope = glm::length(side), off = glm::dot(from - c.p[0], c.face);
+            if (slope < 0.1 || off >= clear * 0.99 || off <= -clear) continue;
+            from += side / slope * ((clear - off) / slope);
+            moved = true;
+        }
+        if (!moved) break;
+    }
+    return from;
+}
+
+struct Entry {
+    uint32_t texel, mesh, triangle;
+};
+
+struct Shape {
+    dvec2    p[3];
+    double   twice = 0.0;  // its area, signed
+    uint32_t mesh = 0, triangle = 0;
+
+    bool Weights(const dvec2& at, double& u, double& v) const {
+        const dvec2 d = at - p[0], a = p[1] - p[0], b = p[2] - p[0];
+        u = (d.x * b.y - d.y * b.x) / twice, v = (a.x * d.y - a.y * d.x) / twice;
+        return u >= -1e-9 && v >= -1e-9 && u + v <= 1.0 + 1e-9;
+    }
+};
+
+// The part of the triangle in the square from `low` to `low` + 1, as a fan around its first corner.
+int ClipToTexel(const Shape& s, const dvec2& low, dvec2* out) {
+    dvec2 poly[2][12] = {{s.p[0], s.p[1], s.p[2]}};
+    int   count = 3, now = 0;
+    for (int side = 0; side < 4; ++side) {
+        const int    axis = side & 1;
+        const double edge = low[axis] + (side >> 1), sign = side >> 1 ? -1.0 : 1.0;
+        int          kept = 0;
+        for (int i = 0; i < count; ++i) {
+            const dvec2  a = poly[now][i], b = poly[now][(i + 1) % count];
+            const double da = sign * (a[axis] - edge), db = sign * (b[axis] - edge);
+            if (da >= 0.0) poly[1 - now][kept++] = a;
+            if ((da >= 0.0) != (db >= 0.0)) poly[1 - now][kept++] = a + (b - a) * (da / (da - db));
+        }
+        now   = 1 - now;
+        count = kept;
+        if (count < 3) return 0;
+    }
+    std::copy(poly[now], poly[now] + count, out);
+    return count;
+}
+
+double Fraction(double x) {
+    return x - std::floor(x);
+}
+
+// Up to `wanted` points over the part of the texel that is on `shapes`.
+std::vector<SurfacePoint> Spread(const std::vector<Shape>& shapes, int x, int y, int wanted) {
+    std::vector<SurfacePoint> points;
+    uint32_t                  h = static_cast<uint32_t>(x) * 73856093u ^ static_cast<uint32_t>(y) * 19349663u;
+    h                           = (h ^ (h >> 15)) * 2246822519u, h ^= h >> 13;
+    const double a = (h & 0xffffu) / 65536.0, b = (h >> 16) / 65536.0;
+    const auto   add = [&](const Shape& s, double u, double v) {
+        u = std::clamp(u, 0.0, 1.0), v = std::clamp(v, 0.0, 1.0 - u);
+        points.push_back({s.mesh, s.triangle, static_cast<float>(u), static_cast<float>(v)});
+    };
+    // A sequence over the whole square, what misses left out: the same points a full texel has.
+    for (int i = 0; i < wanted * 8 && static_cast<int>(points.size()) < wanted; ++i) {
+        const dvec2 at(x + Fraction(a + (i + 1) * 0.7548776662466927), y + Fraction(b + (i + 1) * 0.5698402909980532));
+        for (const Shape& s : shapes)
+            if (double u, v; s.Weights(at, u, v)) {
+                add(s, u, v);
+                break;
+            }
+    }
+    if (static_cast<int>(points.size()) * 2 >= wanted) return points;
+    // Thin pieces: over their area, whatever its shape.
+    points.clear();
+    struct Part {
+        const Shape* shape;
+        dvec2        p[3];
+        double       until;
+    };
+    std::vector<Part> parts;
+    double            area = 0.0;
+    for (const Shape& s : shapes) {
+        dvec2     poly[12];
+        const int count = ClipToTexel(s, dvec2(x, y), poly);
+        for (int i = 2; i < count; ++i) {
+            const dvec2 e1 = poly[i - 1] - poly[0], e2 = poly[i] - poly[0];
+            area += std::abs(e1.x * e2.y - e1.y * e2.x);
+            parts.push_back({&s, {poly[0], poly[i - 1], poly[i]}, area});
+        }
+    }
+    if (!(area > 0.0)) return points;
+    for (int i = 0; i < wanted; ++i) {
+        const double which = (i + 0.5) / wanted * area;
+        const Part&  part  = *std::find_if(parts.begin(), parts.end() - 1, [&](const Part& p) { return which < p.until; });
+        double       s = Fraction(a + (i + 1) * 0.7548776662466927), t = Fraction(b + (i + 1) * 0.5698402909980532), u, v;
+        if (s + t > 1.0) s = 1.0 - s, t = 1.0 - t;
+        part.shape->Weights(part.p[0] + s * (part.p[1] - part.p[0]) + t * (part.p[2] - part.p[0]), u, v);
+        add(*part.shape, u, v);
+    }
+    return points;
+}
+
+}  // namespace
+
+Offsets OffsetsAt(const glm::vec3& at) {
+    const double step = 1.2e-7 * std::max({std::abs(at.x), std::abs(at.y), std::abs(at.z)});  // between two floats there
+    return {2e-5 + 2.0 * step, 5e-5 + 4.0 * step};
+}
+
+Place RawPlace(const Scene& scene, const SurfacePoint& point) {
+    const Corners c = CornersOf(scene, point.mesh, point.triangle);
+    const double  u = point.u, v = point.v, w = 1.0 - u - v;
+    return {vec3(w * c.p[0] + u * c.p[1] + v * c.p[2]), vec3(glm::normalize(w * c.n[0] + u * c.n[1] + v * c.n[2])), vec3(c.face)};
+}
+
+bool PlaceAt(const Scene& scene, const Bvh& bvh, const SurfacePoint& point, const PlacementAsk& ask, Place& place) {
+    const Corners c = CornersOf(scene, point.mesh, point.triangle);
+    const double  w[3] = {1.0 - point.u - point.v, point.u, point.v};
+    place              = RawPlace(scene, point);
+    const Offsets off  = OffsetsAt(place.at);
+    dvec3         on   = w[0] * c.p[0] + w[1] * c.p[1] + w[2] * c.p[2];
+    dvec3         from = on + off.lift * c.face;
+    if (ask.clear) from = Clear(scene, bvh, from, c.face, off.clear);
+    if (ask.dropBuried && Buried(bvh, from, c.face)) return false;
+    if (ask.rounded && scene.meshes[point.mesh].smooth) {
+        // Where the round shape would be: half way to the planes across the corners, which for an arc is exact.
+        dvec3 up(0.0);
+        bool  bulges = true;
+        for (int k = 0; k < 3; ++k) {
+            const double under = glm::dot(c.p[k] - on, c.n[k]);
+            if (under < -off.lift) bulges = false;
+            up += 0.5 * w[k] * std::max(0.0, under) * c.n[k];
+        }
+        const double height = glm::length(up);
+        if (bulges && (height == 0.0 || !bvh.Blocked(from, up / height, 0.0, height + off.clear))) {
+            from += up;
+            place.face = place.normal;  // from out there nothing of its own is in the way of the round shape's view
+        }
+    }
+    place.at = vec3(from);
+    return true;
+}
+
+dvec3 Raised(const Bvh& bvh, const Place& place, float texelsPerMetre) {
+    double height = 0.1 / texelsPerMetre;
+    Hit    hit;
+    if (bvh.Closest(dvec3(place.at), dvec3(place.face), 0.0, 2.0 * height, hit)) height = 0.5 * hit.distance;
+    return dvec3(place.at) + height * dvec3(place.face);
+}
+
+bool Apart(const Bvh& bvh, const dvec3& a, const dvec3& b) {
+    const double far = glm::length(b - a);
+    return far > 0.0 && bvh.Blocked(a, (b - a) / far, 0.0, far);
+}
+
+Placement PlaceTexels(const Scene& scene, const Unwrap& unwrap, const Bvh& bvh, Filter filter, const PlacementAsk& ask) {
+    Placement          out;
+    const auto         charts = ChartsOf(unwrap);
+    std::vector<Entry> entries;
+    out.owner.assign(static_cast<size_t>(unwrap.width) * unwrap.height, -1);
+    const auto shape = [&](uint32_t mesh, uint32_t triangle) {
+        Shape s{.mesh = mesh, .triangle = triangle};
+        for (int k = 0; k < 3; ++k) s.p[k] = dvec2(unwrap.meshes[mesh].uv[unwrap.meshes[mesh].index[triangle * 3 + k]]) * dvec2(unwrap.width, unwrap.height);
+        const dvec2 a = s.p[1] - s.p[0], b = s.p[2] - s.p[0];
+        s.twice = a.x * b.y - a.y * b.x;
+        return s;
+    };
+    const float reach = Reach(filter);
+    for (uint32_t m = 0; m < unwrap.meshes.size(); ++m)
+        for (uint32_t t = 0; t < charts[m].size() && !unwrap.meshes[m].byVertex; ++t) {
+            const Shape s = shape(m, t);
+            const vec2  p[3] = {vec2(s.p[0]), vec2(s.p[1]), vec2(s.p[2])};
+            const vec2  low = glm::min(p[0], glm::min(p[1], p[2])) - reach, high = glm::max(p[0], glm::max(p[1], p[2])) + reach;
+            for (int y = std::max(0, static_cast<int>(low.y)); y <= std::min(unwrap.height - 1, static_cast<int>(high.y)); ++y)
+                for (int x = std::max(0, static_cast<int>(low.x)); x <= std::min(unwrap.width - 1, static_cast<int>(high.x)); ++x) {
+                    const vec2     middle(x + 0.5f, y + 0.5f);
+                    const uint32_t at = static_cast<uint32_t>(y * unwrap.width + x);
+                    if (!Meets(middle, reach, p[0], p[1], p[2])) continue;
+                    out.owner[at] = charts[m][t];
+                    if (s.twice != 0.0 && Meets(middle, 0.5f, p[0], p[1], p[2])) entries.push_back({at, m, t});
+                }
+        }
+    std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.texel < b.texel; });
+    std::vector<size_t> first;
+    for (size_t i = 0; i < entries.size(); ++i)
+        if (!i || entries[i].texel != entries[i - 1].texel) first.push_back(i);
+    first.push_back(entries.size());
+    out.touched = first.size() - 1;
+
+    struct Piece {
+        std::vector<Place> places;
+        std::vector<vec2>  uv;
+        dvec3              seed;  // its first point, raised
+        Place              anchor;
+        dvec3              raised;
+        float              open = 0.0f;
+    };
+    constexpr size_t                kPieces = 4;
+    std::vector<std::vector<Piece>> pieces(out.touched);
+    Parallel(out.touched, [&](size_t i) {
+        std::vector<Shape> shapes;
+        for (size_t e = first[i]; e < first[i + 1]; ++e) shapes.push_back(shape(entries[e].mesh, entries[e].triangle));
+        const int x = static_cast<int>(entries[first[i]].texel) % unwrap.width, y = static_cast<int>(entries[first[i]].texel) / unwrap.width;
+        for (const SurfacePoint& point : Spread(shapes, x, y, ask.points)) {
+            Place place;
+            if (!PlaceAt(scene, bvh, point, ask, place)) continue;
+            const dvec3 raised = Raised(bvh, place, unwrap.Density(point.mesh));
+            auto        home   = std::find_if(pieces[i].begin(), pieces[i].end(), [&](const Piece& p) { return !ask.split || !Apart(bvh, p.seed, raised); });
+            if (home == pieces[i].end()) {
+                if (pieces[i].size() < kPieces) pieces[i].emplace_back().seed = raised;
+                home = pieces[i].end() - 1;
+            }
+            const auto corner = [&](int k) { return unwrap.meshes[point.mesh].uv[unwrap.meshes[point.mesh].index[point.triangle * 3 + k]]; };
+            home->places.push_back(place);
+            home->uv.push_back(corner(0) + point.u * (corner(1) - corner(0)) + point.v * (corner(2) - corner(0)));
+        }
+        for (Piece& p : pieces[i]) {
+            dvec3 middle(0.0);
+            for (const Place& place : p.places) middle += dvec3(place.at) / double(p.places.size());
+            p.anchor = *std::min_element(p.places.begin(), p.places.end(), [&](const Place& a, const Place& b) { return glm::distance(dvec3(a.at), middle) < glm::distance(dvec3(b.at), middle); });
+            p.raised = Raised(bvh, p.anchor, unwrap.Density(entries[first[i]].mesh));
+            p.open   = OpenAt(bvh, dvec3(p.anchor.at), dvec3(p.anchor.face));
+        }
+    });
+    out.texels.width  = unwrap.width;
+    out.texels.height = unwrap.height;
+    for (size_t i = 0; i < out.touched; ++i) {
+        const Entry& e = entries[first[i]];
+        out.buried += pieces[i].empty();
+        for (const Piece& p : pieces[i]) {
+            out.texels.x.push_back(static_cast<int>(e.texel) % unwrap.width);
+            out.texels.y.push_back(static_cast<int>(e.texel) / unwrap.width);
+            out.texels.ranges.push_back({static_cast<uint32_t>(out.texels.places.size()), static_cast<uint32_t>(p.places.size())});
+            out.texels.places.insert(out.texels.places.end(), p.places.begin(), p.places.end());
+            out.uv.insert(out.uv.end(), p.uv.begin(), p.uv.end());
+            out.anchor.push_back(p.anchor);
+            out.raised.push_back(p.raised);
+            out.open.push_back(p.open);
+            out.chart.push_back(charts[e.mesh][e.triangle]);
+        }
+    }
+    out.points = out.texels.places.size();
+    return out;
+}
+
+}  // namespace se::bake
