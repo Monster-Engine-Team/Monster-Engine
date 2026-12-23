@@ -2,6 +2,7 @@
 // Rays against the scene's triangles, on the processor. No gap between two triangles that share an
 // edge. The atlas uses it; the tracer on the graphics card has its own.
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include "engine/lightbake/Scene.h"
@@ -23,6 +24,8 @@ class Bvh {
     // Cut-out materials let a ray through where their texture is empty. `direction` has length 1.
     bool Closest(const glm::dvec3& from, const glm::dvec3& direction, double nearest, double farthest, Hit& hit) const;
     bool Blocked(const glm::dvec3& from, const glm::dvec3& direction, double nearest, double farthest) const;
+    // Whether `is` says so of any triangle, given its three corners, whose own box meets this one.
+    bool Any(const glm::dvec3& low, const glm::dvec3& high, const std::function<bool(const vec3*)>& is) const;
 
    private:
     struct Data;

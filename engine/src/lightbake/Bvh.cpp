@@ -287,6 +287,26 @@ struct Bvh::Data {
         }
         return found;
     }
+
+    bool Any(const glm::dvec3& low, const glm::dvec3& high, const std::function<bool(const vec3*)>& is) const {
+        if (triangles.empty()) return false;
+        const auto apart = [&](const glm::dvec3& a, const glm::dvec3& b) { return glm::any(glm::greaterThan(a, high)) || glm::any(glm::lessThan(b, low)); };
+        std::array<uint32_t, kStack> stack;
+        int                          top = 0;
+        stack[top++]                     = 0;
+        while (top) {
+            const Node& node = nodes[stack[--top]];
+            for (int i = 0; i < kWide; ++i) {
+                if (apart({node.planes[0][i], node.planes[1][i], node.planes[2][i]}, {node.planes[3][i], node.planes[4][i], node.planes[5][i]})) continue;
+                if (!node.count[i]) stack[top++] = node.child[i];
+                for (uint32_t t = node.child[i]; t < node.child[i] + node.count[i]; ++t) {
+                    const vec3* c = triangles[t].corner;
+                    if (!apart(glm::min(c[0], glm::min(c[1], c[2])), glm::max(c[0], glm::max(c[1], c[2]))) && is(c)) return true;
+                }
+            }
+        }
+        return false;
+    }
 };
 
 Bvh::Bvh(const Scene& scene) : data_(std::make_unique<Data>(scene)) {}
@@ -298,6 +318,10 @@ bool Bvh::Closest(const glm::dvec3& from, const glm::dvec3& direction, double ne
 
 bool Bvh::Blocked(const glm::dvec3& from, const glm::dvec3& direction, double nearest, double farthest) const {
     return data_->Trace<true>(from, direction, nearest, farthest, nullptr);
+}
+
+bool Bvh::Any(const glm::dvec3& low, const glm::dvec3& high, const std::function<bool(const vec3*)>& is) const {
+    return data_->Any(low, high, is);
 }
 
 }  // namespace se::bake
