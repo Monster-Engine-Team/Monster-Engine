@@ -220,7 +220,7 @@ void ClusterRenderer::Group() {
         const TextureMaterial* look = k.Look.get();
         uint32_t               list = static_cast<uint32_t>(b);
         if (grouping_ && k.Mesh >= 0 && !(look && (look->Cutout() || look->Glass > 0.0f || look->Shading == TextureMaterial::kShadingImpostor || look->Shading == TextureMaterial::kShadingWater)))
-            list = groups_.try_emplace(GroupKey{k.Shading.get(), look && look->TintOf ? look->TintOf.get() : look, k.Emissive.x, k.Emissive.y, k.Emissive.z, k.EmissiveFactor, k.ReceiveShadows}, list).first->second;
+            list = groups_.try_emplace(GroupKey{k.Shading.get(), look && look->TintOf ? look->TintOf.get() : look, look ? look->Baked.get() : nullptr, k.Emissive.x, k.Emissive.y, k.Emissive.z, k.EmissiveFactor, k.ReceiveShadows}, list).first->second;
         groupOf_.push_back(list);
         // (w: 1 where no pass draws its far sides.)
         const bool oneSided = !look || !(look->Cutout() || look->TwoSided || look->Glass > 0.0f || look->Shading == TextureMaterial::kShadingImpostor || look->Shading == TextureMaterial::kShadingWater ||

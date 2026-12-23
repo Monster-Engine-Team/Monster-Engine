@@ -361,6 +361,37 @@ void AsClusters(Bench& bench) {
     Check(off.most < 0.02f && bench.Between(pictures[0], pictures[1]) < 0.03f, "the same light on the mesh as clusters: off by %.4f, by %.4f from the plain mesh", off.most, bench.Between(pictures[0], pictures[1]));
 }
 
+// Two tints of one material, each with the light of another place: as clusters they are drawn together where
+// they can be, and must not be where that gives one the other's map.
+void TintsOfTwoPlaces(Bench& bench) {
+    const bool was = se::AutoClusters::Enabled();
+    se::AutoClusters::SetEnabled(true);
+    const std::vector<uint8_t> white(4 * 4 * 3, 255);
+    const auto base = White(nullptr);
+    base->Albedo    = se::Texture::CreateFromMemory(white.data(), 4, 4, 3, "baked light white");
+    std::vector<std::shared_ptr<se::BakedLight>>  lights;
+    std::vector<std::shared_ptr<se::VertexArray>> meshes;
+    std::vector<std::shared_ptr<se::TextureMaterial>> looks;
+    for (const float is : {0.25f, 1.0f}) {
+        Made made;
+        made.light       = [is](int, int) { return vec3(is); };
+        const auto scene = Wall(made, false);
+        lights.push_back(se::MakeBakedLight(scene, true));
+        lights.back()->Reflections = false;
+        meshes.push_back(se::MakeBakedMesh(scene, scene.meshes[0]));
+        looks.push_back(std::make_shared<se::TextureMaterial>(*base));
+        looks.back()->TintOf = base;
+        se::PutBakedLight(*looks.back(), lights.back());
+        bench.Draw(meshes.back(), looks.back(), 1), bench.renderer.AutoClustering().Finish(bench.renderer.Clusters());
+    }
+    for (int i = 0; i < 2; ++i) {
+        const float want = i == 0 ? 0.25f : 1.0f;
+        const auto  off  = bench.Against(bench.Draw(meshes[i], looks[i], 4), [&](vec2) { return vec3(want); });
+        Check(off.most < 0.002f, "two tints of one material in two places, as clusters: the light of %.2f is off by %.4f", want, off.most);
+    }
+    se::AutoClusters::SetEnabled(was);
+}
+
 }  // namespace
 
 int CheckBakedLight(se::SceneRenderer& renderer) {
@@ -376,6 +407,7 @@ int CheckBakedLight(se::SceneRenderer& renderer) {
         DrawnLights(bench);
         SeenFromWithin(bench);
         AsClusters(bench);
+        TintsOfTwoPlaces(bench);
     }
     se::AutoClusters::SetEnabled(clusters);
     std::printf(failures ? "baked light: %d FAILED\n" : "baked light: all good\n", failures);
