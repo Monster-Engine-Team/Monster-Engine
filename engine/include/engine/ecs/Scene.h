@@ -16,6 +16,7 @@ namespace se {
 class Component;
 class ComponentSystem;
 class PhysicsSystem;
+class SceneUI;
 struct ScriptComponent;
 
 struct SceneSettings {
@@ -97,6 +98,11 @@ class Scene {
         return component_system_.get();
     }
 
+    // The scene's screens (engine/ui/scene/UIComponents.h).
+    SceneUI& GetUI() {
+        return *ui_;
+    }
+
     entt::registry& GetRegistry() {
         return registry_;
     }
@@ -122,6 +128,7 @@ class Scene {
     // Systems owned by Scene
     std::unique_ptr<PhysicsSystem> physics_system_;
     std::unique_ptr<ComponentSystem> component_system_;
+    std::unique_ptr<SceneUI> ui_;
 
     friend class Entity;
     friend class RenderSystem;

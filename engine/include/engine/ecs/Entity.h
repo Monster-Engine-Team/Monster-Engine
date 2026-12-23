@@ -67,6 +67,10 @@ class Entity {
     // Get parent entity
     Entity GetParent() const;
     
+    // Its place among its parent's children, from 0. In a user interface the last is drawn on top.
+    size_t GetSiblingIndex() const;
+    void SetSiblingIndex(size_t index);
+
     // Get all children
     std::vector<Entity> GetChildren() const;
     

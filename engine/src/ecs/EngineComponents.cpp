@@ -15,6 +15,7 @@
 #include "engine/resources/MeshManager.h"
 #include "engine/resources/ModelManager.h"
 #include "engine/resources/TextureMaterialLoader.h"
+#include "engine/ui/scene/UIComponents.h"
 
 namespace se {
 namespace {
@@ -37,6 +38,121 @@ void StartClip(Entity entity, AnimatorComponent& anim) {
     anim.Init(data);
     anim.PlayClip(anim.ClipFile, loop);
     anim.playing = anim.autoPlay && anim.currentClip;
+}
+
+constexpr const char* kPictures = ".png .jpg .jpeg .tga .bmp";
+constexpr const char* kFonts    = ".ttf .otf";
+
+// What the controls of an interface share.
+template <typename T>
+void Control(ComponentBuilder<T> control) {
+    control.Field("interactable", &T::Interactable).Field("action", &T::Action).Field("target", &T::Target);
+}
+
+void RegisterUI(ComponentRegistry& r) {
+    r.Register<UICanvasComponent>("Canvas")
+        .Category("UI")
+        .Field("referenceSize", &UICanvasComponent::ReferenceSize).Step(1.0f)
+        .Field("match", &UICanvasComponent::Match).Range(0, 1).Step(0.01f)
+        .Field("order", &UICanvasComponent::Order)
+        .Field("visible", &UICanvasComponent::Visible)
+        .Field("navigation", &UICanvasComponent::Navigation);
+
+    r.Register<UIRectComponent>("RectTransform")
+        .Category("UI")
+        .Field("anchorMin", &UIRectComponent::AnchorMin).Step(0.005f)
+        .Field("anchorMax", &UIRectComponent::AnchorMax).Step(0.005f)
+        .Field("pivot", &UIRectComponent::Pivot).Step(0.005f)
+        .Field("position", &UIRectComponent::Position).Step(1.0f)
+        .Field("size", &UIRectComponent::Size).Step(1.0f)
+        .Field("rotation", &UIRectComponent::Rotation).Step(0.5f)
+        .Field("scale", &UIRectComponent::Scale).Step(0.01f)
+        .Field("opacity", &UIRectComponent::Opacity).Range(0, 1).Step(0.01f)
+        .Field("visible", &UIRectComponent::Visible);
+
+    r.Register<UIImageComponent>("Image")
+        .Category("UI")
+        .Field("file", &UIImageComponent::File).File(kPictures)
+        .Field("color", &UIImageComponent::Color).Color()
+        .Field("radius", &UIImageComponent::Radius).Range(0, 10000).Step(0.5f)
+        .Field("borderWidth", &UIImageComponent::BorderWidth).Range(0, 1000).Step(0.25f)
+        .Field("borderColor", &UIImageComponent::BorderColor).Color()
+        .Field("fit", &UIImageComponent::Fit).Options({"Stretch", "Contain", "Cover", "Slice"})
+        .Field("slice", &UIImageComponent::Slice).Step(1.0f)
+        .Field("fill", &UIImageComponent::Fill).Range(0, 1).Step(0.01f)
+        .Field("fillFrom", &UIImageComponent::FillFrom).Options({"Left", "Right", "Top", "Bottom"})
+        .Field("blocksMouse", &UIImageComponent::BlocksMouse);
+
+    r.Register<UITextComponent>("Text")
+        .Category("UI")
+        .Field("text", &UITextComponent::Text).Multiline()
+        .Field("font", &UITextComponent::Font).File(kFonts)
+        .Field("fontSize", &UITextComponent::FontSize).Range(1, 1000).Step(0.5f)
+        .Field("color", &UITextComponent::Color).Color()
+        .Field("align", &UITextComponent::Align).Options({"Left", "Center", "Right"})
+        .Field("verticalAlign", &UITextComponent::VerticalAlign).Options({"Top", "Middle", "Bottom"})
+        .Field("wrap", &UITextComponent::Wrap)
+        .Field("lineSpacing", &UITextComponent::LineSpacing).Range(0, 10).Step(0.01f)
+        .Field("shadowColor", &UITextComponent::ShadowColor).Color()
+        .Field("shadowOffset", &UITextComponent::ShadowOffset).Step(0.25f);
+
+    auto button = r.Register<UIButtonComponent>("Button").Category("UI");
+    Control(button);
+    button.Field("normal", &UIButtonComponent::Normal).Color()
+        .Field("hovered", &UIButtonComponent::Hovered).Color()
+        .Field("pressed", &UIButtonComponent::Pressed).Color()
+        .Field("disabled", &UIButtonComponent::Disabled).Color()
+        .Field("fadeTime", &UIButtonComponent::FadeTime).Range(0, 10).Step(0.005f)
+        .Field("show", &UIButtonComponent::Show)
+        .Field("hide", &UIButtonComponent::Hide);
+
+    auto slider = r.Register<UISliderComponent>("Slider").Category("UI");
+    Control(slider);
+    slider.Field("value", &UISliderComponent::Value).Step(0.01f)
+        .Field("min", &UISliderComponent::Min)
+        .Field("max", &UISliderComponent::Max)
+        .Field("whole", &UISliderComponent::Whole)
+        .Field("thickness", &UISliderComponent::Thickness).Range(0, 1000).Step(0.5f)
+        .Field("handleSize", &UISliderComponent::HandleSize).Range(0, 1000).Step(0.5f)
+        .Field("background", &UISliderComponent::Background).Color()
+        .Field("fill", &UISliderComponent::Fill).Color()
+        .Field("handle", &UISliderComponent::Handle).Color();
+
+    auto toggle = r.Register<UIToggleComponent>("Toggle").Category("UI");
+    Control(toggle);
+    toggle.Field("on", &UIToggleComponent::On)
+        .Field("look", &UIToggleComponent::Look).Options({"Box", "Switch"})
+        .Field("background", &UIToggleComponent::Background).Color()
+        .Field("mark", &UIToggleComponent::Mark).Color();
+
+    auto input = r.Register<UIInputFieldComponent>("InputField").Category("UI");
+    Control(input);
+    input.Field("text", &UIInputFieldComponent::Text)
+        .Field("placeholder", &UIInputFieldComponent::Placeholder)
+        .Field("limit", &UIInputFieldComponent::Limit).Range(0, 100000)
+        .Field("password", &UIInputFieldComponent::Password)
+        .Field("font", &UIInputFieldComponent::Font).File(kFonts)
+        .Field("fontSize", &UIInputFieldComponent::FontSize).Range(1, 1000).Step(0.5f)
+        .Field("color", &UIInputFieldComponent::Color).Color()
+        .Field("placeholderColor", &UIInputFieldComponent::PlaceholderColor).Color()
+        .Field("padding", &UIInputFieldComponent::Padding).Range(0, 1000).Step(0.5f);
+
+    r.Register<UILayoutComponent>("Layout")
+        .Category("UI")
+        .Field("direction", &UILayoutComponent::Direction).Options({"Vertical", "Horizontal", "Grid"})
+        .Field("padding", &UILayoutComponent::Padding).Step(1.0f)
+        .Field("spacing", &UILayoutComponent::Spacing).Step(0.5f)
+        .Field("align", &UILayoutComponent::Align).Options({"Start", "Center", "End"})
+        .Field("crossAlign", &UILayoutComponent::CrossAlign).Options({"Start", "Center", "End", "Stretch"})
+        .Field("cellSize", &UILayoutComponent::CellSize).Step(1.0f)
+        .Field("fitContent", &UILayoutComponent::FitContent);
+
+    r.Register<UIScrollComponent>("ScrollView")
+        .Category("UI")
+        .Field("vertical", &UIScrollComponent::Vertical)
+        .Field("horizontal", &UIScrollComponent::Horizontal)
+        .Field("speed", &UIScrollComponent::Speed).Range(0, 10000).Step(1.0f)
+        .Field("bar", &UIScrollComponent::Bar).Color();
 }
 
 template <typename T>
@@ -197,6 +313,8 @@ void RegisterEngineComponents(ComponentRegistry& r) {
         .Field("shape", &Obstacle::shape).Options({"Box", "Cylinder"})
         .Field("carve", &Obstacle::carve)
         .Field("enabled", &Obstacle::enabled);
+
+    RegisterUI(r);
 }
 
 }  // namespace se

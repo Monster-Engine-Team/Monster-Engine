@@ -19,6 +19,7 @@
 #include "engine/perf/PerfOverlay.h"
 #include "engine/ui/native/NativeUiLayer.h"
 #include "engine/ui/native/NativeUiRenderer.h"
+#include "engine/ui/scene/SceneUI.h"
 #include "engine/ui/native/retained/RetainedUi.h"
 
 namespace se {
@@ -148,6 +149,7 @@ Application::~Application() {
     // Cleanup systems (the GL context is still alive here)
     ui::retained::RetainedUiContext::Get().Shutdown();
     ui::NativeUiRenderer::Get().Shutdown();
+    SceneUI::Shutdown();
     if (render_settings_system_) render_settings_system_->Shutdown();
     render_settings_system_.reset();
     renderer_.reset();

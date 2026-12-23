@@ -10,11 +10,13 @@
 #include "engine/ecs/RenderSystem.h"
 #include "engine/ecs/SimpleComponents.h"
 #include "engine/physics/PhysicsSystem.h"
+#include "engine/ui/scene/SceneUI.h"
 
 namespace se {
 
 Scene::Scene(const std::string& name, const SceneSettings& settings) : name_(name) {
     SE_LOG_INFO("Scene '{}' created", name_);
+    ui_ = std::make_unique<SceneUI>();
 
     if (settings.RunComponents) {
         component_system_ = std::make_unique<ComponentSystem>(this);
@@ -174,6 +176,7 @@ void Scene::OnUpdate(float deltaTime) {
 
     // Component Update and LateUpdate (variable rate logic)
     if (component_system_) {
+        ui_->Update(*this, deltaTime);
         component_system_->Update(deltaTime);
         component_system_->LateUpdate(deltaTime);
     }
@@ -230,6 +233,7 @@ void Scene::OnRender() {
     float aspectRatio = static_cast<float>(window.GetWidth()) / static_cast<float>(window.GetHeight());
 
     OnRender(*camera, aspectRatio);
+    ui_->Draw(*this);
 }
 
 void Scene::Clear() {

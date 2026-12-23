@@ -83,6 +83,19 @@ Entity Entity::GetParent() const {
     return Entity(GetComponent<RelationshipComponent>().Parent, scene_);
 }
 
+size_t Entity::GetSiblingIndex() const {
+    if (!HasParent()) return 0;
+    const auto& all = GetParent().GetComponent<RelationshipComponent>().Children;
+    return static_cast<size_t>(std::find(all.begin(), all.end(), entityHandle_) - all.begin());
+}
+
+void Entity::SetSiblingIndex(size_t index) {
+    if (!HasParent()) return;
+    auto& all = GetParent().GetComponent<RelationshipComponent>().Children;
+    all.erase(std::remove(all.begin(), all.end(), entityHandle_), all.end());
+    all.insert(all.begin() + static_cast<std::ptrdiff_t>(std::min(index, all.size())), entityHandle_);
+}
+
 std::vector<Entity> Entity::GetChildren() const {
     std::vector<Entity> children;
     if (!IsValid() || !HasComponent<RelationshipComponent>()) {

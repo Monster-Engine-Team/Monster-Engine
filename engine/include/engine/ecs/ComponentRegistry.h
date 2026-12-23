@@ -46,6 +46,7 @@ struct ComponentField {
     float                    step    = 0.1f;        // change per pixel dragged
     bool                     isColor = false;       // Vector3 or Vector4
     std::vector<std::string> options;  // Enum: its values from 0 on. String: the ones to pick from
+    bool                     isMultiline = false;  // String
     std::string              files;    // String that names a file: its extensions, ".fbx .gltf"
 
     int64_t GetInt(void* component) const;  // Int and Enum
@@ -136,6 +137,10 @@ class ComponentBuilder {
     }
     ComponentBuilder& Color() {
         type_->fields.back().isColor = true;
+        return *this;
+    }
+    ComponentBuilder& Multiline() {
+        type_->fields.back().isMultiline = true;
         return *this;
     }
     ComponentBuilder& Options(std::initializer_list<const char*> names) {

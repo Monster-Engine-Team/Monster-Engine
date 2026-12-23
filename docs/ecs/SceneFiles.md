@@ -56,7 +56,7 @@ ComponentRegistry::Get()
 |------------|-------|
 | `bool`, integers, `float` | `.Range(min, max)`, `.Step(perPixel)` |
 | `Vector2`, `Vector3`, `Vector4` | `.Color()` |
-| `std::string` | `.Options({...})` to pick from, `.File(".fbx .gltf")` for a path |
+| `std::string` | `.Options({...})` to pick from, `.File(".fbx .gltf")` for a path, `.Multiline()` for several lines |
 | enum | `.Options({"Calm", "Angry"})`: names for 0, 1, ... |
 | `Entity` | saved as the entity's id in the file |
 

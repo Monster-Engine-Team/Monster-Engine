@@ -22,6 +22,10 @@ Add with `entity.AddComponent<T>(args...)`. Behaviour components (derive `se::Co
 | `CameraComponent` | `FieldOfView`, `Near`, `Far`, `Active` | Draws the scene when no camera was set in code. |
 | `WorldSpaceUIComponent` | `offset`, `AddElement<WorldSpaceText>()` | [UI](../systems/UI.md) |
 
+## Interface
+
+`UICanvasComponent`, `UIRectComponent`, `UIImageComponent`, `UITextComponent`, `UIButtonComponent`, `UISliderComponent`, `UIToggleComponent`, `UIInputFieldComponent`, `UILayoutComponent`, `UIScrollComponent`: [Game interface](../systems/GameUI.md).
+
 ## Animation
 
 | Component | Use |

@@ -7,6 +7,8 @@ namespace se {
 class Scene;
 class ComponentSystem;
 class Entity;
+class UIPainter;
+struct UIEvent;
 
 /**
  * Base class for components that require lifecycle management (similar to Unity's MonoBehaviour).
@@ -33,6 +35,13 @@ class Component {
     virtual void OnEnable() {}
     virtual void OnDisable() {}
     virtual void OnDestroy() {}
+
+    // The player used a control of the interface: this entity's, one under it, or one that names
+    // this entity as its Target (engine/ui/scene/SceneUI.h).
+    virtual void OnUIEvent(const UIEvent& event) {}
+    // Draws an element of the interface, on an entity with a UIRectComponent. An editor calls it
+    // too, on a component that never woke up: use only its fields.
+    virtual void OnDrawUI(UIPainter& painter) {}
 
     bool IsEnabled() const {
         return enabled_;
