@@ -185,6 +185,13 @@ void DrawIcon(ImDrawList* d, Icon icon, ImVec2 c, float size, ImU32 col) {
             arc(8, 12, 7, -kPi * 0.82f, -kPi * 0.18f), arc(8, 4, 7, kPi * 0.18f, kPi * 0.82f),
                 d->AddCircleFilled(p(8, 8), 1.8f * u, col);
             break;
+        case Icon::Text:
+            line(3, 3.5f, 13, 3.5f), line(3, 3.5f, 3, 5.5f), line(13, 3.5f, 13, 5.5f),
+                line(8, 3.5f, 8, 13), line(6, 13, 10, 13);
+            break;
+        case Icon::Button:
+            d->AddRect(p(1.5f, 4.5f), p(14.5f, 11.5f), col, 2 * u, 0, w), line(5, 8, 11, 8);
+            break;
         case Icon::Gamepad:
             d->AddRect(p(1.5f, 4.5f), p(14.5f, 12), col, 3.5f * u, 0, w), line(5, 6.5f, 5, 10),
                 line(3.3f, 8.2f, 6.7f, 8.2f), d->AddCircleFilled(p(11.3f, 8.2f), 1.2f * u, col);
@@ -274,17 +281,26 @@ void Tip(const char* text) {
     if (text && *text) ImGui::SetItemTooltip("%s", text);
 }
 
+namespace {
+int Grow(ImGuiInputTextCallbackData* data) {
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        auto* s = static_cast<std::string*>(data->UserData);
+        s->resize(static_cast<size_t>(data->BufTextLen));
+        data->Buf = s->data();
+    }
+    return 0;
+}
+}  // namespace
+
+bool TextArea(const char* label, std::string& text, float lines) {
+    const float high = ImGui::GetTextLineHeight() * lines + ImGui::GetStyle().FramePadding.y * 2;
+    return ImGui::InputTextMultiline(label, text.data(), text.capacity() + 1, {-1, high},
+                                     ImGuiInputTextFlags_CallbackResize, Grow, &text);
+}
+
 bool InputText(const char* label, std::string& text, const char* hint, ImGuiInputTextFlags flags) {
-    const auto grow = [](ImGuiInputTextCallbackData* data) {
-        if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-            auto* s = static_cast<std::string*>(data->UserData);
-            s->resize(static_cast<size_t>(data->BufTextLen));
-            data->Buf = s->data();
-        }
-        return 0;
-    };
     return ImGui::InputTextWithHint(label, hint ? hint : "", text.data(), text.capacity() + 1,
-                                    flags | ImGuiInputTextFlags_CallbackResize, grow, &text);
+                                    flags | ImGuiInputTextFlags_CallbackResize, Grow, &text);
 }
 
 bool TextField(const char* label, std::string& text, const char* hint) {

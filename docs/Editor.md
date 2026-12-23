@@ -27,8 +27,9 @@ The editor alone: `monster_editor --project <folder>`. Two projects can be open 
 
 | Panel | Does |
 |-------|------|
-| Hierarchy | The scene's entities. Drag one onto another to make it a child. |
+| Hierarchy | The scene's entities. Drag one onto another to make it a child, near a line's edge to change the order. |
 | Viewport | The scene. Click to select, drag the arrows, drop models from the Content Browser. |
+| UI | The game's menus and HUD, on a screen of any size: [Game interface](systems/GameUI.md). |
 | Inspector | The selected entity's components. **Game code** marks the project's own. |
 | Content Browser | The project's `assets/`. Double-click a scene to open it. Delete sends files to the recycle bin. |
 | Console | Log, build output, [console commands](core/Console.md). |

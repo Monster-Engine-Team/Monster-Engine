@@ -82,6 +82,11 @@ void EditorLayer::OnDetach() {
 }
 
 void EditorLayer::OnUpdate(float dt) {
+    // Back from another program: a picture may have been changed there.
+    const bool active = glfwGetWindowAttrib(se::Application::Get().GetWindow().GetNativeWindow(),
+                                            GLFW_FOCUSED) != 0;
+    if (active && !std::exchange(active_, active)) se::SceneUI::ReloadImages();
+    active_ = active;
     editor_->game.Update(editor_->document);
     if (auto next = std::exchange(editor_->next, nullptr)) next();
     Title();
@@ -95,6 +100,7 @@ void EditorLayer::OnUpdate(float dt) {
 
 void EditorLayer::OnRender() {
     viewport_.Render(*editor_);
+    interface_.Render(*editor_);
 }
 
 void EditorLayer::Title() {
@@ -226,8 +232,8 @@ void EditorLayer::Menus() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")) {
-        for (const char* name :
-             {"Hierarchy", "Viewport", "Inspector", "Content Browser", "Console"})
+        for (const char* name : {"Hierarchy", "Viewport", InterfacePanel::kTitle, "Inspector",
+                                 "Content Browser", "Console"})
             if (ImGui::MenuItem(name)) ImGui::SetWindowFocus(name);
         ImGui::Separator();
         if (ImGui::BeginMenu("Layout")) {
@@ -375,6 +381,7 @@ void EditorLayer::DefaultLayout(unsigned dockspace) {
     ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.22f, &left, &center);
     ImGui::DockBuilderDockWindow("Hierarchy", left);
     ImGui::DockBuilderDockWindow("Viewport", center);
+    ImGui::DockBuilderDockWindow(InterfacePanel::kTitle, center);
     ImGui::DockBuilderDockWindow("Inspector", right);
     ImGui::DockBuilderDockWindow("Content Browser", bottom);
     ImGui::DockBuilderDockWindow("Console", bottom);
@@ -537,6 +544,10 @@ void EditorLayer::OnImGuiRender() {
     hierarchy_.Draw(*editor_);
     if (std::exchange(focusViewport_, false)) ImGui::SetNextWindowFocus();
     viewport_.Draw(*editor_);
+    // (Beside the viewport also in a layout saved before there was such a panel.)
+    if (const auto* window = ImGui::FindWindowByName("Viewport"))
+        ImGui::SetNextWindowDockID(window->DockId, ImGuiCond_FirstUseEver);
+    interface_.Draw(*editor_);
     content_.Draw(*editor_);
     console_->Draw();
     Questions();

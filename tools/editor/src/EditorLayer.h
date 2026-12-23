@@ -43,11 +43,13 @@ class EditorLayer : public se::Layer {
     HierarchyPanel                hierarchy_;
     InspectorPanel                inspector_;
     ViewportPanel                 viewport_;
+    InterfacePanel                interface_;
     ContentPanel                  content_;
 
     std::function<void()> afterQuestion_;
     bool        ask_ = false, about_ = false, resetLayout_ = false, focusViewport_ = false;
     bool        askLayout_ = false;
+    bool        active_    = true;
     std::string title_, layoutName_;
 };
 

@@ -12,6 +12,8 @@
 #include <vector>
 
 #include "../Editor.h"
+#include "engine/ui/scene/SceneUI.h"
+#include "engine/ui/scene/UIComponents.h"
 #include "viewport/EditorCamera.h"
 #include "viewport/EditorFramebuffer.h"
 #include "viewport/EditorGrid.h"
@@ -50,9 +52,11 @@ class InspectorPanel {
     void Component(Editor& editor, se::Entity entity, const se::ComponentType& type,
                    void* component);
     void AddComponentMenu(Editor& editor, se::Entity entity);
+    bool Rect(Editor& editor, se::Entity entity);  // a RectTransform, by its anchors
 
     std::string search_;
     std::string copiedType_, copied_;  // one component's values
+    bool        moveToAnchor_ = true;
 };
 
 class ViewportPanel {
@@ -88,8 +92,42 @@ class ViewportPanel {
     ImVec2                             at_{0, 0}, size_{1280, 720};
     bool                               focused_ = false, hovered_ = false, looking_ = false;
     bool                               showGrid_ = true, showColliders_ = true, showIcons_ = true;
+    bool                               showUI_   = false;
     float                              speed_    = 1.0f;
     bool                               noCamera_ = false;
+};
+
+// The game's interface, as on a screen of a size one chooses, to be laid out with the mouse.
+class InterfacePanel {
+   public:
+    static constexpr const char* kTitle = "UI";
+
+    void Render(Editor& editor);  // before ImGui's frame
+    void Draw(Editor& editor);
+    // The whole screen at its own size: RGBA, the bottom row first.
+    bool SavePicture(Editor& editor, std::vector<uint8_t>& rgba, int& width, int& height) const;
+
+   private:
+    enum class Drag { None, Move, Size, Turn };
+    void      Controls(Editor& editor);
+    void      Edit(Editor& editor, const std::vector<se::UINode>& nodes);
+    void      Drop(Editor& editor, const std::vector<se::UINode>& nodes);
+    void      Fit(const glm::vec2& screen);
+    glm::vec2 Snapped(const std::vector<se::UINode>& nodes, int index, const glm::vec2& low,
+                      const glm::vec2& high, const glm::vec2& use);
+
+    std::unique_ptr<EditorFramebuffer> target_;
+    ImVec2                             at_{0, 0};
+    glm::vec2                          room_{0.0f}, pan_{0.0f};
+    float                              zoom_  = 0.5f;
+    bool                               shown_ = false, focused_ = false, hovered_ = false;
+    bool                               fit_ = true, snap_ = true, panning_ = false;
+
+    Drag                                         drag_ = Drag::None;
+    glm::vec2                                    grip_{0.0f}, from_{0.0f};
+    se::UIRectComponent                          start_;
+    bool                                         moved_ = false, again_ = false;
+    std::vector<std::pair<glm::vec2, glm::vec2>> guides_;
 };
 
 class ContentPanel {

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <map>
 
+#include "../InterfaceTools.h"
 #include "Panels.h"
 #include "engine/Log.h"
 #include "engine/core/Project.h"
@@ -145,6 +146,7 @@ bool DrawValue(Editor& editor, const se::ComponentField& f, void* component) {
         case se::FieldType::String: {
             auto& text = *static_cast<std::string*>(p);
             if (!f.files.empty()) return DrawFile(f, text);
+            if (f.isMultiline) return ui::TextArea("##text", text, 3.5f);
             if (f.options.empty()) return ui::TextField("##text", text);
             bool changed = false;
             if (ImGui::BeginCombo("##option", text.empty() ? "None" : text.c_str())) {
@@ -224,7 +226,9 @@ void InspectorPanel::Component(Editor& editor, se::Entity entity, const se::Comp
     ImGui::SetCursorScreenPos(after);
     ImGui::Dummy({0, 0});
 
-    if (open && ImGui::BeginTable("fields", 2, ImGuiTableFlags_SizingFixedFit)) {
+    if (open && type.name == "RectTransform") {
+        if (Rect(editor, entity)) editor.document.Touch();
+    } else if (open && ImGui::BeginTable("fields", 2, ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupColumn("label", ImGuiTableColumnFlags_WidthStretch, 0.36f);
         ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 0.64f);
         bool changed = false;
@@ -250,6 +254,156 @@ void InspectorPanel::Component(Editor& editor, se::Entity entity, const se::Comp
     }
     ImGui::Dummy({0, ui::Em(0.15f)});
     ImGui::PopID();
+}
+
+// Where the element is held, as a picture: the parent, and the lines the anchors are on.
+static bool AnchorButton(const char* id, const glm::vec2& min, const glm::vec2& max, bool on,
+                         float side) {
+    const ImVec2 at      = ImGui::GetCursorScreenPos();
+    const bool   pressed = ImGui::InvisibleButton(id, {side, side});
+    ImDrawList*  list    = ImGui::GetWindowDrawList();
+    const ImU32  line    = ImGui::GetColorU32(on ? se::theme::Accent : se::theme::TextMuted);
+    if (ImGui::IsItemHovered() || on)
+        list->AddRectFilled(at, {at.x + side, at.y + side},
+                            ImGui::GetColorU32(on ? se::theme::Selection : se::theme::ControlOver),
+                            ui::Em(0.2f));
+    const float pad = side * 0.2f, room = side - pad * 2;
+    list->AddRect({at.x + pad, at.y + pad}, {at.x + side - pad, at.y + side - pad},
+                  ImGui::GetColorU32(se::theme::BorderHigh));
+    // The element: stretched, or a small box at its anchor.
+    glm::vec2 low, high;
+    for (int i = 0; i < 2; ++i) {
+        const bool wide = max[i] > min[i];
+        low[i]          = wide ? 0.12f : min[i] * 0.58f + 0.05f;
+        high[i]         = wide ? 0.88f : low[i] + 0.32f;
+    }
+    list->AddRectFilled({at.x + pad + low.x * room, at.y + pad + low.y * room},
+                        {at.x + pad + high.x * room, at.y + pad + high.y * room}, line);
+    return pressed;
+}
+
+bool InspectorPanel::Rect(Editor& editor, se::Entity entity) {
+    auto&      rect = entity.GetComponent<se::UIRectComponent>();
+    PlaceOfUI  place;
+    const bool placed  = Place(editor.document.Scene(), editor.uiScreen, entity, place);
+    bool       changed = false;
+    if (placed && place.inLayout) {
+        ImGui::PushStyleColor(ImGuiCol_Text, se::theme::TextMuted);
+        ImGui::TextWrapped("Its parent's Layout places it, and uses its size.");
+        ImGui::PopStyleColor();
+    }
+    if (!ImGui::BeginTable("rect", 2, ImGuiTableFlags_SizingFixedFit)) return false;
+    ImGui::TableSetupColumn("label", ImGuiTableColumnFlags_WidthStretch, 0.36f);
+    ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 0.64f);
+    const auto row = [](const char* label) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text, se::theme::TextMuted);
+        ImGui::TextUnformatted(label);
+        ImGui::PopStyleColor();
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemWidth(-1);
+    };
+    const glm::vec2 min(rect.AnchorMin), max(rect.AnchorMax);
+    row("Anchors");
+    const float side = ui::Em(2.6f);
+    if (AnchorButton("##anchors", min, max, ImGui::IsPopupOpen("presets"), side))
+        ImGui::OpenPopup("presets");
+    ui::Tip("Where in its parent the element is held");
+    if (ImGui::BeginPopup("presets")) {
+        ImGui::Checkbox("Move it there too", &moveToAnchor_);
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                const auto low = [](int i) { return i == 3 ? 0.0f : static_cast<float>(i) * 0.5f; };
+                const glm::vec2 a(low(x), low(y)), b(x == 3 ? 1.0f : a.x, y == 3 ? 1.0f : a.y);
+                if (x) ImGui::SameLine(0, ui::Em(x == 3 ? 0.6f : 0.15f));
+                ImGui::PushID(y * 4 + x);
+                if (AnchorButton("##preset", a, b, a == min && b == max, side) && placed) {
+                    const glm::vec2 pivot =
+                        moveToAnchor_ ? glm::vec2(x == 3 ? 0.5f : a.x, y == 3 ? 0.5f : a.y)
+                                      : glm::vec2(rect.Pivot);
+                    SetAnchors(rect, place, a, b, pivot);
+                    if (moveToAnchor_) {
+                        rect.Position = {0.0f, 0.0f};
+                        if (x == 3) rect.Size.x = 0.0f;
+                        if (y == 3) rect.Size.y = 0.0f;
+                    }
+                    changed = true;
+                }
+                ImGui::PopID();
+            }
+            if (y == 2) ImGui::Dummy({0, ui::Em(0.2f)});
+        }
+        ImGui::EndPopup();
+    }
+
+    // Held at a point: a position and a length. Stretched: how far from each side.
+    for (int i = 0; i < 2; ++i) {
+        const bool  wide     = max[i] > min[i];
+        float&      position = i ? rect.Position.y : rect.Position.x;
+        float&      size     = i ? rect.Size.y : rect.Size.x;
+        const float pivot    = i ? rect.Pivot.y : rect.Pivot.x;
+        ImGui::PushID(i);
+        if (wide) {
+            float low = position - pivot * size + 0.0f, high = 0.0f - low - size;
+            row(i ? "Top" : "Left");
+            bool now = ImGui::DragFloat("##low", &low, 1.0f, 0, 0, "%.1f");
+            row(i ? "Bottom" : "Right");
+            now |= ImGui::DragFloat("##high", &high, 1.0f, 0, 0, "%.1f");
+            if (now) size = -(low + high), position = low + pivot * size, changed = true;
+        } else {
+            row(i ? "Y" : "X");
+            changed |= ImGui::DragFloat("##at", &position, 1.0f, 0, 0, "%.1f");
+            row(i ? "Height" : "Width");
+            changed |= ImGui::DragFloat("##size", &size, 1.0f, 0, 100000, "%.1f",
+                                        ImGuiSliderFlags_AlwaysClamp);
+        }
+        ImGui::PopID();
+    }
+    row("Pivot");
+    ImGui::PushID("pivot");
+    glm::vec2 pivot(rect.Pivot);
+    if (DrawVector(&pivot.x, 2, 0.005f)) {
+        if (placed) {
+            SetAnchors(rect, place, min, max, pivot);
+        } else {
+            rect.Pivot = se::Vector2(pivot);
+        }
+        changed = true;
+    }
+    ImGui::PopID();
+    row("Rotation");
+    changed |= ImGui::DragFloat("##rotation", &rect.Rotation, 0.5f, 0, 0, "%.1f");
+    row("Scale");
+    ImGui::PushID("scale");
+    changed |= DrawVector(&rect.Scale.x, 2, 0.01f);
+    ImGui::PopID();
+    row("Opacity");
+    changed |=
+        ImGui::SliderFloat("##opacity", &rect.Opacity, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    row("Visible");
+    changed |= ImGui::Checkbox("##visible", &rect.Visible);
+    row("Anchor min");
+    ImGui::PushID("min");
+    glm::vec2 a = min, b = max;
+    bool      moved = DrawVector(&a.x, 2, 0.005f);
+    ImGui::PopID();
+    row("Anchor max");
+    ImGui::PushID("max");
+    moved |= DrawVector(&b.x, 2, 0.005f);
+    ImGui::PopID();
+    if (moved) {
+        a = glm::clamp(a, 0.0f, 1.0f), b = glm::clamp(b, a, glm::vec2(1.0f));
+        if (placed) {
+            SetAnchors(rect, place, a, b, glm::vec2(rect.Pivot));
+        } else {
+            rect.AnchorMin = se::Vector2(a), rect.AnchorMax = se::Vector2(b);
+        }
+        changed = true;
+    }
+    ImGui::EndTable();
+    return changed;
 }
 
 void InspectorPanel::AddComponentMenu(Editor& editor, se::Entity entity) {
@@ -320,7 +474,8 @@ void InspectorPanel::Draw(Editor& editor) {
     // (Names first: a component's change may add another one.)
     std::vector<std::string> names;
     for (const auto& type : se::ComponentRegistry::Get().All())
-        if (type->get(entity)) names.push_back(type->name);
+        if (type->get(entity) && (type->name != "Transform" || !IsUI(entity)))
+            names.push_back(type->name);
     for (const auto& one : names) {
         const auto* type = se::ComponentRegistry::Get().Find(one);
         if (void* component = type ? type->get(entity) : nullptr)

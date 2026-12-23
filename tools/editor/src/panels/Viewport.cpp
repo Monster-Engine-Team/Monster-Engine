@@ -5,6 +5,7 @@
 #include <gtc/type_ptr.hpp>
 #include <limits>
 
+#include "../InterfaceTools.h"
 #include "Panels.h"
 #include "Picture.h"
 #include "Platform.h"
@@ -47,7 +48,7 @@ bool LocalBox(se::Entity entity, glm::vec3& min, glm::vec3& max) {
 
 bool HasIcon(se::Entity entity) {
     glm::vec3 a, b;
-    return !LocalBox(entity, a, b);
+    return !IsUI(entity) && !LocalBox(entity, a, b);
 }
 
 // How far along the ray the box is hit; negative when it is not.
@@ -107,6 +108,10 @@ void ViewportPanel::Render(Editor& editor) {
         const uint32_t depth = se::ServiceLocator::Get().GetSceneRenderer().GetSceneDepthTexture();
         target_->Bind();
         grid_->RenderOver(view_, projection_, depth, {width, height});
+    }
+    if (editor.document.Playing() || showUI_) {
+        target_->Bind();
+        scene.GetUI().Draw(scene, {static_cast<float>(width), static_cast<float>(height)});
     }
     target_->Unbind();
     const auto& window = se::Application::Get().GetWindow();
@@ -184,7 +189,7 @@ void ViewportPanel::MoveCamera(Editor& editor) {
         camera_.MoveRight(way(ImGuiKey_D, ImGuiKey_A) * step);
         camera_.MoveUp(way(ImGuiKey_E, ImGuiKey_Q) * step);
     }
-    if (editor.focusSelected) {
+    if (editor.focusSelected && !IsUI(editor.document.Selected())) {
         editor.focusSelected = false;
         if (const auto entity = editor.document.Selected(); entity.IsValid()) {
             const glm::mat4 world  = entity.ComputeWorldMatrix();
@@ -302,7 +307,9 @@ void ViewportPanel::Shapes(Editor& editor) {
 
 void ViewportPanel::Gizmo(Editor& editor) {
     const auto entity = editor.document.Selected();
-    if (!entity.IsValid() || editor.tool == Tool::Select || editor.document.Playing()) return;
+    if (!entity.IsValid() || IsUI(entity) || editor.tool == Tool::Select ||
+        editor.document.Playing())
+        return;
     ImGuizmo::SetOrthographic(false);
     ImGuizmo::SetDrawlist();
     ImGuizmo::SetRect(at_.x, at_.y, size_.x, size_.y);
@@ -331,15 +338,16 @@ void ViewportPanel::Gizmo(Editor& editor) {
 
 void ViewportPanel::Pick(Editor& editor) {
     if (!hovered_ || !ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::GetIO().KeyAlt) return;
-    if (editor.tool != Tool::Select && editor.document.Selected().IsValid() && ImGuizmo::IsOver())
-        return;
+    const auto now = editor.document.Selected();
+    if (editor.tool != Tool::Select && now.IsValid() && !IsUI(now) && ImGuizmo::IsOver()) return;
     auto&           scene = editor.document.Scene();
     const ImVec2    mouse = ImGui::GetMousePos();
     const glm::vec3 eye = glm::vec3(glm::inverse(view_)[3]), ray = RayThrough(mouse);
     se::Entity      best;
     float           nearest = std::numeric_limits<float>::max();
     for (const auto e : scene.GetRegistry().view<se::TransformComponent, se::NameComponent>()) {
-        se::Entity      entity(e, &scene);
+        se::Entity entity(e, &scene);
+        if (IsUI(entity)) continue;
         const glm::mat4 world = entity.ComputeWorldMatrix();
         glm::vec3       min, max;
         if (LocalBox(entity, min, max)) {
@@ -397,6 +405,7 @@ void ViewportPanel::Controls(Editor& editor) {
             ImGui::MenuItem("Grid", nullptr, &showGrid_);
             ImGui::MenuItem("Collider of the selected entity", nullptr, &showColliders_);
             ImGui::MenuItem("Icons", nullptr, &showIcons_);
+            ImGui::MenuItem("Interface", nullptr, &showUI_);
             ImGui::EndPopup();
         }
         char text[64];
@@ -448,6 +457,10 @@ void ViewportPanel::Draw(Editor& editor) {
         return;
     }
     at_ = ImGui::GetCursorScreenPos(), size_ = room;
+    // Where the game's mouse is, for its interface.
+    const ImVec2 window = ImGui::GetMainViewport()->Pos;
+    editor.document.Scene().GetUI().SetScreen({at_.x - window.x, at_.y - window.y},
+                                              {room.x, room.y});
     // The buttons come first, though drawn on top: what is under the mouse is then known.
     ImDrawList* list = ImGui::GetWindowDrawList();
     list->ChannelsSplit(2);

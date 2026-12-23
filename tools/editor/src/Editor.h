@@ -30,7 +30,10 @@ struct Editor {
 
     bool focusSelected  = false;  // the viewport moves to the selected entity
     bool renameSelected = false;  // the hierarchy opens its name for typing
+    bool showUI         = false;  // the UI panel comes to the front
     bool filesFocused   = false;  // F2 and Del are for the Content Browser's file
+
+    se::Vector2 uiScreen{1920.0f, 1080.0f};  // the player's, in the UI panel
 
     // Opens a scene, asking about unsaved changes first.
     std::function<void(const std::filesystem::path&)> openScene;
@@ -46,6 +49,7 @@ struct Editor {
 
 // The entries of the Create menu; carried out by editor.next.
 void CreateMenu(Editor& editor);
+void CreateUIMenu(Editor& editor);  // the elements of an interface
 
 // Sets the entity's own values so that it is there in the world, whatever its parent.
 void PlaceInWorld(se::Entity entity, const glm::mat4& world, bool position, bool rotation,

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "../InterfaceTools.h"
 #include "Panels.h"
 #include "engine/ecs/SceneFile.h"
 #include "engine/ecs/SimpleComponents.h"
@@ -23,22 +24,39 @@ bool IsUnder(se::Entity entity, se::Entity above) {
     return false;
 }
 
-// Keeps the entity where it is in the world.
-void Reparent(se::Entity entity, se::Entity parent) {
-    const glm::mat4 world = entity.ComputeWorldMatrix();
-    entity.SetParent(parent);
-    PlaceInWorld(entity, world, true, true, true);
-}
-
 bool AcceptEntity(Editor& editor, se::Entity parent) {
     if (!ImGui::BeginDragDropTarget()) return false;
-    bool        moved   = false;
-    const auto* payload = ImGui::AcceptDragDropPayload(kDragEntity);
+    bool         moved = false;
+    const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
+    const auto*  payload =
+        ImGui::AcceptDragDropPayload(kDragEntity, ImGuiDragDropFlags_AcceptBeforeDelivery |
+                                                      ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
     if (payload) {
+        // Near the edge of a line: before or after that entity, not in it.
+        const se::Entity over = parent;
+        int              side = 0;
+        const float      part = (ImGui::GetMousePos().y - low.y) / std::max(1.0f, high.y - low.y);
+        if (parent.HasParent()) side = part < 0.28f ? -1 : part > 0.72f ? 1 : 0;
+        const ImU32 color = ImGui::GetColorU32(se::theme::Accent);
+        if (side) {
+            const float y = side < 0 ? low.y : high.y;
+            ImGui::GetWindowDrawList()->AddLine({low.x, y}, {high.x, y}, color, 2.0f);
+        } else {
+            ImGui::GetWindowDrawList()->AddRect(low, high, color);
+        }
+        if (side) parent = over.GetParent();
         const se::Entity dragged(*static_cast<const entt::entity*>(payload->Data),
                                  &editor.document.Scene());
-        if (!parent.IsValid() || !IsUnder(parent, dragged)) {
-            Reparent(dragged, parent);
+        const bool allowed = dragged != over && (!parent.IsValid() || !IsUnder(parent, dragged));
+        if (payload->IsDelivery() && allowed) {
+            int index = -1;
+            if (side) {
+                index = static_cast<int>(over.GetSiblingIndex()) + (side > 0);
+                if (dragged.GetParent() == parent &&
+                    dragged.GetSiblingIndex() < over.GetSiblingIndex())
+                    --index;
+            }
+            Reparent(editor.document.Scene(), editor.uiScreen, dragged, parent, index);
             editor.document.Touch();
             moved = true;
         }
@@ -108,6 +126,10 @@ void HierarchyPanel::Row(Editor& editor, const Line& line) {
                 editor.document.Select(editor.document.Duplicate(entity));
             };
         ImGui::Separator();
+        if (IsUI(entity) && ImGui::BeginMenu("Create UI child")) {
+            CreateUIMenu(editor);
+            ImGui::EndMenu();
+        }
         if (ImGui::MenuItem("Create child")) {
             editor.next = [&editor, entity] {
                 auto child = editor.Create("Empty");
@@ -116,7 +138,7 @@ void HierarchyPanel::Row(Editor& editor, const Line& line) {
             };
         }
         if (ImGui::MenuItem("Unparent", nullptr, false, entity.HasParent()))
-            Reparent(entity, {}), editor.document.Touch();
+            Reparent(editor.document.Scene(), editor.uiScreen, entity, {}), editor.document.Touch();
         ImGui::Separator();
         if (ImGui::MenuItem("Delete", "Del"))
             editor.next = [&editor, entity] { editor.Delete(entity); };
@@ -284,6 +306,10 @@ void CreateMenu(Editor& editor) {
                      ui::Em(), ImGui::GetColorU32(se::theme::TextMuted));
     };
     item("Empty", ui::Icon::Empty, "");
+    if (ImGui::BeginMenu("      UI")) {
+        CreateUIMenu(editor);
+        ImGui::EndMenu();
+    }
     ImGui::Separator();
     item("Cube", ui::Icon::Cube, "MeshRenderer", "Cube");
     item("Sphere", ui::Icon::Cube, "MeshRenderer", "Sphere");

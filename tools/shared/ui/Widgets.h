@@ -46,7 +46,9 @@ enum class Icon {
     Magnet,
     Layout,
     Eye,
-    Gamepad
+    Gamepad,
+    Text,
+    Button
 };
 void DrawIcon(ImDrawList* list, Icon icon, ImVec2 center, float size, ImU32 color);
 
@@ -70,6 +72,8 @@ bool SearchBox(const char* id, std::string& text, const char* hint, float width)
 // pressed); until then `text` keeps its value.
 bool InputText(const char* label, std::string& text, const char* hint = nullptr,
                ImGuiInputTextFlags flags = 0);
+// Several lines, `lines` of them in view. `text` follows what is typed.
+bool TextArea(const char* label, std::string& text, float lines);
 bool TextField(const char* label, std::string& text, const char* hint = nullptr);
 
 // "castShadows" -> "Cast shadows"

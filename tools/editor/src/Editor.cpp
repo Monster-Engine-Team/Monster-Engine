@@ -84,6 +84,10 @@ ui::Icon IconOf(se::Entity entity) {
         const auto* type = types.Find(name);
         return type && type->get(entity);
     };
+    if (has("Canvas") || has("Layout") || has("ScrollView")) return ui::Icon::Layout;
+    if (has("Button") || has("Slider") || has("Toggle")) return ui::Icon::Button;
+    if (has("Text") || has("InputField")) return ui::Icon::Text;
+    if (has("Image")) return ui::Icon::Image;
     if (has("Sky")) return ui::Icon::Globe;
     if (has("DirectionalLight")) return ui::Icon::Light;
     if (has("Camera")) return ui::Icon::Camera;
