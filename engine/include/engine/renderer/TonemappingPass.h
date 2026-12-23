@@ -14,7 +14,8 @@ enum class TonemapOperator {
     Neutral,
     AgX,
     Uchimura,    // Gran Turismo Sport's curve: straight through the mid tones
-    PbrNeutral   // Khronos PBR Neutral: hue kept, only the highlights compressed
+    PbrNeutral,  // Khronos PBR Neutral: hue kept, only the highlights compressed (made for products on a grey ground: it takes 0.04 off the shade)
+    Film         // the Academy's rendering with Unreal's stock: a photograph's
 };
 
 class TonemappingPass : public PostProcessPass {
