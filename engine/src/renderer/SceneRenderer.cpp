@@ -23,6 +23,7 @@
 #include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/Frustum.h"
+#include "engine/renderer/BakedLight.h"
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/GBufferPass.h"
 #include "engine/renderer/InstancedMesh.h"
@@ -3637,7 +3638,7 @@ void SceneRenderer::RenderGBufferPass() {
         }
         const float smooth = 1.0f - glm::smoothstep(0.1f, 0.5f, roughness);
         shader.setVec3("uBaseColor", Vector3(base));
-        shader.setFloat("uBaked", submission.textureMaterial && submission.textureMaterial->Lightmap != 0 ? 1.0f : 0.0f);
+        shader.setFloat("uBaked", submission.textureMaterial && (submission.textureMaterial->Lightmap != 0 || submission.textureMaterial->Baked) ? 1.0f : 0.0f);
         shader.setFloat("uMirror", std::clamp(metallic, 0.0f, 1.0f) * smooth);
         DrawGeometry(shader, submission, &CameraBatches());
     };
@@ -3904,6 +3905,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         with(kind == TextureMaterial::kShadingTerrain, "SE_TERRAIN");
         with(kind == TextureMaterial::kShadingFoliage, "SE_FOLIAGE");
         with(coat > 0.0f, "SE_COAT");
+        with(look && look->Baked, "SE_BAKED");
     }
     // A cluster list: the same program's SE_CLUSTERS variant (ShaderFor).
     if (submission.Cluster >= 0)
@@ -4108,8 +4110,21 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setFloat("uShininess", 32.0f);
     }
 
-    // Baked light for this mesh, where its material names a lightmap (unit 23, scene_light.glsl).
-    {
+    // Baked light for this mesh, where its material names a lightmap (unit 23, scene_light.glsl), or
+    // that of a baked place (units 46 and 47, baked_light.glsl).
+    if (texMat && texMat->Baked) {
+        const BakedLight& baked = *texMat->Baked;
+        glActiveTexture(GL_TEXTURE0 + 46);
+        glBindTexture(GL_TEXTURE_2D, baked.Map);
+        glActiveTexture(GL_TEXTURE0 + 47);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, baked.Lean);
+        glActiveTexture(GL_TEXTURE0);
+        shader->setInt("uBakedKind", static_cast<int>(baked.Kind));
+        shader->setInt("uBakedCubic", baked.Cubic ? 1 : 0);
+        shader->setInt("uBakedHoldsAll", baked.HoldsSunAndLamps ? 1 : 0);
+        shader->setInt("uBakedReflections", baked.Reflections ? 1 : 0);
+        shader->setFloat("uBakedScaleUp", preExposure_);
+    } else {
         const uint32_t lightmap = texMat && !screenProbeReady_ ? texMat->Lightmap : 0;
         shader->setInt("uHasLightmap", lightmap != 0 ? 1 : 0);
         if (lightmap != 0) {
@@ -4437,8 +4452,12 @@ void SceneRenderer::RenderScenePass() {
     giMarks_.Mark("scene: large");
 
     // PHASE 2: Test occludee bounding boxes against depth buffer filled by occluders
+    // (With the eye inside its box a thing is taken as seen: the box's faces are turned away from there.)
+    const Vector3 eye(glm::inverse(sceneData_.ViewMatrix)[3]);
+    const auto    within = [&](const Submission& s) { return glm::all(glm::lessThan(glm::abs(eye - s.Center), Vector3(s.BoundingRadius + 0.2f))); };
     if (occlusionCullingEnabled_ && occlusionCuller_.IsEnabled()) {
         for (const auto* submission : occludees) {
+            if (within(*submission)) continue;
             occlusionCuller_.BeginQuery(submission->ObjectId);
             occlusionCuller_.RenderBoundingBox(submission->Center,
                                                Vector3(submission->BoundingRadius));
@@ -4452,7 +4471,7 @@ void SceneRenderer::RenderScenePass() {
     // PHASE 3: Render occludees that passed the visibility test
     for (const auto* submission : occludees) {
         if (occlusionCullingEnabled_ && occlusionCuller_.IsEnabled()) {
-            if (!occlusionCuller_.WasVisibleLastFrame(submission->ObjectId)) {
+            if (!within(*submission) && !occlusionCuller_.WasVisibleLastFrame(submission->ObjectId)) {
                 stats_.OcclusionCulled++;
                 continue;  // Skip - occluded by occluders
             }
@@ -5744,6 +5763,7 @@ void SceneRenderer::RenderOmniShadowPass() {
 
     glDisable(GL_POLYGON_OFFSET_FILL);
     if (wasCullEnabled) glEnable(GL_CULL_FACE);
+    else glDisable(GL_CULL_FACE);
     glCullFace(previousCullFaceMode);
     glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
     glBindFramebuffer(GL_FRAMEBUFFER, previousFramebuffer);
