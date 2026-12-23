@@ -614,28 +614,29 @@ std::vector<Meeting> Tracer::Around(const glm::vec3& from, int width, int height
     return out;
 }
 
-Sight Tracer::See(std::span<const glm::vec3> points, int tile, float farthest) {
+Sight Tracer::See(std::span<const glm::vec3> points, int tile, float farthest, bool things) {
     Data&          d      = *data_;
     const uint32_t texels = static_cast<uint32_t>(tile * tile);
-    constexpr uint32_t kMostTexels = 1u << 22;  // 48 MB
+    constexpr uint32_t kMostTexels = 1u << 22;  // 64 MB
     const size_t   most   = std::max(kMostTexels / texels, 1u);
     Sight          out;
-    out.reach.resize(points.size() * texels), out.inside.resize(points.size());
+    out.reach.resize(points.size() * texels), out.inside.resize(points.size()), out.leaves.resize(points.size());
     for (size_t first = 0; first < points.size(); first += most) {
         const uint32_t    count = static_cast<uint32_t>(std::min(points.size() - first, most)), slots = count * texels;
-        std::vector<vec3> read(slots);
-        auto              from = d.gpu.Make(std::vector<vec3>(points.begin() + static_cast<std::ptrdiff_t>(first), points.begin() + static_cast<std::ptrdiff_t>(first + count))), to = d.gpu.Make(slots * sizeof(vec3));
-        gpu::SightStep    step{.scene = d.world.address, .points = from.address, .sights = to.address, .tile = static_cast<uint32_t>(tile), .farthest = farthest};
+        std::vector<vec4> read(slots);
+        auto              from = d.gpu.Make(std::vector<vec3>(points.begin() + static_cast<std::ptrdiff_t>(first), points.begin() + static_cast<std::ptrdiff_t>(first + count))), to = d.gpu.Make(slots * sizeof(vec4));
+        gpu::SightStep    step{.scene = d.world.address, .points = from.address, .sights = to.address, .tile = static_cast<uint32_t>(tile), .farthest = farthest, .things = things ? 1u : 0u};
         for (constexpr uint32_t kStep = 1u << 18; step.firstSlot < slots; step.firstSlot += kStep) {
             step.slots = std::min(slots - step.firstSlot, kStep);
             d.spent.seconds += d.gpu.Run(d.sight, &step, sizeof step, Groups(step.slots));
-            d.spent.rays += uint64_t{step.slots} * 4;
+            d.spent.rays += uint64_t{step.slots} * (things ? 8 : 4);
         }
-        d.gpu.Read(to, read.data(), slots * sizeof(vec3));
+        d.gpu.Read(to, read.data(), slots * sizeof(vec4));
         d.gpu.Free(from), d.gpu.Free(to);
         for (uint32_t i = 0; i < slots; ++i) {
             out.reach[first * texels + i] = vec2(read[i]);
             out.inside[first + i / texels] += read[i].z / static_cast<float>(texels);
+            out.leaves[first + i / texels] += read[i].w / static_cast<float>(texels);
         }
     }
     return out;

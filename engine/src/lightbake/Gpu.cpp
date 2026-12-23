@@ -371,8 +371,8 @@ uint64_t Gpu::Tree(const Triangles& t) {
     for (int i = 0; i < 2; ++i) {
         geometry[i]              = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
         geometry[i].geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-        // A hole's triangle is asked about once for each ray that crosses it, never twice.
-        geometry[i].flags                  = i ? VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR : VK_GEOMETRY_OPAQUE_BIT_KHR;
+        // A triangle is asked about once for each ray that crosses it, never twice: a hole's, and any where faces are counted.
+        geometry[i].flags                  = VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR | (i ? 0 : VK_GEOMETRY_OPAQUE_BIT_KHR);
         auto& triangles                    = geometry[i].geometry.triangles;
         triangles                          = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR};
         triangles.vertexFormat             = VK_FORMAT_R32G32B32_SFLOAT;

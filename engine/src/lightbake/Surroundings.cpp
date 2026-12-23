@@ -111,15 +111,17 @@ BakedProbes ProbesOf(const Scene& scene, const ProbeSettings& s, BakeReport& rep
     Tracer tracer(scene);
     clock.Done("tree");
 
-    // Whether a probe is inside something is asked with rays that go as far as the light does.
-    const Sight          far = tracer.See(points, 8, 1e30f), near = tracer.See(points, s.tile, out.farthest);
+    // Whether a probe is inside something is asked with rays that go as far as the light does. In a step of
+    // some stairs, or in a floor on a block, what many of them meet first is the front of the next thing: there
+    // nine in ten that leave more things than they enter tell it (as LookAround in Placement.cpp).
+    const Sight          far = tracer.See(points, 8, 1e30f, true), near = tracer.See(points, s.tile, out.farthest);
     std::vector<uint8_t> open(total);
     std::vector<vec3>    lit;
     std::vector<size_t>  which;
     const size_t         texels = static_cast<size_t>(s.tile) * static_cast<size_t>(s.tile);
     out.reach.resize(total * texels * 2);
     for (size_t i = 0; i < total; ++i) {
-        open[i] = far.inside[i] <= s.buried;
+        open[i] = far.inside[i] <= s.buried && far.leaves[i] < 0.9f;
         if (open[i]) lit.push_back(points[i]), which.push_back(i);
         for (size_t k = 0; k < texels; ++k) {
             const vec2 to                        = open[i] ? near.reach[i * texels + k] : vec2(-1.0f, 0.0f);

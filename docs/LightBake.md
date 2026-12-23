@@ -70,7 +70,7 @@ if (se::bake::BakeProbes(scene, {.first = {-4, 0.5f, -4}, .spacing = {1, 1, 1}, 
 }
 ```
 
-`ProbeSettings::open` is for streets and fields: how much of the sky each point sees goes in `sky`, apart from what surfaces send. A point with more than a quarter of its rays ending on the backs of faces is inside something and takes its neighbours' light.
+`ProbeSettings::open` is for streets and fields: how much of the sky each point sees goes in `sky`, apart from what surfaces send. A point is inside something, and takes its neighbours' light, when more than a quarter of its rays end on the backs of faces, or when nine in ten leave more shut things than they enter. What rays may cross (`Material::through`) does not count.
 
 | Setting | Value | What it limits |
 |---------|-------|----------------|

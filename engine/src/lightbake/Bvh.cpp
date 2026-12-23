@@ -102,11 +102,12 @@ struct Bvh::Data {
     std::vector<uint32_t> order;
     float                 margin = 0.0f;
 
-    explicit Data(const Scene& s) : scene(s) {
+    Data(const Scene& s, bool crossed) : scene(s) {
         std::vector<Triangle> all;
         float                 reach = 0.0f;
         for (uint32_t m = 0; m < s.meshes.size(); ++m) {
             const Mesh& mesh = s.meshes[m];
+            if (!crossed && s.materials[mesh.material].through > 0.0f) continue;
             for (uint32_t i = 0; i + 2 < mesh.index.size(); i += 3) {
                 Triangle t{.mesh = m, .number = i / 3};
                 Box      box;
@@ -313,7 +314,7 @@ struct Bvh::Data {
     }
 };
 
-Bvh::Bvh(const Scene& scene) : data_(std::make_unique<Data>(scene)) {}
+Bvh::Bvh(const Scene& scene, bool crossed) : data_(std::make_unique<Data>(scene, crossed)) {}
 Bvh::~Bvh() = default;
 
 bool Bvh::Closest(const glm::dvec3& from, const glm::dvec3& direction, double nearest, double farthest, Hit& hit) const {

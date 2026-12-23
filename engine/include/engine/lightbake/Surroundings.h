@@ -24,7 +24,7 @@ struct ProbeSettings {
     uint32_t   bounces   = 32;
     int        tile      = 8;      // directions a side of a probe's reach
     float      farthest  = 0.0f;   // metres its reach goes. 0: 1.75 times the way across a cell
-    float      buried    = 0.25f;  // a probe with more than this share of its rays ending on the backs of faces is inside something
+    float      buried    = 0.25f;  // a probe with more than this share of its rays ending on the backs of faces is inside something, or with nine in ten leaving more things than they enter
 };
 constexpr size_t kMostProbes = 160000;  // more are refused
 

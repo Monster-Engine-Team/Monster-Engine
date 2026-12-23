@@ -38,7 +38,7 @@ std::vector<Place> Tracer::Look(const Camera&, std::vector<uint8_t>&) {
 std::vector<Meeting> Tracer::Around(const glm::vec3&, int, int) {
     Missing();
 }
-Sight Tracer::See(std::span<const glm::vec3>, int, float) {
+Sight Tracer::See(std::span<const glm::vec3>, int, float, bool) {
     Missing();
 }
 Tracer::Spent Tracer::Spending() const {
