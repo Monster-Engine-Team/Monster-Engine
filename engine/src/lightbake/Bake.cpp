@@ -34,7 +34,9 @@ std::vector<Arriving> ByLevel(const AskArriving& light, const Unwrap& unwrap, co
 
 }  // namespace
 
-Baked BakeMap(const Scene& whole, const AskArriving& light, const BakeAsk& ask) {
+Baked BakeMap(const Scene& given, const AskArriving& light, const BakeAsk& ask) {
+    Scene whole = given;
+    for (size_t m = 0; m < whole.meshes.size(); ++m) whole.meshes[m].source = static_cast<int>(m);
     Baked      out;
     auto       last = std::chrono::steady_clock::now();
     const auto done = [&](const char* what) {

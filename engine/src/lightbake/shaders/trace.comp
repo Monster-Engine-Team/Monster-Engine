@@ -56,11 +56,30 @@ vec3 Turn(Point p, bool first, vec2 u) {
     return AroundNormal(axis, vec3(r * cos(turn), r * sin(turn), up));
 }
 
-// What a map has of the light where the ray met something.
-bool Recalled(Met met, out vec3 what) {
-    Known      known = push.known.known;
-    const uint  first = met.triangle * 3;
-    const vec3  w     = vec3(1.0 - met.weights.x - met.weights.y, met.weights);
+// What a map has of the light where the ray met something, `steepness` its cosine with that surface. Paths go
+// by the scene's own triangles. Those of the map have gaps where one was cut and its neighbour was not, so
+// they are only asked which of them is at a place that was met.
+bool Recalled(vec3 from, vec3 direction, Met met, float steepness, out vec3 what) {
+    Known       known = push.known.known;
+    const vec3  most  = max(abs(from + direction * met.distance), abs(from));
+    const float slack = max(max(most.x, most.y), most.z) * (8.0 / 16777216.0) / max(abs(steepness), 0.05);  // what the corners' places round away
+    const uint  mesh  = scene.world.triangles.at[met.triangle].mesh;
+    ++rays;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, accelerationStructureEXT(known.tree), gl_RayFlagsNoneEXT, 0xff, from, max(met.distance - slack, 0.0), direction, met.distance + slack);
+    float off = 2.0 * slack;
+    uint  first = 0;
+    vec2  weights;
+    while (rayQueryProceedEXT(q)) {
+        const uint  piece = rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
+        const float at    = abs(rayQueryGetIntersectionTEXT(q, false) - met.distance);
+        if (at >= off || known.meshes.at[piece] != mesh) continue;
+        off     = at;
+        first   = piece * 3;
+        weights = rayQueryGetIntersectionBarycentricsEXT(q, false);
+    }
+    if (off >= 2.0 * slack) return false;
+    const vec3  w = vec3(1.0 - weights.x - weights.y, weights);
     const vec3  a = known.corners.at[first], at = a * w.x + known.corners.at[first + 1] * w.y + known.corners.at[first + 2] * w.z;
     what = at;
     if (a.z >= 0.0) return true;
@@ -194,6 +213,7 @@ void main() {
             } else if (first && !surfaces) {
                 alive = false;
             } else {
+                const vec3 from = p.at;
                 p     = PointOf(direction, met);
                 sound = sound && Finite(p.normal) && Finite(p.at);
                 if (first && met.back) inside += 0.5 / (kPi * density);
@@ -204,7 +224,7 @@ void main() {
                 through *= surface.albedo * TextureOf(met.triangle, met.weights).rgb;
                 const float stay = min(max(max(through.x, through.y), through.z), 0.95);
                 vec3        was;
-                if (push.recall != 0 && !met.back && met.distance > push.known.known.nearest && Recalled(met, was)) {
+                if (push.recall != 0 && !met.back && met.distance > push.known.known.nearest && Recalled(from, direction, met, dot(p.face, direction), was)) {
                     gathered += through * was;
                     alive = false;
                 } else if (Number(run, use + kStop) >= stay)

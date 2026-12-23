@@ -47,7 +47,6 @@ struct Lists {
     std::vector<gpu::Surface>  surfaces;
     std::vector<vec4>          texels;
     std::vector<gpu::Glower>   glowers;
-    std::vector<uint32_t>      order;  // of the triangles: each one's number mesh after mesh
 };
 
 Lists Flatten(const Scene& scene, gpu::World& world) {
@@ -76,12 +75,12 @@ Lists Flatten(const Scene& scene, gpu::World& world) {
     };
     for (const bool holed : {false, true}) {
         if (holed) world.firstHoled = static_cast<uint32_t>(list.triangles.size());
-        uint32_t first = 0, before = 0;
-        for (const Mesh& m : scene.meshes) {
+        uint32_t first = 0;
+        for (uint32_t number = 0; const Mesh& m : scene.meshes) {
             if (Holed(m) == holed)
                 for (size_t i = 0; i + 2 < m.index.size(); i += 3)
-                    list.order.push_back(before + static_cast<uint32_t>(i / 3)), list.triangles.push_back({first + glm::uvec3(m.index[i], m.index[i + 1], m.index[i + 2]), static_cast<uint32_t>(m.material)});
-            first += static_cast<uint32_t>(m.position.size()), before += static_cast<uint32_t>(m.index.size() / 3);
+                    list.triangles.push_back({first + glm::uvec3(m.index[i], m.index[i + 1], m.index[i + 2]), static_cast<uint32_t>(m.material), number});
+            first += static_cast<uint32_t>(m.position.size()), ++number;
         }
     }
 
@@ -161,8 +160,8 @@ SkyTables SkyChances(const Texture& sky) {
 
 struct Tracer::Data {
     gpu::Gpu          gpu;
-    gpu::Gpu::Buffer  world, known, knownCorners, knownTexels;
-    std::vector<uint32_t> order;
+    gpu::Gpu::Buffer  world, known, knownMeshes, knownCorners, knownTexels;
+    size_t            meshes = 0;
     gpu::Gpu::Program trace, shares, look, near, sight;
     size_t            lamps     = 0;
     double            traceRate = 1e5, shareRate = 1e6;  // paths a second, learnt on the way
@@ -175,7 +174,7 @@ Tracer::Tracer(const Scene& scene, bool checked) : data_(std::make_unique<Data>(
     Data&       d = *data_;
     gpu::World  world{};
     const Lists list = Flatten(scene, world);
-    d.order          = list.order;
+    d.meshes         = scene.meshes.size();
 
     const auto positions = d.gpu.Make(list.positions);
     world.positions      = positions.address;
@@ -304,16 +303,26 @@ constexpr uint32_t kRounds = 10;  // times a range is asked whether it knows eno
 
 }  // namespace
 
-void Tracer::Recall(const KnownLight& light) {
-    Data& d = *data_;
-    if (light.corners.size() != 3 * d.order.size()) throw std::invalid_argument("known light for another scene");
-    for (auto* b : {&d.known, &d.knownCorners, &d.knownTexels}) d.gpu.Free(*b);
-    std::vector<vec3> corners(light.corners.size());
-    for (size_t i = 0; i < d.order.size(); ++i)
-        for (size_t k = 0; k < 3; ++k) corners[3 * i + k] = light.corners[3 * size_t(d.order[i]) + k];
-    d.knownCorners = d.gpu.Make(corners);
+void Tracer::Recall(const Scene& drawn, const KnownLight& light) {
+    Data&                   d = *data_;
+    std::vector<vec3>       positions;
+    std::vector<glm::uvec3> triangles;
+    std::vector<uint32_t>   meshes;
+    for (const Mesh& m : drawn.meshes) {
+        if (m.source < 0 || static_cast<size_t>(m.source) >= d.meshes) throw std::invalid_argument("a piece of no mesh of the scene");
+        const uint32_t first = static_cast<uint32_t>(positions.size());
+        positions.insert(positions.end(), m.position.begin(), m.position.end());
+        for (size_t i = 0; i + 2 < m.index.size(); i += 3) triangles.push_back(first + glm::uvec3(m.index[i], m.index[i + 1], m.index[i + 2])), meshes.push_back(static_cast<uint32_t>(m.source));
+    }
+    if (light.corners.size() != 3 * triangles.size()) throw std::invalid_argument("known light for another scene");
+    for (auto* b : {&d.known, &d.knownMeshes, &d.knownCorners, &d.knownTexels}) d.gpu.Free(*b);
+    auto           at = d.gpu.Make(positions), corners = d.gpu.Make(triangles);
+    const uint64_t tree = d.gpu.Tree({.positions = at.address, .indices = corners.address, .vertices = static_cast<uint32_t>(positions.size()), .holed = static_cast<uint32_t>(triangles.size())});
+    d.gpu.Free(at), d.gpu.Free(corners);
+    d.knownMeshes  = d.gpu.Make(meshes);
+    d.knownCorners = d.gpu.Make(light.corners);
     d.knownTexels  = d.gpu.Make(light.texels.empty() ? std::vector<vec4>(1, vec4(0.0f)) : light.texels);
-    d.known        = d.gpu.Make(std::vector{gpu::Known{d.knownCorners.address, d.knownTexels.address, static_cast<uint32_t>(std::max(light.width, 1)), static_cast<uint32_t>(std::max(light.height, 1)), light.nearest}});
+    d.known        = d.gpu.Make(std::vector{gpu::Known{tree, d.knownMeshes.address, d.knownCorners.address, d.knownTexels.address, static_cast<uint32_t>(std::max(light.width, 1)), static_cast<uint32_t>(std::max(light.height, 1)), light.nearest}});
 }
 
 std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const Range> ranges, const TraceAsk& ask) {
