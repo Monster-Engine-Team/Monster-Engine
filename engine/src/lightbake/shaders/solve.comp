@@ -1,0 +1,93 @@
+#version 460
+// Least squares by conjugate gradients, the unknowns' own weights taken out first (Jacobi).
+#extension GL_GOOGLE_include_directive : require
+#include "solve.h"
+
+layout(local_size_x = 64) in;
+layout(push_constant, scalar) uniform Push {
+    SolveStep push;
+};
+#define S push.squares.all
+
+void RowsOf(NumbersOf from, uint row) {
+    Numbers sum;
+    for (int k = 0; k < 8; ++k) sum.n[k] = vec4(0.0);
+    for (uint i = S.rowStart.at[row]; i < S.rowStart.at[row + 1]; ++i) {
+        const Term    t = S.rowTerms.at[i];
+        const Numbers n = from.at[t.at];
+        for (int k = 0; k < 8; ++k) sum.n[k] += t.weight * n.n[k];
+    }
+    S.y.at[row] = sum;
+}
+
+// keep x from + the rows' numbers brought back to the unknown.
+Numbers Through(NumbersOf from, NumbersOf rows, uint i) {
+    Numbers sum = from.at[i];
+    for (int k = 0; k < 8; ++k) sum.n[k] *= S.keep.at[i];
+    for (uint u = S.useStart.at[i]; u < S.useStart.at[i + 1]; ++u) {
+        const Term    t = S.useTerms.at[u];
+        const Numbers n = rows.at[t.at];
+        for (int k = 0; k < 8; ++k) sum.n[k] += t.weight * n.n[k];
+    }
+    return sum;
+}
+
+void main() {
+    if (gl_GlobalInvocationID.x >= push.count) return;
+    const uint i = push.first + gl_GlobalInvocationID.x;
+    if (push.what == kRowsOfX) {
+        RowsOf(S.x, i);
+    } else if (push.what == kRowsOfP) {
+        RowsOf(S.p, i);
+    } else if (push.what == kKnown) {
+        S.known.at[i] = Through(S.x, S.right, i);
+        float own     = S.keep.at[i];
+        for (uint u = S.useStart.at[i]; u < S.useStart.at[i + 1]; ++u) own += S.useTerms.at[u].weight * S.useTerms.at[u].weight;
+        S.inverse.at[i] = own > 0.0 ? 1.0 / own : 0.0;
+    } else if (push.what == kThroughP) {
+        Numbers n = Through(S.p, S.y, i);
+        for (int k = 0; k < 8 && S.held.at[i] != 0; ++k) n.n[k] = vec4(0.0);
+        S.q.at[i] = n;
+    } else if (push.what == kLeft || push.what == kLetGo) {
+        Numbers n = Through(S.x, S.y, i);
+        for (int k = 0; k < 8; ++k) n.n[k] = S.known.at[i].n[k] - n.n[k];
+        // One held at its bounds is let go once its own next step stays within them: what drove it there
+        // may have been others, held since.
+        if (push.what == kLetGo && S.held.at[i] == 2) {
+            const vec3 to = S.x.at[i].n[0].xyz + n.n[0].xyz * S.inverse.at[i];
+            if (all(greaterThanEqual(to, S.low.at[i])) && all(lessThanEqual(to, S.high.at[i]))) S.held.at[i] = 0;
+        }
+        for (int k = 0; k < 8 && S.held.at[i] != 0; ++k) n.n[k] = vec4(0.0);
+        S.r.at[i] = n;
+    } else if (push.what == kStart) {
+        for (int k = 0; k < 8; ++k) S.p.at[i].n[k] = S.r.at[i].n[k] * S.inverse.at[i];
+    } else if (push.what == kMove) {
+        for (int k = 0; k < 8; ++k) {
+            S.x.at[i].n[k] += S.scale.at[0].n[k] * S.p.at[i].n[k];
+            S.r.at[i].n[k] -= S.scale.at[0].n[k] * S.q.at[i].n[k];
+        }
+    } else if (push.what == kTurn) {
+        for (int k = 0; k < 8; ++k) S.p.at[i].n[k] = S.r.at[i].n[k] * S.inverse.at[i] + S.scale.at[0].n[k] * S.p.at[i].n[k];
+    } else if (push.what == kSumPQ || push.what == kSumRR) {
+        Numbers sum;
+        for (int k = 0; k < 8; ++k) sum.n[k] = vec4(0.0);
+        for (uint u = i * kPart; u < min((i + 1) * kPart, push.unknowns); ++u)
+            for (int k = 0; k < 8; ++k) sum.n[k] += push.what == kSumPQ ? S.p.at[u].n[k] * S.q.at[u].n[k] : S.r.at[u].n[k] * S.r.at[u].n[k] * S.inverse.at[u];
+        S.sums.at[i] = sum;
+    } else if (push.what == kRemember) {
+        S.before.at[i] = S.x.at[i];
+    } else if (push.what == kLimit) {
+        // An unknown that came out past its bounds goes only as far as they let it, all its numbers by
+        // the same part, so that its light keeps its colour. It is held there until kLetGo lets it go.
+        if (S.held.at[i] != 0) return;
+        const vec3 from = S.before.at[i].n[0].xyz, to = S.x.at[i].n[0].xyz, low = S.low.at[i], high = S.high.at[i];
+        float      part = 1.0;
+        for (int c = 0; c < 3; ++c) {
+            if (to[c] < low[c]) part = min(part, max(0.0, (from[c] - low[c]) / (from[c] - to[c])));
+            if (to[c] > high[c]) part = min(part, max(0.0, (high[c] - from[c]) / (to[c] - from[c])));
+        }
+        if (part >= 1.0) return;
+        for (int k = 0; k < 8; ++k) S.x.at[i].n[k] = mix(S.before.at[i].n[k], S.x.at[i].n[k], part);
+        S.held.at[i] = 2;
+    }
+}

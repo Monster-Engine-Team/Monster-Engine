@@ -1,0 +1,29 @@
+#version 460
+// What the middle of each pixel meets.
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+#include "shared.h"
+
+layout(local_size_x = 64) in;
+layout(push_constant, scalar) uniform Push {
+    LookStep push;
+};
+#define scene push.scene
+#include "scene.glsl"
+
+void main() {
+    if (gl_GlobalInvocationID.x >= push.slots) return;
+    const uint pixel = push.firstSlot + gl_GlobalInvocationID.x;
+    const vec2 at    = (vec2(pixel % push.width, pixel / push.width) + 0.5) / vec2(push.width, push.height) * 2.0 - 1.0;
+    const vec3 direction = normalize(push.forward + at.x * push.right - at.y * push.up);
+    Met        met;
+    if (!Nearest(push.from, direction, met)) {
+        push.seen.at[pixel].hit = 0;
+        return;
+    }
+    const Point p                   = PointOf(direction, met);
+    push.seen.at[pixel].hit         = 1;
+    push.seen.at[pixel].spot.at     = p.at - p.face * Clearance(p.at);
+    push.seen.at[pixel].spot.normal = p.normal;
+    push.seen.at[pixel].spot.face   = p.face;
+}

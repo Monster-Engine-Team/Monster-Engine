@@ -1,0 +1,38 @@
+#version 460
+// How close to other surfaces each place is.
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+#include "shared.h"
+
+layout(local_size_x = 64) in;
+layout(push_constant, scalar) uniform Push {
+    NearStep push;
+};
+#define scene push.scene
+#include "numbers.glsl"
+#include "scene.glsl"
+
+void main() {
+    if (gl_GlobalInvocationID.x >= push.slots) return;
+    const uint slot = push.firstSlot + gl_GlobalInvocationID.x;
+    const Spot spot = push.spots.at[slot];
+    const vec3 at   = spot.at + spot.face * Clearance(spot.at);
+    Run        run;
+    run.key      = Mix(push.seed, push.firstPlace + slot);
+    float inverse = 0.0, open = 0.0, inside = 0.0;
+    for (uint i = 0; i < push.rays; ++i) {
+        run.path     = i;
+        const vec2  u = Numbers(run, 0);
+        const float r = sqrt(u.x), turn = 2.0 * kPi * u.y;
+        Met         met;
+        const vec3  to  = AroundNormal(spot.face, vec3(r * cos(turn), r * sin(turn), sqrt(1.0 - u.x)));
+        const bool  hit = Nearest(at, to, met);
+        inverse += hit ? 1.0 / max(met.distance, 1e-4) : 0.0;
+        open += hit ? min(met.distance, 1.0) : 1.0;
+        if (!hit) continue;
+        const uvec3 c = scene.world.triangles.at[met.triangle].corner;
+        const vec3  a = scene.world.positions.at[c.x];
+        inside += dot(cross(scene.world.positions.at[c.y] - a, scene.world.positions.at[c.z] - a), to) > 0.0 ? 1.0 : 0.0;
+    }
+    push.nears.at[slot] = vec3(inverse, open, inside) / float(push.rays);
+}
