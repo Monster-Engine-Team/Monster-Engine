@@ -16,6 +16,7 @@ uniform vec3 uEmissiveColor;
 uniform float uEmissiveFactor;
 uniform vec3  uBaseColor;  // the surface's own colour (linear; white where a texture gives it)
 uniform float uBaked;      // 1: its bounced light is baked (BakedLight.h): not taken again from the screen (bounce.frag)
+uniform float uRoughness;  // 1 where a map has it
 uniform float uMirror;     // how much of a mirror it is (a smooth metal: 1): what it shows depends on where it is seen from
 
 #ifdef SE_CLUSTERS
@@ -49,9 +50,9 @@ void main() {
     if (uTwoSided == 1 && !gl_FrontFacing) n = -n;
 #endif
     vec3  base   = uBaseColor, glowColour = uEmissiveColor;
-    float mirror = uMirror, baked = uBaked;
+    float mirror = uMirror, baked = uBaked, rough = uRoughness;
 #ifdef SE_CLUSTERS
-    if (uClusterSurface == 1) base = v_SurfaceBase.rgb, mirror = v_SurfaceBase.a, glowColour = v_SurfaceGlow.rgb, baked = v_SurfaceGlow.a;
+    if (uClusterSurface == 1) base = v_SurfaceBase.rgb, mirror = v_SurfaceBase.a, glowColour = v_SurfaceGlow.rgb, baked = step(1.5, v_SurfaceGlow.a), rough = v_SurfaceGlow.a - 2.0 * baked;
 #endif
     gPosition = vec4(v_WorldPos, 1.0);
     // w: 1, and over 1 by how much of a mirror the surface is (scene_light.glsl's reflections of
@@ -64,5 +65,5 @@ void main() {
     float lamp = step(0.25, max(glow.r, max(glow.g, glow.b)));
     gAlbedo = vec4(v_Color * base, 1.0 - max(baked, lamp));
     gEmissive = vec4(glow, 1.0);
-    gMoved = vec4(v_Moved, 1.0);
+    gMoved = vec4(v_Moved, rough);  // a: how rough it is (1 where not known)
 }

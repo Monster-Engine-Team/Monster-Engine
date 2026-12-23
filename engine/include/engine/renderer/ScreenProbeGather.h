@@ -30,9 +30,21 @@ class ComputeShader;
 namespace gi {
 class VoxelLighting;
 class RadianceCache;
+class SplitCascades;
+class WorldCascades;
+struct SplitCascadesConfig;
 }
 
 struct ScreenProbeConfig {
+    // The probes' light by split radiance cascades (gi::SplitCascades), in place of steps 2 to 4 above: a
+    // probe every SplitTile pixels, whose rays share their light with the probes round about by how far
+    // off it comes from. No importance sampling, radiance cache nor filter between probes: Importance,
+    // RadianceCache, SpatialPasses, FilterAngle and TileSize are for the gather without them.
+    bool  WorldBounce     = true;  // a second grid of them where their rays land, which gives the voxels the light of the further bounces
+    bool  WorldMirror     = true;  // a ray a pixel for what the smooth surfaces mirror
+    bool  World           = false;  // the light from probes that stand in the world (gi::WorldCascades), not on the screen
+    bool  Split           = true;
+    int   SplitTile = 10;
     int   TileSize        = 16;     // pixels a probe (r.Lumen.ScreenProbeGather.DownsampleFactor)
     int   ScreenSteps     = 32;     // depth tests along a ray on the screen
     float ScreenFraction  = 0.2f;   // how far along the screen a ray goes (MaxScreenTraceFraction)
@@ -126,6 +138,9 @@ struct ScreenProbeConfig {
     // (r.Lumen.ScreenProbeGather.AdaptiveProbeAllocationFraction 0.5), found again by each pixel in
     // its corners' tiles.
     bool  AdaptiveProbes = true;
+    // For checks, a picture to hold the gather against: each pixel's light from rays of its own through the
+    // voxels and to the sky, none on the screen, none shared, the mean of the last few hundred frames in which the eye stood still.
+    bool  Reference = false;
     bool  Stats  = false;  // count what the temporal pass keeps (LastStats; reads the GPU back)
     // 0 off; 1 the GI alone (irradiance / pi, as on white); 2 the voxels' light where each pixel's
     // surface is (the side facing the eye: Lumen's "Lumen Scene" view); 3 the voxels' colour there;
@@ -167,7 +182,7 @@ class ScreenProbeGather {
         uint32_t  History = 0;            // the last frame's picture, before the lens
         float     HistoryScale = 1.0f;    // this frame's pre-exposure over the history's
         uint32_t  Sky = 0;                // a cube of the sky's light (0: none)
-        float     SkyLod = 0.0f, SkyScale = 1.0f;
+        float     SkyLod = 0.0f, SkyScale = 1.0f, SkyMips = 0.0f;  // SkyMips: the lod of the roughest surface's sky
         glm::mat4 View{1.0f}, Projection{1.0f}, PrevViewProj{1.0f};
         // The lamps that moved since the last frame, each as it was and as it is: place and range;
         // the way it points and its cone's cosine (w -2: all round); x m and y radians it moved.
@@ -226,16 +241,29 @@ class ScreenProbeGather {
     };
     const Stats& LastStats() const { return stats_; }
     gi::RadianceCache* Cache() { return cache_.get(); }
+    gi::SplitCascades& Cascades();  // (made the first time it is asked for)
+    gi::WorldCascades& World();     // (so is this)
+    void GiveVoxels(gi::VoxelLighting& voxels);  // before their Update: the light the second grid has for them
 
    private:
     bool Init();
     void Resize(int width, int height);
     void Destroy();
+    int  Tile() const { return config_.Split ? (config_.SplitTile > 4 ? config_.SplitTile : 4) : (config_.TileSize > 4 ? config_.TileSize : 4); }
+    bool GatherWorld(const Inputs& in, const gi::VoxelLighting& voxels);
+    void GatherProbes(const Inputs& in, const gi::VoxelLighting* voxels, uint32_t jitterFrame);
+    void DrawReference(const Inputs& in, const gi::VoxelLighting& voxels);  // over GetTexture
+    static void BindHits(ComputeShader& shader, const gi::VoxelLighting& voxels);  // what kWorldMeets lights a hit by
+    std::shared_ptr<ComputeShader> referenceWorld_;
     void DrawVoxels(const Inputs& in, const gi::VoxelLighting& voxels, int view, bool count);
     bool DrawCache(const Inputs& in, int view);  // views 18 to 20 into view_ (false: no cache this frame)
 
     ScreenProbeConfig config_;
     bool              ready_ = false, historyValid_ = false;
+    bool              split_ = false;  // what the textures were made for
+    int               tile_ = 0;
+    uint32_t          truth_ = 0;      // Reference's sums
+    glm::mat4         truthView_{0.0f};
     int               totalY_ = 0;  // the grid's rows and the adaptive probes' under them
     uint32_t          probeScreen_ = 0, tileHeader_ = 0, tileList_ = 0, placeMask_ = 0, adaptiveBuffer_ = 0;
     int               width_ = 0, height_ = 0, probesX_ = 0, probesY_ = 0, cur_ = 0, finalRays_ = 1, pos_ = 0;
@@ -246,9 +274,16 @@ class ScreenProbeGather {
     // rays_[0] the traced rays; 1 to 3 the texels, in turn (one kept for the next frame's sampling).
     uint32_t          probePos_[2] = {0, 0}, probeNormal_ = 0, rayInfo_ = 0, rays_[4] = {0, 0, 0, 0}, sh_ = 0, now_ = 0, history_[2] = {0, 0}, geo_[2] = {0, 0};
     uint32_t          source_ = 0, debug_ = 0, view_ = 0, viewOut_ = 0, traced_ = 0;  // each ray's source; the temporal pass's numbers; the voxels' views; the view drawn; the texels before the filter (KeepTraced)
-    uint32_t          aoNow_ = 0, frames_[2] = {0, 0}, moving_ = 0, probeMoving_ = 0, specNow_ = 0, spec_[2] = {0, 0};  // moving_: 1 where a ray's light is changing; probeMoving_: each probe's share of such rays
+    uint32_t          aoNow_ = 0, frames_[2] = {0, 0}, moving_ = 0, probeMoving_ = 0, specNow_ = 0, near_[2] = {0, 0}, spec_[2] = {0, 0};  // moving_: 1 where a ray's light is changing; probeMoving_: each probe's share of such rays
     std::unique_ptr<gi::RadianceCache> cache_;
-    std::shared_ptr<ComputeShader> place_, generate_, trace_, traceScreen_, composite_, filter_, project_, shortAo_, integrate_, temporal_, surface_, cacheView_, gatherView_, movingShare_, mark_, spawn_;
+    std::unique_ptr<gi::SplitCascades> cascades_;
+    std::unique_ptr<gi::WorldCascades> world_;
+    const gi::VoxelLighting*           worldVoxels_ = nullptr;  // this frame's, while the probes ask what stands between them
+    float                              worldScale_ = 1.0f;
+    std::shared_ptr<ComputeShader>     worldRays_, worldStarts_, worldPixels_, worldNear_, worldOn_, worldMirror_;
+    bool                               worldKnown_ = false;  // the grid holds a frame's light
+    int  nearCur_ = 0;
+    std::shared_ptr<ComputeShader> place_, generate_, trace_, traceScreen_, traceSplit_, traceSplitScreen_, reference_, composite_, filter_, project_, shortAo_, integrate_, temporal_, surface_, cacheView_, gatherView_, movingShare_, mark_, spawn_;
 };
 
 }  // namespace se

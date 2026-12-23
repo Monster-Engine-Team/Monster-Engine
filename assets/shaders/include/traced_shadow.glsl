@@ -17,13 +17,17 @@ struct OccluderNode {
 };
 struct OccluderShape {
     vec4 centerKind;  // xyz: centre; w: 0 a box, 1 a ball, 2 a cylinder along its own y
-    vec4 size;        // a box's half size; a ball's radius in x; a cylinder's radius in x, half its height in y
+    vec4 size;        // a box's half size; a ball's radius in x; a cylinder's radius in x, half its height in y; w: 1 if it glows
     vec4 rotation;    // a quaternion, xyz w
-    vec4 color;       // rgb: the share of each colour it sends back (linear; 0: it sends nothing)
+    vec4 color;       // rgb: the share of each colour it sends back (linear; 0: it sends nothing); a: 1 where that is what is drawn of it
+    vec4 glow;        // rgb: the light it sends of its own (before the exposure)
 };
 layout(std430, binding = 4) readonly buffer OccluderNodes { OccluderNode uOccNodes[]; };
 layout(std430, binding = 5) readonly buffer OccluderShapes { OccluderShape uOccShapes[]; };
 uniform int uOccluderCount;
+uniform int uOccGlowing;  // 1: what glows is met too (else it is not there: a lamp stands in the bulb that glows for it)
+bool occPast = false;     // (what glows let by all the same: for a ray to a lamp)
+bool occThere(vec4 size) { return size.w < 0.5 || (uOccGlowing == 1 && !occPast); }
 
 vec3 occRotate(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 
@@ -90,7 +94,7 @@ bool occludedStatic(vec3 from, vec3 to) {
         if (tmin <= tmax) {
             if (n.count > 0) {
                 for (int k = 0; k < n.count; ++k) {
-                    if (occHits(uOccShapes[n.next + k], from, d, len)) return true;
+                    if (occHits(uOccShapes[n.next + k], from, d, len) && occThere(uOccShapes[n.next + k].size)) return true;
                 }
             } else {
                 // The side the ray reaches first, first: what shadows a point is mostly near it.
@@ -182,7 +186,7 @@ float closestStaticShape(vec3 from, vec3 d, float len, out int shape) {
             if (n.count > 0) {
                 for (int k = 0; k < n.count; ++k) {
                     float t = occEnter(uOccShapes[n.next + k], from, d, best);
-                    if (t >= 0.0 && (t < best || shape < 0)) best = t, shape = n.next + k;
+                    if (t >= 0.0 && (t < best || shape < 0) && occThere(uOccShapes[n.next + k].size)) best = t, shape = n.next + k;
                 }
             } else if (sp < 32) {
                 bool back  = d[-n.count - 1] < 0.0;

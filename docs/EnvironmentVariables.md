@@ -37,9 +37,33 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | Variable | Default | Values |
 |----------|---------|--------|
 | `SE_GI_BOUNCE` | on | `0`: no light from surface to surface in the voxels |
+| `SE_GI_BOUNCE_STEADY` | on | `0`: the bounce's rays change each time while the light changes too |
+| `SE_GI_SUN_WHOLE` | off | `1`: whole voxels stop the sun, one ray a side |
 | `SE_GI_VOXEL` | 0.25 m | finest voxel's size |
 | `SE_GI_VOXEL_RES` | 128 | voxels along a level's side, 16 to 256 |
 | `SE_GI_VOXEL_SURFACE` | on | `0`: light voxels at their centre, not at the surface |
+| `SE_GI_SPLIT` | on | `0`: screen probes without the split radiance cascades |
+| `SE_GI_SPLIT_TILE` | 10 | pixels between probes |
+| `SE_GI_SPLIT_EVERY` | 2 | `1`: every ray each frame, `2`: half of them |
+| `SE_GI_SPLIT_FAR` | 2 | `2`: half of those stop where the last cascade begins |
+| `SE_GI_SPLIT_KEPT` | 32 | frames of the first cascade's light kept, `0`: none |
+| `SE_GI_SPLIT_FIRST` | 1.6 | where the first cascade ends, in probe spacings |
+| `SE_GI_SPLIT_PLANE` | 0.25 | how far off a probe's plane another still counts, a share of the distance where its stretch begins |
+| `SE_GI_SPLIT_NEAR` | 1.0 | how near one counts whatever its plane, a share of the same distance |
+| `SE_GI_SPLIT_FOLLOW` | on | `0`: light that changes is not read again to correct what was kept |
+| `SE_GI_WORLD` | off | `1`: the cascades' probes stand in the world (`gi::WorldCascades`), not on the screen |
+| `SE_GI_WORLD_CELL` | 14 | pixels across a cell, at the most |
+| `SE_GI_WORLD_SMALLEST` | 0.04 | the smallest cell, m |
+| `SE_GI_WORLD_FIRST` | 3.2 | where the first cascade ends, in cells |
+| `SE_GI_WORLD_APART` | 2 | pixels between rays |
+| `SE_GI_WORLD_KEPT` | 32 | frames of a probe's light kept |
+| `SE_GI_WORLD_TURNING` | 8 | the same while the light changes |
+| `SE_GI_WORLD_LIFE` | 60 | frames a probe out of sight is remembered |
+| `SE_GI_WORLD_BOUNCE` | on | `0`: no second grid where the rays land; the voxels keep their own light of the further bounces |
+| `SE_GI_WORLD_SECOND` | 2 | how many times a cell is doubled in that second grid |
+| `SE_GI_WORLD_MIRROR` | on | `0`: no ray a pixel for what smooth surfaces mirror; they show the whole sky |
+| `SE_GI_SHAPES` | on | `0`: the grid's rays meet what stands still as the voxels have it, not its exact shapes (`SceneRenderer::SetStaticOccluders`) |
+| `SE_GI_REFERENCE` | off | `1`: each pixel's light from rays of its own, gathered over frames (slow, to compare with) |
 
 ## Sky
 

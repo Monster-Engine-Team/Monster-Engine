@@ -838,7 +838,7 @@ void ClusterRenderer::Surfaces() {
         const float     metallic  = !m || m->HasMetallic() || m->Packed ? 0.0f : m->MetallicFactor;
         const float     roughness = !m || m->HasRoughness() || m->Packed ? 1.0f : m->RoughnessFactor;
         surfaces_[b].base = glm::vec4(glm::vec3(base), std::clamp(metallic, 0.0f, 1.0f) * (1.0f - glm::smoothstep(0.1f, 0.5f, roughness)));
-        surfaces_[b].glow = glm::vec4(k.Emissive * k.EmissiveFactor, m && m->Baked ? 1.0f : 0.0f);
+        surfaces_[b].glow = glm::vec4(k.Emissive * k.EmissiveFactor, std::clamp(roughness, 0.0f, 1.0f) + (m && m->Baked ? 2.0f : 0.0f));
     }
     if (surfaceBuf_ && surfaces_ == sentSurfaces_) return;
     sentSurfaces_ = surfaces_;
