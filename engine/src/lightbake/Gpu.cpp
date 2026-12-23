@@ -1,5 +1,7 @@
 #include "Gpu.h"
 
+#include "engine/lightbake/Aside.h"
+
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -427,6 +429,7 @@ Gpu::Program Gpu::Load(std::span<const uint32_t> spirv, uint32_t pushBytes) {
 }
 
 double Gpu::Run(const Program& program, const void* push, uint32_t pushBytes, uint32_t groups) {
+    bake::Aside::Check();
     Data& d = *data_;
     d.Begin();
     vkCmdResetQueryPool(d.commands, d.clock, 0, 2);
