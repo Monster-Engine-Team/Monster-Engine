@@ -13,7 +13,8 @@
 uniform int  uDecalCount;
 uniform int  uDecalCells;   // 1: the marks are sorted into the view's cells (binding 9)
 uniform vec2 uDecalScreen;  // the picture's size in pixels
-// Four vec4 a mark: xyz its centre, w its kind (0 a hole, 1 a stain, 2 a skid, 3 blood, 4 soot);
+// Four vec4 a mark: xyz its centre, w its kind (0 a hole, 1 a stain, 2 a skid, 3 blood, 4 soot), and
+// 16 times one more than its picture where it has one;
 // the box's own axes to the world's (a quaternion, xyz w; its z the way it faces); xyz half its
 // size, w its roughness; rgb its colour, a how much of it at most.
 layout(std430, binding = 8) readonly buffer DecalData { vec4 uDecal[]; };
@@ -23,7 +24,17 @@ layout(std430, binding = 9) readonly buffer DecalCells { uint uDecalCell[]; };
 
 #include "value_noise.glsl"
 
-void applyDecals(vec3 worldPos, vec3 n, inout vec3 baseColor, inout float roughness) {
+// The marks' pictures (SceneRenderer::LoadDecalPictures), two layers each: the colour (sRGB) and how
+// much of the surface it covers; the normals, x to the picture's right, y up. A mark with one takes
+// its shape, colour and relief from it. 0: none loaded, every mark is drawn from noise.
+uniform int uDecalPictures;
+layout(binding = 45) uniform sampler2DArray uDecalPicture;
+
+vec3 decalTurn(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+
+// `n`: the surface's own normal, before its normal map; `normal`: the one it is lit with.
+void applyDecals(vec3 worldPos, vec3 n, inout vec3 baseColor, inout float roughness, inout vec3 normal) {
+    vec3 stepX = dFdx(worldPos), stepY = dFdy(worldPos);
     int count = min(uDecalCount, MAX_DECALS), first = -1;
     if (uDecalCells == 1) {
         // The cell this pixel is in (the slices from 0.1 m to 100 m, each as much deeper as the last).
@@ -50,13 +61,24 @@ void applyDecals(vec3 worldPos, vec3 n, inout vec3 baseColor, inout float roughn
         vec3  facing = vec3(0.0, 0.0, 1.0) + 2.0 * cross(q.xyz, cross(q.xyz, vec3(0.0, 0.0, 1.0)) + q.w * vec3(0.0, 0.0, 1.0));
         float lies   = smoothstep(0.35, 0.7, abs(dot(n, facing)));
         if (lies <= 0.0) continue;
-        int   kind = int(posKind.w + 0.5);
+        int   code = int(posKind.w + 0.5), kind = code & 15, picture = (code >> 4) - 1;
+        vec3  relief = normal;
         float seed = decalHash(posKind.xz * 7.31 + posKind.y);
         float r    = length(u.xy);
         float a;
         vec4  colour = uDecal[i + 3];
         vec3  c = colour.rgb;
-        if (kind == 0) {
+        if (picture >= 0 && picture < uDecalPictures) {
+            // (The gradients from the surface itself: the pixel beside this one may be in another mark.)
+            vec4 back = vec4(-q.xyz, q.w);
+            vec2 at   = u.xy * 0.5 + 0.5;
+            vec2 gx   = decalTurn(back, stepX).xy / half3.xy * 0.5, gy = decalTurn(back, stepY).xy / half3.xy * 0.5;
+            vec4 seen = textureGrad(uDecalPicture, vec3(at, float(2 * picture)), gx, gy);
+            vec3 lean = textureGrad(uDecalPicture, vec3(at, float(2 * picture + 1)), gx, gy).xyz * 2.0 - 1.0;
+            a      = seen.a;
+            c      = pow(seen.rgb, vec3(2.2));
+            relief = normalize(decalTurn(q, vec3(lean.xy, 0.0)) + n * max(lean.z, 0.1));
+        } else if (kind == 0) {
             // A hole: a dark pit, a ragged scorched ring round it, chips of the paint gone lighter.
             float ragged = decalNoise(u.xy * 5.0 + seed * 40.0);
             float pit    = 1.0 - smoothstep(0.22, 0.34, r + (ragged - 0.5) * 0.12);
@@ -103,6 +125,7 @@ void applyDecals(vec3 worldPos, vec3 n, inout vec3 baseColor, inout float roughn
         a *= colour.a * lies * (1.0 - smoothstep(0.6, 1.0, abs(u.z)));
         baseColor = mix(baseColor, c, a);
         roughness = mix(roughness, halfR.w, a);
+        if (picture >= 0 && picture < uDecalPictures) normal = normalize(mix(normal, relief, a));
     }
 }
 

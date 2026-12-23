@@ -407,7 +407,7 @@ void main() {
     }
 #endif
     // Marks on the surface (a hole, a stain, a skid): its own colour and roughness there.
-    if (uDecalCount > 0 && uGlass <= 0.0) applyDecals(v_FragPos, normalize(v_Normal), material.baseColor.rgb, material.roughness);
+    if (uDecalCount > 0 && uGlass <= 0.0) applyDecals(v_FragPos, normalize(v_Normal), material.baseColor.rgb, material.roughness, normal);
     material.roughness = specularAntiAliasing(material.roughness, normal);
     
     // 3. Initialize ShadingData

@@ -279,8 +279,13 @@ class SceneRenderer {
         Vector4   Color{0.02f, 0.02f, 0.02f, 1.0f};
         int       Kind      = 0;  // 0 a bullet's hole, 1 a stain, 2 a tyre's skid, 3 blood, 4 soot
         float     Roughness = 0.9f;
+        int       Picture   = -1;  // which of the loaded pictures gives its shape, colour and relief (Color's a: how much of it at most); -1, or none loaded: drawn from noise, by its kind
     };
     static constexpr int kMaxDecals = 1024;
+    // The pictures marks are drawn with: two sheets of `columns` x `rows` square pictures, counted
+    // as one reads. `colour`: sRGB, its alpha how much of the surface the mark covers. `normal`: x
+    // to the picture's right, y up. false: a sheet could not be read, or is not made of squares.
+    bool LoadDecalPictures(const std::string& colour, const std::string& normal, int columns, int rows);
     // Particles: smoke, fire, sparks, chips, drops, glass, a muzzle's flash (effects/particle.frag
     // draws each kind from noise and lights it as the scene is lit). Drawn after the glass,
     // blended, the farthest first; soft where they meet what is behind them. Given each frame.
@@ -821,6 +826,8 @@ class SceneRenderer {
     void     BuildLightClusters();
     void     BuildDecalBuffers();  // the marks and their cells, once a frame
     uint32_t decalBuffer_ = 0, decalCellBuffer_ = 0;
+    uint32_t decalPictures_ = 0;  // a texture array, two layers a picture (unit 45)
+    int      decalPictureCount_ = 0;
     bool     decalCells_ = false;
     bool     lightClusters_ = true, clusterReady_ = false, reflectionBlur_ = true;
     bool     lightPassesDone_ = false;

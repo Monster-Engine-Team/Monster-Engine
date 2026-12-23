@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <glad/glad.h>
+#include <stb_image.h>
 
 #include <gtc/matrix_transform.hpp>
 #include <gtc/type_ptr.hpp>
@@ -411,6 +412,8 @@ void SceneRenderer::Init() {
 }
 
 void SceneRenderer::Shutdown() {
+    if (decalPictures_) glDeleteTextures(1, &decalPictures_);
+    decalPictures_ = 0, decalPictureCount_ = 0;
     if (sunCacheFrames_ > 0)
         std::printf("## sun cascades: what stays put, triangles a frame: %.0f %.0f %.0f %.0f; drawn whole as before %llu\n", double(sunCacheTriangles_[0]) / double(sunCacheFrames_),
                     double(sunCacheTriangles_[1]) / double(sunCacheFrames_), double(sunCacheTriangles_[2]) / double(sunCacheFrames_), double(sunCacheTriangles_[3]) / double(sunCacheFrames_),
@@ -2639,7 +2642,7 @@ void SceneRenderer::BuildDecalBuffers() {
     static thread_local std::vector<uint32_t> cells;
     packed.clear(), spheres.clear();
     for (const Decal& d : decals_) {
-        packed.push_back(Vector4(d.Position, static_cast<float>(d.Kind)));
+        packed.push_back(Vector4(d.Position, static_cast<float>(d.Kind + 16 * (std::max(d.Picture, -1) + 1))));
         packed.push_back(Vector4(d.Rotation.x, d.Rotation.y, d.Rotation.z, d.Rotation.w));
         packed.push_back(Vector4(d.Half, d.Roughness));
         packed.push_back(d.Color);
@@ -2655,6 +2658,48 @@ void SceneRenderer::BuildDecalBuffers() {
         decalCells_ = true;
     }
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+bool SceneRenderer::LoadDecalPictures(const std::string& colour, const std::string& normal, int columns, int rows) {
+    if (decalPictures_) glDeleteTextures(1, &decalPictures_);
+    decalPictures_ = 0, decalPictureCount_ = 0;
+    stbi_set_flip_vertically_on_load(true);  // (as every other reader here: the lowest row first)
+    int      w[2]{}, h[2]{}, n = 0;
+    uint8_t* sheet[2] = {stbi_load(colour.c_str(), &w[0], &h[0], &n, 4), stbi_load(normal.c_str(), &w[1], &h[1], &n, 4)};
+    const int  size = columns > 0 ? w[0] / columns : 0;
+    const bool fits = sheet[0] && sheet[1] && w[0] == w[1] && h[0] == h[1] && size > 0 && size * columns == w[0] && size * rows == h[0];
+    if (fits) {
+        int levels = 1;
+        while ((size >> levels) > 0) ++levels;
+        glActiveTexture(GL_TEXTURE0);
+        glGenTextures(1, &decalPictures_);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, decalPictures_);
+        glTexStorage3D(GL_TEXTURE_2D_ARRAY, levels, GL_RGBA8, size, size, 2 * columns * rows);
+        const size_t         line = static_cast<size_t>(size) * 4u;
+        std::vector<uint8_t> one(line * static_cast<size_t>(size));
+        for (int k = 0; k < columns * rows; ++k) {
+            const int left = (k % columns) * size, low = (rows - 1 - k / columns) * size;
+            for (int s = 0; s < 2; ++s) {
+                for (int y = 0; y < size; ++y) std::memcpy(one.data() + line * static_cast<size_t>(y), sheet[s] + (static_cast<size_t>(low + y) * static_cast<size_t>(w[0]) + static_cast<size_t>(left)) * 4u, line);
+                glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 2 * k + s, size, size, 1, GL_RGBA, GL_UNSIGNED_BYTE, one.data());
+            }
+        }
+        glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        float maxAniso = 0.0f;
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &maxAniso);
+        if (maxAniso > 1.0f) glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, std::min(maxAniso, 8.0f));
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        decalPictureCount_ = columns * rows;
+        SE_LOG_INFO("Decal pictures: {}, {} px each", decalPictureCount_, size);
+    } else {
+        SE_LOG_WARN("Decal pictures: {} and {} not read as {} x {} squares: marks are drawn from noise", colour, normal, columns, rows);
+    }
+    for (uint8_t* s : sheet) stbi_image_free(s);
+    return fits;
 }
 
 void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) const {
@@ -2754,7 +2799,13 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
     if (marks > 0) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, decalBuffer_);
         if (decalCells_) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, decalCellBuffer_);
+        if (decalPictures_) {
+            glActiveTexture(GL_TEXTURE0 + 45);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, decalPictures_);
+            glActiveTexture(GL_TEXTURE0);
+        }
     }
+    if (uniforms) shader.setInt("uDecalPictures", marks > 0 ? decalPictureCount_ : 0);
     if (uniforms) shader.setVec3("uGroundBounce", !probeGi && debugMode_ == 0 ? groundBounce_ : Vector3(0.0f));
     if (uniforms) shader.setVec4("uBakedScale", bakedScale_);
     // Light bounced off what is not baked (unit 30).
