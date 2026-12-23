@@ -112,7 +112,7 @@ BakedProbes ProbesOf(const Scene& scene, const ProbeSettings& s, BakeReport& rep
     clock.Done("tree");
 
     // Whether a probe is inside something is asked with rays that go as far as the light does.
-    const Sight          far = tracer.See(points, 4, 1e30f), near = tracer.See(points, s.tile, out.farthest);
+    const Sight          far = tracer.See(points, 8, 1e30f), near = tracer.See(points, s.tile, out.farthest);
     std::vector<uint8_t> open(total);
     std::vector<vec3>    lit;
     std::vector<size_t>  which;

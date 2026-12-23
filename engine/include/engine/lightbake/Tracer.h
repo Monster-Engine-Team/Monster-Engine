@@ -68,7 +68,7 @@ struct Meeting {
 };
 
 // How far a point in the air sees, each way: a square of `tile` x `tile` directions folded onto it (an
-// octahedral map, Octahedral below), each the mean distance and the mean of its square of 16 rays.
+// octahedral map, Octahedral below), each the mean distance and the mean of its square of 4 rays.
 struct Sight {
     std::vector<glm::vec2> reach;            // tile * tile a point, the rows one after the other
     std::vector<float>     inside;           // a point: the share of all its rays that met the back of a face

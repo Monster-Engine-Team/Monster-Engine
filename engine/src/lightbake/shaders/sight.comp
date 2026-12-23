@@ -25,8 +25,8 @@ void main() {
     const uint slot = push.firstSlot + gl_GlobalInvocationID.x, texels = push.tile * push.tile, texel = slot % texels;
     const vec3 from = push.points.at[slot / texels];
     vec3       sum  = vec3(0.0);
-    for (uint i = 0; i < 16; ++i) {
-        const vec3 to = Octahedral((vec2(texel % push.tile, texel / push.tile) + (vec2(i % 4, i / 4) + 0.5) * 0.25) / float(push.tile));
+    for (uint i = 0; i < 4; ++i) {
+        const vec3 to = Octahedral((vec2(texel % push.tile, texel / push.tile) + (vec2(i % 2, i / 2) + 0.5) * 0.5) / float(push.tile));
         float      far = push.farthest;
         // Past what rays may cross, to what stands there for good.
         vec3 at = from;
@@ -46,5 +46,5 @@ void main() {
         }
         sum.xy += vec2(far, far * far);
     }
-    push.sights.at[slot] = sum / 16.0;
+    push.sights.at[slot] = sum / 4.0;
 }
