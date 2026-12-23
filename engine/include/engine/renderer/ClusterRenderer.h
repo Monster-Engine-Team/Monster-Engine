@@ -272,7 +272,7 @@ class ClusterRenderer {
     // The list each list is drawn in: the first with the same look, or itself (glass, what is cut
     // out: culled list by list by the passes). Off past kViewRoom clusters, where the shadow maps
     // still cull list by list.
-    using GroupKey = std::tuple<const void*, const void*, float, float, float, float, bool>;
+    using GroupKey = std::tuple<const void*, const void*, const void*, float, float, float, float, bool>;  // (its shading, material and baked light, its glow, shadows)
     std::map<GroupKey, uint32_t> groups_;
     std::vector<uint32_t>        groupOf_, sentGroups_;
     std::vector<glm::vec4>       tints_, sentTints_;  // each list's TextureMaterial::Tint
