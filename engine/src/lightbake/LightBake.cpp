@@ -60,6 +60,7 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
     ask.levels.finest  = settings.levels;
     ask.settle.passes  = settings.settlePasses;
     ask.settle.rounds  = settings.settleRounds;
+    ask.keepPlaces     = false;
     ask.told           = [&](const char* done, double seconds, const Baked&) { steps.push_back({done, seconds}); };
     ask.near           = [&](std::span<const Place> places) { return tracer.Near(places); };
     ask.glimpse        = [&](std::span<const Place> places) {

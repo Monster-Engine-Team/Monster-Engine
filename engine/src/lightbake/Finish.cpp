@@ -400,14 +400,19 @@ SettleReport Settle(const Placement& placement, std::span<const Arriving> answer
         for (int c = 0; c < kNumbers; ++c) n[c] = weight * Number(a, c);
         return n;
     };
-    for (const Row& row : rows) {
+    size_t terms = 0, used = 0;
+    for (const Row& row : rows) terms += row.terms.size(), used += !row.terms.empty();
+    squares.terms.reserve(terms), squares.start.reserve(used + 1), squares.right.reserve(used);
+    for (Row& row : rows) {
         if (row.terms.empty()) continue;
         const float weight = std::sqrt(row.pull);
         for (const Term& t : row.terms)
             if (number[t.texel] >= 0) squares.terms.push_back({static_cast<uint32_t>(number[t.texel]), weight * t.weight});
         squares.start.push_back(static_cast<uint32_t>(squares.terms.size()));
         squares.right.push_back(row.piece >= 0 ? pack(answers[row.piece], weight) : LeastSquares::Numbers{});
+        Drop(row.terms);
     }
+    Drop(rows);
     squares.x.resize(at.size()), squares.keep.resize(at.size()), squares.held.resize(at.size()), squares.low.resize(at.size()), squares.high.resize(at.size());
     Parallel(at.size(), [&](size_t k) {
         const size_t i  = static_cast<size_t>(at[k]);

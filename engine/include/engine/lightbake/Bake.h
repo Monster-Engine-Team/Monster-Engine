@@ -31,6 +31,7 @@ struct BakeAsk {
     // second may end its paths on it, for a map holds the mean of a great many.
     std::function<void(const Scene& drawn, const Unwrap&, const Lightmap& first, const std::vector<uint8_t>& locked)> keep;
     int          runs  = 1;     // independent maps: `each` holds them, `map` their mean
+    bool         keepPlaces = true;  // false: `placement` and `vertices` end without their places, the most of the memory
     std::function<void(const char* done, double seconds, const Baked&)> told;  // after each step
 };
 

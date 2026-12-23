@@ -90,6 +90,7 @@ Baked BakeMap(const Scene& given, const AskArriving& light, const BakeAsk& ask) 
         done("trace");
         out.each.push_back(Gather(unwrap, placement, answers, bvh, ask.filter, ask.gather, &out.file.normal, &out.locked, &out.gather));
         out.each.back().vertices = GatherVertices(scene, unwrap, out.vertices, atVertices, ask.gather.dropInside);
+        if (!ask.keepPlaces && run + 1 == ask.runs) Drop(out.placement.texels.places), Drop(out.vertices.places);
         done("gather");
         if (ask.seams || ask.settle.fit) out.settle = Settle(placement, answers, out.seams, ask.filter, out.each.back(), out.locked, ask.settle);
         done("settle");

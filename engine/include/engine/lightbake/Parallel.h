@@ -24,4 +24,10 @@ void Parallel(size_t count, const Body& body, size_t piece = 64) {
     Aside::Check();
 }
 
+// Gives the memory back: `list = {}` only empties it.
+template <class T>
+void Drop(std::vector<T>& list) {
+    std::vector<T>().swap(list);
+}
+
 }  // namespace se::bake
