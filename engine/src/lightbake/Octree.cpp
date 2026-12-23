@@ -380,7 +380,7 @@ Scene CutByLevels(const Scene& scene, const AskNear& near, const AskGlimpse& gli
         }
         for (int level = first; level <= ask.finest; ++level) {
             if (!used[level]) continue;
-            Mesh to{.name = level == first ? mesh.name : mesh.name + " level " + std::to_string(level), .material = mesh.material, .smooth = mesh.smooth};
+            Mesh to{.name = level == first ? mesh.name : mesh.name + " level " + std::to_string(level), .material = mesh.material, .smooth = mesh.smooth, .source = mesh.source};
             std::map<Name, uint32_t> numbers;
             const auto               number = [&](const Corner& c) {
                 const auto [at, fresh] = numbers.try_emplace(c.name, static_cast<uint32_t>(to.position.size()));

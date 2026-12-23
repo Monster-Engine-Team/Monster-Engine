@@ -25,6 +25,9 @@ struct BakeSettings {
     int       settlePasses   = 4;      // of least squares over the whole map, in each round
     int       settleRounds   = 24;
     BakedLean lean           = BakedLean::LumaSh;
+    // False: the map holds everything but what comes straight from the sun and the lamps, for a program that
+    // draws those itself with their shadows. What they light and what bounces off it is in the map either way.
+    bool      straight       = true;
 };
 
 struct BakeStep {
@@ -39,5 +42,8 @@ struct BakeReport {
 // False, with the reason in `report` and `baked` as it was: no card with ray queries, a build without the
 // Vulkan SDK, or a scene that is not whole. It takes seconds to minutes and answers when it is done.
 bool Bake(const Scene& scene, const BakeSettings& settings, BakedScene& baked, BakeReport& report);
+
+// Throws std::runtime_error, with what is wrong, when a bake would refuse the scene.
+void CheckScene(const Scene& scene);
 
 }  // namespace se::bake

@@ -10,6 +10,7 @@
 #include "spv/look.h"
 #include "spv/near.h"
 #include "spv/shares.h"
+#include "spv/sight.h"
 #include "spv/trace.h"
 #include "Gpu.h"
 #include "engine/lightbake/Steps.h"
@@ -56,6 +57,8 @@ Lists Flatten(const Scene& scene, gpu::World& world) {
         gpu::Surface& s = list.surfaces.emplace_back();
         s.albedo        = m.albedo;
         s.glow          = m.glow;
+        s.through       = m.through;
+        s.mirror        = m.mirror;
         if (m.texture < 0) continue;
         for (int i = 0; i < m.texture; ++i) s.texel += static_cast<uint32_t>(scene.textures[i].texels.size());
         s.width  = static_cast<uint32_t>(scene.textures[m.texture].width);
@@ -66,7 +69,10 @@ Lists Flatten(const Scene& scene, gpu::World& world) {
         list.normals.insert(list.normals.end(), m.normal.begin(), m.normal.end());
         list.uvs.insert(list.uvs.end(), m.uv.begin(), m.uv.end());
     }
-    const auto Holed = [&](const Mesh& m) { return scene.materials[m.material].cutout && scene.materials[m.material].texture >= 0; };
+    const auto Holed = [&](const Mesh& m) {  // rays ask it whether they are stopped
+        const Material& of = scene.materials[m.material];
+        return (of.cutout && of.texture >= 0) || of.through > 0.0f;
+    };
     for (const bool holed : {false, true}) {
         if (holed) world.firstHoled = static_cast<uint32_t>(list.triangles.size());
         uint32_t first = 0, before = 0;
@@ -156,7 +162,7 @@ struct Tracer::Data {
     gpu::Gpu          gpu;
     gpu::Gpu::Buffer  world, known, knownCorners, knownTexels;
     std::vector<uint32_t> order;
-    gpu::Gpu::Program trace, shares, look, near;
+    gpu::Gpu::Program trace, shares, look, near, sight;
     size_t            lamps     = 0;
     double            traceRate = 1e5, shareRate = 1e6;  // paths a second, learnt on the way
     Spent             spent;
@@ -190,7 +196,8 @@ Tracer::Tracer(const Scene& scene, bool checked) : data_(std::make_unique<Data>(
     d.gpu.Free(indices);
 
     std::vector<gpu::Bulb> bulbs;
-    for (const Lamp& lamp : scene.lamps) bulbs.push_back({lamp.at, lamp.radius, lamp.radiance});
+    for (const Lamp& lamp : scene.lamps)
+        bulbs.push_back({lamp.at, lamp.radius, lamp.radiance, Usable(lamp.to) ? glm::normalize(lamp.to) : vec3(0.0f, -1.0f, 0.0f), lamp.outer, std::max(lamp.inner, lamp.outer + 1e-4f), lamp.range, lamp.least});
     d.lamps         = bulbs.size();
     world.bulbs     = d.gpu.Make(bulbs).address;
     world.bulbCount = static_cast<uint32_t>(bulbs.size());
@@ -218,6 +225,7 @@ Tracer::Tracer(const Scene& scene, bool checked) : data_(std::make_unique<Data>(
     d.shares = d.gpu.Load(shares_spv, sizeof(gpu::ShareStep));
     d.look   = d.gpu.Load(look_spv, sizeof(gpu::LookStep));
     d.near   = d.gpu.Load(near_spv, sizeof(gpu::NearStep));
+    d.sight  = d.gpu.Load(sight_spv, sizeof(gpu::SightStep));
 }
 
 Tracer::~Tracer() = default;
@@ -332,7 +340,7 @@ std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const
                             .batches    = batches,
                             .seed       = ask.seed,
                             .firstRange = static_cast<uint32_t>(piece.first),
-                            .straight   = ask.straight,
+                            .take       = (ask.straight ? gpu::kTakeLamps : 0u) | (ask.sky ? gpu::kTakeSky : 0u) | (ask.surfaces ? gpu::kTakeSurfaces : 0u),
                             .plain      = ask.plain,
                             .bounces    = ask.bounces ? ask.bounces : ~0u,
                             .recall     = ask.recall};
@@ -518,6 +526,50 @@ std::vector<Place> Tracer::Look(const Camera& camera, std::vector<uint8_t>& seen
         places[i] = {met[i].spot.at, met[i].spot.normal, met[i].spot.face};
     }
     return places;
+}
+
+std::vector<Meeting> Tracer::Around(const glm::vec3& from, int width, int height) {
+    Data&                  d     = *data_;
+    const uint32_t         count = static_cast<uint32_t>(width * height);
+    auto                   hits  = d.gpu.Make(count * sizeof(gpu::Seen));
+    const gpu::LookStep    step{.scene = d.world.address, .seen = hits.address, .from = from, .slots = count, .width = static_cast<uint32_t>(width), .height = static_cast<uint32_t>(height), .around = 1};
+    std::vector<gpu::Seen> met(count);
+    d.gpu.Run(d.look, &step, sizeof step, Groups(count));
+    d.gpu.Read(hits, met.data(), count * sizeof(gpu::Seen));
+    d.gpu.Free(hits);
+    std::vector<Meeting> out(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        out[i].albedo = met[i].albedo, out[i].glow = met[i].glow, out[i].met = met[i].hit != 0;
+        if (met[i].hit) out[i].place = {met[i].spot.at, met[i].spot.normal, met[i].spot.face};
+    }
+    return out;
+}
+
+Sight Tracer::See(std::span<const glm::vec3> points, int tile, float farthest) {
+    Data&          d      = *data_;
+    const uint32_t texels = static_cast<uint32_t>(tile * tile);
+    constexpr uint32_t kMostTexels = 1u << 22;  // 48 MB
+    const size_t   most   = std::max(kMostTexels / texels, 1u);
+    Sight          out;
+    out.reach.resize(points.size() * texels), out.inside.resize(points.size());
+    for (size_t first = 0; first < points.size(); first += most) {
+        const uint32_t    count = static_cast<uint32_t>(std::min(points.size() - first, most)), slots = count * texels;
+        std::vector<vec3> read(slots);
+        auto              from = d.gpu.Make(std::vector<vec3>(points.begin() + static_cast<std::ptrdiff_t>(first), points.begin() + static_cast<std::ptrdiff_t>(first + count))), to = d.gpu.Make(slots * sizeof(vec3));
+        gpu::SightStep    step{.scene = d.world.address, .points = from.address, .sights = to.address, .tile = static_cast<uint32_t>(tile), .farthest = farthest};
+        for (constexpr uint32_t kStep = 1u << 18; step.firstSlot < slots; step.firstSlot += kStep) {
+            step.slots = std::min(slots - step.firstSlot, kStep);
+            d.spent.seconds += d.gpu.Run(d.sight, &step, sizeof step, Groups(step.slots));
+            d.spent.rays += uint64_t{step.slots} * 16;
+        }
+        d.gpu.Read(to, read.data(), slots * sizeof(vec3));
+        d.gpu.Free(from), d.gpu.Free(to);
+        for (uint32_t i = 0; i < slots; ++i) {
+            out.reach[first * texels + i] = vec2(read[i]);
+            out.inside[first + i / texels] += read[i].z / static_cast<float>(texels);
+        }
+    }
+    return out;
 }
 
 }  // namespace se::bake

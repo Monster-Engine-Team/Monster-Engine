@@ -19,6 +19,8 @@ struct TraceAsk {
     uint32_t seed     = 0;      // another seed gives an independent answer
     uint32_t batches  = 16;     // independent runs the paths are split in: their spread is the error
     bool     straight = true;   // false leaves out what comes straight from lamps and the sun
+    bool     sky      = true;   // false leaves out what comes straight from the sky
+    bool     surfaces = true;   // false leaves out what comes from surfaces: their glow and what they send back
     bool     plain    = false;  // no rays sent to the sky or to glowing faces, no guiding: slow and simple
     float    enough   = 0.0f;   // over 0: a range stops once its light is known to this share, 95 % sure in each
                                 // colour; `paths` is then the most it gets
@@ -51,11 +53,27 @@ struct Nearness {
 // Light worked out before, of all that arrives. A path that ends on it needs no bounces of its own, and
 // brings a mean over many paths in place of what one would find.
 struct KnownLight {
-    std::vector<glm::vec3> corners;  // three for each triangle, mesh after mesh: its place in the map and -1, or the light itself
+    std::vector<glm::vec3> corners;  // three for each triangle, mesh after mesh: its place in the map and -1, or
+                                     // the light itself. -2 for the third number: none known, the path goes on
     int                    width = 0, height = 0;
     std::vector<glm::vec4> texels;          // the fourth number 0: nothing to read there, the path goes on
     float                  nearest = 0.05f;  // metres: what is met closer than this is followed on, a map is too coarse for it
 };
+
+// What a ray meets, for a picture: a surface shows its glow plus its albedo times the light at `place`.
+struct Meeting {
+    Place     place;
+    glm::vec3 albedo{0.0f}, glow{0.0f};  // where it meets nothing: 0, and the sky's radiance
+    bool      met = false;
+};
+
+// How far a point in the air sees, each way: a square of `tile` x `tile` directions folded onto it (an
+// octahedral map, Octahedral below), each the mean distance and the mean of its square of 16 rays.
+struct Sight {
+    std::vector<glm::vec2> reach;            // tile * tile a point, the rows one after the other
+    std::vector<float>     inside;           // a point: the share of all its rays that met the back of a face
+};
+glm::vec3 Octahedral(const glm::vec2& uv);  // the direction at a place of that square, 0 to 1 each way
 
 class Tracer {
    public:
@@ -77,6 +95,13 @@ class Tracer {
 
     // What each pixel's middle meets, rows from the top. `seen` is 0 where it meets nothing.
     std::vector<Place> Look(const Camera& camera, std::vector<uint8_t>& seen);
+
+    // Every way round a point, laid out as the sky's map is (SkyDirection of each texel's middle).
+    // Mirrors are followed, three at most.
+    std::vector<Meeting> Around(const glm::vec3& from, int width, int height);
+
+    // Distances up to `farthest`. Surfaces that rays may cross (Material::through) count as not there.
+    Sight See(std::span<const glm::vec3> points, int tile, float farthest);
 
     struct Spent {
         uint64_t paths = 0, rays = 0;

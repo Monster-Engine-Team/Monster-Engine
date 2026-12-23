@@ -27,22 +27,35 @@ struct Material {
     vec3        glow{0.0f};
     int         texture = -1;     // multiplies the albedo
     bool        cutout  = false;  // nothing is there where the texture's alpha is under a half
+    float       through = 0.0f;   // the share of the rays that cross it as if it were not there, each time one meets it
+    bool        mirror  = false;  // smooth metal: a picture of the surroundings (Surroundings.h) shows what it
+                                  // mirrors, times its albedo. To the light it is matt as the rest
 };
 
 struct Mesh {
     std::string           name;
     int                   material = 0;
     bool                  smooth   = false;  // the normals are not those of the faces
+    bool                  mapped   = true;   // false: it stands in the way and sends light back as any other, but
+                                             // no light is worked out for it, and the BakedScene does not have it
+    int                   source   = -1;     // the bake's own: which of the scene's meshes this is a part of
     std::vector<vec3>     position, normal;
     std::vector<vec2>     uv;
     std::vector<uint32_t> index;
 };
 
-// A sphere that glows. Rays do not meet it: it only gives light.
+// A sphere that glows. Rays do not meet it: it only gives light. The rest is what a program that draws its
+// lamps by a formula of its own may do to their light, so that what bounces is what is drawn.
 struct Lamp {
     vec3  at{0.0f};
     float radius = 0.05f;
     vec3  radiance{0.0f};
+    // A spot: all of its light within the cone of cosine `inner` round `to`, none outside that of `outer`,
+    // a smoothstep of the cosine between. `outer` under -1: every way.
+    vec3  to{0.0f, -1.0f, 0.0f};
+    float outer = -2.0f, inner = -2.0f;
+    float range = 0.0f;  // metres: times (1 - (d / range)^4)^2, none from there on (Karis 2013). 0: no end
+    float least = 0.0f;  // metres: no more light nearer than this than at this distance
 };
 
 struct Sun {

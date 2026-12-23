@@ -43,7 +43,8 @@ Baked BakeMap(const Scene& whole, const AskArriving& light, const BakeAsk& ask) 
         last = std::chrono::steady_clock::now();
     };
     std::vector<uint8_t> byVertex;
-    for (const Mesh& mesh : whole.meshes) byVertex.push_back(ask.fine > 0.0f && FinerThanTexels(mesh, ask.texelsPerMetre, ask.fine));
+    // (A mesh that gets no light goes with those that are not in the map: neither is cut or laid out.)
+    for (const Mesh& mesh : whole.meshes) byVertex.push_back(!mesh.mapped || (ask.fine > 0.0f && FinerThanTexels(mesh, ask.texelsPerMetre, ask.fine)));
     out.drawn = ask.cut ? CutAtWalls(whole, Bvh(whole), ask.texelsPerMetre, ask.filter, byVertex, &out.cut) : whole;
     done("cut");
     std::vector<float> density;
@@ -112,11 +113,12 @@ Baked BakeMap(const Scene& whole, const AskArriving& light, const BakeAsk& ask) 
     return out;
 }
 
-KnownLight KnownOf(const Unwrap& unwrap, const Lightmap& map, const std::vector<uint8_t>& locked) {
+KnownLight KnownOf(const Scene& drawn, const Unwrap& unwrap, const Lightmap& map, const std::vector<uint8_t>& locked) {
     KnownLight known{.width = map.width, .height = map.height, .nearest = 1.0f / unwrap.texelsPerMetre};
     for (size_t m = 0; m < unwrap.meshes.size(); ++m) {
         const UnwrappedMesh& mesh = unwrap.meshes[m];
-        for (uint32_t v : mesh.index) known.corners.push_back(mesh.byVertex ? glm::max(map.vertices[m][v].light, vec3(0.0f)) : vec3(mesh.uv[v], -1.0f));
+        const bool           none = m < drawn.meshes.size() && !drawn.meshes[m].mapped;
+        for (uint32_t v : mesh.index) known.corners.push_back(none ? vec3(0.0f, 0.0f, -2.0f) : mesh.byVertex ? glm::max(map.vertices[m][v].light, vec3(0.0f)) : vec3(mesh.uv[v], -1.0f));
     }
     known.texels.resize(map.texels.size());
     Parallel(known.texels.size(), [&](size_t i) { known.texels[i] = vec4(map.texels[i].light, map.filled[i] == 1 && (locked.empty() || !locked[i]) ? 1.0f : 0.0f); });

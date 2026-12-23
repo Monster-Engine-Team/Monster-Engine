@@ -39,7 +39,7 @@ VertexPlacement PlaceVertices(const Scene& scene, const Unwrap& unwrap, const Bv
     VertexPlacement  out;
     constexpr size_t kPoints = 8;
     for (uint32_t m = 0; m < unwrap.meshes.size(); ++m) {
-        if (!unwrap.meshes[m].byVertex) continue;
+        if (!unwrap.meshes[m].byVertex || !scene.meshes[m].mapped) continue;
         const Mesh&                                 mesh = scene.meshes[m];
         std::vector<std::vector<SurfacePoint>> around(mesh.position.size());
         for (uint32_t t = 0; t * 3 + 2 < mesh.index.size(); ++t) {
@@ -80,7 +80,7 @@ std::vector<std::vector<Arriving>> GatherVertices(const Scene& scene, const Unwr
     out.resize(unwrap.meshes.size());
     std::vector<std::vector<uint8_t>> has(unwrap.meshes.size());
     for (size_t m = 0; m < out.size(); ++m)
-        if (unwrap.meshes[m].byVertex) out[m].resize(scene.meshes[m].position.size()), has[m].resize(out[m].size(), 0);
+        if (unwrap.meshes[m].byVertex && scene.meshes[m].mapped) out[m].resize(scene.meshes[m].position.size()), has[m].resize(out[m].size(), 0);
     for (size_t i = 0; i < answers.size(); ++i) {
         if (dropInside && answers[i].inside > 0.5f) continue;
         out[placement.mesh[i]][placement.vertex[i]] = answers[i];

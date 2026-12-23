@@ -33,12 +33,17 @@ struct Surface {
     vec3 glow;
     uint texel;          // its texture's first one in `texels`
     uint width, height;  // 0: no texture
+    float through;       // the share of the rays that cross it
+    uint  mirror;
 };
 
 struct Bulb {
     vec3  at;
     float radius;
     vec3  radiance;
+    vec3  to;            // of its cone. cosines `outer` (under -1: no cone) and `inner`
+    float outer, inner;
+    float range, least;  // 0: none
 };
 
 // A glowing triangle. `below` is the share of all the glowing power before it in the list.
@@ -71,6 +76,7 @@ struct ShareSum {
 struct Seen {
     Spot spot;
     uint hit;
+    vec3 albedo, glow;  // seen in mirrors: times theirs. Where nothing is met `glow` is the sky
 };
 
 SE_BAKE_ARRAY(Triangles, Triangle)
@@ -120,7 +126,7 @@ layout(buffer_reference, scalar, buffer_reference_align = 8) buffer WorldAt {
 #endif
 
 // The light a map already has, for paths to end on. `corners`: three for each triangle, a place in the
-// map with a third number under 0, or the light there itself.
+// map and -1, or the light there itself; -2: none.
 struct Known {
     SE_BAKE_POINTER(Vec3s, corners);
     SE_BAKE_POINTER(Vec4s, texels);  // the fourth number 0: nothing to read there
@@ -144,7 +150,7 @@ struct TraceStep {
     uint firstSlot, slots, batches;
     uint firstPath, paths;
     uint seed, firstRange;  // the number of the list's first range in the caller's list
-    uint straight, plain;
+    uint take, plain;  // `take`: what may come straight to the place, the kTake below together
     uint bounces;  // the most a path takes
     uint recall;   // paths end where `known` has the light
 };
@@ -174,7 +180,19 @@ struct LookStep {
     vec3 from, forward, right, up;  // `right` and `up` reach the picture's edges
     uint firstSlot, slots;
     uint width, height;
+    uint around;  // every way round `from`, laid out as the sky's map is; mirrors followed
 };
+
+// sight.comp: how far points in the air see.
+struct SightStep {
+    SE_BAKE_POINTER(WorldAt, scene);
+    SE_BAKE_POINTER(Vec3s, points);
+    SE_BAKE_POINTER(Vec3s, sights);  // tile * tile a point: distance, its square, share of backs
+    uint  firstSlot, slots, tile;
+    float farthest;
+};
+
+const uint kTakeLamps = 1u, kTakeSky = 2u, kTakeSurfaces = 4u;  // (the sun goes with the lamps)
 
 #ifdef __cplusplus
 }  // namespace se::bake::gpu

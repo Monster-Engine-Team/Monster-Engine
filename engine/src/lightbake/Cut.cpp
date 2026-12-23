@@ -176,7 +176,7 @@ Scene CutAtWalls(const Scene& scene, const Bvh& bvh, float texelsPerMetre, Filte
         const Mesh& source = cutting.mesh;
         std::map<Mesh*, std::map<uint32_t, uint32_t>> moved;
         const auto                                    fresh = [&](const std::string& name) {
-            made.push_back({name, Mesh{.name = name, .material = source.material, .smooth = source.smooth}});
+            made.push_back({name, Mesh{.name = name, .material = source.material, .smooth = source.smooth, .source = source.source}});
             return &made.back().second;
         };
         for (size_t t = 0; t < cutting.chart.size(); ++t) {
