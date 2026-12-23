@@ -74,6 +74,13 @@ float OpenAt(const Bvh& bvh, const dvec3& from, const dvec3& face) {
 // Moves a point along its surface until it is `clear` off what stands on it. A ray that starts
 // exactly on a wall does not meet it, and far from the origin many points round to exactly there.
 dvec3 Clear(const Scene& scene, const Bvh& bvh, dvec3 from, const dvec3& face, double clear) {
+    // Most points have nothing about them that these rays could meet.
+    const double height = glm::dot(from, face), slack = 0.25 * (OffsetsAt(vec3(from)).lift);
+    const auto   there  = [&](const vec3* c) {
+        const double a = glm::dot(dvec3(c[0]), face) - height, b = glm::dot(dvec3(c[1]), face) - height, d = glm::dot(dvec3(c[2]), face) - height;
+        return std::max({a, b, d}) >= -slack && std::min({a, b, d}) <= slack;
+    };
+    if (!bvh.Any(from - 1.5 * clear, from + 1.5 * clear, there)) return from;
     dvec3 x, y;
     Frame(face, x, y);
     for (int pass = 0; pass < 3; ++pass) {
