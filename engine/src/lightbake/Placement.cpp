@@ -36,25 +36,35 @@ void Frame(const dvec3& n, dvec3& x, dvec3& y) {
     y = glm::cross(n, x);
 }
 
-// NoBack: four rays, low and all round, meet nothing from behind. Buried, inside something: more than half
-// of what more rays meet is met from behind, and that is a quarter of the view or more. Rays that meet
-// nothing do not vote: below a ground of one sheet half of them do.
+// NoBack: four rays, low and all round, meet nothing from behind, and one more leaves nothing it was in.
+// Buried, inside something: more than half of what more rays meet is met from behind, and that is a quarter
+// of the view or more. Rays that meet nothing do not vote: below a ground of one sheet half of them do. Or
+// nine rays in ten leave more things than they enter: in a floor that lies on a block, or in a panel with
+// something let into it, what the first of them meet are fronts.
 enum class Around { NoBack, Open, Buried };
 Around LookAround(const Bvh& bvh, const dvec3& from, const dvec3& face) {
     dvec3 x, y;
     Frame(face, x, y);
     int        back = 0, front = 0;
-    const auto look = [&](double around, double up) {
+    const auto way = [&](double around, double up) {
         const double flat = std::sqrt(1.0 - up * up);
-        Hit          hit;
-        if (bvh.Closest(from, glm::normalize(flat * (std::cos(around) * x + std::sin(around) * y) + up * face), 0.0, 1e30, hit)) ++(hit.back ? back : front);
+        return glm::normalize(flat * (std::cos(around) * x + std::sin(around) * y) + up * face);
+    };
+    const auto look = [&](double around, double up) {
+        Hit hit;
+        if (bvh.Closest(from, way(around, up), 0.0, 1e30, hit)) ++(hit.back ? back : front);
     };
     constexpr double kTurn = 2.0 * std::numbers::pi;
     for (int i = 0; i < 4; ++i) look((i + 0.37) * kTurn / 4.0, 0.05);
-    if (!back) return Around::NoBack;
     constexpr int kMore = 16;
+    const auto    leaves = [&](int i) { return bvh.Depth(from, way(i * kTurn * 0.61803398875, (i + 0.5) / kMore)) > 0; };
+    const bool    in = leaves(kMore - 1);
+    if (!back && !in) return Around::NoBack;
     for (int i = 0; i < kMore; ++i) look(i * kTurn * 0.61803398875, (i + 0.5) / kMore);
-    return back > front && back * 4 >= kMore + 4 ? Around::Buried : Around::Open;
+    if (back > front && back * 4 >= kMore + 4) return Around::Buried;
+    int missed = in ? 0 : 1;
+    for (int i = 0; i < kMore - 1 && missed * 10 <= kMore; ++i) missed += !leaves(i);
+    return missed * 10 <= kMore ? Around::Buried : Around::Open;
 }
 
 float OpenAt(const Bvh& bvh, const dvec3& from, const dvec3& face) {
