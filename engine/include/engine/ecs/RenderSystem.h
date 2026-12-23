@@ -22,16 +22,20 @@ class Shader;
 struct InstanceBatchKey {
     VertexArray* va;
     Material*    mat;
+    bool         castsShadows    = true;
+    bool         receivesShadows = true;
+    glm::vec3    emission{0.0f};  // colour by strength
 
-    bool operator==(const InstanceBatchKey& other) const {
-        return va == other.va && mat == other.mat;
-    }
+    bool operator==(const InstanceBatchKey& other) const = default;
 };
 
 // Hash function for InstanceBatchKey
 struct InstanceBatchKeyHash {
     size_t operator()(const InstanceBatchKey& key) const {
-        return std::hash<void*>()(key.va) ^ (std::hash<void*>()(key.mat) << 1);
+        size_t hash = std::hash<void*>()(key.va) ^ (std::hash<void*>()(key.mat) << 1) ^
+                      (size_t(key.castsShadows) << 2) ^ (size_t(key.receivesShadows) << 3);
+        for (int i = 0; i < 3; ++i) hash = hash * 31 + std::hash<float>()(key.emission[i]);
+        return hash;
     }
 };
 
@@ -92,12 +96,10 @@ class RenderSystem {
     // Track instance counts from last frame for reserve() optimization
     static std::unordered_map<InstanceBatchKey, size_t, InstanceBatchKeyHash> lastFrameInstanceCounts_;
     
-    // Cache shared_ptrs and emissive properties per batch to avoid linear search
+    // Cache shared_ptrs per batch to avoid linear search
     struct BatchResources {
         std::shared_ptr<VertexArray> va;
         std::shared_ptr<Material>    material;
-        glm::vec3                    emissiveColor{0.0f};
-        float                        emissiveFactor = 0.0f;
     };
     using BatchResourcesCache = std::unordered_map<InstanceBatchKey, BatchResources, InstanceBatchKeyHash>;
     static BatchResourcesCache batchResources_;

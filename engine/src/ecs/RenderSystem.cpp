@@ -228,6 +228,15 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
     glm::mat4 projection = camera.getProjectionMatrix(aspectRatio);
     sceneRenderer.BeginScene(camera, projection);
 
+    // An emission that changes leaves a batch behind for each value it had.
+    std::erase_if(instanceBatches_, [](const auto& batch) {
+        const bool unused = batch.second.empty() && batch.first.emission != glm::vec3(0.0f);
+        if (unused) {
+            instancedMeshCache_.erase(batch.first);
+            lastFrameInstanceCounts_.erase(batch.first);
+        }
+        return unused;
+    });
     for (auto& [key, instances] : instanceBatches_) {
         // Reserve based on last frame's count to minimize reallocations
         auto lastIt = lastFrameInstanceCounts_.find(key);
@@ -299,17 +308,16 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         }
 
         // All MeshRenderComponent entities without custom textures use instanced batching
-        // Color and emissive properties are stored in InstanceData
+        // Color is stored in InstanceData, what else differs makes another batch
         const std::shared_ptr<VertexArray>& drawnArray = lodOf(meshRender, transform.WorldMatrix);
-        InstanceBatchKey key{drawnArray.get(), meshRender.material.get()};
+        InstanceBatchKey key{drawnArray.get(), meshRender.material.get(), meshRender.CastShadows,
+                             meshRender.ReceiveShadows, meshRender.EmissiveColor * meshRender.EmissiveFactor};
 
         // Cache shared_ptrs and properties on first encounter for this batch
         if (batchResources_.find(key) == batchResources_.end()) {
             batchResources_[key] = BatchResources{
                 drawnArray,
-                meshRender.material,
-                meshRender.EmissiveColor,
-                meshRender.EmissiveFactor
+                meshRender.material
             };
         }
 
@@ -614,7 +622,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         // Submit to SceneRenderer for instanced rendering (use instanced material for proper
         // shader)
         if (instancedMaterial_) {
-            sceneRenderer.SubmitInstanced(instancedMesh, instancedMaterial_, true, true);
+            sceneRenderer.SubmitInstanced(instancedMesh, instancedMaterial_, key.castsShadows, key.receivesShadows, key.emission, 1.0f);
         }
     }
 

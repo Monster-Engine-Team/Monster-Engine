@@ -4444,6 +4444,7 @@ void SceneRenderer::RenderScenePass() {
         shader->setInt("uDfgLut", 11);
         shader->setInt("uShadowCascades", 12);
         shader->setFloat("uReceiveShadows", instanced.receiveShadows ? 1.0f : 0.0f);
+        shader->setVec3("uInstanceEmission", instanced.EmissiveColor * instanced.EmissiveFactor * preExposure_);
         shader->setFloat(
             "uShadowsEnabled",
             sceneData_.ShadowsEnabled && sceneData_.directional_light.Active ? 1.0f : 0.0f);

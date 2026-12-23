@@ -21,7 +21,7 @@ uniform float uAmbientFloorCut;
 
 layout(location = 0) out vec4 color;
 
-in vec3 v_Color;
+flat in vec3 v_Color;  // (flat: it is compared with white, and an interpolated 1 is not always 1)
 in vec2 v_TexCoord;
 in vec3 v_ViewPos;
 in vec3 v_Normal;
@@ -36,6 +36,7 @@ uniform sampler2D uMetallicMap;
 uniform sampler2D uRoughnessMap;
 uniform sampler2D uAOMap;
 uniform sampler2D uEmissiveMap;
+uniform vec3 uInstanceEmission;
 
 // Texture presence flags
 uniform int uHasAlbedo;
@@ -203,6 +204,7 @@ void main() {
     if (uHasEmissive == 1) {
         material.emissive = vec4(pow(texture(uEmissiveMap, v_TexCoord).rgb, vec3(2.2)), 1.0);
     }
+    material.emissive.rgb += uInstanceEmission;
     
     material.reflectance = uReflectance > 0.0 ? uReflectance : 0.5;
     material.clearCoat = uClearCoat;
