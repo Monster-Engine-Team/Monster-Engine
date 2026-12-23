@@ -18,7 +18,8 @@ struct BakeSettings {
     float     texelsPerMetre = 20.0f;
     int       levels         = 2;      // texels halve up to this many times where surfaces are close or the light changes fast. 0: one size
     uint32_t  paths          = 512;    // a texel of the largest size, doubled at each finer level
-    uint32_t  mostPaths      = 65536;  // a texel of any size
+    float     noise          = 0.02f;  // the share of its light a texel may be off by: up to 16 times the paths where it is more. 0: all alike
+    uint32_t  mostPaths      = 8192;   // a texel of any size
     uint32_t  bounces        = 32;     // of one path; at least 1
     uint32_t  firstPaths     = 64;     // a texel, for the light that later paths end on. 0: every path goes its whole way
     uint32_t  glimpsePaths   = 128;    // a point, for the quick look at the light that says where texels halve

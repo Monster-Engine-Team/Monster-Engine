@@ -87,7 +87,8 @@ All in `BakeSettings`, so a bake always ends. Those with a star are the numbers 
 | `texelsPerMetre` | 20 | size of a texel |
 | `levels` | 2 | times a texel halves near other surfaces and where the light changes fast |
 | `paths` | 512 * | paths a texel of the largest size, doubled at each finer level |
-| `mostPaths` | 65536 * | paths a texel of any size |
+| `noise` | 0.02 | share of its light a texel may be off by; where those beside it are off by more, up to 16 times the paths |
+| `mostPaths` | 8192 | paths a texel of any size |
 | `bounces` | 32 * | surfaces one path meets |
 | `firstPaths` | 64 | paths a texel of the first map, which later paths end on |
 | `glimpsePaths` | 128 * | paths a point of the quick look that says where texels halve |
