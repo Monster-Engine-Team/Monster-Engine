@@ -72,13 +72,14 @@ With the [physical sky](Sky.md) on, a game can rebuild this from the sky itself 
 
 ## Indoors: probes
 
-The engine draws with baked data. Baking is the game's job.
+The engine draws with baked data, and `engine/lightbake` bakes it from a scene's triangles, lamps and sky: see [the light bake](../LightBake.md).
 
 | Call | Gives |
 |------|-------|
 | `SetLightProbes(LightProbeVolume)` | Grid of irradiance probes (SH), with visibility so light does not leak through walls. |
 | `SetReflectionProbes({...})` | Up to 16 box-projected cubemaps: rooms reflect the room, not the sky. |
-| `SetBakedLightScale(scale, on)` | Lightmaps on meshes with a second UV set. |
+| `MakeBakedLight`, `MakeBakedMesh`, `PutBakedLight` | Baked light on the surfaces themselves, from a map or at the vertices (`BakedLight.h`). |
+| `SetBakedLightScale(scale, on)` | All of the baked light times a colour: baked under one sun, dimmed as the day turns. |
 
 ## Bounce from moving lights
 

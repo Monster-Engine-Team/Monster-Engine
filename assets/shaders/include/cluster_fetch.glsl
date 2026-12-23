@@ -29,7 +29,7 @@ layout(std430, binding = 11) readonly buffer SeClusterVertices { SeClusterVertex
 layout(std430, binding = 12) readonly buffer SeClusterIndices { uint seClusterIndices[]; };
 layout(std430, binding = 13) readonly buffer SeClusters { SeCluster seClusters[]; };
 layout(std430, binding = 14) readonly buffer SeClusterCopies { SeClusterCopy seClusterCopies[]; };
-// Each vertex's place in the lightmap (negative: none), as the mesh's a_LightUV; and, in a skinned
+// Each vertex's place in the baked light's map (negative: none), as the mesh's a_LightUV; and, in a skinned
 // mesh, its four bones (a byte each, the first lowest) and their weights (a byte each, out of 255).
 struct SeClusterExtra {
     vec2  lightUV;
@@ -48,7 +48,7 @@ uniform int uClusterBucket;  // the material list drawn
 // What the debug view (ClusterRenderer::View) colours by, set by seClusterFetch: the cluster, the
 // triangle in it, its group (a hash of the group's sphere: one sphere a group), its level.
 uvec4 seClusterViz = uvec4(0xFFFFFFFFu);
-// The vertex seClusterFetch read (seClusterExtras[seClusterVertex].lightUV: its place in the lightmap).
+// The vertex seClusterFetch read (seClusterExtras[seClusterVertex].lightUV: its place in the baked light's map).
 uint seClusterVertex = 0u;
 #ifdef SE_CLUSTER_TINT
 // Each material list's tint (TextureMaterial::Tint): a draw may hold lists that differ in it alone.

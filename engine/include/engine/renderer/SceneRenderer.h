@@ -415,12 +415,6 @@ class SceneRenderer {
         // (scene_light.glsl). Empty: Red, Green, Blue are all the light there, sky and all.
         std::vector<float> Sky;
         Vector4            SkyOpen{0.0f};
-        // Finer probes in some cells (BrickSide > 1): a brick of BrickSide^3 probes, corner to
-        // corner of the cell, x fastest. Cells: for each cell ((CountX - 1) * (CountY - 1) *
-        // (CountZ - 1), x fastest) the brick it holds, -1 none. The bricks' probes come after the
-        // grid's in Red, Green, Blue, Sky and the reach picture.
-        int                  BrickSide = 0;
-        std::vector<int32_t> Cells;
     };
     void SetLightProbes(const LightProbeVolume& volume);
     void ClearLightProbes();
@@ -440,7 +434,7 @@ class SceneRenderer {
     // The light the ground in the open sends back up: what falls on it (sun and sky), times its
     // colour. Added, where no baked light covers a point, to what faces the ground (scene_light.glsl).
     void SetGroundBounce(const Vector3& light) { groundBounce_ = light; }
-    // The baked light (lightmap, probes) times `scale` (on), or as baked (off): light baked under
+    // The baked light (surfaces, probes) times `scale` (on), or as baked (off): light baked under
     // one sun, as the day turns past it.
     void SetBakedLightScale(const Vector3& scale, bool on) { bakedScale_ = on ? Vector4(scale, 1.0f) : Vector4(0.0f); }
     // Stars over a sky the game makes (IBLData::SkyOpen above 0): a star's peak light (0: none).
@@ -465,8 +459,6 @@ class SceneRenderer {
     void SetMotionBlur(float shutter, float keepCentre = 0.0f) { motionShutter_ = shutter, motionKeepCentre_ = keepCentre; }
     bool GetScreenReflections() const { return screenReflections_; }
 
-    // A texture of baked light for TextureMaterial::Lightmap: width * height RGB floats (irradiance).
-    static uint32_t CreateLightmapTexture(const float* rgb, int width, int height);
     // A texture the caller rewrites as often as it likes (TextureMaterial::ShadingMap): width *
     // height RGBA floats, kept as half floats, read linear and clamped at its edges.
     static uint32_t CreateShadingMap(int width, int height);
@@ -811,12 +803,6 @@ class SceneRenderer {
     Vector3  probeMin_{0.0f}, probeInvSpan_{0.0f}, probeCount_{1.0f};
     float    probeNormalOffset_ = 0.3f, probeSkyRef_ = 0.0f;
     uint32_t probeReachTexture_ = 0;   // unit 24
-    // The finer bricks of some cells: their probes in one 3D texture (unit 16), bricks side by
-    // side, the blocks one after the other along z as in probeTexture_; which brick each cell
-    // holds (unit 17, -1 none). probeBrickInfo_: x the brick's side in probes (0: no bricks), yzw
-    // bricks along x, y, z of the atlas.
-    uint32_t probeBrickTexture_ = 0, probeCellTexture_ = 0;
-    Vector4  probeBrickInfo_{0.0f};
     // The last frame's picture before the lens (unit 26), and how the world was seen then.
     bool     screenReflections_ = true, historyValid_ = false;
     float    contactShadow_ = 0.0f, bounceReach_ = 0.0f;

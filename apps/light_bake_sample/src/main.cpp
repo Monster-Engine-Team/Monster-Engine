@@ -1,7 +1,6 @@
 // light_bake_sample <file.bake>                        flies through a baked place
 //   --shot <file.bake> <out.f32> [--light-only]        what its own camera sees, 640 x 360, three floats a pixel, rows from the top
 //   --check                                            the baked light against what it must show
-//   --old-lightmap <file>                              TextureMaterial::Lightmap against a picture taken before
 #include <GLFW/glfw3.h>
 
 #include <cstdio>
@@ -37,11 +36,11 @@ int Shot(se::SceneRenderer& renderer, const std::string& from, const std::string
 int main(int argc, char** argv) {
     const std::vector<std::string> args(argv + 1, argv + argc);
     const std::string              what  = args.empty() ? "" : args[0];
-    const bool                     check = what == "--check" && args.size() == 1, old = what == "--old-lightmap" && args.size() == 2;
+    const bool                     check = what == "--check" && args.size() == 1;
     const bool                     shot  = what == "--shot" && (args.size() == 3 || (args.size() == 4 && args[3] == "--light-only"));
     const bool                     fly   = args.size() == 1 && what.rfind("--", 0) != 0;
-    if (!check && !old && !shot && !fly) {
-        std::printf("usage: %s <file.bake>\n       %s --shot <file.bake> <out.f32> [--light-only]\n       %s --check\n       %s --old-lightmap <file>\n", argv[0], argv[0], argv[0], argv[0]);
+    if (!check && !shot && !fly) {
+        std::printf("usage: %s <file.bake>\n       %s --shot <file.bake> <out.f32> [--light-only]\n       %s --check\n", argv[0], argv[0], argv[0]);
         return 1;
     }
     if (!fly) {
@@ -56,5 +55,5 @@ int main(int argc, char** argv) {
         return app.Run();
     }
     se::SceneRenderer& renderer = app.GetRenderer().GetSceneRenderer();
-    return check ? sample::CheckBakedLight(renderer) : old ? sample::CheckOldLightmap(renderer, args[1]) : Shot(renderer, args[1], args[2], args.size() == 4);
+    return check ? sample::CheckBakedLight(renderer) : Shot(renderer, args[1], args[2], args.size() == 4);
 }

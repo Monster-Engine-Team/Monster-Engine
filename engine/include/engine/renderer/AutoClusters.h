@@ -5,7 +5,7 @@
  *
  * SceneRenderer::Submit hands each mesh it is given here first. The first time a mesh is seen, its
  * vertices and indices (the copies its buffers kept: VertexBuffer::CpuCopy) are read as model.vert
- * reads them, location by location (position, normal, uv, tangent, bitangent, lightmap uv), and its
+ * reads them, location by location (position, normal, uv, tangent, bitangent, baked light's uv), and its
  * clusters are built on a worker thread (ClusterMesh::Build, kept in the DiskCache). Until they are
  * ready the mesh is drawn as before. From then on each copy is placed in the ClusterRenderer with
  * the look it was submitted with, and drawn in every pass with its detail chosen cluster by

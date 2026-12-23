@@ -2725,7 +2725,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
     }
     if (uniforms) shader.setInt("uHasGI", probeGi ? 1 : 0);
     if (uniforms) shader.setInt("uGIFull", probeGi ? 1 : 0);
-    // A zero lightmap asks the shader to sample the volume. Both must yield to the full gather.
+    // The probes yield to the full gather.
     const bool bakedProbes = probeOn_ && !probeGi;
     if (uniforms) shader.setInt("uProbeOn", bakedProbes ? 1 : 0);
     if (bakedProbes) {
@@ -2741,14 +2741,6 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
         if (uniforms) shader.setFloat("uProbeNormalOffset", probeNormalOffset_);
         if (uniforms) shader.setFloat("uProbeSkyRef", probeSkyRef_);
         if (uniforms) shader.setVec4("uProbeReachInfo", probeReachInfo_);
-        if (uniforms) shader.setVec4("uProbeBrickInfo", probeBrickInfo_);
-        if (probeBrickInfo_.x > 1.5f) {
-            glActiveTexture(GL_TEXTURE16);
-            glBindTexture(GL_TEXTURE_3D, probeBrickTexture_);
-            glActiveTexture(GL_TEXTURE17);
-            glBindTexture(GL_TEXTURE_3D, probeCellTexture_);
-            glActiveTexture(GL_TEXTURE0);
-        }
         if (probeReachInfo_.z > 0.5f) {
             glActiveTexture(GL_TEXTURE24);
             glBindTexture(GL_TEXTURE_2D, probeReachTexture_);
@@ -3250,12 +3242,7 @@ void SceneRenderer::RenderGlassShadows() {
 
 void SceneRenderer::SetLightProbes(const LightProbeVolume& v) {
     const size_t probes = static_cast<size_t>(std::max(v.CountX, 0)) * static_cast<size_t>(std::max(v.CountY, 0)) * static_cast<size_t>(std::max(v.CountZ, 0));
-    const size_t cells  = static_cast<size_t>(std::max(v.CountX - 1, 0)) * static_cast<size_t>(std::max(v.CountY - 1, 0)) * static_cast<size_t>(std::max(v.CountZ - 1, 0));
-    const int    side   = v.BrickSide >= 2 && v.Cells.size() == cells && cells > 0 ? v.BrickSide : 0;
-    const size_t per    = static_cast<size_t>(side) * static_cast<size_t>(side) * static_cast<size_t>(side);
-    const size_t bricks = side > 0 && v.Red.size() >= probes * 4 ? (v.Red.size() / 4 - probes) / per : 0;
-    const size_t total  = probes + bricks * per;
-    if (probes == 0 || v.Red.size() != total * 4 || v.Green.size() != total * 4 || v.Blue.size() != total * 4) {
+    if (probes == 0 || v.Red.size() != probes * 4 || v.Green.size() != probes * 4 || v.Blue.size() != probes * 4) {
         SE_LOG_WARN("[LightProbes] volume of {}x{}x{} probes with the wrong amount of data: not set", v.CountX, v.CountY, v.CountZ);
         ClearLightProbes();
         return;
@@ -3263,12 +3250,12 @@ void SceneRenderer::SetLightProbes(const LightProbeVolume& v) {
     // One texture, the channels one after the other along z (red's CountZ layers, then green's,
     // blue's, and a world volume's sky): the shaders read the eight probes round a point one by
     // one, so nothing is read across two channels. (One unit, where three were taken.)
-    const bool                world    = v.Sky.size() == total * 4;
+    const bool                world    = v.Sky.size() == probes * 4;
     const std::vector<float>* channels[4] = {&v.Red, &v.Green, &v.Blue, &v.Sky};
     probeSlabs_                        = world ? 4 : 3;
     std::vector<float> all;
     all.reserve(probes * 4 * static_cast<size_t>(probeSlabs_));
-    for (int i = 0; i < probeSlabs_; ++i) all.insert(all.end(), channels[i]->begin(), channels[i]->begin() + static_cast<std::ptrdiff_t>(probes * 4));
+    for (int i = 0; i < probeSlabs_; ++i) all.insert(all.end(), channels[i]->begin(), channels[i]->end());
     if (probeTexture_ == 0) glGenTextures(1, &probeTexture_);
     glBindTexture(GL_TEXTURE_3D, probeTexture_);
     glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F, v.CountX, v.CountY, v.CountZ * probeSlabs_, 0, GL_RGBA, GL_FLOAT, all.data());
@@ -3279,62 +3266,6 @@ void SceneRenderer::SetLightProbes(const LightProbeVolume& v) {
     glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
     glBindTexture(GL_TEXTURE_3D, 0);
     probeSkyOpen_ = world ? v.SkyOpen : Vector4(0.0f);
-    // The bricks: side by side in a box of bricks as near a cube as they go, each block (red,
-    // green, blue, sky) a box of its own along z; and each cell's brick.
-    probeBrickInfo_ = Vector4(0.0f);
-    if (bricks > 0) {
-        const int    ax = std::max(1, static_cast<int>(std::ceil(std::cbrt(static_cast<double>(bricks))))), ay = ax;
-        const int    az = static_cast<int>((bricks + static_cast<size_t>(ax * ay) - 1) / static_cast<size_t>(ax * ay));
-        const size_t s = static_cast<size_t>(side), w = static_cast<size_t>(ax) * s, h = static_cast<size_t>(ay) * s, d = static_cast<size_t>(az) * s;
-        std::vector<float> atlas(w * h * d * static_cast<size_t>(probeSlabs_) * 4, 0.0f);
-        for (int slab = 0; slab < probeSlabs_; ++slab)
-            for (size_t b = 0; b < bricks; ++b) {
-                const size_t bx = (b % static_cast<size_t>(ax)) * s, by = ((b / static_cast<size_t>(ax)) % static_cast<size_t>(ay)) * s,
-                             bz = (b / static_cast<size_t>(ax * ay)) * s + static_cast<size_t>(slab) * d;
-                for (size_t l = 0; l < per; ++l) {
-                    const size_t x = bx + l % s, y = by + (l / s) % s, z = bz + l / (s * s);
-                    const float* from = &(*channels[slab])[(probes + b * per + l) * 4];
-                    std::copy(from, from + 4, atlas.begin() + static_cast<std::ptrdiff_t>(((z * h + y) * w + x) * 4));
-                }
-            }
-        if (probeBrickTexture_ == 0) glGenTextures(1, &probeBrickTexture_);
-        glBindTexture(GL_TEXTURE_3D, probeBrickTexture_);
-        glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F, static_cast<int>(w), static_cast<int>(h), static_cast<int>(d) * probeSlabs_, 0, GL_RGBA, GL_FLOAT, atlas.data());
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-        // Each cell's brick times 64 plus which of its six sides face a cell with no brick (bits
-        // -x, +x, -y, +y, -z, +z): there the shaders go over from the brick to the grid (-1: none).
-        const int cx = v.CountX - 1, cy = v.CountY - 1, cz = v.CountZ - 1;
-        auto      bare = [&](int x, int y, int z) {
-            return x >= 0 && y >= 0 && z >= 0 && x < cx && y < cy && z < cz && v.Cells[static_cast<size_t>((z * cy + y) * cx + x)] < 0;
-        };
-        std::vector<float> index(cells);
-        for (int z = 0; z < cz; ++z)
-            for (int y = 0; y < cy; ++y)
-                for (int x = 0; x < cx; ++x) {
-                    const size_t c = static_cast<size_t>((z * cy + y) * cx + x);
-                    if (v.Cells[c] < 0) {
-                        index[c] = -1.0f;
-                        continue;
-                    }
-                    const int mask = (bare(x - 1, y, z) ? 1 : 0) | (bare(x + 1, y, z) ? 2 : 0) | (bare(x, y - 1, z) ? 4 : 0) | (bare(x, y + 1, z) ? 8 : 0) | (bare(x, y, z - 1) ? 16 : 0) |
-                                     (bare(x, y, z + 1) ? 32 : 0);
-                    index[c] = static_cast<float>(v.Cells[c] * 64 + mask);
-                }
-        if (probeCellTexture_ == 0) glGenTextures(1, &probeCellTexture_);
-        glBindTexture(GL_TEXTURE_3D, probeCellTexture_);
-        glTexImage3D(GL_TEXTURE_3D, 0, GL_R32F, v.CountX - 1, v.CountY - 1, v.CountZ - 1, 0, GL_RED, GL_FLOAT, index.data());
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-        glBindTexture(GL_TEXTURE_3D, 0);
-        probeBrickInfo_ = Vector4(static_cast<float>(side), static_cast<float>(ax), static_cast<float>(ay), static_cast<float>(az));
-    }
     const Vector3 span = v.Max - v.Min;
     probeMin_          = v.Min;
     probeInvSpan_      = Vector3(span.x > 1e-5f ? 1.0f / span.x : 0.0f, span.y > 1e-5f ? 1.0f / span.y : 0.0f, span.z > 1e-5f ? 1.0f / span.z : 0.0f);
@@ -3354,20 +3285,6 @@ void SceneRenderer::SetLightProbes(const LightProbeVolume& v) {
         glBindTexture(GL_TEXTURE_2D, 0);
         probeReachInfo_ = Vector4(static_cast<float>(v.ReachPerRow), static_cast<float>(v.ReachTile), 1.0f, v.ReachMax);
     }
-}
-
-uint32_t SceneRenderer::CreateLightmapTexture(const float* rgb, int width, int height) {
-    if (!rgb || width <= 0 || height <= 0) return 0;
-    uint32_t texture = 0;
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, width, height, 0, GL_RGB, GL_FLOAT, rgb);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    return texture;
 }
 
 uint32_t SceneRenderer::CreateShadingMap(int width, int height) {
@@ -3689,7 +3606,7 @@ void SceneRenderer::RenderGBufferPass() {
         }
         const float smooth = 1.0f - glm::smoothstep(0.1f, 0.5f, roughness);
         shader.setVec3("uBaseColor", Vector3(base));
-        shader.setFloat("uBaked", submission.textureMaterial && (submission.textureMaterial->Lightmap != 0 || submission.textureMaterial->Baked) ? 1.0f : 0.0f);
+        shader.setFloat("uBaked", submission.textureMaterial && submission.textureMaterial->Baked ? 1.0f : 0.0f);
         shader.setFloat("uMirror", std::clamp(metallic, 0.0f, 1.0f) * smooth);
         DrawGeometry(shader, submission, &CameraBatches());
     };
@@ -4161,8 +4078,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setFloat("uShininess", 32.0f);
     }
 
-    // Baked light for this mesh, where its material names a lightmap (unit 23, scene_light.glsl), or
-    // that of a baked place (units 46 and 47, baked_light.glsl).
+    // The baked light of the mesh's place, where its material has one (units 46 and 47, baked_light.glsl).
     if (texMat && texMat->Baked) {
         const BakedLight& baked = *texMat->Baked;
         glActiveTexture(GL_TEXTURE0 + 46);
@@ -4175,14 +4091,6 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setInt("uBakedHoldsAll", baked.HoldsSunAndLamps ? 1 : 0);
         shader->setInt("uBakedReflections", baked.Reflections ? 1 : 0);
         shader->setFloat("uBakedScaleUp", preExposure_);
-    } else {
-        const uint32_t lightmap = texMat && !screenProbeReady_ ? texMat->Lightmap : 0;
-        shader->setInt("uHasLightmap", lightmap != 0 ? 1 : 0);
-        if (lightmap != 0) {
-            glActiveTexture(GL_TEXTURE23);
-            glBindTexture(GL_TEXTURE_2D, lightmap);
-            glActiveTexture(GL_TEXTURE0);
-        }
     }
 
     // Apply global material override if set (for PBR testing)

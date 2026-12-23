@@ -118,8 +118,7 @@ std::shared_ptr<VertexArray> MakeBakedMesh(const BakedScene& scene, const BakedM
 }
 
 void PutBakedLight(TextureMaterial& material, std::shared_ptr<const BakedLight> light) {
-    material.Lightmap = 0;
-    material.Baked    = std::move(light);
+    material.Baked = std::move(light);
 }
 
 }  // namespace se

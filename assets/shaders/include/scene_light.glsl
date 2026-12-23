@@ -74,37 +74,19 @@ vec2 probeOct(vec3 d) {
 // One probe's four numbers of one block (0 red, 1 green, 2 blue, 3 a world volume's sky).
 vec4 probeTexel(ivec3 c, int slab) { return texelFetch(uProbes, ivec3(c.x, c.y, c.z + slab * int(uProbeCount.z)), 0); }
 
-// Finer probes in some cells (LightBake.h, ProbeVolume bricks): a brick of side^3 probes corner to
-// corner of the cell. uProbeBricks: the bricks side by side (yzw of uProbeBrickInfo of them along
-// x, y, z), the blocks one after the other along z; uProbeCells: each cell's brick, -1 none.
-layout(binding = 16) uniform sampler3D uProbeBricks;
-layout(binding = 17) uniform sampler3D uProbeCells;
-uniform vec4 uProbeBrickInfo;      // x: a brick's side in probes (0: no bricks), yzw: bricks along x, y, z
-vec4 probeBrickTexel(ivec3 at, int slab) { return texelFetch(uProbeBricks, ivec3(at.x, at.y, at.z + slab * int(uProbeBrickInfo.w * uProbeBrickInfo.x)), 0); }
-
 // How much of the sky a surface facing n sees, from a world volume's sky numbers (1 in the open).
 float probeSeen(vec4 s, vec3 n) {
     float num = s.x + dot(s.yzw, n), den = uProbeSkyOpen.x + dot(uProbeSkyOpen.yzw, n);
     return clamp(num / max(den, 1e-3 * uProbeSkyOpen.x + 1e-6), 0.0, 1.0);
 }
 
-// The eight probes round q, each by nearness and only as far as it sees q (LightBake.cpp,
-// SampleCell, does the same sum): the grid's round cell `base` (f: where q is in it, 0..1), or
-// with brick >= 0 that brick's.
-void probeEight(vec3 q, vec3 n, ivec3 base, vec3 f, int brick, out vec4 cr, out vec4 cg, out vec4 cb, out vec4 cs) {
+// The eight probes round q, each by nearness and only as far as it sees q: those of the grid's cell
+// `base` (f: where q is in it, 0..1).
+void probeEight(vec3 q, vec3 n, ivec3 base, vec3 f, out vec4 cr, out vec4 cg, out vec4 cb, out vec4 cs) {
     cr = cg = cb = cs = vec4(0.0);
     bool  world = uProbeSlabs >= 4;
     bool  reach = uProbeReachInfo.z > 0.5;
     ivec3 last  = ivec3(uProbeCount) - ivec3(1);
-    int   side  = int(uProbeBrickInfo.x + 0.5);
-    ivec3 bbase = ivec3(0), borigin = ivec3(0);
-    if (brick >= 0) {
-        vec3 local = f * float(side - 1);
-        bbase      = min(ivec3(local), ivec3(side - 2));
-        f          = local - vec3(bbase);
-        int ax = int(uProbeBrickInfo.y + 0.5), ay = int(uProbeBrickInfo.z + 0.5);
-        borigin    = ivec3(brick % ax, (brick / ax) % ay, brick / (ax * ay)) * side;
-    }
     vec4  pr = vec4(0.0), pg = vec4(0.0), pb = vec4(0.0), ps = vec4(0.0);  // read between the eight by nearness alone
     vec3  cell   = 1.0 / max(uProbeCount - vec3(1.0), vec3(1.0));
     vec3  metres = vec3(uProbeInvSpan.x > 0.0 ? 1.0 / uProbeInvSpan.x : 0.0, uProbeInvSpan.y > 0.0 ? 1.0 / uProbeInvSpan.y : 0.0, uProbeInvSpan.z > 0.0 ? 1.0 / uProbeInvSpan.z : 0.0) * cell;
@@ -117,21 +99,10 @@ void probeEight(vec3 q, vec3 n, ivec3 base, vec3 f, int brick, out vec4 cr, out 
         vec3  t  = mix(vec3(1.0) - f, f, vec3(o));
         float wt = t.x * t.y * t.z;
         if (wt <= 0.0) continue;
-        vec4  r, gg, b, s;
-        vec3  at;
-        int   index;
-        if (brick >= 0) {
-            ivec3 bc = bbase + o;
-            ivec3 bt = borigin + bc;
-            r = probeBrickTexel(bt, 0), gg = probeBrickTexel(bt, 1), b = probeBrickTexel(bt, 2), s = world ? probeBrickTexel(bt, 3) : vec4(0.0);
-            at    = uProbeMin + (vec3(base) + vec3(bc) / float(side - 1)) * metres;
-            index = int(uProbeCount.x * uProbeCount.y * uProbeCount.z + 0.5) + brick * side * side * side + bc.x + side * (bc.y + side * bc.z);
-        } else {
-            ivec3 c = min(base + o, last);
-            r = probeTexel(c, 0), gg = probeTexel(c, 1), b = probeTexel(c, 2), s = world ? probeTexel(c, 3) : vec4(0.0);
-            at    = uProbeMin + vec3(c) * metres;
-            index = c.x + int(uProbeCount.x) * (c.y + int(uProbeCount.y) * c.z);
-        }
+        ivec3 c     = min(base + o, last);
+        vec4  r     = probeTexel(c, 0), gg = probeTexel(c, 1), b = probeTexel(c, 2), s = world ? probeTexel(c, 3) : vec4(0.0);
+        vec3  at    = uProbeMin + vec3(c) * metres;
+        int   index = c.x + int(uProbeCount.x) * (c.y + int(uProbeCount.y) * c.z);
         pr += wt * r, pg += wt * gg, pb += wt * b, ps += wt * s;
         if (!reach) continue;
         vec3  to    = q - at;
@@ -176,9 +147,7 @@ void probeEight(vec3 q, vec3 n, ivec3 base, vec3 f, int brick, out vec4 cr, out 
 
 // The probes' four numbers for each colour at worldPos, for a surface facing n (cs: a world
 // volume's sky numbers, else 0). Returns how far the volume covers the point: 1 inside, 0 a cell
-// outside. In a cell with a brick, the brick's probes; in the outer layer of the brick towards a
-// cell with none, going over to the grid's at the face (LightBake.cpp, BrickShare), so that both
-// sides read the same probes there.
+// outside.
 float probeCoefficients4(vec3 worldPos, vec3 n, out vec4 cr, out vec4 cg, out vec4 cb, out vec4 cs) {
     cr = cg = cb = cs = vec4(0.0);
     if (uProbeOn == 0) return 0.0;
@@ -192,31 +161,7 @@ float probeCoefficients4(vec3 worldPos, vec3 n, out vec4 cr, out vec4 cg, out ve
     ivec3 last = ivec3(uProbeCount) - ivec3(1);
     ivec3 base = min(ivec3(g), max(last - ivec3(1), ivec3(0)));
     vec3  f    = g - vec3(base);
-    int   side = int(uProbeBrickInfo.x + 0.5), brick = -1;
-    float share = 0.0;
-    if (side >= 2) {
-        float held = texelFetch(uProbeCells, base, 0).r;  // brick * 64 + the sides towards cells with none
-        if (held >= 0.0) {
-            int code = int(held + 0.5), bare = code & 63;
-            brick    = code >> 6;
-            float layer = float(side - 1);
-            share       = 1.0;
-            if ((bare & 1) != 0) share = min(share, f.x * layer);
-            if ((bare & 2) != 0) share = min(share, (1.0 - f.x) * layer);
-            if ((bare & 4) != 0) share = min(share, f.y * layer);
-            if ((bare & 8) != 0) share = min(share, (1.0 - f.y) * layer);
-            if ((bare & 16) != 0) share = min(share, f.z * layer);
-            if ((bare & 32) != 0) share = min(share, (1.0 - f.z) * layer);
-            share = clamp(share, 0.0, 1.0);
-            share = share * share * (3.0 - 2.0 * share);
-        }
-    }
-    if (share < 1.0) probeEight(q, n, base, f, -1, cr, cg, cb, cs);
-    if (share > 0.0) {
-        vec4 br, bg, bb, bs;
-        probeEight(q, n, base, f, brick, br, bg, bb, bs);
-        cr = mix(cr, br, share), cg = mix(cg, bg, share), cb = mix(cb, bb, share), cs = mix(cs, bs, share);
-    }
+    probeEight(q, n, base, f, cr, cg, cb, cs);
     return w;
 }
 float probeCoefficients(vec3 worldPos, vec3 n, out vec4 cr, out vec4 cg, out vec4 cb) {
@@ -247,14 +192,8 @@ vec3 probeLight(vec3 worldPos, vec3 n, vec3 skyLight) {
     return mix(skyLight, e * (1.0 / 3.14159265), w);
 }
 
-// Baked light on the mesh itself (a lightmap, LightBake.h): the light that falls on the surface
-// from everything but the sun's and the lamps' own rays, texel by texel. Where a mesh has it,
-// it takes the probes' place for that surface.
-#ifdef SE_BAKED  // (that material's baked light is the other kind: baked_light.glsl)
-bool bakedHere = false;  // this surface has it: model.frag adds it by itself, and nothing that stands still adds to it
-#else
-uniform int uHasLightmap;
-layout(binding = 23) uniform sampler2D uLightmap;
+#ifdef SE_BAKED
+bool bakedHere = false;  // this surface has baked light (baked_light.glsl): model.frag adds it by itself, and nothing that stands still adds to it
 #endif
 // -----------------------------------------------------------------------------
 // Local reflections: a room's own picture of itself (a cubemap made at one point
@@ -477,7 +416,7 @@ layout(binding = 30) uniform sampler2D uBounce;
 // open sky is lit by the sky's upper half alone and comes out near black. Zero: none.
 uniform vec3 uGroundBounce;
 uniform vec2 uBounceTexel;  // one over the picture's size (0: none)
-// The baked light (lightmap, probes) times xyz where w is 1 (SceneRenderer::SetBakedLightScale):
+// The baked light (surfaces, probes) times xyz where w is 1 (SceneRenderer::SetBakedLightScale):
 // light baked under one sun, dimmed and tinted as the day turns. 0 (not set): as baked.
 uniform vec4 uBakedScale;
 #include "local_gi.glsl"

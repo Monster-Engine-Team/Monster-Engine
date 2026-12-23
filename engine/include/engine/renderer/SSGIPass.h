@@ -23,7 +23,7 @@ struct SSGIConfig {
 // through the depth buffer; where one meets a surface, the light that surface sent out in the
 // last frame (the picture before the lens, reprojected) comes back along it. A surface whose
 // bounce is baked (G-buffer albedo alpha below 0.5) is not taken again: its bounce is in the
-// lightmap and the probes already. The light is kept as L1 spherical harmonics and read back
+// baked map and the probes already. The light is kept as L1 spherical harmonics and read back
 // with each pixel's own normal after a depth- and normal-aware blur.
 //
 // Output (GetRadianceTexture): irradiance / pi, so that diffuse colour x it is the light the

@@ -6,7 +6,7 @@ layout(location = 1) in vec3 a_Normal;
 layout(location = 2) in vec2 a_TexCoord;
 layout(location = 3) in vec3 a_Tangent;
 layout(location = 4) in vec3 a_Bitangent;
-layout(location = 5) in vec2 a_LightUV;   // where the mesh has baked light: its place in the lightmap (negative: none)
+layout(location = 5) in vec2 a_LightUV;   // where the mesh has baked light: its place in the map (negative: none)
 #ifdef SE_BAKED  // (a mesh that keeps its baked light at its vertices, a_LightUV -2: BakedLight.h)
 layout(location = 6) in vec4 a_BakedLight;
 layout(location = 7) in vec4 a_BakedLean0;

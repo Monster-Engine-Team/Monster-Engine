@@ -50,7 +50,7 @@ std::mutex&                               ForgottenLock() { static std::mutex m;
 std::vector<std::pair<int, uint32_t>>&    Forgotten() { static std::vector<std::pair<int, uint32_t>> v; return v; }
 
 // Where model.vert reads each of a vertex's attributes from: location 0 the position, 1 the
-// normal, 2 the uv, 3 the tangent, 4 the bitangent, 5 the lightmap's uv. (What comes after is baked
+// normal, 2 the uv, 3 the tangent, 4 the bitangent, 5 the baked light's uv. (What comes after is baked
 // light kept at the vertices, BakedLight.h: such a mesh is finer than a map's texels and is refused.)
 constexpr int kLocations = 6;
 constexpr ShaderDataType kTypes[kLocations] = {ShaderDataType::Float3, ShaderDataType::Float3, ShaderDataType::Float2,
@@ -369,7 +369,7 @@ void AutoClusters::HandOver(ClusterRenderer& clusters, bool all) {
                 if (Logging())
                     std::printf("## auto clusters: made a mesh of %llu triangles into %zu clusters, %zu levels, in %.1f ms%s\n",
                                 static_cast<unsigned long long>(j.triangles), b.mesh.Clusters.size(), b.mesh.Levels.size(), b.ms,
-                                sk ? " (skinned)" : b.lightUVs.empty() ? "" : " (lightmapped)");
+                                sk ? " (skinned)" : b.lightUVs.empty() ? "" : " (baked light)");
             }
         }
         jobs_.erase(jobs_.begin() + static_cast<std::ptrdiff_t>(i));

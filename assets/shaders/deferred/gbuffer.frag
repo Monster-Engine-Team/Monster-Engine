@@ -15,7 +15,7 @@ in vec3 v_Moved;
 uniform vec3 uEmissiveColor;
 uniform float uEmissiveFactor;
 uniform vec3  uBaseColor;  // the surface's own colour (linear; white where a texture gives it)
-uniform float uBaked;      // 1: its bounced light is baked (a lightmap): not taken again from the screen (bounce.frag)
+uniform float uBaked;      // 1: its bounced light is baked (BakedLight.h): not taken again from the screen (bounce.frag)
 uniform float uMirror;     // how much of a mirror it is (a smooth metal: 1): what it shows depends on where it is seen from
 
 #ifdef SE_CLUSTERS
