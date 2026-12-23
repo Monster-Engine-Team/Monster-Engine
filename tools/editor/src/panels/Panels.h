@@ -66,6 +66,12 @@ class ViewportPanel {
     void SavePicture(
         const std::filesystem::path& file) const;  // what it shows, as the project's picture
 
+    // What it shows: RGBA, the bottom row first.
+    bool Pixels(std::vector<uint8_t>& rgba, int& width, int& height) const;
+    void Look(const se::Vector3& from, const se::Vector3& at) {
+        camera_.Look(from, at);
+    }
+
     bool Focused() const {
         return focused_;
     }
@@ -165,13 +171,18 @@ class ConsolePanel {
     ~ConsolePanel();
     void Draw();
 
-   private:
     struct Row {
         int         level = 0;  // 0 info, 1 warning, 2 error
         std::string time, text;
+        uint64_t    number = 0;  // 1 for the first ever
     };
+    const std::deque<Row>& Rows();  // up to now
+    uint64_t               Last() const {
+        return last_;
+    }
     void Run(const std::string& command);
 
+   private:
     // Written by the log from any thread.
     struct Incoming {
         std::mutex       lock;
@@ -180,6 +191,7 @@ class ConsolePanel {
     std::shared_ptr<Incoming> incoming_ = std::make_shared<Incoming>();
     std::shared_ptr<void>     sink_;
     std::deque<Row>           rows_;
+    uint64_t                  last_     = 0;
     int                       count_[3] = {};
     bool                      show_[3]  = {true, true, true};
     std::string               filter_, command_;

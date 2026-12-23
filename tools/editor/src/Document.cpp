@@ -38,11 +38,16 @@ void Document::Show() {
     se::Application::Get().SetActiveScene(&Scene());
 }
 
+void Document::Edit(std::unique_ptr<se::Scene> scene) {
+    selected_   = {};
+    edit_       = std::move(scene);
+    editNumber_ = ++lastNumber_;
+    Show();
+}
+
 void Document::Reset(std::unique_ptr<se::Scene> scene) {
     Stop();
-    selected_ = {};
-    edit_     = std::move(scene);
-    Show();
+    Edit(std::move(scene));
     touched_ = false;
     history_.assign(1, Take());
     at_    = 0;
@@ -161,10 +166,8 @@ void Document::Restore(const Snapshot& snapshot) {
         SE_LOG_ERROR("Cannot go back to that state: {}", error);
         return;
     }
-    edit_ = std::move(scene);
-    selected_ =
-        snapshot.selected > 0 ? order[static_cast<size_t>(snapshot.selected) - 1] : se::Entity();
-    Show();
+    Edit(std::move(scene));
+    if (snapshot.selected > 0) selected_ = order[static_cast<size_t>(snapshot.selected) - 1];
 }
 
 void Document::Undo() {
@@ -248,6 +251,7 @@ void Document::Play() {
     }
     history_[at_].selected = now.selected;
     play_                  = std::move(scene);
+    playNumber_            = ++lastNumber_;
     selected_ = now.selected > 0 ? order[static_cast<size_t>(now.selected) - 1] : se::Entity();
     paused_ = step_ = false;
     se::Logger()->info("Playing '{}'", Name());
@@ -280,10 +284,8 @@ void Document::Update(float dt) {
 void Document::LetGo() {
     Stop();
     Commit();
-    letGo_    = Take();
-    selected_ = {};
-    edit_     = EditScene();
-    Show();
+    letGo_ = Take();
+    Edit(EditScene());
 }
 
 void Document::TakeBack() {

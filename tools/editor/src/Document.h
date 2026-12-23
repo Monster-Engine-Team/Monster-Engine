@@ -22,6 +22,12 @@ class Document {
         return play_ ? *play_ : *edit_;
     }
 
+    // Another number each time another scene takes its place: after an undo, a file opened, Play.
+    // Entities of the one before are gone.
+    uint32_t Number() const {
+        return play_ ? playNumber_ : editNumber_;
+    }
+
     // ---- file
     void                         New();
     bool                         Open(const std::filesystem::path& path,
@@ -87,7 +93,10 @@ class Document {
     void     Reset(std::unique_ptr<se::Scene> scene);  // a scene with no past
     void     Show();
 
+    void Edit(std::unique_ptr<se::Scene> scene);
+
     std::unique_ptr<se::Scene> edit_, play_;
+    uint32_t                   editNumber_ = 0, playNumber_ = 0, lastNumber_ = 0;
     std::filesystem::path      path_;
     se::Entity                 selected_;
     std::vector<Snapshot>      history_;  // history_[at_] is the scene as it is, unless touched_

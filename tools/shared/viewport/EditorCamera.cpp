@@ -58,6 +58,17 @@ void EditorCamera::OnMouseScroll(float delta) {
     camera_.SetPosition(position);
 }
 
+void EditorCamera::Look(const Vector3& from, const Vector3& at) {
+    const Vector3 way = at - from;
+    const float   length = glm::length(way);
+    camera_.SetPosition(from);
+    if (length < 0.001f) return;
+    if (std::abs(way.x) + std::abs(way.z) > 0.0001f) yaw_ = glm::degrees(std::atan2(way.z, way.x));
+    pitch_ = std::clamp(glm::degrees(std::asin(way.y / length)), minPitch_, maxPitch_);
+    camera_.SetYaw(yaw_);
+    camera_.SetPitch(pitch_);
+}
+
 void EditorCamera::FocusOnPoint(const Vector3& point) {
     // Calculate direction from camera to point
     Vector3 cameraPos = camera_.GetPosition();

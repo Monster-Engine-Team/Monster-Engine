@@ -9,6 +9,7 @@
 #include "Editor.h"
 #include "engine/Layer.h"
 #include "panels/Panels.h"
+#include "remote/Remote.h"
 
 namespace mst {
 
@@ -35,6 +36,7 @@ class EditorLayer : public se::Layer {
     void IfSaved(std::function<void()> then);  // asks about unsaved changes first
     bool Save();
     bool SaveAs();
+    bool SaveTo(const std::filesystem::path& path, std::string* error);
     void Play();
     void Quit();
 
@@ -45,6 +47,7 @@ class EditorLayer : public se::Layer {
     ViewportPanel                 viewport_;
     InterfacePanel                interface_;
     ContentPanel                  content_;
+    std::unique_ptr<Remote>       remote_;
 
     std::function<void()> afterQuestion_;
     bool        ask_ = false, about_ = false, resetLayout_ = false, focusViewport_ = false;

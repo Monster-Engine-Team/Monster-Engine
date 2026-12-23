@@ -432,15 +432,22 @@ void ViewportPanel::Controls(Editor& editor) {
     ImGui::PopStyleVar();
 }
 
-void ViewportPanel::SavePicture(const std::filesystem::path& file) const {
-    if (!target_) return;
-    const int width  = static_cast<int>(target_->GetWidth()),
-              height = static_cast<int>(target_->GetHeight());
-    std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
+bool ViewportPanel::Pixels(std::vector<uint8_t>& rgba, int& width, int& height) const {
+    if (!target_) return false;
+    width  = static_cast<int>(target_->GetWidth());
+    height = static_cast<int>(target_->GetHeight());
+    rgba.resize(static_cast<size_t>(width) * height * 4);
     target_->Bind();
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
     target_->Unbind();
+    return true;
+}
+
+void ViewportPanel::SavePicture(const std::filesystem::path& file) const {
+    std::vector<uint8_t> pixels;
+    int                  width = 0, height = 0;
+    if (!Pixels(pixels, width, height)) return;
     if (!mst::SavePicture(file, pixels, width, height, 320, 180))
         SE_LOG_WARN("Cannot write {}", ToUtf8(file));
 }

@@ -234,8 +234,13 @@ bool StartProgram(const fs::path& program, const std::vector<std::string>& args,
     std::wstring        line = CommandLine(all);
     STARTUPINFOW        startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                        nullptr, nullptr, &startup, &process)) {
+    // Out of the job this program may be in, if it can: else it would end with it.
+    const auto start = [&](DWORD flags) {
+        std::wstring own = line;  // (CreateProcess may write in it)
+        return CreateProcessW(program.c_str(), own.data(), nullptr, nullptr, FALSE,
+                              CREATE_NO_WINDOW | flags, nullptr, nullptr, &startup, &process) != 0;
+    };
+    if (!start(CREATE_BREAKAWAY_FROM_JOB) && !start(0)) {
         if (error) *error = LastError();
         return false;
     }

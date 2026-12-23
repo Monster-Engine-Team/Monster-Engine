@@ -295,32 +295,40 @@ void HierarchyPanel::Draw(Editor& editor) {
     ImGui::End();
 }
 
-void CreateMenu(Editor& editor) {
-    const auto item = [&](const char* label, ui::Icon icon, const char* component,
-                          const char* mesh = "") {
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        if (ImGui::MenuItem((std::string("      ") + label).c_str()))
-            editor.next = [&editor, label = std::string(label), component = std::string(component),
-                           mesh = std::string(mesh)] { editor.Create(label, component, mesh); };
-        ui::DrawIcon(ImGui::GetWindowDrawList(), icon, {at.x + ui::Em(0.6f), at.y + ui::Em(0.5f)},
-                     ui::Em(), ImGui::GetColorU32(se::theme::TextMuted));
+const std::vector<EntityKind>& KindsOfEntity() {
+    static const std::vector<EntityKind> kinds = {
+        {"Empty", ui::Icon::Empty, "", ""},
+        {"Cube", ui::Icon::Cube, "MeshRenderer", "Cube"},
+        {"Sphere", ui::Icon::Cube, "MeshRenderer", "Sphere"},
+        {"Capsule", ui::Icon::Cube, "MeshRenderer", "Capsule"},
+        {"Cylinder", ui::Icon::Cube, "MeshRenderer", "Cylinder"},
+        {"Plane", ui::Icon::Cube, "MeshRenderer", "Plane"},
+        {"Directional Light", ui::Icon::Light, "DirectionalLight", ""},
+        {"Sky", ui::Icon::Globe, "Sky", ""},
+        {"Camera", ui::Icon::Camera, "Camera", ""},
+        {"Character", ui::Icon::Person, "Character", ""},
     };
-    item("Empty", ui::Icon::Empty, "");
-    if (ImGui::BeginMenu("      UI")) {
-        CreateUIMenu(editor);
-        ImGui::EndMenu();
+    return kinds;
+}
+
+void CreateMenu(Editor& editor) {
+    std::string component;  // of the entry before: a line between two sorts
+    for (const EntityKind& kind : KindsOfEntity()) {
+        if (kind.component != component && component != "DirectionalLight" && component != "Sky" &&
+            component != "Camera")
+            ImGui::Separator();
+        component       = kind.component;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        if (ImGui::MenuItem((std::string("      ") + kind.name).c_str()))
+            editor.next = [&editor, kind] { editor.Create(kind.name, kind.component, kind.mesh); };
+        ui::DrawIcon(ImGui::GetWindowDrawList(), kind.icon,
+                     {at.x + ui::Em(0.6f), at.y + ui::Em(0.5f)}, ui::Em(),
+                     ImGui::GetColorU32(se::theme::TextMuted));
+        if (component.empty() && ImGui::BeginMenu("      UI")) {
+            CreateUIMenu(editor);
+            ImGui::EndMenu();
+        }
     }
-    ImGui::Separator();
-    item("Cube", ui::Icon::Cube, "MeshRenderer", "Cube");
-    item("Sphere", ui::Icon::Cube, "MeshRenderer", "Sphere");
-    item("Capsule", ui::Icon::Cube, "MeshRenderer", "Capsule");
-    item("Cylinder", ui::Icon::Cube, "MeshRenderer", "Cylinder");
-    item("Plane", ui::Icon::Cube, "MeshRenderer", "Plane");
-    ImGui::Separator();
-    item("Directional Light", ui::Icon::Light, "DirectionalLight");
-    item("Sky", ui::Icon::Globe, "Sky");
-    item("Camera", ui::Icon::Camera, "Camera");
-    item("Character", ui::Icon::Person, "Character");
 }
 
 }  // namespace mst

@@ -8,8 +8,9 @@ The other three editors take `--project <folder>` to work in a [project](core/Pr
 
 | Target | What it edits | Files |
 |--------|---------------|-------|
-| `monster_hub` | The list of projects; makes new ones. | `.mstproj` |
+| `monster_hub` | The list of projects; makes new ones. `--new <name> --template <name> --in <folder>` makes one without a window. | `.mstproj` |
 | `monster_editor` | Scenes of a project, with its game code. | `.mstscene` |
+| `monster_mcp` | What the editor does, for an [MCP client](Mcp.md). | |
 | `map_editor` | Levels: place meshes and models, materials, colliders, sun, player start. | `.mstmap`, `.mstmat` |
 | `ui_editor` | RmlUi screens. | `.rml`, `.rcss` |
 | `animation_editor` | Animator assets: states, clips, transitions. | `.json` |

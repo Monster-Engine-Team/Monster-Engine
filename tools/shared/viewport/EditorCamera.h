@@ -28,6 +28,7 @@ class EditorCamera {
 
     void FocusOnPoint(const Vector3& point);
     void SetOrbitDistance(float distance);
+    void Look(const Vector3& from, const Vector3& at);
 
     // Movement methods for WASD control
     void MoveForward(float delta);

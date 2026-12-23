@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "Platform.h"
 #include "engine/core/GameModule.h"
@@ -32,6 +33,11 @@ class GameCode {
         return status_;
     }
 
+    // Of the last build.
+    const std::vector<std::string>& Errors() const {
+        return errors_;
+    }
+
     void LoadAtStart() {  // the DLL of the last build, before a scene is open; without one, builds
         Load(false);
     }
@@ -49,10 +55,11 @@ class GameCode {
     void Run(Step step);
     void Swap(Document& document);
 
-    se::GameModule module_;
-    Command        command_;
-    Step           step_   = Step::None;
-    std::string    status_ = "No game code";
+    se::GameModule           module_;
+    Command                  command_;
+    Step                     step_   = Step::None;
+    std::string              status_ = "No game code";
+    std::vector<std::string> errors_;
 };
 
 }  // namespace mst

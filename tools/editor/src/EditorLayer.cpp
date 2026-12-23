@@ -57,6 +57,10 @@ void EditorLayer::OnAttach() {
         });
     };
 
+    editor_->saveScene = [this](const fs::path& path, std::string* error) {
+        return SaveTo(path, error);
+    };
+
     const std::string start = se::Project::Info().startScene;
     std::error_code   ec;
     std::string       error;
@@ -74,9 +78,12 @@ void EditorLayer::OnAttach() {
         !se::Project::SetStartScene(se::Project::Info().startScene, &error))
         SE_LOG_ERROR("{}", error);
     se::Logger()->info("Project '{}' open", se::Project::Info().name);
+    remote_ = std::make_unique<Remote>(*editor_, viewport_, interface_, *console_);
+    if (Remote::Wanted()) remote_->Start();
 }
 
 void EditorLayer::OnDetach() {
+    remote_.reset();
     // The scenes go while the game's code is still there.
     if (editor_) editor_->extensions.Unload(), editor_->document.LetGo();
     editor_.reset();
@@ -91,6 +98,7 @@ void EditorLayer::OnUpdate(float dt) {
     active_ = active;
     editor_->game.Update(editor_->document);
     if (auto next = std::exchange(editor_->next, nullptr)) next();
+    remote_->Update();
     Title();
     // The game hears the keys only while its picture has the focus.
     auto&      input      = se::InputManager::Get();
@@ -128,16 +136,22 @@ void EditorLayer::IfSaved(std::function<void()> then) {
     };
 }
 
+bool EditorLayer::SaveTo(const fs::path& path, std::string* error) {
+    if (!editor_->document.Save(path, error)) return false;
+    std::string why;
+    if (se::Project::Info().startScene.empty() && !se::Project::SetStartScene(ToUtf8(path), &why))
+        SE_LOG_ERROR("{}", why);
+    viewport_.SavePicture(ThumbnailOf(se::Project::Root()));
+    se::Logger()->info("Saved {}", ToUtf8(path));
+    return true;
+}
+
 bool EditorLayer::Save() {
     if (editor_->document.Path().empty()) return SaveAs();
     std::string error;
-    if (!editor_->document.Save(editor_->document.Path(), &error)) {
-        SE_LOG_ERROR("{}", error);
-        return false;
-    }
-    viewport_.SavePicture(ThumbnailOf(se::Project::Root()));
-    se::Logger()->info("Saved {}", ToUtf8(editor_->document.Path()));
-    return true;
+    if (SaveTo(editor_->document.Path(), &error)) return true;
+    SE_LOG_ERROR("{}", error);
+    return false;
 }
 
 bool EditorLayer::SaveAs() {
@@ -154,16 +168,9 @@ bool EditorLayer::SaveAs() {
         return false;
     }
     std::string error;
-    if (!editor_->document.Save(inside, &error)) {
-        SE_LOG_ERROR("{}", error);
-        return false;
-    }
-    if (se::Project::Info().startScene.empty() &&
-        !se::Project::SetStartScene(ToUtf8(inside), &error))
-        SE_LOG_ERROR("{}", error);
-    viewport_.SavePicture(ThumbnailOf(se::Project::Root()));
-    se::Logger()->info("Saved {}", ToUtf8(inside));
-    return true;
+    if (SaveTo(inside, &error)) return true;
+    SE_LOG_ERROR("{}", error);
+    return false;
 }
 
 void EditorLayer::Quit() {
@@ -255,6 +262,16 @@ void EditorLayer::Menus() {
                             GameCode::Supported() && e.game.HasSource() && !e.game.Building()))
             e.game.Build();
         if (ImGui::MenuItem("Show the project's folder")) ShowInFolder(se::Project::Root());
+        ImGui::Separator();
+        if (ImGui::MenuItem("MCP server", nullptr, remote_->Running())) {
+            remote_->Running() ? remote_->Stop() : remote_->Start();
+            Remote::Want(remote_->Running());
+        }
+        ui::Tip("Lets an MCP client of yours work in this editor");
+        if (ImGui::MenuItem("Copy MCP setup")) {
+            ImGui::SetClipboardText(Remote::Setup().c_str());
+            se::Logger()->info("Copied: paste it in the MCP client's configuration");
+        }
         e.extensions.MenuEntries("Tools");
         ImGui::EndMenu();
     }

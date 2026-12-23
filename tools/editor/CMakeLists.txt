@@ -26,7 +26,22 @@ target_compile_definitions(monster_editor PRIVATE
         MST_GENERATOR="${CMAKE_GENERATOR}"
         MST_PLATFORM="${CMAKE_GENERATOR_PLATFORM}"
         MST_TOOLSET="${CMAKE_GENERATOR_TOOLSET}"
-        MST_SDK="${CMAKE_BINARY_DIR}/sdk")
+        MST_SDK="${CMAKE_BINARY_DIR}/sdk"
+        MST_ENGINE_SOURCE="${CMAKE_SOURCE_DIR}")
+
+# The MCP server: a program of its own, without the engine's library.
+file(GLOB MCP_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/mcp/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/mcp/*.h)
+add_executable(monster_mcp ${MCP_SOURCES} ${SHARED_DIR}/Pipe.cpp ${SHARED_DIR}/Platform.cpp ${SHARED_DIR}/ProjectList.cpp)
+target_include_directories(monster_mcp PRIVATE mcp ${SHARED_DIR} ${CMAKE_SOURCE_DIR}/engine/include
+        ${CMAKE_SOURCE_DIR}/engine/third_party/assimp/contrib/rapidjson/include)
+if (MSVC)
+    set_property(TARGET monster_mcp PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+    target_compile_options(monster_mcp PRIVATE /utf-8 /EHsc)
+endif ()
+if (WIN32)
+    target_link_libraries(monster_mcp PRIVATE shell32 ole32 advapi32)
+endif ()
+add_dependencies(monster_editor monster_mcp)
 
 foreach (target monster_editor monster_hub)
     target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/engine/third_party/glfw/deps)  # stb_image_write.h
@@ -35,7 +50,7 @@ foreach (target monster_editor monster_hub)
         target_compile_options(${target} PRIVATE /utf-8)
     endif ()
     if (WIN32)
-        target_link_libraries(${target} PRIVATE shell32 ole32)
+        target_link_libraries(${target} PRIVATE shell32 ole32 advapi32)
     endif ()
     se_copy_engine_dlls(${target})
 endforeach ()

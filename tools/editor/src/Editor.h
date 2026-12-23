@@ -39,6 +39,8 @@ struct Editor {
 
     // Opens a scene, asking about unsaved changes first.
     std::function<void(const std::filesystem::path&)> openScene;
+    // Writes the scene to a file of the project, and its picture.
+    std::function<bool(const std::filesystem::path&, std::string* error)> saveScene;
 
     // Adds an entity where the viewport looks, and selects it.
     se::Entity Create(const std::string& name, const std::string& component = "",
@@ -48,6 +50,15 @@ struct Editor {
 
     se::Vector3 newEntityAt{0.0f};
 };
+
+// What the Create menu makes, the game's interface aside.
+struct EntityKind {
+    const char* name;
+    ui::Icon    icon;
+    const char* component;
+    const char* mesh;
+};
+const std::vector<EntityKind>& KindsOfEntity();
 
 // The entries of the Create menu; carried out by editor.next.
 void CreateMenu(Editor& editor);

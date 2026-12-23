@@ -55,16 +55,22 @@ void ConsolePanel::Run(const std::string& command) {
         se::Logger()->info("{}", line);
 }
 
-void ConsolePanel::Draw() {
+const std::deque<ConsolePanel::Row>& ConsolePanel::Rows() {
     {
         std::scoped_lock hold(incoming_->lock);
         for (auto& row : incoming_->rows) {
             ++count_[row.level];
+            row.number = ++last_;
             rows_.push_back(std::move(row));
         }
         incoming_->rows.clear();
     }
     while (rows_.size() > kMaxRows) --count_[rows_.front().level], rows_.pop_front();
+    return rows_;
+}
+
+void ConsolePanel::Draw() {
+    Rows();
 
     if (!ImGui::Begin("Console")) {
         ImGui::End();

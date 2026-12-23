@@ -44,6 +44,7 @@ void GameCode::Load(bool built) {
         // (a new project, or one just cloned; after a build, one that makes no such file)
         if (built) {
             status_ = "Game code not found";
+            errors_.push_back("the build did not make " + ToUtf8(Library()));
             SE_LOG_ERROR("The build did not make {}", ToUtf8(Library()));
         } else {
             Build();
@@ -58,12 +59,14 @@ void GameCode::Load(bool built) {
         se::Logger()->info("Game code loaded");
         if (this->loaded) this->loaded(module_);
     } else {
+        errors_.push_back(error);
         SE_LOG_ERROR("Game code: {}", error);
     }
 }
 
 void GameCode::Build() {
     if (Building() || !Supported() || !HasSource()) return;
+    errors_.clear();
     se::Logger()->info("Building the game code ({})", MST_CONFIG);
     Run(Step::Configure);
 }
@@ -91,6 +94,7 @@ void GameCode::Run(Step step) {
     }
     std::string error;
     if (!command_.Start(args, se::Project::Root(), &error)) {
+        errors_.push_back("cannot run " MST_CMAKE ": " + error);
         SE_LOG_ERROR("Cannot run {}: {}", MST_CMAKE, error);
         step_   = Step::None;
         status_ = "Build failed";
@@ -107,6 +111,7 @@ void GameCode::Update(Document& document) {
         if (line.find("error") != std::string::npos &&
             (line.find(": error") != std::string::npos ||
              line.find(": fatal error") != std::string::npos || line.starts_with("CMake Error"))) {
+            errors_.push_back(line);
             SE_LOG_ERROR("{}", line);
         } else if (line.find(": warning") != std::string::npos) {
             SE_LOG_WARN("{}", line);
@@ -118,6 +123,7 @@ void GameCode::Update(Document& document) {
     if (command_.ExitCode() != 0) {
         step_   = Step::None;
         status_ = "Build failed";
+        if (errors_.empty()) errors_.push_back("see the Console");
         SE_LOG_ERROR("The game code did not build; {}",
                      Loaded() ? "the one loaded stays" : "none is loaded");
     } else if (step_ == Step::Configure) {
