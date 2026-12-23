@@ -1,0 +1,32 @@
+#pragma once
+// Rays against the scene's triangles, on the processor. No gap between two triangles that share an
+// edge. The atlas uses it; the tracer on the graphics card has its own.
+#include <cstdint>
+#include <memory>
+
+#include "engine/lightbake/Scene.h"
+
+namespace se::bake {
+
+struct Hit {
+    double   distance = 0.0;
+    uint32_t mesh = 0, triangle = 0;  // the triangle's number inside its mesh
+    float    u = 0.0f, v = 0.0f;      // weights of its second and third corners
+    bool     back = false;            // met from behind
+};
+
+class Bvh {
+   public:
+    explicit Bvh(const Scene& scene);  // keeps a reference: the scene has to outlive it
+    ~Bvh();
+
+    // Cut-out materials let a ray through where their texture is empty. `direction` has length 1.
+    bool Closest(const glm::dvec3& from, const glm::dvec3& direction, double nearest, double farthest, Hit& hit) const;
+    bool Blocked(const glm::dvec3& from, const glm::dvec3& direction, double nearest, double farthest) const;
+
+   private:
+    struct Data;
+    std::unique_ptr<Data> data_;
+};
+
+}  // namespace se::bake

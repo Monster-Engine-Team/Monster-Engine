@@ -7,7 +7,7 @@
 | `engine/include/engine/<module>` | Public headers. Include as `"engine/<module>/X.h"`. |
 | `engine/src/<module>` | Sources, same layout as the headers. |
 | `engine/src/gfx/vkgl` | Vulkan backend (OpenGL calls run on Vulkan). |
-| `engine/third_party` | Bullet, EnTT, GLFW, ImGui, assimp, OpenAL Soft, RmlUi, METIS, meshoptimizer... |
+| `engine/third_party` | Bullet, EnTT, GLFW, ImGui, assimp, OpenAL Soft, RmlUi, METIS, meshoptimizer, xatlas... |
 | `engine/tools/lod_tool` | `se_lod_tool`, level-of-detail report for a model file. |
 | `libs/mmath` | Math library. |
 | `assets` | Shaders, fonts, models, textures, maps. Copied next to each app at build. |
@@ -15,7 +15,7 @@
 | `tools` | Editors: `map_editor`, `ui_editor`, `animation_editor`. |
 | `docs` | This wiki's source. `docs/planning` and `docs/notes` stay out of the wiki. |
 
-Everything sits in namespace `se`. Sub-namespaces: `se::anim`, `se::nav`, `se::ai`, `se::ui`.
+Everything sits in namespace `se`. Sub-namespaces: `se::anim`, `se::nav`, `se::ai`, `se::ui`, `se::bake`.
 
 ## Modules
 
@@ -25,6 +25,7 @@ Everything sits in namespace `se`. Sub-namespaces: `se::anim`, `se::nav`, `se::a
 | `input`, `events`, `console` | Keys, mouse, gamepad, event bus, dev console | [Input](core/Input.md), [Events](core/Events.md), [Console](core/Console.md) |
 | `ecs` | Scene, entities, components, render system | [Scene](ecs/Scene.md) |
 | `renderer`, `gfx` | Deferred PBR renderer, passes, LOD, backends | [Renderer](renderer/Renderer.md) |
+| `lightbake` | Light worked out before the program runs, a library of its own | [Light bake](LightBake.md) |
 | `animation` | Skinned models, clips, blend spaces, layers, IK | [Animation](systems/Animation.md) |
 | `physics` | Bullet world, rigidbodies, raycasts, rope, waves | [Physics](systems/Physics.md) |
 | `audio` | 3D sound, reverb, acoustic probes | [Audio](systems/Audio.md) |

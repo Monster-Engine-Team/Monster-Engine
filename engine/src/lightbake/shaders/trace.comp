@@ -1,0 +1,231 @@
+#version 460
+// What arrives at each range: one invocation follows one run of paths, one after the other.
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+#include "shared.h"
+
+layout(local_size_x = 64) in;
+layout(push_constant, scalar) uniform Push {
+    TraceStep push;
+};
+#define scene push.scene
+#include "numbers.glsl"
+#include "scene.glsl"
+
+// Each surface of a path uses its numbers for these.
+const uint kPlace = 0, kTurn = 1, kBulb = 2, kBulbAt = 3, kSunAt = 4, kGlower = 5, kGlowerAt = 6, kSkyAt = 7, kStop = 8, kUses = 16;
+
+vec3  light;
+vec3  radiance[9];
+float inside;
+uint  broken = 0;
+
+bool Finite(vec3 v) {  // by the bits: a comparison may be compiled as if there were nothing else
+    return all(lessThan(floatBitsToUint(v) & 0x7f800000u, uvec3(0x7f800000u)));
+}
+
+void Arrive(vec3 normal, vec3 d, vec3 what) {
+    light += what * (max(dot(normal, d), 0.0) / kPi);
+    radiance[0] += what * 0.28209479;
+    radiance[1] += what * (0.48860251 * d.y);
+    radiance[2] += what * (0.48860251 * d.z);
+    radiance[3] += what * (0.48860251 * d.x);
+    radiance[4] += what * (1.09254843 * d.x * d.y);
+    radiance[5] += what * (1.09254843 * d.y * d.z);
+    radiance[6] += what * (0.31539157 * (3.0 * d.z * d.z - 1.0));
+    radiance[7] += what * (1.09254843 * d.x * d.z);
+    radiance[8] += what * (0.54627422 * (d.x * d.x - d.y * d.y));
+}
+
+// The path's own way of picking a direction. The first one also has to serve the harmonics, whose
+// weight does not fall off with the cosine: half of the directions are even over the half sphere.
+float TurnDensity(Point p, bool first, vec3 d) {
+    const float cosine = max(dot(p.normal, d), 0.0) / kPi;
+    return first ? 0.5 * cosine + 0.25 / kPi : cosine;
+}
+
+vec3 Turn(Point p, bool first, vec2 u) {
+    vec3 axis   = p.normal;
+    bool cosine = true;
+    if (first) {
+        cosine = u.x < 0.5;
+        u.x    = cosine ? 2.0 * u.x : 2.0 * u.x - 1.0;
+        if (!cosine) axis = p.face;
+    }
+    const float up = cosine ? sqrt(1.0 - u.x) : 1.0 - u.x, r = sqrt(max(0.0, 1.0 - up * up)), turn = 2.0 * kPi * u.y;
+    return AroundNormal(axis, vec3(r * cos(turn), r * sin(turn), up));
+}
+
+// What a map has of the light where the ray met something.
+bool Recalled(Met met, out vec3 what) {
+    Known      known = push.known.known;
+    const uint  first = met.triangle * 3;
+    const vec3  w     = vec3(1.0 - met.weights.x - met.weights.y, met.weights);
+    const vec3  a = known.corners.at[first], at = a * w.x + known.corners.at[first + 1] * w.y + known.corners.at[first + 2] * w.z;
+    what = at;
+    if (a.z >= 0.0) return true;
+    if (a.z < -1.5) return false;
+    const uvec2 texel = min(uvec2(max(at.xy, vec2(0.0)) * vec2(known.width, known.height)), uvec2(known.width - 1, known.height - 1));
+    const vec4  there = known.texels.at[texel.y * known.width + texel.x];
+    what = there.rgb;
+    return there.a > 0.0;
+}
+
+float PowerWeight(float mine, float other) {
+    const float share = other / mine;
+    return 1.0 / (1.0 + share * share);
+}
+
+// One lamp, picked by about how much of its light would get here.
+bool PickBulb(Point p, bool first, float u, out uint picked, out float chance) {
+    float all = 0.0;
+    chance    = 0.0;
+    for (uint i = 0; i < scene.world.bulbCount; ++i) {
+        const Bulb  bulb = scene.world.bulbs.at[i];
+        const vec3  to   = bulb.at - p.at;
+        const float d2 = dot(to, to), d = sqrt(d2), sine = min(bulb.radius / d, 1.0);
+        if (dot(p.face, to) / d + sine <= 0.0) continue;
+        float cosine = clamp(dot(p.normal, to) / d + sine, 0.0, 1.0);
+        if (first) cosine = 0.5 * cosine + 0.25;
+        const float weight = Luminance(bulb.radiance) * sine * sine * cosine * BulbShare(bulb, p.at, d);
+        if (!(weight > 0.0)) continue;
+        all += weight;
+        const float mine = weight / all;
+        if (u < mine) {
+            picked = i;
+            chance = weight;
+            u /= mine;
+        } else
+            u = (u - mine) / (1.0 - mine);
+    }
+    chance = all > 0.0 ? chance / all : 0.0;
+    return chance > 0.0;
+}
+
+void main() {
+    if (gl_GlobalInvocationID.x >= push.slots) return;
+    const uint slot = push.firstSlot + gl_GlobalInvocationID.x, range = push.working.at[slot / push.batches], batch = slot % push.batches;
+    const Span span = push.spans.at[range];
+    Run        run;
+    run.key = Mix(Mix(push.seed, push.firstRange + range), batch);
+
+    // Each path is added to all those before it, not to those of this step: how many a step takes is a matter
+    // of time, and the sum would round one way today and another tomorrow.
+    const uint at = range * push.batches + batch;
+    light         = push.sums.at[at].light;
+    inside        = push.sums.at[at].inside;
+    for (int i = 0; i < 9; ++i) radiance[i] = push.sums.at[at].radiance[i];
+
+    const bool plain = push.plain != 0;
+    const bool lamps = (push.take & kTakeLamps) != 0, sky = (push.take & kTakeSky) != 0, surfaces = (push.take & kTakeSurfaces) != 0;
+    Point p;
+    vec3  startNormal, startDirection, through, gathered;
+    float startDensity;
+    bool  sound;
+    uint  depth = 0;
+    run.path    = push.firstPath;
+    const uint end = push.firstPath + push.paths;
+
+    // One surface of one path a turn, so that lanes whose paths are short take up new ones.
+    while (run.path < end) {
+        const bool first = depth == 0, last = depth >= push.bounces;
+        const uint use   = depth * kUses;
+        if (first) {
+            const uint which = min(uint(Number(run, kPlace) * float(span.count)), span.count - 1);
+            const Spot spot  = push.spots.at[span.first + which];
+            p.normal         = spot.normal;
+            p.face           = spot.face;
+            p.at             = spot.at + spot.face * Clearance(spot.at);
+            startNormal      = p.normal;
+            startDensity     = 0.0;
+            sound            = true;
+            startDirection   = vec3(0.0);
+            through          = vec3(1.0);
+            gathered         = vec3(0.0);
+        }
+
+        for (int source = plain ? 2 : 0; source < 4; ++source) {
+            Beam  beam;
+            float weight = 1.0;
+            bool  there  = false;
+            if (first && (source == 0 ? !sky : source == 1 ? !surfaces : !lamps)) continue;
+            if (source == 0) {
+                there = FromSky(Numbers(run, use + kSkyAt), beam);
+            } else if (source == 1) {
+                there = FromGlower(p.at, Number(run, use + kGlower), Numbers(run, use + kGlowerAt), beam);
+            } else if (source == 2) {
+                there = FromSun(Numbers(run, use + kSunAt), beam);
+            } else {
+                uint  picked;
+                float chance;
+                if (PickBulb(p, first, Number(run, use + kBulb), picked, chance)) {
+                    there      = FromBulb(scene.world.bulbs.at[picked], p.at, Numbers(run, use + kBulbAt), beam);
+                    beam.light = beam.light / chance;
+                }
+            }
+            if (!there || dot(p.face, beam.direction) <= 0.0) continue;
+            const float cosine = dot(p.normal, beam.direction);
+            if (!first && cosine <= 0.0) continue;
+            if (source < 2 && !last) weight = PowerWeight(beam.density, TurnDensity(p, first, beam.direction));
+            if (!Clear(p.at, beam.direction, beam.reach)) continue;
+            if (first)
+                Arrive(p.normal, beam.direction, beam.light * weight);
+            else
+                gathered += through * beam.light * (weight * cosine / kPi);
+        }
+
+        bool       alive     = true;
+        const vec3 direction = Turn(p, first, Numbers(run, use + kTurn));
+        if (last || dot(p.face, direction) <= 0.0) {
+            alive = false;
+        } else {
+            const float density = TurnDensity(p, first, direction);
+            if (first) {
+                startDirection = direction;
+                startDensity   = density;
+            }
+            Met met;
+            if (!Nearest(p.at, direction, met)) {
+                if (scene.world.skyWidth != 0 && (sky || !first)) {
+                    const vec2 uv = SkyUv(direction);
+                    gathered += through * SkyAt(uv) * (plain ? 1.0 : PowerWeight(density, SkyDensity(uv, length(direction.xz))));
+                }
+                alive = false;
+            } else if (first && !surfaces) {
+                alive = false;
+            } else {
+                p     = PointOf(direction, met);
+                sound = sound && Finite(p.normal) && Finite(p.at);
+                if (first && met.back) inside += 0.5 / (kPi * density);
+                const Surface surface = scene.world.surfaces.at[scene.world.triangles.at[met.triangle].material];
+                if (surface.glow != vec3(0.0))
+                    gathered += through * surface.glow *
+                                (plain ? 1.0 : PowerWeight(density, GlowerDensity(surface.glow, met.distance * met.distance, abs(dot(p.face, direction)))));
+                through *= surface.albedo * TextureOf(met.triangle, met.weights).rgb;
+                const float stay = min(max(max(through.x, through.y), through.z), 0.95);
+                vec3        was;
+                if (push.recall != 0 && !met.back && met.distance > push.known.known.nearest && Recalled(met, was)) {
+                    gathered += through * was;
+                    alive = false;
+                } else if (Number(run, use + kStop) >= stay)
+                    alive = false;
+                else
+                    through /= stay;
+                ++depth;
+            }
+        }
+        if (!alive) {
+            if (startDensity > 0.0) Arrive(startNormal, startDirection, gathered / startDensity);
+            if (!sound || !Finite(startDirection) || !Finite(gathered)) ++broken;
+            depth = 0;
+            ++run.path;
+        }
+    }
+
+    push.sums.at[at].light = light;
+    for (int i = 0; i < 9; ++i) push.sums.at[at].radiance[i] = radiance[i];
+    push.sums.at[at].inside = inside;
+    push.sums.at[at].paths += push.paths;
+    push.sums.at[at].rays += rays;
+    push.sums.at[at].broken += broken + (Finite(light) ? 0 : 1);
+}
