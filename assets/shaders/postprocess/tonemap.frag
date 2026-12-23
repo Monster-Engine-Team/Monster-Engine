@@ -73,7 +73,9 @@ vec3 Neutral(vec3 x) {
     return ((x * (a * x + c * b) + d * e) / (x * (a * x + b) + d * f)) - e / f;
 }
 
-// AgX (simplified version)
+// AgX: the stops from -12.47 to +4.03 round 1 laid over 0..1, then its contrast; the display's 2.2 taken
+// off again at the end, for the encoding below. (Without the stops a linear colour went through a curve
+// made for their logarithm: the shade all black.)
 vec3 AgXDefaultContrastApprox(vec3 x) {
     vec3 x2 = x * x;
     vec3 x4 = x2 * x2;
@@ -100,10 +102,10 @@ vec3 AgX(vec3 color) {
     );
     
     vec3 col = agxInsetMat * color;
-    col = clamp(col, 0.0, 1.0);
+    col = clamp((log2(max(col, vec3(1e-10))) + 12.47393) / 16.5, 0.0, 1.0);
     col = AgXDefaultContrastApprox(col);
     col = agxOutsetMat * col;
-    return clamp(col, 0.0, 1.0);
+    return pow(clamp(col, 0.0, 1.0), vec3(2.2));
 }
 
 // Uchimura 2017 ("HDR theory and practice", the Gran Turismo Sport curve): a toe (power c below
@@ -142,6 +144,70 @@ vec3 PbrNeutral(vec3 color) {
     return mix(color, vec3(newPeak), g);
 }
 
+// Film: the Academy's rendering (ACES 1.0) with a stock of its own, as Unreal's default. Its colours
+// are mixed in ACEScg, so that a strong light goes to white by way of a paler colour of its own rather
+// than to yellow, cyan or magenta. Its steps: strong bright colours made a little wider than sRGB
+// holds; blue kept from turning violet; the glow of saturated shade; reds drawn in; the curve on the
+// logarithm of each channel, 0.18 to 0.18; back to the screen's colours, blue put back.
+// The matrices are the published ones multiplied out (sRGB D65 to ACES by Bradford), columns first.
+const mat3 kToAcescg  = mat3(0.6131915, 0.0702069, 0.0206189, 0.3395121, 0.9163358, 0.1095673, 0.0473663, 0.0134500, 0.8696067);
+const mat3 kWider     = mat3(1.3701991, -0.0834471, -0.0257998, -0.3292051, 1.0971185, -0.0986568, -0.0636683, -0.0108619, 1.2039829);
+const mat3 kBlueIn    = mat3(0.9631836, 0.0, 0.0, 0.0, 0.8984765, 0.0, 0.0368164, 0.1015235, 1.0);
+const mat3 kToAces    = mat3(0.6954522, 0.0447946, -0.0055259, 0.1406787, 0.8596711, 0.0040252, 0.1638691, 0.0955343, 1.0015007);
+const mat3 kFromAces  = mat3(1.4514393, -0.0765538, 0.0083161, -0.2365107, 1.1762297, -0.0060324, -0.2149286, -0.0996759, 0.9977163);
+const mat3 kFilmOut   = mat3(1.7716613, -0.1353734, -0.0249505, -0.6976575, 1.2802354, -0.1447631, -0.0741376, -0.1448503, 1.1699533);
+const vec3 kAcescgLum = vec3(0.2722287, 0.6740818, 0.0536895);
+
+// The stock: the curve's slope in its straight part, how much of the height its toe and its shoulder
+// take, and how far over 1 the shoulder heads (what is brightest reaches white).
+const float kFilmSlope = 0.88, kFilmToe = 0.55, kFilmShoulder = 0.26, kFilmWhite = 0.04;
+
+vec3 FilmCurve(vec3 x) {
+    const float grey = -0.7447275;  // log10(0.18)
+    const float toe  = 1.0 - kFilmToe, shoulder = 1.0 + kFilmWhite - kFilmShoulder;
+    // Where the toe ends, for 0.18 to come out as it went in, and where the shoulder begins.
+    const float bend     = 0.18 / toe - 1.0;
+    const float toeEnds  = grey - 0.5 * log((1.0 + bend) / (1.0 - bend)) * toe / kFilmSlope;
+    const float lineUp   = toe / kFilmSlope - toeEnds;
+    const float shoulderBegins = kFilmShoulder / kFilmSlope - lineUp;
+
+    vec3 stops = log2(max(x, vec3(1e-10))) * 0.30103;
+    vec3 line  = kFilmSlope * (stops + lineUp);
+    vec3 low   = 2.0 * toe / (1.0 + exp(-2.0 * kFilmSlope / toe * (stops - toeEnds)));
+    vec3 high  = 1.0 + kFilmWhite - 2.0 * shoulder / (1.0 + exp(2.0 * kFilmSlope / shoulder * (stops - shoulderBegins)));
+    low  = mix(line, low, lessThan(stops, vec3(toeEnds)));
+    high = mix(line, high, greaterThan(stops, vec3(shoulderBegins)));
+    // (The two overlap with this stock: from one to the other between them.)
+    float from = min(toeEnds, shoulderBegins), to = max(toeEnds, shoulderBegins);
+    return mix(low, high, smoothstep(vec3(from), vec3(to), stops));
+}
+
+vec3 Film(vec3 color) {
+    vec3 c = kToAcescg * color;
+
+    float lum    = max(dot(c, kAcescgLum), 1e-10);
+    vec3  chroma = c / lum - 1.0;
+    c = mix(c, kWider * c, (1.0 - exp2(-4.0 * dot(chroma, chroma))) * (1.0 - exp2(-4.0 * lum * lum)));
+    c = kToAces * (kBlueIn * c);
+
+    float most = max(c.r, max(c.g, c.b)), least = min(c.r, min(c.g, c.b));
+    float saturation = (max(most, 1e-10) - max(least, 1e-10)) / max(most, 1e-2);
+    float spread = sqrt(max(c.b * (c.b - c.g) + c.g * (c.g - c.r) + c.r * (c.r - c.b), 0.0));
+    float bright = (c.r + c.g + c.b + 1.75 * spread) / 3.0;
+    float s = (saturation - 0.4) / 0.2, t = max(1.0 - abs(0.5 * s), 0.0);
+    float glow = 0.05 * 0.5 * (1.0 + sign(s) * (1.0 - t * t));
+    c *= 1.0 + glow * clamp(0.08 / max(bright, 1e-6) - 0.5, 0.0, 1.0);
+
+    float hue = spread > 0.0 ? degrees(atan(1.7320508 * (c.g - c.b), 2.0 * c.r - c.g - c.b)) : 0.0;
+    float red = smoothstep(0.0, 1.0, 1.0 - abs(2.0 * hue / 135.0));
+    c.r += red * red * saturation * (0.03 - c.r) * 0.18;
+
+    c = max(kFromAces * c, 0.0);
+    c = FilmCurve(mix(vec3(dot(c, kAcescgLum)), c, 0.96));
+    c = max(mix(vec3(dot(c, kAcescgLum)), c, 0.93), 0.0);
+    return clamp(kFilmOut * c, 0.0, 1.0);
+}
+
 void main() {
     vec3 hdr = texture(uHDRTexture, vTexCoord).rgb;
     if (any(isnan(hdr)) || any(isinf(hdr))) hdr = vec3(0.0);
@@ -178,6 +244,7 @@ void main() {
         case 4: ldr = AgX(hdr); break;
         case 5: ldr = Uchimura(hdr); break;
         case 6: ldr = PbrNeutral(hdr); break;
+        case 7: ldr = Film(hdr); break;
         default: ldr = ACESFilm(hdr); break;
     }
     
