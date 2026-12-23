@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <optional>
 
 #include "engine/lightbake/Parallel.h"
 
@@ -35,9 +36,11 @@ void Frame(const dvec3& n, dvec3& x, dvec3& y) {
     y = glm::cross(n, x);
 }
 
-// Inside something: more than half of what is met is met from behind, and that is a quarter of the
-// view or more. Rays that meet nothing do not vote: below a ground of one sheet half of them do.
-bool Buried(const Bvh& bvh, const dvec3& from, const dvec3& face) {
+// NoBack: four rays, low and all round, meet nothing from behind. Buried, inside something: more than half
+// of what more rays meet is met from behind, and that is a quarter of the view or more. Rays that meet
+// nothing do not vote: below a ground of one sheet half of them do.
+enum class Around { NoBack, Open, Buried };
+Around LookAround(const Bvh& bvh, const dvec3& from, const dvec3& face) {
     dvec3 x, y;
     Frame(face, x, y);
     int        back = 0, front = 0;
@@ -48,10 +51,10 @@ bool Buried(const Bvh& bvh, const dvec3& from, const dvec3& face) {
     };
     constexpr double kTurn = 2.0 * std::numbers::pi;
     for (int i = 0; i < 4; ++i) look((i + 0.37) * kTurn / 4.0, 0.05);
-    if (!back) return false;
+    if (!back) return Around::NoBack;
     constexpr int kMore = 16;
     for (int i = 0; i < kMore; ++i) look(i * kTurn * 0.61803398875, (i + 0.5) / kMore);
-    return back > front && back * 4 >= kMore + 4;
+    return back > front && back * 4 >= kMore + 4 ? Around::Buried : Around::Open;
 }
 
 float OpenAt(const Bvh& bvh, const dvec3& from, const dvec3& face) {
@@ -184,6 +187,44 @@ std::vector<SurfacePoint> Spread(const std::vector<Shape>& shapes, int x, int y,
     return points;
 }
 
+// The points of a texel where nothing but its own flat surface is near: none has to move, they all see
+// each other, and what one of them is inside of they all are, so three are asked: no points when inside.
+// Nothing: ask about each by itself.
+std::optional<std::vector<Place>> PlaceAlike(const Scene& scene, const Bvh& bvh, const std::vector<Shape>& shapes, const std::vector<SurfacePoint>& points, float texelsPerMetre) {
+    if (points.empty()) return {};
+    std::vector<Place> places;
+    const Corners      own = CornersOf(scene, points[0].mesh, points[0].triangle);
+    dvec3              low(1e300), high(-1e300);
+    for (const SurfacePoint& p : points) {
+        places.push_back(RawPlace(scene, p));
+        low = glm::min(low, dvec3(places.back().at)), high = glm::max(high, dvec3(places.back().at));
+    }
+    const vec3    furthest = vec3(glm::max(glm::abs(low), glm::abs(high)));
+    const Offsets off      = OffsetsAt(furthest);
+    const double  over = 2.0 * 0.1 / texelsPerMetre + off.lift, side = 1.5 * off.clear;  // as high as Raised looks, as far as Clear does
+    const auto    height = [&](const dvec3& p) { return glm::dot(p - own.p[0], own.face); };
+    for (const Shape& s : shapes) {
+        const Corners c = CornersOf(scene, s.mesh, s.triangle);
+        if (scene.meshes[s.mesh].smooth || glm::dot(c.face, own.face) < 1.0 - 1e-9 || std::ranges::any_of(c.p, [&](const dvec3& p) { return std::abs(height(p)) > 0.5 * off.lift; })) return {};
+    }
+    const auto near = [&](const vec3* c) {
+        const double a = height(c[0]), b = height(c[1]), d = height(c[2]);
+        return std::max({a, b, d}) > 0.5 * off.lift && std::min({a, b, d}) <= over + side;
+    };
+    if (bvh.Any(glm::min(low, low + over * own.face) - side, glm::max(high, high + over * own.face) + side, near)) return {};
+    for (size_t i = 0; i < points.size(); ++i) {
+        const Corners c    = points[i].mesh == points[0].mesh && points[i].triangle == points[0].triangle ? own : CornersOf(scene, points[i].mesh, points[i].triangle);
+        const double  u = points[i].u, v = points[i].v;
+        places[i].at = vec3((1.0 - u - v) * c.p[0] + u * c.p[1] + v * c.p[2] + OffsetsAt(places[i].at).lift * c.face);
+    }
+    const Around first = LookAround(bvh, dvec3(places[0].at), own.face);
+    if (first == Around::NoBack) return places;
+    for (const size_t i : {places.size() / 2, places.size() - 1})
+        if ((LookAround(bvh, dvec3(places[i].at), own.face) == Around::Buried) != (first == Around::Buried)) return {};
+    if (first == Around::Buried) places.clear();
+    return places;
+}
+
 }  // namespace
 
 Offsets OffsetsAt(const glm::vec3& at) {
@@ -205,7 +246,7 @@ bool PlaceAt(const Scene& scene, const Bvh& bvh, const SurfacePoint& point, cons
     dvec3         on   = w[0] * c.p[0] + w[1] * c.p[1] + w[2] * c.p[2];
     dvec3         from = on + off.lift * c.face;
     if (ask.clear) from = Clear(scene, bvh, from, c.face, off.clear);
-    if (ask.dropBuried && Buried(bvh, from, c.face)) return false;
+    if (ask.dropBuried && LookAround(bvh, from, c.face) == Around::Buried) return false;
     if (ask.rounded && scene.meshes[point.mesh].smooth) {
         // Where the round shape would be: half way to the planes across the corners, which for an arc is exact.
         dvec3 up(0.0);
@@ -285,11 +326,17 @@ Placement PlaceTexels(const Scene& scene, const Unwrap& unwrap, const Bvh& bvh, 
         std::vector<Shape> shapes;
         for (size_t e = first[i]; e < first[i + 1]; ++e) shapes.push_back(shape(entries[e].mesh, entries[e].triangle));
         const int x = static_cast<int>(entries[first[i]].texel) % unwrap.width, y = static_cast<int>(entries[first[i]].texel) / unwrap.width;
-        for (const SurfacePoint& point : Spread(shapes, x, y, ask.points)) {
-            Place place;
-            if (!PlaceAt(scene, bvh, point, ask, place)) continue;
-            const dvec3 raised = Raised(bvh, place, unwrap.Density(point.mesh));
-            auto        home   = std::find_if(pieces[i].begin(), pieces[i].end(), [&](const Piece& p) { return !ask.split || !Apart(bvh, p.seed, raised); });
+        const std::vector<SurfacePoint>   points = Spread(shapes, x, y, ask.points);
+        std::optional<std::vector<Place>> alike;
+        if (ask.quick && ask.dropBuried && ask.clear && ask.split) alike = PlaceAlike(scene, bvh, shapes, points, unwrap.Density(entries[first[i]].mesh));
+        if (alike && alike->empty()) return;
+        for (size_t k = 0; k < points.size(); ++k) {
+            const SurfacePoint& point = points[k];
+            Place               place;
+            if (alike) place = (*alike)[k];
+            else if (!PlaceAt(scene, bvh, point, ask, place)) continue;
+            const dvec3 raised = alike ? dvec3(place.at) : Raised(bvh, place, unwrap.Density(point.mesh));
+            auto        home   = std::find_if(pieces[i].begin(), pieces[i].end(), [&](const Piece& p) { return alike || !ask.split || !Apart(bvh, p.seed, raised); });
             if (home == pieces[i].end()) {
                 if (pieces[i].size() < kPieces) pieces[i].emplace_back().seed = raised;
                 home = pieces[i].end() - 1;

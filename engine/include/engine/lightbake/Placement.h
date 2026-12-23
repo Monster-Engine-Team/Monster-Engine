@@ -16,6 +16,8 @@ struct PlacementAsk {
     bool clear      = true;
     bool rounded    = true;
     bool split      = true;
+    // Points with nothing near them are not asked about one by one. Off, to check that it changes nothing.
+    bool quick      = true;
 };
 
 // A point of the scene's surface.
