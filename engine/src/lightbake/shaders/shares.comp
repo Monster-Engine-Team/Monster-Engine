@@ -31,7 +31,7 @@ void main() {
         const float weight = max(dot(spot.normal, beam.direction), 0.0) / beam.density;
         if (!(weight > 0.0)) continue;
         open += weight;  // also what only the surface itself hides, where its normal is smooth: whoever lights it does not know
-        if (dot(spot.face, beam.direction) > 0.0 && Clear(at, beam.direction, beam.reach)) lit += weight;
+        if (dot(spot.face, beam.direction) > 0.0 && Clear(at, beam.direction, beam.reach, beam.pastGlow)) lit += weight;
     }
     push.sums.at[slot].lit += lit;
     push.sums.at[slot].open += open;

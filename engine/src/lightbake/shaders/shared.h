@@ -44,6 +44,7 @@ struct Bulb {
     vec3  to;            // of its cone. cosines `outer` (under -1: no cone) and `inner`
     float outer, inner;
     float range, least;  // 0: none
+    uint  pastGlow;      // 1: what glows does not stop it
 };
 
 // A glowing triangle. `below` is the share of all the glowing power before it in the list.

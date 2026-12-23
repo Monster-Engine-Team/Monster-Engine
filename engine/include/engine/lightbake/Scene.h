@@ -56,6 +56,7 @@ struct Lamp {
     float outer = -2.0f, inner = -2.0f;
     float range = 0.0f;  // metres: times (1 - (d / range)^4)^2, none from there on (Karis 2013). 0: no end
     float least = 0.0f;  // metres: no more light nearer than this than at this distance
+    bool  pastGlow = false;  // what glows does not stop its light: the bulb, the tube or the shade drawn round it
 };
 
 struct Sun {
