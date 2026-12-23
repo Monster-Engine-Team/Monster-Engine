@@ -4437,8 +4437,12 @@ void SceneRenderer::RenderScenePass() {
     giMarks_.Mark("scene: large");
 
     // PHASE 2: Test occludee bounding boxes against depth buffer filled by occluders
+    // (With the eye inside its box a thing is taken as seen: the box's faces are turned away from there.)
+    const Vector3 eye(glm::inverse(sceneData_.ViewMatrix)[3]);
+    const auto    within = [&](const Submission& s) { return glm::all(glm::lessThan(glm::abs(eye - s.Center), Vector3(s.BoundingRadius + 0.2f))); };
     if (occlusionCullingEnabled_ && occlusionCuller_.IsEnabled()) {
         for (const auto* submission : occludees) {
+            if (within(*submission)) continue;
             occlusionCuller_.BeginQuery(submission->ObjectId);
             occlusionCuller_.RenderBoundingBox(submission->Center,
                                                Vector3(submission->BoundingRadius));
@@ -4452,7 +4456,7 @@ void SceneRenderer::RenderScenePass() {
     // PHASE 3: Render occludees that passed the visibility test
     for (const auto* submission : occludees) {
         if (occlusionCullingEnabled_ && occlusionCuller_.IsEnabled()) {
-            if (!occlusionCuller_.WasVisibleLastFrame(submission->ObjectId)) {
+            if (!within(*submission) && !occlusionCuller_.WasVisibleLastFrame(submission->ObjectId)) {
                 stats_.OcclusionCulled++;
                 continue;  // Skip - occluded by occluders
             }
@@ -5744,6 +5748,7 @@ void SceneRenderer::RenderOmniShadowPass() {
 
     glDisable(GL_POLYGON_OFFSET_FILL);
     if (wasCullEnabled) glEnable(GL_CULL_FACE);
+    else glDisable(GL_CULL_FACE);
     glCullFace(previousCullFaceMode);
     glViewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
     glBindFramebuffer(GL_FRAMEBUFFER, previousFramebuffer);
