@@ -110,9 +110,10 @@ PackedTexel PackTexel(const Arriving& in, const vec3& own, Format format, Turn t
         aim(colour, target, normal);
         return Capped(Descend(lean, 0.125f, 0.002f, [&](const vec3& v) {
             if (glm::dot(v, v) > 1.0f) return 1e30f;
-            float error = 0.0f;
+            float       error = 0.0f;
+            const float along = shader::Shape(v, own, static_cast<int>(turn)) + shader::kLeastShape;
             for (int i = 0; i < kFitTilts; ++i) {
-                const float e = shader::Turned(v, own, normal[i], static_cast<int>(turn)) - target[i];
+                const float e = (shader::Shape(v, normal[i], static_cast<int>(turn)) + shader::kLeastShape) / along - target[i];
                 error += e * e;
             }
             return error;
