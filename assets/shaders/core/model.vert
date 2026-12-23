@@ -7,6 +7,16 @@ layout(location = 2) in vec2 a_TexCoord;
 layout(location = 3) in vec3 a_Tangent;
 layout(location = 4) in vec3 a_Bitangent;
 layout(location = 5) in vec2 a_LightUV;   // where the mesh has baked light: its place in the lightmap (negative: none)
+#ifdef SE_BAKED  // (a mesh that keeps its baked light at its vertices, a_LightUV -2: BakedLight.h)
+layout(location = 6) in vec4 a_BakedLight;
+layout(location = 7) in vec4 a_BakedLean0;
+layout(location = 8) in vec4 a_BakedLean1;
+layout(location = 9) in vec4 a_BakedLean2;
+out vec4 v_BakedLight;
+out vec4 v_BakedLean0;
+out vec4 v_BakedLean1;
+out vec4 v_BakedLean2;
+#endif
 // SceneRenderer::SubmitBatch: this copy's transform, its share of the pixels (SubmitFaded's) in [0][3].
 layout(location = 10) in mat4 a_Instance;
 
@@ -75,6 +85,9 @@ void main() {
     }
 #endif
 
+#ifdef SE_BAKED
+    v_BakedLight = a_BakedLight, v_BakedLean0 = a_BakedLean0, v_BakedLean1 = a_BakedLean1, v_BakedLean2 = a_BakedLean2;
+#endif
     v_Atlas2  = vec2(0.0);
     v_Share2  = 0.0;
     v_ViewPos = uEyePos;

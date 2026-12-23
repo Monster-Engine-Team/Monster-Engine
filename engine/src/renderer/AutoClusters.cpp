@@ -50,7 +50,8 @@ std::mutex&                               ForgottenLock() { static std::mutex m;
 std::vector<std::pair<int, uint32_t>>&    Forgotten() { static std::vector<std::pair<int, uint32_t>> v; return v; }
 
 // Where model.vert reads each of a vertex's attributes from: location 0 the position, 1 the
-// normal, 2 the uv, 3 the tangent, 4 the bitangent, 5 the lightmap's uv.
+// normal, 2 the uv, 3 the tangent, 4 the bitangent, 5 the lightmap's uv. (What comes after is baked
+// light kept at the vertices, BakedLight.h: such a mesh is finer than a map's texels and is refused.)
 constexpr int kLocations = 6;
 constexpr ShaderDataType kTypes[kLocations] = {ShaderDataType::Float3, ShaderDataType::Float3, ShaderDataType::Float2,
                                                ShaderDataType::Float3, ShaderDataType::Float3, ShaderDataType::Float2};
@@ -164,7 +165,7 @@ bool AutoClusters::Place(ClusterRenderer& clusters, const std::shared_ptr<Vertex
         ++stats_.Declined;
         return false;
     }
-    if (slot.state == VertexArray::ClusterSlot::kUnseen) Start(mesh, look.Shading);
+    if (slot.state == VertexArray::ClusterSlot::kUnseen) Start(mesh, look);
     if (slot.state != VertexArray::ClusterSlot::kReady) {
         ++stats_.Declined;
         return false;
@@ -229,10 +230,10 @@ void AutoClusters::StartSkinned(const std::shared_ptr<SkinnedClusterSource>& mes
     job.skinned   = mesh;
     job.shading   = shading;
     job.triangles = tris;
-    Submit(std::move(job), vertices, std::make_shared<std::vector<glm::vec2>>(), skin, std::make_shared<std::vector<uint32_t>>(src.indices));
+    Submit(std::move(job), vertices, std::make_shared<std::vector<glm::vec2>>(), false, skin, std::make_shared<std::vector<uint32_t>>(src.indices));
 }
 
-void AutoClusters::Start(const std::shared_ptr<VertexArray>& mesh, const std::shared_ptr<Material>& shading) {
+void AutoClusters::Start(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look) {
     VertexArray& va  = *mesh;
     const auto&  ib  = va.GetIndexBuffer();
     const uint64_t tris = ib ? ib->GetCount() / 3 : 0;
@@ -288,14 +289,14 @@ void AutoClusters::Start(const std::shared_ptr<VertexArray>& mesh, const std::sh
     ++stats_.Building;
     Job job;
     job.array     = mesh;
-    job.shading   = shading;
+    job.shading   = look.Shading;
     job.triangles = tris;
-    Submit(std::move(job), vertices, lightUVs, std::make_shared<std::vector<glm::uvec2>>(), copy);
+    Submit(std::move(job), vertices, lightUVs, look.Texture && look.Texture->Baked, std::make_shared<std::vector<glm::uvec2>>(), copy);
 }
 
-void AutoClusters::Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> vertices, std::shared_ptr<std::vector<glm::vec2>> lightUVs,
+void AutoClusters::Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> vertices, std::shared_ptr<std::vector<glm::vec2>> lightUVs, bool keepCharts,
                           std::shared_ptr<std::vector<glm::uvec2>> skin, std::shared_ptr<std::vector<uint32_t>> copy) {
-    job.result = pool_->Submit([vertices, lightUVs, skin, copy]() {
+    job.result = pool_->Submit([vertices, lightUVs, keepCharts, skin, copy]() {
         const double     t0 = Now();
         ClusterMeshInput in;
         in.Positions      = &(*vertices)[0].Position.x;
@@ -307,6 +308,7 @@ void AutoClusters::Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> ver
         in.NormalStride   = sizeof(ModelVertex);
         in.UVs            = &(*vertices)[0].TexCoord.x;
         in.UVStride       = sizeof(ModelVertex);
+        if (keepCharts && !lightUVs->empty()) in.LightUVs = &(*lightUVs)[0].x, in.LightUVStride = sizeof(glm::vec2);
         Built b;
         b.mesh     = ClusterMesh::Build(in);
         b.vertices = std::move(*vertices);

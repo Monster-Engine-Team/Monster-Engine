@@ -8,6 +8,7 @@ namespace se {
 class Texture;
 class LayeredMaterial;
 class OceanSurface;
+struct BakedLight;
 
 // DEPRECATED: Use MaterialInstance with MaterialDefinition instead
 // This struct is kept for backward compatibility during migration
@@ -46,6 +47,9 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     // Baked light: a texture of irradiance read with the mesh's own coordinates for it
     // (a_LightUV, attribute 5; a vertex with a negative one has none). 0: none.
     uint32_t Lightmap = 0;
+    // The light of a BakedScene (BakedLight.h, PutBakedLight), one object for all the materials of the
+    // place. Where it is set the Lightmap above is not read. None: no such light.
+    std::shared_ptr<const BakedLight> Baked;
     // Clear glass: the share of what is behind it the pane lets through (0: not glass; float glass
     // about 0.9). Drawn after everything else, blended, never into the depth or the shadows.
     float Glass = 0.0f;

@@ -15,6 +15,13 @@
 #include "../include/pbr_fog.glsl"
 #include "../include/point_lights.glsl"
 #include "../include/scene_light.glsl"
+#ifdef SE_BAKED  // (TextureMaterial::Baked)
+#include "../include/baked_light.glsl"
+in vec4 v_BakedLight;
+in vec4 v_BakedLean0;
+in vec4 v_BakedLean1;
+in vec4 v_BakedLean2;
+#endif
 #include "../include/sun_shadow.glsl"
 #include "../include/decals.glsl"
 #include "../include/glass.glsl"
@@ -250,9 +257,11 @@ MaterialInputs getMaterialInputs(vec3 normal) {
         m.baseColor.rgb = pow(m.baseColor.rgb, vec3(2.2)) * v_Tint; // sRGB to linear
     } else {
         m.baseColor = uBaseColor;
+#ifndef SE_BAKED  // (a baked place says what is black in it)
         if (length(m.baseColor.rgb) < 0.01) {
             m.baseColor.rgb = vec3(0.5);
         }
+#endif
     }
     
     // Metallic and Roughness
@@ -477,6 +486,25 @@ void main() {
         return;
     }
 
+#ifdef SE_BAKED
+    // The light the bake left here, along the normal map's normal. Where it is all there is and nothing
+    // is mirrored, the surface is done: its colour times that light, and what it gives off.
+    vec3 own = normalize(v_Normal);
+#ifdef SE_CUTOUT
+    if (uTwoSided == 1 && !gl_FrontFacing) own = -own;
+#endif
+    vec4 held = bakedLight(v_LightUV, v_BakedLight, v_BakedLean0, v_BakedLean1, v_BakedLean2, own, normal);
+    vec3 heldColor = pixel.diffuseColor * held.rgb * (uBakedScale.w > 0.5 ? uBakedScale.xyz : vec3(1.0));
+    if (held.a > 0.5 && uDebugMode == 13) {
+        FragColor = vec4(held.rgb, 1.0);
+        return;
+    }
+    if (held.a > 0.5 && uBakedHoldsAll == 1 && uBakedReflections == 0 && uDebugMode == 0) {
+        FragColor = vec4(heldColor + material.emissive.rgb, material.baseColor.a);
+        return;
+    }
+#endif
+
     // 5. Create directional light
 #ifdef SE_TERRAIN
     const float caustics = uShading == 1 || uShading == 4 ? owCaustics(v_FragPos) : 1.0;
@@ -533,18 +561,28 @@ void main() {
     // 7. Evaluate direct lighting using Filament pipeline
     // (No pixel is lit by the sun to more than a few times what falls on it: its glint in a small
     // smooth thing is a spark that the bloom spreads.)
-    vec3 directLight = surfaceShading(pixel, shading, light, visibility);
+#ifdef SE_BAKED
+    // As the drawn sun and lamps see it: matt black where the map holds their light, no gloss where
+    // nothing is to be mirrored.
+    PixelParams lit = pixel;
+    if (held.a > 0.5 && uBakedHoldsAll == 1) lit.diffuseColor = vec3(0.0);
+    if (held.a > 0.5 && uBakedReflections == 0) lit.f0 = vec3(0.0), lit.f90 = 0.0, lit.clearCoat = 0.0, lit.sheenColor = vec3(0.0);
+#define SE_LIT lit
+#else
+#define SE_LIT pixel
+#endif
+    vec3 directLight = surfaceShading(SE_LIT, shading, light, visibility);
     if (uPhysical == 0) directLight = min(directLight, uLightColor * (uLightIntensity * 4.0));
 #ifdef SE_CUTOUT
     // The sun on its back face, through it: spread out as it goes (Lambert on the far side),
     // coloured by the leaf on the way, stopped by what shades the back.
     if (uTranslucency > 0.0) {
         float back = saturate(dot(-normal, light.l));
-        directLight += pixel.diffuseColor * sqrt(max(material.baseColor.rgb, vec3(0.0))) * light.colorIntensity.rgb *
+        directLight += SE_LIT.diffuseColor * sqrt(max(material.baseColor.rgb, vec3(0.0))) * light.colorIntensity.rgb *
                        (light.colorIntensity.w * back * (1.0 - shadow * sunShadowStrength()) * uTranslucency * (1.0 / 3.14159265));
     }
 #endif
-    vec3 lampLight   = evaluatePointLights(pixel, shading, v_FragPos, normal);
+    vec3 lampLight   = evaluatePointLights(SE_LIT, shading, v_FragPos, normal);
     // Debug views of the direct light's parts: 11 the sun's, 12 the lamps'.
     if (uDebugMode == 11) { FragColor = vec4(directLight, 1.0); return; }
     if (uDebugMode == 12) { FragColor = vec4(lampLight, 1.0); return; }
@@ -610,8 +648,15 @@ void main() {
     vec3  roomMirror    = mix(pixel.f0, vec3(pixel.f90), pow(1.0 - saturate(shading.NoV), 5.0)) * (1.0 - pixel.roughness);
     // (A room's own reflection, where there is one: by the share of its surroundings the surface mirrors.)
     vec3  mirrored      = ((uReflCount > 0 || uSsrOn == 1) && uHasIBLCubemaps == 1) ? iblMirrored(uDfgLut, pixel.f0, pixel.f90, shading.NoV, pixel.perceptualRoughness) : roomMirror;
+#ifdef SE_BAKED
+    if (held.a > 0.5 && uBakedReflections == 0) skySpecular = roomMirror = mirrored = vec3(0.0);
+    bakedHere = held.a > 0.5;
+    vec4  baked         = vec4(held.rgb * 3.14159265, held.a);
+    vec3  indirectLight = indirectWithProbes(uHasGI == 1 && uGIFull == 1 ? vec3(0.0) : skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, SE_LIT.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, uHasGI == 1 && uGIFull == 1 ? vec4(0.0) : baked, skyOpen);
+#else
     vec4  baked         = (uHasLightmap == 1 && v_LightUV.x >= 0.0) ? vec4(max(texture(uLightmap, v_LightUV).rgb, vec3(0.0)), 1.0) : vec4(0.0);
     vec3  indirectLight = indirectWithProbes(uHasGI == 1 && uGIFull == 1 ? vec3(0.0) : skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, pixel.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, uHasGI == 1 && uGIFull == 1 ? vec4(0.0) : baked, skyOpen);
+#endif
     // A clear coat (car paint, lacquer) mirrors its surroundings too, not only the lamps: the sky
     // where it is open, the room's picture, what is on the screen. That is most of what makes
     // paint look like paint: sharp reflections lying on a colour that is itself matt.
@@ -625,6 +670,10 @@ void main() {
         vec3  coat  = coatSky * (1.0 - coatW) + coatRoom;
         vec4  coatSeen = screenReflection(v_FragPos, normal, shading.reflected, uClearCoatRoughness);
         if (coatSeen.a > 0.0) coat = mix(coat, coatSeen.rgb, coatSeen.a);
+#ifdef SE_BAKED
+        if (held.a > 0.5 && uBakedReflections == 0) coatF = 0.0;
+        heldColor *= 1.0 - coatF;
+#endif
         indirectLight = indirectLight * (1.0 - coatF) + coat * coatF;
     }
 #endif
@@ -639,7 +688,12 @@ void main() {
         if (baked.a < 0.5) w = lightProbes(v_FragPos, normal, e, ambient);
         vec3 shown = e * (1.0 / 3.14159265) * w;
         if (uDebugMode == 14) {
-            vec2 cell = baked.a > 0.5 ? fract(v_LightUV * vec2(textureSize(uLightmap, 0))) : fract(v_FragPos.xz * 2.0);
+#ifdef SE_BAKED
+            vec2 rows = vec2(textureSize(uBakedLight, 0));
+#else
+            vec2 rows = vec2(textureSize(uLightmap, 0));
+#endif
+            vec2 cell = baked.a > 0.5 ? fract(v_LightUV * rows) : fract(v_FragPos.xz * 2.0);
             float line = step(min(min(cell.x, 1.0 - cell.x), min(cell.y, 1.0 - cell.y)), 0.06);
             shown = mix(shown, baked.a > 0.5 ? vec3(1.0, 0.25, 0.0) : vec3(0.0, 0.35, 1.0), line * 0.6);
         }
@@ -654,9 +708,14 @@ void main() {
     // (Baked light already holds the dark of a corner: the screen's own estimate of it counts for half there.)
     indirectLight *= baked.a > 0.5 ? sqrt(aoColor) : aoColor;
 
+#ifdef SE_BAKED
+    const float fillsLeft = 1.0 - held.a;  // (they stand for light that the map holds)
+#else
+    const float fillsLeft = 1.0;
+#endif
     // The three fills below are not light that is there: uAmbientFloorCut takes them away
     // (and under a roof they go with the sky they stand for).
-    float fills = (1.0 - saturate(uAmbientFloorCut)) * skyOpen * (uHasGI == 1 && uGIFull == 1 ? 0.0 : 1.0);
+    float fills = (1.0 - saturate(uAmbientFloorCut)) * skyOpen * fillsLeft * (uHasGI == 1 && uGIFull == 1 ? 0.0 : 1.0);
 
     // Omnidirectional ambient (fills deep shadows)
     vec3 omniAmbient = pixel.diffuseColor * uSH[0] * 0.15 * fills;
@@ -671,6 +730,11 @@ void main() {
     indirectLight = max(indirectLight + omniAmbient + rimLight, minAmbient);
     
     // 10. GI contribution (Radiance Cascades / SSGI)
+#ifdef SE_BAKED
+    if (held.a > 0.5) {
+        indirectLight += heldColor;
+    } else
+#endif
     if (uHasGI == 1) {
         ivec2 texSize = textureSize(uGIMap, 0);
         vec2 screenUV = clamp(gl_FragCoord.xy / vec2(texSize), vec2(0.001), vec2(0.999));
