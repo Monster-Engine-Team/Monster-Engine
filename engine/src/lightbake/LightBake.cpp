@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <chrono>
 #include <gtc/packing.hpp>
-#include <memory>
 #include <stdexcept>
 
 #include "engine/lightbake/Bake.h"
@@ -54,9 +53,9 @@ std::vector<uint32_t> TimesNeeded(const std::vector<Traced>& got, float noise) {
 }
 
 Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<BakeStep>& steps) {
-    Tracer                  tracer(scene);
-    std::unique_ptr<Tracer> recalling;  // once there is a first light: its paths end on it
-    BakeAsk                 ask;
+    Tracer  tracer(scene);
+    bool    known = false;  // there is a first light: paths end on it
+    BakeAsk ask;
     ask.texelsPerMetre = settings.texelsPerMetre;
     ask.levels.finest  = settings.levels;
     ask.settle.passes  = settings.settlePasses;
@@ -70,8 +69,8 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
     };
     if (settings.firstPaths)
         ask.keep = [&](const Scene& drawn, const Unwrap& unwrap, const Lightmap& first, const std::vector<uint8_t>& locked) {
-            recalling = std::make_unique<Tracer>(drawn);
-            recalling->Recall(KnownOf(drawn, unwrap, first, locked));
+            tracer.Recall(drawn, KnownOf(drawn, unwrap, first, locked));
+            known = true;
         };
     // `times` 0 is the first look. It holds all the light, or what paths end on would lack the sun.
     const AskArriving arriving = [&](std::span<const Place> places, std::span<const Range> ranges, uint32_t run, uint32_t times) {
@@ -82,9 +81,8 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
                            .batches  = evens ? 4u : 1u,
                            .straight = settings.straight || !times,
                            .bounces  = std::max(settings.bounces, 1u),
-                           .recall   = recalling != nullptr};
-        Tracer&               by  = recalling ? *recalling : tracer;
-        const auto            got = by.Trace(places, ranges, how);
+                           .recall   = known};
+        const auto            got = tracer.Trace(places, ranges, how);
         std::vector<Arriving> out(got.size());
         std::ranges::transform(got, out.begin(), &Traced::arriving);
         if (!evens) return out;
@@ -98,7 +96,7 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
             how.paths = std::min(paths * (all - 1), settings.mostPaths - std::min(paths, settings.mostPaths));
             if (some.empty() || !how.paths) continue;
             how.seed += 104729;
-            const auto  more  = by.Trace(places, some, how);
+            const auto  more  = tracer.Trace(places, some, how);
             const float share = static_cast<float>(how.paths) / static_cast<float>(how.paths + paths);
             for (size_t i = 0; i < members.size(); ++i) {
                 Arriving&       to  = out[members[i]];
@@ -163,9 +161,7 @@ bool Bake(const Scene& scene, const BakeSettings& settings, BakedScene& baked, B
     try {
         CheckScene(scene);
         if (std::ranges::none_of(scene.meshes, [](const Mesh& m) { return m.mapped && !m.index.empty(); })) throw std::runtime_error("The scene has no triangles to bake");
-        Scene whole = scene;
-        for (size_t m = 0; m < whole.meshes.size(); ++m) whole.meshes[m].source = static_cast<int>(m);
-        const Baked light = LightOf(whole, settings, report.steps);
+        const Baked light = LightOf(scene, settings, report.steps);
         const auto  start = std::chrono::steady_clock::now();
         baked             = Stored(scene, light, settings.lean);
         report.steps.push_back({"pack", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()});

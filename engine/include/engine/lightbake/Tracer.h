@@ -85,8 +85,10 @@ class Tracer {
     // One answer for each range, in their order. Any number of ranges: they go in pieces.
     std::vector<Traced> Trace(std::span<const Place> places, std::span<const Range> ranges, const TraceAsk& ask = {});
 
-    // For TraceAsk::recall. The triangles are those of the scene this was made of.
-    void Recall(const KnownLight& light);
+    // For TraceAsk::recall. `drawn` is the scene this was made of with its meshes cut in pieces, Mesh::source
+    // saying what each is a piece of, and `light` holds what is known of its triangles. Paths go on using the
+    // scene that was not cut.
+    void Recall(const Scene& drawn, const KnownLight& light);
 
     // `light`: a lamp's number in the scene, or kSun.
     std::vector<Share> Shares(std::span<const Place> places, std::span<const Range> ranges, int light, uint32_t rays = 256, uint32_t seed = 0);

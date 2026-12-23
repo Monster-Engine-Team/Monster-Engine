@@ -25,7 +25,7 @@ using uint = uint32_t;
 // Corners' numbers in `positions`, `normals` and `uvs`.
 struct Triangle {
     uvec3 corner;
-    uint  material;
+    uint  material, mesh;
 };
 
 struct Surface {
@@ -126,9 +126,12 @@ layout(buffer_reference, scalar, buffer_reference_align = 8) buffer WorldAt {
 };
 #endif
 
-// The light a map already has, for paths to end on. `corners`: three for each triangle, a place in the
-// map and -1, or the light there itself; -2: none.
+// The light a map already has, for paths to end on. Its triangles are the scene's in smaller pieces, mesh
+// after mesh, in a tree of their own. `corners`: three for each, a place in the map and -1, or the light
+// there itself; -2: none. `meshes`: which of the scene's meshes each is a piece of.
 struct Known {
+    uint64_t tree;
+    SE_BAKE_POINTER(Uints, meshes);
     SE_BAKE_POINTER(Vec3s, corners);
     SE_BAKE_POINTER(Vec4s, texels);  // the fourth number 0: nothing to read there
     uint  width, height;
