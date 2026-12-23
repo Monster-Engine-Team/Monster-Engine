@@ -40,6 +40,10 @@ struct ClusterMeshInput {
     size_t       NormalStride = 0;
     const float* UVs          = nullptr;
     size_t       UVStride     = 0;
+    // Optional. Each vertex's place in a map of baked light (two floats): kept as the texture
+    // coordinates are, so that no coarser triangle reaches over the edge of a chart.
+    const float* LightUVs      = nullptr;
+    size_t       LightUVStride = 0;
     // One a triangle (null: all 0). Give each material its own vertices: a vertex counts as the
     // material of the first triangle that uses it.
     const uint32_t* Materials = nullptr;

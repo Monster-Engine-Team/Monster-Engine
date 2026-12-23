@@ -74,7 +74,7 @@ struct Mesh {
         std::vector<uint32_t> byPlace(in.VertexCount);
         std::iota(byPlace.begin(), byPlace.end(), 0u);
         std::sort(byPlace.begin(), byPlace.end(), [&](uint32_t a, uint32_t b) { return place[a] != place[b] ? place[a] < place[b] : a < b; });
-        constexpr float kSameUv = 1.0f / 1024.0f, kSameNormal = 0.99985f;  // cos 1 degree
+        constexpr float kSameUv = 1.0f / 1024.0f, kSameLightUv = 1.0f / 65536.0f, kSameNormal = 0.99985f;  // cos 1 degree
         for (size_t i = 0; i < byPlace.size();) {
             size_t j = i;
             while (j < byPlace.size() && place[byPlace[j]] == place[byPlace[i]]) ++j;
@@ -85,6 +85,7 @@ struct Mesh {
                     const uint32_t r = byPlace[b];
                     if (wedge[r] != r || material[r] != material[v]) continue;
                     if (in.UVs && (std::fabs(UV(r)[0] - UV(v)[0]) > kSameUv || std::fabs(UV(r)[1] - UV(v)[1]) > kSameUv)) continue;
+                    if (in.LightUVs && (std::fabs(LightUV(r)[0] - LightUV(v)[0]) > kSameLightUv || std::fabs(LightUV(r)[1] - LightUV(v)[1]) > kSameLightUv)) continue;
                     if (in.Normals) {
                         const float* nr = Normal(r);
                         const float* nv = Normal(v);
@@ -105,6 +106,7 @@ struct Mesh {
         return reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(in.Normals) + v * in.NormalStride);
     }
     const float* UV(uint32_t v) const { return reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(in.UVs) + v * in.UVStride); }
+    const float* LightUV(uint32_t v) const { return reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(in.LightUVs) + v * in.LightUVStride); }
 };
 
 uint64_t EdgeKey(uint32_t a, uint32_t b) { return a < b ? (uint64_t(a) << 32) | b : (uint64_t(b) << 32) | a; }
@@ -498,16 +500,14 @@ struct Builder {
         // scaled to a mean triangle of 0.25: normals 1, texture coordinates 1 / (128 x the mean
         // triangle's size in them). meshoptimizer scales positions to a box of 1 instead, so the
         // weights are scaled by the same factor (and its error, in the mesh's units, comes out the same).
-        float area = 0.0f, uvArea = 0.0f;
+        float area = 0.0f, uvArea = 0.0f, lightArea = 0.0f;
+        const auto areaIn = [](const float* a, const float* b, const float* c) { return 0.5f * std::fabs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])); };
         for (size_t t = 0; t < triangles; ++t) {
             const glm::vec3 a = positions[local[3 * t]], b = positions[local[3 * t + 1]], c = positions[local[3 * t + 2]];
             area += 0.5f * glm::length(glm::cross(b - a, c - a));
-            if (mesh.in.UVs) {
-                const float* ua = mesh.UV(global[local[3 * t]]);
-                const float* ub = mesh.UV(global[local[3 * t + 1]]);
-                const float* uc = mesh.UV(global[local[3 * t + 2]]);
-                uvArea += 0.5f * std::fabs((ub[0] - ua[0]) * (uc[1] - ua[1]) - (ub[1] - ua[1]) * (uc[0] - ua[0]));
-            }
+            const uint32_t va = global[local[3 * t]], vb = global[local[3 * t + 1]], vc = global[local[3 * t + 2]];
+            if (mesh.in.UVs) uvArea += areaIn(mesh.UV(va), mesh.UV(vb), mesh.UV(vc));
+            if (mesh.in.LightUVs) lightArea += areaIn(mesh.LightUV(va), mesh.LightUV(vb), mesh.LightUV(vc));
         }
         const glm::vec3 box     = hi - lo;
         const float     extent  = std::max(std::max(box.x, box.y), std::max(box.z, 1e-20f));
@@ -524,10 +524,18 @@ struct Builder {
             const float uvTri = std::max(std::sqrt(uvArea / float(std::max<size_t>(triangles, 1))), 1.0f / 1024.0f);
             for (int k = 0; k < 2; ++k) weights.push_back(toUnit / (128.0f * uvTri));
         }
+        // (A place in the light's map is a place on the surface: weighed by how far on it the point it
+        // names has moved, like the position itself.)
+        if (mesh.in.LightUVs) {
+            perVertex += 2;
+            const float lightTri = std::max(std::sqrt(lightArea / float(std::max<size_t>(triangles, 1))), 1e-7f);
+            for (int k = 0; k < 2; ++k) weights.push_back(0.25f * toUnit / lightTri);
+        }
         attributes.reserve(vertices * perVertex);
         for (size_t i = 0; i < vertices; ++i) {
             if (mesh.in.Normals) attributes.insert(attributes.end(), mesh.Normal(global[i]), mesh.Normal(global[i]) + 3);
             if (mesh.in.UVs) attributes.insert(attributes.end(), mesh.UV(global[i]), mesh.UV(global[i]) + 2);
+            if (mesh.in.LightUVs) attributes.insert(attributes.end(), mesh.LightUV(global[i]), mesh.LightUV(global[i]) + 2);
         }
 
         // Half the triangles, in as many clusters as that needs (per material, as clusters keep one).
@@ -698,6 +706,7 @@ ClusterMesh ClusterMesh::Build(const ClusterMeshInput& input) {
     key.Pod(input.Normals != nullptr).Pod(input.UVs != nullptr).Pod(input.Materials != nullptr);
     AddStrided(key, input.Normals, input.VertexCount, input.NormalStride, 3 * sizeof(float));
     AddStrided(key, input.UVs, input.VertexCount, input.UVStride, 2 * sizeof(float));
+    if (input.LightUVs) AddStrided(key.Pod(true), input.LightUVs, input.VertexCount, input.LightUVStride, 2 * sizeof(float));
     if (input.Materials) key.Add(input.Materials, input.IndexCount / 3 * sizeof(uint32_t));
     if (CacheBlob blob = DiskCache::Open("clustermesh", kCacheVersion, key.Value())) {
         BlobReader  in(blob.Data(), blob.Size());
