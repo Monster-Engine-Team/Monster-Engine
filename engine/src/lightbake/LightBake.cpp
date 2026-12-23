@@ -29,6 +29,30 @@ void CheckScene(const Scene& scene) {
 
 namespace {
 
+// How many times the paths of its first look each range takes: 1, 2, 4, 8 or 16. By how far off those beside
+// it in the list are and not by its own: one that happened to miss something bright would think it is done.
+std::vector<uint32_t> TimesNeeded(const std::vector<Traced>& got, float noise) {
+    constexpr size_t      kBeside = 6;
+    double                mean    = 0.0;
+    std::vector<double>   light(got.size()), square(got.size());
+    std::vector<uint32_t> times(got.size(), 1);
+    for (size_t i = 0; i < got.size(); ++i) {
+        const double off = Luminance(got[i].error);
+        light[i] = Luminance(got[i].arriving.light), square[i] = off * off;
+        mean += light[i] / static_cast<double>(got.size());
+    }
+    for (size_t i = 0; i < got.size(); ++i) {
+        double       lights = 0.0, squares = 0.0, count = 0.0;
+        const size_t last = std::min(i + kBeside + 1, got.size());
+        for (size_t k = i - std::min(i, kBeside); k < last; ++k)
+            if (k != i) lights += light[k], squares += square[k], ++count;
+        if (count == 0.0) continue;
+        const double allowed = noise * std::max(lights / count, 0.01 * mean);  // where there is next to no light it does not show
+        while (times[i] < 16 && squares / count > allowed * allowed * times[i]) times[i] *= 2;
+    }
+    return times;
+}
+
 Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<BakeStep>& steps) {
     Tracer                  tracer(scene);
     std::unique_ptr<Tracer> recalling;  // once there is a first light: its paths end on it
@@ -51,15 +75,39 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
         };
     // `times` 0 is the first look. It holds all the light, or what paths end on would lack the sun.
     const AskArriving arriving = [&](std::span<const Place> places, std::span<const Range> ranges, uint32_t run, uint32_t times) {
-        const uint32_t paths = times ? settings.paths * times : settings.firstPaths;
-        const auto     got   = (recalling ? *recalling : tracer).Trace(places, ranges, {.paths   = std::min(paths, settings.mostPaths),
-                                                                                     .seed    = times ? 1000 + run + 7919 * (times - 1) : 77,
-                                                                                     .batches = 1,
-                                                                                     .straight = settings.straight || !times,
-                                                                                     .bounces = std::max(settings.bounces, 1u),
-                                                                                     .recall  = recalling != nullptr});
+        const bool     evens = times && settings.noise > 0.0f;
+        const uint32_t paths = std::min(times ? settings.paths * times : settings.firstPaths, settings.mostPaths);
+        TraceAsk       how{.paths    = paths,
+                           .seed     = times ? 1000 + run + 7919 * (times - 1) : 77,
+                           .batches  = evens ? 4u : 1u,
+                           .straight = settings.straight || !times,
+                           .bounces  = std::max(settings.bounces, 1u),
+                           .recall   = recalling != nullptr};
+        Tracer&               by  = recalling ? *recalling : tracer;
+        const auto            got = by.Trace(places, ranges, how);
         std::vector<Arriving> out(got.size());
         std::ranges::transform(got, out.begin(), &Traced::arriving);
+        if (!evens) return out;
+        const std::vector<uint32_t> needed = TimesNeeded(got, settings.noise);
+        how.batches                        = 1;
+        for (uint32_t all = 2; all <= 16; all *= 2) {
+            std::vector<Range>    some;
+            std::vector<uint32_t> members;
+            for (uint32_t i = 0; i < needed.size(); ++i)
+                if (needed[i] == all) some.push_back(ranges[i]), members.push_back(i);
+            how.paths = std::min(paths * (all - 1), settings.mostPaths - std::min(paths, settings.mostPaths));
+            if (some.empty() || !how.paths) continue;
+            how.seed += 104729;
+            const auto  more  = by.Trace(places, some, how);
+            const float share = static_cast<float>(how.paths) / static_cast<float>(how.paths + paths);
+            for (size_t i = 0; i < members.size(); ++i) {
+                Arriving&       to  = out[members[i]];
+                const Arriving& one = more[i].arriving;
+                to.light            = glm::mix(to.light, one.light, share);
+                for (size_t k = 0; k < to.radiance.size(); ++k) to.radiance[k] = glm::mix(to.radiance[k], one.radiance[k], share);
+                to.inside = glm::mix(to.inside, one.inside, share);
+            }
+        }
         return out;
     };
     return BakeMap(scene, arriving, ask);
