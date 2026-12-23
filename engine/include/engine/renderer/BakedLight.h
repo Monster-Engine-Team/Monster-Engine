@@ -50,8 +50,7 @@ std::shared_ptr<BakedLight> MakeBakedLight(const BakedScene& scene, bool holdsSu
 // the shader finds them from pixel to pixel.
 std::shared_ptr<VertexArray> MakeBakedMesh(const BakedScene& scene, const BakedMesh& mesh, bool tangents = false);
 
-// Gives a material that light, in place of the TextureMaterial::Lightmap it may have had. For meshes from
-// MakeBakedMesh; a vertex whose a_LightUV is -1 has none and is lit as anything else.
+// Gives a material that light. For meshes from MakeBakedMesh; a vertex whose a_LightUV is -1 has none and is lit as anything else.
 void PutBakedLight(TextureMaterial& material, std::shared_ptr<const BakedLight> light);
 
 }  // namespace se

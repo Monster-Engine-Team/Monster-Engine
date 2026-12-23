@@ -92,7 +92,7 @@ class ClusterRenderer {
 
     // A mesh: its vertices (the clusters' triangles index them), its clusters, and for each of its
     // materials (ClusterMeshCluster::Material) the scene material and look it is drawn with.
-    // `lightUVs`: each vertex's place in the lightmap, or null for none. `skin`: each vertex's four
+    // `lightUVs`: each vertex's place in the baked light's map, or null for none. `skin`: each vertex's four
     // bones (a byte each, the first in the lowest) and their weights (a byte each, summing to 255;
     // all 0: the vertex follows no bone), or null for a mesh that is not skinned. Returns its
     // number, -1 if it has nothing to draw.
@@ -216,7 +216,7 @@ class ClusterRenderer {
         glm::uvec4 mesh;  // first cluster, clusters, (first bone + 1) << 1 | casts shadows, first list
         glm::vec4  sphere;
     };
-    struct GpuExtra {  // a vertex's place in the lightmap (negative: none), its bones and weights
+    struct GpuExtra {  // a vertex's place in the baked light's map (negative: none), its bones and weights
         glm::vec2  lightUV;
         glm::uvec2 skin;
     };

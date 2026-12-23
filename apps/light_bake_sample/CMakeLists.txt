@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.16)
 # Opens a place whose light is baked (engine/lightbake/BakedScene.h) and flies through it.
 add_executable(light_bake_sample
         src/main.cpp
-        src/Checks.cpp src/BakedChecks.cpp src/Checks.h
+        src/BakedChecks.cpp src/Checks.h
         src/OffScreen.cpp src/OffScreen.h
         src/Viewer.cpp src/Viewer.h)
 target_link_libraries(light_bake_sample PRIVATE simple_engine ImGui)

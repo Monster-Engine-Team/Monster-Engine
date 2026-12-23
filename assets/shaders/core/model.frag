@@ -43,7 +43,7 @@ in vec2 v_TexCoord;
 in vec3 v_ViewPos;
 in vec4 v_LightSpacePos;
 in mat3 v_TBN;
-in vec2 v_LightUV;   // the mesh's place in the lightmap (negative: none)
+in vec2 v_LightUV;   // the mesh's place in the baked light's map (negative: none)
 in vec2 v_Atlas2;        // an impostor seen between two pictures: the next one's place,
 flat in float v_Share2;  // and its share (impostor.glsl; 0: the one picture alone)
 // A map at the surface's coordinate; an impostor's two pictures blended, cut-out and all.
@@ -654,8 +654,8 @@ void main() {
     vec4  baked         = vec4(held.rgb * 3.14159265, held.a);
     vec3  indirectLight = indirectWithProbes(uHasGI == 1 && uGIFull == 1 ? vec3(0.0) : skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, SE_LIT.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, uHasGI == 1 && uGIFull == 1 ? vec4(0.0) : baked, skyOpen);
 #else
-    vec4  baked         = (uHasLightmap == 1 && v_LightUV.x >= 0.0) ? vec4(max(texture(uLightmap, v_LightUV).rgb, vec3(0.0)), 1.0) : vec4(0.0);
-    vec3  indirectLight = indirectWithProbes(uHasGI == 1 && uGIFull == 1 ? vec3(0.0) : skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, pixel.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, uHasGI == 1 && uGIFull == 1 ? vec4(0.0) : baked, skyOpen);
+    const vec4 baked    = vec4(0.0);
+    vec3  indirectLight = indirectWithProbes(uHasGI == 1 && uGIFull == 1 ? vec3(0.0) : skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, pixel.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, baked, skyOpen);
 #endif
     // A clear coat (car paint, lacquer) mirrors its surroundings too, not only the lamps: the sky
     // where it is open, the room's picture, what is on the screen. That is most of what makes
@@ -679,7 +679,7 @@ void main() {
 #endif
 
     // Debug views of the baked light: 13 the light the bake gives the surface, on white (no sun, no
-    // lamps, no colour of its own); 14 the same with the lightmap's texels ruled on it (surfaces
+    // lamps, no colour of its own); 14 the same with the map's texels ruled on it (surfaces
     // lit by the probes are ruled in blue, half a metre apart); 15 what the surface gives off.
     if (uDebugMode == 13 || uDebugMode == 14) {
         vec3  e, ambient;
@@ -688,12 +688,10 @@ void main() {
         if (baked.a < 0.5) w = lightProbes(v_FragPos, normal, e, ambient);
         vec3 shown = e * (1.0 / 3.14159265) * w;
         if (uDebugMode == 14) {
+            vec2 cell = fract(v_FragPos.xz * 2.0);
 #ifdef SE_BAKED
-            vec2 rows = vec2(textureSize(uBakedLight, 0));
-#else
-            vec2 rows = vec2(textureSize(uLightmap, 0));
+            if (baked.a > 0.5) cell = fract(v_LightUV * vec2(textureSize(uBakedLight, 0)));
 #endif
-            vec2 cell = baked.a > 0.5 ? fract(v_LightUV * rows) : fract(v_FragPos.xz * 2.0);
             float line = step(min(min(cell.x, 1.0 - cell.x), min(cell.y, 1.0 - cell.y)), 0.06);
             shown = mix(shown, baked.a > 0.5 ? vec3(1.0, 0.25, 0.0) : vec3(0.0, 0.35, 1.0), line * 0.6);
         }
