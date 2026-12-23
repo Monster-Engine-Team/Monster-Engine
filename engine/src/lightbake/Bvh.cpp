@@ -233,7 +233,7 @@ struct Bvh::Data {
     }
 
     template <bool any>
-    bool Trace(const glm::dvec3& from, const glm::dvec3& direction, double nearest, double farthest, Hit* hit) const {
+    bool Trace(const glm::dvec3& from, const glm::dvec3& direction, double nearest, double farthest, Hit* hit, int* depth = nullptr) const {
         // A ray that is not a number would be let into every box, the empty ones too.
         if (triangles.empty() || !std::isfinite(glm::dot(direction, direction) + from.x + from.y + from.z)) return false;
         const Ray     ray(from, direction);
@@ -261,6 +261,10 @@ struct Bvh::Data {
                     bool   back;
                     if (!ray.Meets(triangles[i], nearest, farthest, distance, v, w, back) || Empty(triangles[i], v, w)) continue;
                     if constexpr (any) return true;
+                    if (depth) {
+                        *depth += back ? 1 : -1;
+                        continue;
+                    }
                     farthest = distance;
                     found    = true;
                     if (hit) *hit = {distance, triangles[i].mesh, triangles[i].number, static_cast<float>(v), static_cast<float>(w), back};
@@ -318,6 +322,12 @@ bool Bvh::Closest(const glm::dvec3& from, const glm::dvec3& direction, double ne
 
 bool Bvh::Blocked(const glm::dvec3& from, const glm::dvec3& direction, double nearest, double farthest) const {
     return data_->Trace<true>(from, direction, nearest, farthest, nullptr);
+}
+
+int Bvh::Depth(const glm::dvec3& from, const glm::dvec3& direction) const {
+    int depth = 0;
+    data_->Trace<false>(from, direction, 0.0, std::numeric_limits<double>::max(), nullptr, &depth);
+    return depth;
 }
 
 bool Bvh::Any(const glm::dvec3& low, const glm::dvec3& high, const std::function<bool(const vec3*)>& is) const {

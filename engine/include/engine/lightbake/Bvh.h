@@ -24,6 +24,9 @@ class Bvh {
     // Cut-out materials let a ray through where their texture is empty. `direction` has length 1.
     bool Closest(const glm::dvec3& from, const glm::dvec3& direction, double nearest, double farthest, Hit& hit) const;
     bool Blocked(const glm::dvec3& from, const glm::dvec3& direction, double nearest, double farthest) const;
+    // How many shut things a point is in, as a ray from it tells: the faces it leaves through less those it
+    // enters through, all the way out. What touches or overlaps does not change that. 0 or less: in none.
+    int  Depth(const glm::dvec3& from, const glm::dvec3& direction) const;
     // Whether `is` says so of any triangle, given its three corners, whose own box meets this one.
     bool Any(const glm::dvec3& low, const glm::dvec3& high, const std::function<bool(const vec3*)>& is) const;
 
