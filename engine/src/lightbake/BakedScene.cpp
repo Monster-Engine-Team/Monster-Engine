@@ -7,7 +7,7 @@
 namespace se {
 namespace {
 
-constexpr uint32_t kMagic = 0x4b424553u, kVersion = 1;  // "SEBK"
+constexpr uint32_t kMagic = 0x4b424553u, kVersion = 2;  // "SEBK"
 
 // The same walk over the numbers writes them and reads them back.
 struct Writer {
@@ -55,7 +55,7 @@ void Walk(F& file, T& value) {
     } else if constexpr (std::is_same_v<Plain, BakedTexture>) {
         Walk(file, value.width), Walk(file, value.height), Walk(file, value.texels);
     } else if constexpr (std::is_same_v<Plain, BakedMesh>) {
-        Walk(file, value.name), Walk(file, value.material), Walk(file, value.position), Walk(file, value.normal), Walk(file, value.uv), Walk(file, value.index);
+        Walk(file, value.name), Walk(file, value.material), Walk(file, value.source), Walk(file, value.position), Walk(file, value.normal), Walk(file, value.uv), Walk(file, value.index);
         Walk(file, value.lightUv), Walk(file, value.vertexLight), Walk(file, value.vertexLean);
     } else if constexpr (std::is_same_v<Plain, BakedScene>) {
         Walk(file, value.name), Walk(file, value.materials), Walk(file, value.textures), Walk(file, value.meshes);
