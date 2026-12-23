@@ -337,9 +337,9 @@ Placement PlaceTexels(const Scene& scene, const Unwrap& unwrap, const Bvh& bvh, 
         dvec3              raised;
         float              open = 0.0f;
     };
-    constexpr size_t                kPieces = 4;
-    std::vector<std::vector<Piece>> pieces(out.touched);
-    Parallel(out.touched, [&](size_t i) {
+    constexpr size_t                kPieces = 4, kTogether = 1u << 15;
+    std::vector<std::vector<Piece>> together(std::min(out.touched, kTogether));
+    const auto                      place = [&](size_t i, std::vector<Piece>& pieces) {
         std::vector<Shape> shapes;
         for (size_t e = first[i]; e < first[i + 1]; ++e) shapes.push_back(shape(entries[e].mesh, entries[e].triangle));
         const int x = static_cast<int>(entries[first[i]].texel) % unwrap.width, y = static_cast<int>(entries[first[i]].texel) / unwrap.width;
@@ -349,42 +349,52 @@ Placement PlaceTexels(const Scene& scene, const Unwrap& unwrap, const Bvh& bvh, 
         if (alike && alike->empty()) return;
         for (size_t k = 0; k < points.size(); ++k) {
             const SurfacePoint& point = points[k];
-            Place               place;
-            if (alike) place = (*alike)[k];
-            else if (!PlaceAt(scene, bvh, point, ask, place)) continue;
-            const dvec3 raised = alike ? dvec3(place.at) : Raised(bvh, place, unwrap.Density(point.mesh));
-            auto        home   = std::find_if(pieces[i].begin(), pieces[i].end(), [&](const Piece& p) { return alike || !ask.split || !Apart(bvh, p.seed, raised); });
-            if (home == pieces[i].end()) {
-                if (pieces[i].size() < kPieces) pieces[i].emplace_back().seed = raised;
-                home = pieces[i].end() - 1;
+            Place               at;
+            if (alike) at = (*alike)[k];
+            else if (!PlaceAt(scene, bvh, point, ask, at)) continue;
+            const dvec3 raised = alike ? dvec3(at.at) : Raised(bvh, at, unwrap.Density(point.mesh));
+            auto        home   = std::find_if(pieces.begin(), pieces.end(), [&](const Piece& p) { return alike || !ask.split || !Apart(bvh, p.seed, raised); });
+            if (home == pieces.end()) {
+                if (pieces.size() < kPieces) {
+                    Piece& p = pieces.emplace_back();
+                    p.seed   = raised;
+                    p.places.reserve(points.size() - k), p.uv.reserve(points.size() - k);
+                }
+                home = pieces.end() - 1;
             }
             const auto corner = [&](int k) { return unwrap.meshes[point.mesh].uv[unwrap.meshes[point.mesh].index[point.triangle * 3 + k]]; };
-            home->places.push_back(place);
+            home->places.push_back(at);
             home->uv.push_back(corner(0) + point.u * (corner(1) - corner(0)) + point.v * (corner(2) - corner(0)));
         }
-        for (Piece& p : pieces[i]) {
+        for (Piece& p : pieces) {
             dvec3 middle(0.0);
             for (const Place& place : p.places) middle += dvec3(place.at) / double(p.places.size());
             p.anchor = *std::min_element(p.places.begin(), p.places.end(), [&](const Place& a, const Place& b) { return glm::distance(dvec3(a.at), middle) < glm::distance(dvec3(b.at), middle); });
             p.raised = Raised(bvh, p.anchor, unwrap.Density(entries[first[i]].mesh));
             p.open   = OpenAt(bvh, dvec3(p.anchor.at), dvec3(p.anchor.face));
         }
-    });
+    };
     out.texels.width  = unwrap.width;
     out.texels.height = unwrap.height;
-    for (size_t i = 0; i < out.touched; ++i) {
-        const Entry& e = entries[first[i]];
-        out.buried += pieces[i].empty();
-        for (const Piece& p : pieces[i]) {
-            out.texels.x.push_back(static_cast<int>(e.texel) % unwrap.width);
-            out.texels.y.push_back(static_cast<int>(e.texel) / unwrap.width);
-            out.texels.ranges.push_back({static_cast<uint32_t>(out.texels.places.size()), static_cast<uint32_t>(p.places.size())});
-            out.texels.places.insert(out.texels.places.end(), p.places.begin(), p.places.end());
-            out.uv.insert(out.uv.end(), p.uv.begin(), p.uv.end());
-            out.anchor.push_back(p.anchor);
-            out.raised.push_back(p.raised);
-            out.open.push_back(p.open);
-            out.chart.push_back(charts[e.mesh][e.triangle]);
+    // There are gigabytes of points: never here twice, nor moved to make room.
+    out.texels.places.reserve(out.touched * ask.points), out.uv.reserve(out.touched * ask.points);
+    for (size_t from = 0; from < out.touched; from += kTogether) {
+        const size_t many = std::min(kTogether, out.touched - from);
+        Parallel(many, [&](size_t k) { together[k].clear(), place(from + k, together[k]); });
+        for (size_t k = 0; k < many; ++k) {
+            const Entry& e = entries[first[from + k]];
+            out.buried += together[k].empty();
+            for (const Piece& p : together[k]) {
+                out.texels.x.push_back(static_cast<int>(e.texel) % unwrap.width);
+                out.texels.y.push_back(static_cast<int>(e.texel) / unwrap.width);
+                out.texels.ranges.push_back({static_cast<uint32_t>(out.texels.places.size()), static_cast<uint32_t>(p.places.size())});
+                out.texels.places.insert(out.texels.places.end(), p.places.begin(), p.places.end());
+                out.uv.insert(out.uv.end(), p.uv.begin(), p.uv.end());
+                out.anchor.push_back(p.anchor);
+                out.raised.push_back(p.raised);
+                out.open.push_back(p.open);
+                out.chart.push_back(charts[e.mesh][e.triangle]);
+            }
         }
     }
     out.points = out.texels.places.size();
