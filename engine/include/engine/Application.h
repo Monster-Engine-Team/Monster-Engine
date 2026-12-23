@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "Engine.h"
@@ -35,10 +36,10 @@ class Application {
     int  Run();
     void Close();
 
-    template <typename T>
-    void PushLayer() {
+    template <typename T, typename... Args>
+    void PushLayer(Args&&... args) {
         static_assert(std::is_base_of<Layer, T>::value, "T must inherit from Layer");
-        auto layer = std::make_unique<T>();
+        auto layer = std::make_unique<T>(std::forward<Args>(args)...);
         layer->OnAttach();
         layer_stack_.emplace(layer_stack_.begin() + layer_insert_index_, std::move(layer));
         layer_insert_index_++;
