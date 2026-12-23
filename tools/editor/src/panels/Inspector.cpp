@@ -178,6 +178,32 @@ bool DrawValue(Editor& editor, const se::ComponentField& f, void* component) {
 
 }  // namespace
 
+// All of them, or the one named.
+static bool Fields(Editor& editor, const se::ComponentType& type, void* component,
+                   const std::string& only) {
+    if (!ImGui::BeginTable("fields", 2, ImGuiTableFlags_SizingFixedFit)) return false;
+    ImGui::TableSetupColumn("label", ImGuiTableColumnFlags_WidthStretch, 0.36f);
+    ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 0.64f);
+    bool changed = false;
+    for (const auto& field : type.fields) {
+        if (!only.empty() && field.name != only) continue;
+        ImGui::PushID(field.name.c_str());
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        const std::string label = ui::Readable(field.name);
+        ImGui::PushStyleColor(ImGuiCol_Text, se::theme::TextMuted);
+        ImGui::TextUnformatted(label.c_str());
+        ImGui::PopStyleColor();
+        if (ImGui::GetItemRectSize().x > ImGui::GetColumnWidth()) ui::Tip(label.c_str());
+        ImGui::TableNextColumn();
+        changed |= DrawValue(editor, field, component);
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+    return changed;
+}
+
 void InspectorPanel::Component(Editor& editor, se::Entity entity, const se::ComponentType& type,
                                void* component) {
     ImGui::PushID(type.name.c_str());
@@ -228,26 +254,11 @@ void InspectorPanel::Component(Editor& editor, se::Entity entity, const se::Comp
 
     if (open && type.name == "RectTransform") {
         if (Rect(editor, entity)) editor.document.Touch();
-    } else if (open && ImGui::BeginTable("fields", 2, ImGuiTableFlags_SizingFixedFit)) {
-        ImGui::TableSetupColumn("label", ImGuiTableColumnFlags_WidthStretch, 0.36f);
-        ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 0.64f);
-        bool changed = false;
-        for (const auto& field : type.fields) {
-            ImGui::PushID(field.name.c_str());
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            const std::string label = ui::Readable(field.name);
-            ImGui::PushStyleColor(ImGuiCol_Text, se::theme::TextMuted);
-            ImGui::TextUnformatted(label.c_str());
-            ImGui::PopStyleColor();
-            if (ImGui::GetItemRectSize().x > ImGui::GetColumnWidth()) ui::Tip(label.c_str());
-            ImGui::TableNextColumn();
-            changed |= DrawValue(editor, field, component);
-            ImGui::PopID();
-        }
-        ImGui::EndTable();
-        if (changed) {
+    } else if (open) {
+        const auto fields = [&](const std::string& only) {
+            return Fields(editor, type, component, only);
+        };
+        if (!editor.extensions.Inspect(entity, type, component, fields) && fields("")) {
             if (type.changed) type.changed(entity, component);
             editor.document.Touch();
         }

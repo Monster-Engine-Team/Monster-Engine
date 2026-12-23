@@ -26,6 +26,10 @@ SE_GAME_MODULE(registry) {
 }
 ```
 
+`SE_LOG_WARN` and `SE_LOG_ERROR` write to the editor's Console. `SE_LOG_INFO` is left out of release builds.
+
+Buttons and menus of the game: [Game interface](systems/GameUI.md). Windows in the editor: [Extend the editor](EditorExtensions.md).
+
 One `SE_GAME_MODULE` in the whole project. Field types and options: [Scene files](ecs/SceneFiles.md).
 
 ## Build

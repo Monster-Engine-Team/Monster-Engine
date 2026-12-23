@@ -9,6 +9,7 @@
 #include <string>
 
 #include "Document.h"
+#include "Extensions.h"
 #include "GameCode.h"
 #include "ui/Widgets.h"
 
@@ -17,8 +18,9 @@ namespace mst {
 enum class Tool { Select, Move, Rotate, Scale };
 
 struct Editor {
-    Document document;
-    GameCode game;
+    Document   document;
+    GameCode   game;
+    Extensions extensions{*this};
 
     Tool  tool       = Tool::Move;
     bool  worldSpace = true;

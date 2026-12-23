@@ -101,6 +101,10 @@ bool GameModule::Load(const fs::path& dll, const fs::path& copyDir, const std::s
 #endif
 }
 
+void* GameModule::Find(const char* symbol) const {
+    return handle_ ? FindSymbol(handle_, symbol) : nullptr;
+}
+
 void GameModule::Unload() {
     if (!handle_) return;
     ComponentRegistry::Get().RemoveModule(name_);

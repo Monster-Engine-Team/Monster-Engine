@@ -34,6 +34,8 @@ The editor alone: `monster_editor --project <folder>`. Two projects can be open 
 | Content Browser | The project's `assets/`. Double-click a scene to open it. Delete sends files to the recycle bin. |
 | Console | Log, build output, [console commands](core/Console.md). |
 
+Windows, menus and inspectors of your own: [Extend the editor](EditorExtensions.md).
+
 Drag a tab to move a panel. The *Layout* menu puts the panels back, saves where they are under a name, and loads it again in any project.
 
 ## Keys

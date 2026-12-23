@@ -68,6 +68,9 @@ class GameModule {
         return name_;
     }
 
+    // A function that the game's code exports, or null.
+    void* Find(const char* symbol) const;
+
    private:
     void*       handle_ = nullptr;
     std::string name_;

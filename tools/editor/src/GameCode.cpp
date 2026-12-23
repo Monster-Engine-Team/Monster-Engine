@@ -56,6 +56,7 @@ void GameCode::Load(bool built) {
     status_ = loaded ? "Game code loaded" : "Game code failed to load";
     if (loaded) {
         se::Logger()->info("Game code loaded");
+        if (this->loaded) this->loaded(module_);
     } else {
         SE_LOG_ERROR("Game code: {}", error);
     }
@@ -128,6 +129,7 @@ void GameCode::Update(Document& document) {
 }
 
 void GameCode::Swap(Document& document) {
+    if (unloading) unloading();
     document.LetGo();
     module_.Unload();
     Load(true);

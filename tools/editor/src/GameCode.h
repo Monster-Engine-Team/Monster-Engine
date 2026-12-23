@@ -4,6 +4,7 @@
  * and puts a new one in the place of the old without closing the scene.
  */
 #include <filesystem>
+#include <functional>
 #include <string>
 
 #include "Platform.h"
@@ -35,6 +36,11 @@ class GameCode {
         Load(false);
     }
     void Build();
+
+    // Told when code was loaded, and before it goes.
+    std::function<void(const se::GameModule&)> loaded;
+    std::function<void()>                      unloading;
+
     void Update(Document& document);  // every frame
 
    private:

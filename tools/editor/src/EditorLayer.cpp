@@ -47,6 +47,8 @@ void EditorLayer::OnAttach() {
 #if SE_ENABLE_DEBUG_TOOLS
     se::debug::DebugToolsManager::Get().SetVisible(false);  // (its windows would cover the panels)
 #endif
+    editor_->game.loaded    = [this](const auto& module) { editor_->extensions.Load(module); };
+    editor_->game.unloading = [this] { editor_->extensions.Unload(); };
     editor_->game.LoadAtStart();
     editor_->openScene = [this](const fs::path& path) {
         IfSaved([this, path] {
@@ -76,7 +78,7 @@ void EditorLayer::OnAttach() {
 
 void EditorLayer::OnDetach() {
     // The scenes go while the game's code is still there.
-    if (editor_) editor_->document.LetGo();
+    if (editor_) editor_->extensions.Unload(), editor_->document.LetGo();
     editor_.reset();
     console_.reset();
 }
@@ -210,6 +212,8 @@ void EditorLayer::Menus() {
             if (!StartProgram(ProgramFolder() / "monster_hub.exe", {}, &error))
                 SE_LOG_ERROR("Cannot start the hub: {}", error);
         }
+        e.extensions.MenuEntries("File");
+        ImGui::Separator();
         if (ImGui::MenuItem("Exit")) Quit();
         ImGui::EndMenu();
     }
@@ -225,16 +229,20 @@ void EditorLayer::Menus() {
         if (ImGui::MenuItem("Rename", "F2", false, selected.IsValid())) e.renameSelected = true;
         if (ImGui::MenuItem("Delete", "Del", false, selected.IsValid()))
             e.next = [&e, selected] { e.Delete(selected); };
+        e.extensions.MenuEntries("Edit");
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Create")) {
         CreateMenu(e);
+        e.extensions.MenuEntries("Create");
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")) {
         for (const char* name : {"Hierarchy", "Viewport", InterfacePanel::kTitle, "Inspector",
                                  "Content Browser", "Console"})
             if (ImGui::MenuItem(name)) ImGui::SetWindowFocus(name);
+        e.extensions.WindowMenu();
+        e.extensions.MenuEntries("View");
         ImGui::Separator();
         if (ImGui::BeginMenu("Layout")) {
             LayoutMenu();
@@ -247,10 +255,13 @@ void EditorLayer::Menus() {
                             GameCode::Supported() && e.game.HasSource() && !e.game.Building()))
             e.game.Build();
         if (ImGui::MenuItem("Show the project's folder")) ShowInFolder(se::Project::Root());
+        e.extensions.MenuEntries("Tools");
         ImGui::EndMenu();
     }
+    e.extensions.OtherMenus();
     if (ImGui::BeginMenu("Help")) {
         if (ImGui::MenuItem("About")) about_ = true;
+        e.extensions.MenuEntries("Help");
         ImGui::EndMenu();
     }
     const std::string title = se::Project::Info().name + "  /  " + document.Name() +
@@ -424,6 +435,7 @@ void EditorLayer::Shortcuts() {
         return;
     const auto pressed  = [](ImGuiKey key) { return ImGui::IsKeyPressed(key, false); };
     const auto selected = document.Selected();
+    e.extensions.Shortcuts();
     if (io.KeyCtrl) {
         if (pressed(ImGuiKey_S)) e.next = [this, as = io.KeyShift] { as ? SaveAs() : Save(); };
         if (pressed(ImGuiKey_N)) IfSaved([&document] { document.New(); });
@@ -550,6 +562,7 @@ void EditorLayer::OnImGuiRender() {
     interface_.Draw(*editor_);
     content_.Draw(*editor_);
     console_->Draw();
+    editor_->extensions.DrawWindows();
     Questions();
     Shortcuts();
     editor_->document.EndFrame(ImGui::IsAnyItemActive() || ImGuizmo::IsUsing());
