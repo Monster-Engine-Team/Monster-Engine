@@ -346,8 +346,9 @@ void main() {
     if (uHasGI == 1 && uGIFull == 1) {
         vec2  giUv   = clamp(gl_FragCoord.xy / vec2(textureSize(uGISpecMap, 0)), vec2(0.001), vec2(0.999));
         vec2  giDfg  = prefilteredDFG_Karis(shading.NoV, pixel.perceptualRoughness);
-        float traced = saturate((0.4 - pixel.perceptualRoughness) / 0.1);
-        skySpecular  = mix(texture(uGISpecMap, giUv).rgb * uGIIntensity * (pixel.f0 * giDfg.x + vec3(pixel.f90 * giDfg.y)), skySpecular, traced);
+        vec4  told   = texture(uGISpecMap, giUv);  // a: 1 where a ray went along the mirrored way
+        float traced = saturate((0.4 - pixel.perceptualRoughness) / 0.1) * (1.0 - told.a);
+        skySpecular  = mix(told.rgb * uGIIntensity * (pixel.f0 * giDfg.x + vec3(pixel.f90 * giDfg.y)), skySpecular, traced);
     }
     float skyOpen;
     vec3  roomMirror    = mix(pixel.f0, vec3(pixel.f90), pow(1.0 - saturate(shading.NoV), 5.0)) * (1.0 - pixel.roughness);

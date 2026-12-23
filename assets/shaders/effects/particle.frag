@@ -33,6 +33,7 @@
 #include "../include/point_lights.glsl"
 #include "../include/scene_light.glsl"
 #include "../include/sun_shadow.glsl"
+#include "../include/air_volume.glsl"
 
 in vec2       vUV;
 in vec4       vColor;
@@ -80,11 +81,12 @@ float fbm(vec2 p) {
 }
 
 // What lights a point that is not a surface (smoke), or a small one turned any way: the sun
-// (with its shadow), the sky or the probes from round it, and the lamps.
+// (with its shadow), what comes from round about (the air's own light volume where there is one, else
+// the baked probes or the sky), and the lamps.
 vec3 ambientAt(vec3 p, vec3 n) {
     vec3 sky = uHasIBLCubemaps == 1 ? texture(uIrradianceMap, n).rgb * uIBLIntensity : vec3(0.55, 0.6, 0.7) * uAmbientStrength * 0.3;
     if (uProbeOn == 1) sky = probeLight(p, n, sky);
-    return sky;
+    return airLight(p, n, sky);
 }
 float sunSeen(vec3 p) {
     if (uShadowsEnabled < 0.5 || uLightIntensity <= 0.0) return uLightIntensity > 0.0 ? 1.0 : 0.0;

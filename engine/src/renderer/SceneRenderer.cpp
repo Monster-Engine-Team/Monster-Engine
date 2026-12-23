@@ -1,6 +1,8 @@
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/TemporalResolve.h"
 #include "engine/renderer/gi/FogGiVolume.h"
+#include "engine/renderer/gi/SplitCascades.h"
+#include "engine/renderer/gi/WorldCascades.h"
 #include "engine/renderer/PreExposure.h"
 
 #include <algorithm>
@@ -882,7 +884,8 @@ void SceneRenderer::RenderLightPasses() {
                     int       frames;
                     bool      moves = false;  // it has moved since it came
                 };
-                // What is as big as a door and moves is a box to the rays while it does and for 5 s after
+                // What is as big as a door and moves is a box to the rays while it does and for 5 s after, a panel
+                // for good while there is room: the voxels, thicker than it, close 9 mm of the gap it leaves
                 // (left out till it had stood for 30 frames, the sun came through a hatch half a second
                 // after it was shut, and in all at once as it began to open). SE_GI_MOVERS=0: left out.
                 static const bool moversOn = [] { const char* v = std::getenv("SE_GI_MOVERS"); return !(v && v[0] == '0'); }();
@@ -897,6 +900,7 @@ void SceneRenderer::RenderLightPasses() {
                 static thread_local std::unordered_map<uint64_t, Stood> was, is;
                 static thread_local std::unordered_map<const void*, uint64_t> times;
                 is.clear(), times.clear();
+                auto yields = [&](const glm::mat4& box) { return std::find(moverYields_.begin(), moverYields_.end(), box) != moverYields_.end(); };
                 auto add = [&](const std::shared_ptr<VertexArray>& va, const glm::mat4& world, const glm::vec3& albedo, const glm::vec3& glow, const glm::vec4& sphere) {
                     if (!va || va->GetVertexBuffers().empty() || !va->GetIndexBuffer()) return;
                     const auto& vb       = va->GetVertexBuffers()[0];
@@ -906,17 +910,22 @@ void SceneRenderer::RenderLightPasses() {
                     const auto before  = was.find(key);
                     const bool known   = before != was.end(), moved = known && before->second.world != world;
                     const int  frames  = !known || moved ? 0 : std::min(before->second.frames + 1, kMoverStill);
-                    const bool moves   = moved || (known && before->second.moves && frames < kMoverStill);
-                    is[key]            = {world, frames, moves};
-                    if (moves && moversOn && va->HasLocalBounds()) {
+                    bool       moves   = moved || (known && before->second.moves && frames < kMoverStill);
+                    if (((known && before->second.moves) || moves) && moversOn && va->HasLocalBounds()) {
                         const glm::vec3 mid = 0.5f * (va->LocalBoundsMin() + va->LocalBoundsMax()), half = 0.5f * (va->LocalBoundsMax() - va->LocalBoundsMin());
                         const glm::vec3 size(half.x * glm::length(glm::vec3(world[0])), half.y * glm::length(glm::vec3(world[1])), half.z * glm::length(glm::vec3(world[2])));
                         const float     least = std::min({size.x, size.y, size.z}), most = std::max({size.x, size.y, size.z}), middle = size.x + size.y + size.z - least - most;
-                        if (middle >= 0.35f && glm::distance(glm::vec3(world * glm::vec4(mid, 1.0f)), eyeAt) < 30.0f) {
-                            movers.push_back({world * glm::translate(glm::mat4(1.0f), mid) * glm::scale(glm::mat4(1.0f), glm::max(half, glm::vec3(1e-3f))), moved, least <= 0.15f});
-                            return;
+                        if (middle >= (glm::dot(glow, glow) > 0.0f ? 0.05f : 0.35f) && glm::distance(glm::vec3(world * glm::vec4(mid, 1.0f)), eyeAt) < 30.0f) {
+                            const glm::mat4 box = glm::translate(glm::mat4(1.0f), mid) * glm::scale(glm::mat4(1.0f), glm::max(half, glm::vec3(1e-3f)));
+                            moves = moves || (least <= 0.15f && !yields(world * box));
+                            if (moves) {
+                                movers.push_back({world * box, (known ? before->second.world : world) * box, moved, least <= 0.15f, frames >= kMoverStill, glm::min(albedo, glm::vec3(1.0f)), glow});
+                                is[key] = {world, frames, true};
+                                return;
+                            }
                         }
                     }
+                    is[key] = {world, frames, moves};
                     if (frames < kStill) return;
                     gi::VoxelLighting::PlainMesh m;
                     m.Vertices   = vb->GetId();
@@ -976,7 +985,12 @@ void SceneRenderer::RenderLightPasses() {
                         add(batch.instancedMesh->GetVertexArray(), copy.Transform, glm::vec3(copy.Color), batch.EmissiveColor * batch.EmissiveFactor, unknown);
                 }
                 was.swap(is);
-                std::stable_sort(movers.begin(), movers.end(), [&](const auto& a, const auto& b) { return glm::distance(glm::vec3(a.Box[3]), eyeAt) < glm::distance(glm::vec3(b.Box[3]), eyeAt); });
+                std::stable_sort(movers.begin(), movers.end(), [&](const auto& a, const auto& b) { return a.Rests != b.Rests ? b.Rests : glm::distance(glm::vec3(a.Box[3]), eyeAt) < glm::distance(glm::vec3(b.Box[3]), eyeAt); });
+                // (two places are kept free for what begins to move: the furthest of those at rest yield)
+                moverYields_.clear();
+                for (size_t i = gi::VoxelLighting::kMaxMovers - 2; i < movers.size(); ++i)
+                    if (movers[i].Rests) moverYields_.push_back(movers[i].Box);
+                voxelLighting_->SetGlows(occluderGlows_);
                 voxelLighting_->SetMovers(movers);
                 panelsMoved_.clear();
                 for (const auto& m : movers)
@@ -1013,6 +1027,13 @@ void SceneRenderer::RenderLightPasses() {
                 }
                 voxelLighting_->SetPlain(&plain, plainSignature);
                 voxelLighting_->SetSky(iblData_.PrefilteredCubemap, 0.35f * static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0)), iblData_.Intensity);
+                if (screenProbes_) {
+                    screenProbes_->GiveVoxels(*voxelLighting_);
+                    // SE_GI_SHAPES=0: the grid's rays meet what stands still as the voxels have it, not its exact shapes.
+                    static const bool exact = [] { const char* v = std::getenv("SE_GI_SHAPES"); return !v || std::atof(v) > 0.0; }();
+                    const bool given = exact && screenProbes_->Config().World && occluderCount_ > 0;
+                    voxelLighting_->SetShapes(given ? gi::VoxelLighting::Shapes{occluderNodes_, occluderShapes_, occluderCount_, occluderStamp_} : gi::VoxelLighting::Shapes{});
+                }
                 voxelLighting_->Update(Clusters(), glm::vec3(glm::inverse(sceneData_.ViewMatrix)[3]), -sun.Direction, sun.Color * sun.Intensity, lamps, preExposure_);
                 voxelLitSinceSwitch_ = (lampsSwitched ? 0 : voxelLitSinceSwitch_) | voxelLighting_->LastLitLevels();
             }
@@ -1024,7 +1045,8 @@ void SceneRenderer::RenderLightPasses() {
             in.History      = hadProbeGi && historyValid_ && screenProbeIntensity_ <= 1.0f ? historyTexture_ : 0;
             in.HistoryScale = preExposure_ / std::max(historyPreExposure_, 1e-12f);
             in.Sky          = iblData_.PrefilteredCubemap;
-            in.SkyLod       = 0.35f * static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0));
+            in.SkyMips      = static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0));
+            in.SkyLod       = screenProbes_ && screenProbes_->Config().World ? 0.0f : 0.35f * in.SkyMips;  // (the grid's rays are many: the sky as it is. Smeared, what a hole in a roof shows of it was the horizon's light too)
             in.SkyScale     = iblData_.Intensity;
             in.View         = sceneData_.ViewMatrix;
             in.Projection   = sceneData_.ProjectionMatrix;
@@ -1043,9 +1065,10 @@ void SceneRenderer::RenderLightPasses() {
                     p.cone  = l.ConeCos <= -1.0f || len < 1e-5f ? -2.0f : std::min(l.ConeCos, 0.9999f);
                     return p;
                 };
-                // A door that moves: the light round it changes, as from a lamp that moved fast.
+                // A door that moves: the light round it changes, as from a lamp that moved fast (z: the voxels
+                // tell by how much, and the split cascades' history follows it).
                 for (const glm::vec3& at : panelsMoved_)
-                    in.MovedLamps[in.MovedCount++] = {glm::vec4(at, voxelLighting_->Config().MoverReach), glm::vec4(0.0f, 0.0f, 0.0f, -2.0f), glm::vec4(100.0f, 0.0f, 0.0f, 0.0f)};
+                    in.MovedLamps[in.MovedCount++] = {glm::vec4(at, voxelLighting_->Config().MoverReach), glm::vec4(0.0f, 0.0f, 0.0f, -2.0f), glm::vec4(100.0f, 0.0f, 1.0f, 0.0f)};
                 for (size_t i = 0; i < lampsKept && in.MovedCount + 2 <= 8; ++i) {
                     const PointLightData& l    = pointLights_[i];
                     const LampPose        now  = poseOf(l);
@@ -1067,15 +1090,58 @@ void SceneRenderer::RenderLightPasses() {
                 lampPoses_.resize(pointLights_.size());
                 for (size_t i = 0; i < pointLights_.size(); ++i) lampPoses_[i] = poseOf(pointLights_[i]);
             }
+            // (For checks: SE_GI_SPLIT=0 the probes without the split cascades, _TILE=<pixels a probe>, _EVERY=<1|2>,
+            // _FAR=<1|2>, _KEPT=<frames>, _FIRST=<probe spacings>, _PLANE=<share>, _NEAR=<share>, _FOLLOW=<0|1>; SE_GI_REFERENCE=1 each pixel's light from rays of its own.)
+            static const bool asked = [this] {
+                const auto number = [](const char* name, float& to) {
+                    if (const char* v = std::getenv(name); v && v[0]) to = static_cast<float>(std::atof(v));
+                };
+                auto& gather = screenProbes_->Config();
+                auto& split  = screenProbes_->Cascades().Config();
+                float on = gather.Split ? 1.0f : 0.0f, reference = 0.0f, tile = static_cast<float>(gather.SplitTile), every = static_cast<float>(split.Every);
+                number("SE_GI_SPLIT", on), number("SE_GI_REFERENCE", reference), number("SE_GI_SPLIT_TILE", tile), number("SE_GI_SPLIT_EVERY", every);
+                number("SE_GI_SPLIT_FIRST", split.First), number("SE_GI_SPLIT_PLANE", split.PlaneShare), number("SE_GI_SPLIT_NEAR", split.NearShare);
+                float kept = static_cast<float>(split.Kept), beyond = static_cast<float>(split.Far);
+                number("SE_GI_SPLIT_FAR", beyond);
+                split.Far = static_cast<int>(beyond);
+                number("SE_GI_SPLIT_KEPT", kept);
+                split.Kept = static_cast<int>(kept);
+                float follow = split.Follow ? 1.0f : 0.0f;
+                number("SE_GI_SPLIT_FOLLOW", follow);
+                split.Follow = follow > 0.0f;
+                if (follow > 1.0f) split.FollowReach = static_cast<int>(follow);  // (over 1: how far round)
+                // SE_GI_WORLD=1 the probes that stand in the world (gi::WorldCascades), _CELL=<pixels>, _SMALLEST=<m>,
+                // _FIRST=<cells>, _APART=<pixels>, _KEPT=<frames>, _TURNING=<frames>, _LIFE=<frames>; _BOUNCE=0 no
+                // second grid where the rays land, _SECOND=<n> its cells so many times doubled, _GUIDED=0 all rays by the cosine, _REPEATS=0 no ray again, _AHEAD=<frames> how far ahead they read light that changes, _MIRROR=0 no rays for what
+                // the smooth surfaces mirror.
+                float world = gather.World ? 1.0f : 0.0f;
+                number("SE_GI_WORLD", world);
+                gather.World = world > 0.0f;
+                auto& grid = screenProbes_->World().Config();
+                float apart = static_cast<float>(grid.Apart), life = static_cast<float>(grid.Life);
+                number("SE_GI_WORLD_CELL", grid.CellPixels), number("SE_GI_WORLD_SMALLEST", grid.Smallest), number("SE_GI_WORLD_FIRST", grid.First);
+                number("SE_GI_WORLD_KEPT", grid.Kept), number("SE_GI_WORLD_TURNING", grid.Turning), number("SE_GI_WORLD_APART", apart), number("SE_GI_WORLD_LIFE", life);
+                float second = static_cast<float>(grid.Second), onward = gather.WorldBounce ? 1.0f : 0.0f;
+                number("SE_GI_WORLD_SECOND", second), number("SE_GI_WORLD_BOUNCE", onward);
+                float mirrors = gather.WorldMirror ? 1.0f : 0.0f, guided = grid.Guided ? 1.0f : 0.0f, repeats = grid.Repeats ? 1.0f : 0.0f;
+                number("SE_GI_WORLD_AHEAD", grid.Ahead), number("SE_GI_WORLD_REPEATS", repeats), grid.Repeats = repeats > 0.0f, number("SE_GI_WORLD_GUIDED", guided), grid.Guided = guided > 0.0f;
+                number("SE_GI_WORLD_MIRROR", mirrors), gather.WorldMirror = mirrors > 0.0f;
+                grid.Second = static_cast<int>(second), gather.WorldBounce = onward > 0.0f;
+                grid.Apart = static_cast<int>(apart), grid.Life = static_cast<int>(life);
+                gather.Split = on > 0.0f, gather.Reference = reference > 0.0f, gather.SplitTile = static_cast<int>(tile), split.Every = static_cast<int>(every);
+                return true;
+            }();
+            (void)asked;
             screenProbes_->Config().StochasticInterpolation = temporalResolveOn_;
             screenProbes_->Marks = &giMarks_;
             screenProbeReady_ = screenProbes_->Execute(screenWidth_, screenHeight_, in, voxels ? voxelLighting_.get() : nullptr);
             // The same voxels' light where the air is, for the fog.
             fogGiReady_ = false;
             // Only for air that is drawn: the volumetric pass reads it where the air has haze or fog
-            // (VolumetricPass::Execute), and nothing else does. (It ran in every view, about 1 ms
-            // of the GPU's frame, for nothing where the air was clear.)
-            const bool airDrawn = (volumetricDensity_ > 0.0f || fogDensity_ > 0.0f) && debugMode_ == 0;
+            // (VolumetricPass::Execute), and the particles where some hang in it that show the light of
+            // what is round them. (It ran in every view, about 1 ms of the GPU's frame, for nothing
+            // where the air was clear.)
+            const bool airDrawn = (volumetricDensity_ > 0.0f || fogDensity_ > 0.0f || ParticlesTakeLight()) && debugMode_ == 0;
             if (fogGiOn_ && voxels && airDrawn) {
                 if (!fogGi_) fogGi_ = std::make_unique<gi::FogGiVolume>();
                 fogGi_->Marks = &giMarks_;
@@ -1581,6 +1647,20 @@ void SceneRenderer::RenderGlassPass() {
     glCullFace(cullMode);
 }
 
+// Whether some particle in view, near enough for the air's light volume, is lit by its surroundings (smoke,
+// trails, chips, drops, glass) and not only by itself.
+bool SceneRenderer::ParticlesTakeLight() const {
+    const glm::mat4 viewProj = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
+    const float     reach    = fogGi_ ? fogGi_->Range().y : gi::FogGiConfig{}.Far;
+    for (const ParticleData& p : particles_) {
+        const int kind = static_cast<int>(p.Kind + 0.5f);
+        if (kind == kParticleFire || kind == kParticleSpark || kind == kParticleFlash || kind == kParticleTracer || p.Color.a < 0.004f) continue;
+        const glm::vec4 c = viewProj * glm::vec4(p.Position, 1.0f);
+        if (c.w > -p.Size && c.w < reach && std::abs(c.x) < c.w + 2.0f * p.Size && std::abs(c.y) < c.w + 2.0f * p.Size) return true;
+    }
+    return false;
+}
+
 void SceneRenderer::RenderParticlePass() {
     if (particles_.empty()) return;
     SE_PROFILE_GPU_COLOR("Particles", ProfilerColors::PeterRiver);
@@ -1648,6 +1728,17 @@ void SceneRenderer::RenderParticlePass() {
         sh.setInt("uHasIBLCubemaps", 0);
     }
     sh.setInt("uHasSceneDepth", gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0 ? 1 : 0);
+    const bool airLight = fogGiReady_ && fogGi_ && screenProbeGi_;
+    sh.setInt("uAirLightOn", airLight ? 1 : 0);
+    if (airLight) {
+        sh.setMat4("uAirLightViewProj", fogGi_->ViewProj());
+        sh.setVec2("uAirLightRange", fogGi_->Range());
+        glActiveTexture(GL_TEXTURE0 + 43);
+        glBindTexture(GL_TEXTURE_3D, fogGi_->GetAmbientTexture());
+        glActiveTexture(GL_TEXTURE0 + 44);
+        glBindTexture(GL_TEXTURE_3D, fogGi_->GetDirectionalTexture());
+        glActiveTexture(GL_TEXTURE0);
+    }
     glBindVertexArray(particleVao_);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(particles_.size()));
     glBindVertexArray(0);
@@ -2030,25 +2121,27 @@ void SceneRenderer::Submit(const std::shared_ptr<VertexArray>& vertexArray,
         look.ReceiveShadows = receiveShadows;
         const size_t before = Clusters().Copies();
         if (AutoClustering().Place(Clusters(), vertexArray, look, transform, castsShadows)) {
-            if (Clusters().Copies() > before && TrackMover(*vertexArray, transform)) Clusters().LastMoves();
+            if (Clusters().Copies() > before && TrackMover(*vertexArray, transform, textureMaterial.get(), emissiveColor * emissiveFactor)) Clusters().LastMoves();
             return;
         }
     }
     SubmitPlain(vertexArray, material, transform, castsShadows, receiveShadows, boundingRadius, textureMaterial, emissiveColor, emissiveFactor);
 }
 
-// Whether a copy placed as cluster geometry is one that moves: as big as a door, and not where it was
+// Whether a copy placed as cluster geometry is one that moves: as big as a door (or it glows), and not where it was
 // within the last kMoverStill frames. Those are kept out of the GI's voxels, which are filled once and
-// held a door where it stood then, and met by its rays as boxes (gi::VoxelLighting::SetMovers). Where
+// held a door where it stood then, and met by its rays as boxes (gi::VoxelLighting::SetMovers). A thin
+// one stays a box at rest while there is room (moverYields_). Where
 // one leaves, or comes to rest, the voxels are filled again. SE_GI_MOVERS=0: none.
-bool SceneRenderer::TrackMover(VertexArray& mesh, const glm::mat4& world) {
+bool SceneRenderer::TrackMover(VertexArray& mesh, const glm::mat4& world, const TextureMaterial* look, const glm::vec3& glow) {
     static const bool on = [] { const char* v = std::getenv("SE_GI_MOVERS"); return !(v && v[0] == '0'); }();
     constexpr int     kMoverStill = 300;
     constexpr float   kPanelHalf  = 0.15f;  // m
     if (!on || !screenProbeGi_ || !mesh.HasLocalBounds()) return false;
     const glm::vec3 mid = 0.5f * (mesh.LocalBoundsMin() + mesh.LocalBoundsMax()), half = 0.5f * (mesh.LocalBoundsMax() - mesh.LocalBoundsMin());
     const glm::vec3 size(half.x * glm::length(glm::vec3(world[0])), half.y * glm::length(glm::vec3(world[1])), half.z * glm::length(glm::vec3(world[2])));
-    if (size.x + size.y + size.z - std::min({size.x, size.y, size.z}) - std::max({size.x, size.y, size.z}) < 0.35f) return false;
+    const float middle = size.x + size.y + size.z - std::min({size.x, size.y, size.z}) - std::max({size.x, size.y, size.z});
+    if (middle < (glm::dot(glow, glow) > 0.0f ? 0.05f : 0.35f)) return false;
     VertexArray::PlacesKept& kept = mesh.Places();
     const bool               first = kept.frame == 0;
     if (kept.frame != placeFrame_) {
@@ -2069,10 +2162,11 @@ bool SceneRenderer::TrackMover(VertexArray& mesh, const glm::mat4& world) {
         const glm::vec3 c(box[3]), r = glm::abs(glm::vec3(box[0])) + glm::abs(glm::vec3(box[1])) + glm::abs(glm::vec3(box[2]));
         moverRefresh_.push_back({c - r, c + r});
     };
-    bool moved = false;
+    const bool panel = std::min({size.x, size.y, size.z}) <= kPanelHalf;
+    bool       moved = false;
     if (was) {
         is.frames = std::min(was->frames + 1, kMoverStill);
-        is.moves  = was->moves && is.frames < kMoverStill;
+        is.moves  = was->moves && (is.frames < kMoverStill || (panel && std::find(moverYields_.begin(), moverYields_.end(), world * toBox) == moverYields_.end()));
         if (was->moves && !is.moves) stale(world);
     } else {
         float nearest = 0.5f;
@@ -2082,8 +2176,12 @@ bool SceneRenderer::TrackMover(VertexArray& mesh, const glm::mat4& world) {
         if (was && !was->moves) stale(was->world);
         if (first) stale(world);  // (made cluster geometry after the voxels round it were filled)
     }
+    if (std::getenv("XBOX") && !is.moves && first && panel && world[3].y > 4.4f && world[3].y < 4.6f && size.x > 1.0f) is.moves = true, is.frames = kMoverStill;  // DEBUG: the held lid as a box
     kept.now.push_back(is);
-    if (is.moves) moversNow_.push_back({world * toBox, moved, std::min({size.x, size.y, size.z}) <= kPanelHalf});
+    if (is.moves) {
+        const glm::vec3 color = !look ? glm::vec3(0.5f) : look->HasAlbedo() ? (voxelLighting_ ? voxelLighting_->MeanColour(look->Albedo->GetId()) : glm::vec3(0.5f)) * look->Tint : glm::vec3(look->BaseColor);
+        moversNow_.push_back({world * toBox, (was ? was->world : world) * toBox, moved, panel, is.frames >= kMoverStill, glm::min(color, glm::vec3(1.0f)), glow});
+    }
     return is.moves;
 }
 
@@ -2912,6 +3010,9 @@ void SceneRenderer::SetLocalGi(const std::vector<LocalGiPatch>& patches, const V
 // leaf (count > 0) holds the shapes from `next` on.
 void SceneRenderer::SetStaticOccluders(const std::vector<Occluder>& shapes) {
     ++occluderStamp_;
+    occluderGlows_.clear();
+    for (const Occluder& s : shapes)
+        if (glm::dot(s.Glow, s.Glow) > 0.0f) occluderGlows_.push_back({glm::translate(glm::mat4(1.0f), s.Center) * glm::mat4_cast(s.Rotation) * glm::scale(glm::mat4(1.0f), glm::max(s.Kind == 0 ? s.Half : s.Kind == 1 ? Vector3(s.Half.x) : Vector3(s.Half.x, s.Half.y, s.Half.x), Vector3(1e-3f))), s.Glow});
     occluderLo_ = Vector3(1e30f), occluderHi_ = Vector3(-1e30f);
     for (const Occluder& s : shapes) {
         const float r = glm::length(s.Kind == 1 ? Vector3(s.Half.x) : s.Kind == 2 ? Vector3(s.Half.x, s.Half.y, s.Half.x) : s.Half);
@@ -2929,9 +3030,9 @@ void SceneRenderer::SetStaticOccluders(const std::vector<Occluder>& shapes) {
         int32_t count;
     };
     struct Shape {
-        float centerKind[4], half[4], rotation[4], color[4];
+        float centerKind[4], half[4], rotation[4], color[4], glow[4];
     };
-    static_assert(sizeof(Node) == 32 && sizeof(Shape) == 64, "laid out as std430 reads them");
+    static_assert(sizeof(Node) == 32 && sizeof(Shape) == 80, "laid out as std430 reads them");
     occluderCount_ = 0;
     for (OmniSlot& s : omniSlots_) s.ready = false;  // the cubes of what stands still are drawn anew (or left empty)
     if (shapes.empty()) {
@@ -3023,7 +3124,8 @@ void SceneRenderer::SetStaticOccluders(const std::vector<Occluder>& shapes) {
             nodes[static_cast<size_t>(at)].count = n;
             for (int k = first; k < last; ++k) {
                 const Occluder& s = shapes[static_cast<size_t>(items[static_cast<size_t>(k)].shape)];
-                out.push_back({{s.Center.x, s.Center.y, s.Center.z, static_cast<float>(s.Kind)}, {s.Half.x, s.Half.y, s.Half.z, 0.0f}, {s.Rotation.x, s.Rotation.y, s.Rotation.z, s.Rotation.w}, {s.Color.x, s.Color.y, s.Color.z, 0.0f}});
+                out.push_back({{s.Center.x, s.Center.y, s.Center.z, static_cast<float>(s.Kind)}, {s.Half.x, s.Half.y, s.Half.z, glm::length(s.Glow) > 0.0f ? 1.0f : 0.0f},
+                               {s.Rotation.x, s.Rotation.y, s.Rotation.z, s.Rotation.w}, {s.Color.x, s.Color.y, s.Color.z, s.ColorDrawn ? 1.0f : 0.0f}, {s.Glow.x, s.Glow.y, s.Glow.z, 0.0f}});
             }
             return;
         }
@@ -3608,6 +3710,7 @@ void SceneRenderer::RenderGBufferPass() {
         shader.setVec3("uBaseColor", Vector3(base));
         shader.setFloat("uBaked", submission.textureMaterial && submission.textureMaterial->Baked ? 1.0f : 0.0f);
         shader.setFloat("uMirror", std::clamp(metallic, 0.0f, 1.0f) * smooth);
+        shader.setFloat("uRoughness", roughness);
         DrawGeometry(shader, submission, &CameraBatches());
     };
     // The pass's own uniforms, set as each program comes to be bound (the clusters' variants too).

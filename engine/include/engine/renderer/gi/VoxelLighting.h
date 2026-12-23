@@ -19,7 +19,9 @@
 // buffers, with one colour for the whole mesh. The renderer hands over those that stand still; when
 // that set changes every level is filled again, no more often than every 30 updates.
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -88,16 +90,28 @@ class VoxelLighting {
         glm::vec3 Albedo{0.5f}, Glow{0.0f};
         glm::vec4 Sphere{0.0f, 0.0f, 0.0f, -1.0f};
     };
-    // What moves and is as big as a door, where it is now: rays meet it as a box (Box: from a cube
+    // What moves and is as big as a door, or glows, where it is now: rays meet it as a box (Box: from a cube
     // of -1 to 1 to the world), for it is not in the voxels. Moved: it has since the last frame. For
     // the next Update; kMaxMovers of them, the first ones.
     static constexpr size_t kMaxMovers = 8;
     struct Mover {
         glm::mat4 Box{1.0f};
+        glm::mat4 Was{1.0f};      // the same where it was the last frame
         bool      Moved = false;
         bool      Panel = false;  // thin, as a door: moving, it lets light in or keeps it out
+        bool      Rests = false;  // it has stood where it is for a while
+        glm::vec3 Color{0.5f};    // the share of each colour it sends back
+        glm::vec3 Glow{0.0f};     // the light it sends of its own (before the exposure)
     };
     void SetMovers(const std::vector<Mover>& movers);
+    // What glows, as boxes from -1 to 1: what stands still (SetGlows) and the movers that do; those that give most where
+    // the eye is, exposed.
+    struct Glowing {
+        glm::mat4 Box{1.0f};
+        glm::vec3 Light{0.0f};
+    };
+    void                 SetGlows(std::vector<Glowing> glows) { glows_ = std::move(glows); }
+    std::vector<Glowing> Glows(const glm::vec3& eye, size_t most) const;
     // What stands still has changed between lo and hi (a door left its place, or came to rest): the
     // voxels there are filled again at the next Update, the rest kept.
     void Refresh(const glm::vec3& lo, const glm::vec3& hi) {
@@ -127,6 +141,23 @@ class VoxelLighting {
     // GLSL, after TraceGlsl() or MarchGlsl(): voxMarchNear, voxMarch for a ray that leaves a surface
     // (up to tNear metres the surfaces in the voxels are looked at, not the voxels: kFrontGlsl); needs BindNear.
     static const char* NearGlsl();
+    // What stands still as exact shapes (the tree of traced_shadow.glsl: SceneRenderer::SetStaticOccluders), for rays that
+    // meet it as it is, not as the voxels have it. The voxels keep which of them hold anything else (bit 30 of the mask):
+    // there alone such a ray asks them. A new stamp fills all the voxels again. Count 0: none, and all of it is else.
+    struct Shapes {
+        uint32_t Nodes = 0, Items = 0;
+        int      Count = 0;
+        uint32_t Stamp = 0;
+    };
+    void SetShapes(const Shapes& shapes);
+    // GLSL, after NearGlsl(): traced_shadow.glsl, and voxMarchElse, voxMarchNear for what the shapes do not have. Its
+    // buffers are 11 and 12.
+    static const std::string& ShapesGlsl();
+    void BindShapes(ComputeShader& shader) const;
+    // The last update's: towards the sun, its light, and what glows is multiplied by.
+    const glm::vec3& SunDir() const { return sunDir_; }
+    const glm::vec3& SunLight() const { return sunLight_; }
+    float            GlowScale() const { return glowOn_ ? exposure_ : 0.0f; }
     void BindNear(ComputeShader& shader, int unit) const;
     // What a ray that meets nothing sees, for the next Update: a cubemap (0: black), its level, its scale.
     void SetSky(uint32_t cube, float lod, float scale) { sky_ = cube, skyLod_ = lod, skyScale_ = scale; }
@@ -167,6 +198,13 @@ class VoxelLighting {
     // Times each stretch of Update (filled, lit, coarser levels, bounce); null: none.
     void SetMarks(GpuMarks* marks) { marks_ = marks; }
     int LastLitLevels() const { return lastLitLevels_; }
+    // Light that comes to a surface by way of others, known better than by the voxels' own bounce: GLSL with
+    // vec4 voxArriving(vec3 p, vec3 n), over pi, in the exposure of the last update; a: how sure (0: not known, and
+    // the voxels' own stands). bind: its uniforms, each time. Empty: none.
+    void SetArriving(const std::string& glsl, std::function<void(ComputeShader&)> bind);
+    // A lamp or a door moves, and the bounces' rays have been the same for the last updates: what a voxel's light
+    // changed by since the last one is the light's own change, with no noise in it.
+    bool Turning() const { return steadyFor_ >= 3; }
     // The last update lit its level by turn (a share of it), not whole.
     bool LastShared() const { return lastShared_; }
 
@@ -180,6 +218,10 @@ class VoxelLighting {
     // The empty voxels' distance to the nearest that is not, for the march to go past empty space
     // (Lumen's global distance field, from the voxels): after each fill of a level.
     void BuildDistance(int level);
+    std::shared_ptr<ComputeShader> MakeShade() const;
+    Shapes shapes_;
+    std::vector<Glowing> glows_, movingGlows_;
+    glm::vec3 sunDir_{0.0f, 1.0f, 0.0f}, sunLight_{0.0f};
     // Marks the voxels and blocks that hold more than one surface, from this level up (kMixedSource):
     // after the levels are filled.
     void MarkMixed(int finest);
@@ -206,7 +248,8 @@ class VoxelLighting {
     std::vector<Hurried> hurried_;
     uint32_t             hurryBuf_ = 0, hurryTurn_ = 0, bounceLevelTurn_[kMaxLevels]{};
     size_t               hurryCapacity_ = 0;
-    std::vector<glm::vec4> movers_;  // three rows each, the world to its box
+    std::vector<glm::vec4> moversWere_;  // the first three rows of each, the last frame
+    std::vector<glm::vec4> movers_;  // each three rows, the world to its box, then its colour and its glow
     void                 Hurry(const glm::vec3& at, float reach);  // what is in reach of `at` first, for HurryFor updates
     int                  HurryLevel() const;  // the finest level the last of them is in, -1: none
     // pass 0: the rays of a level's blocks; 1: those that were not in it when its lowest voxel was wasFirst begin anew
@@ -215,7 +258,7 @@ class VoxelLighting {
 
     VoxelLightingConfig config_;
     bool                ready_ = false, glowOn_ = true, frozen_ = false;
-    int                 lastRefilled_ = 0, lastLit_ = -1, relight_ = 0, lastLitLevels_ = 0;
+    int                 lastRefilled_ = 0, lastLit_ = -1, relight_ = 0, lastLitLevels_ = 0, steadyFor_ = 0;
     uint32_t            mask_ = 0, albedo_ = 0, normal_ = 0, light_ = 0, glow_ = 0;  // 3D textures
     uint32_t            dist_ = 0, distWork_[2] = {0, 0};
     uint32_t            workBuf_ = 0, matBuf_ = 0, lampBuf_ = 0;
@@ -228,7 +271,9 @@ class VoxelLighting {
     uint32_t            sunGlassColour_ = 0, sunGlassDepth_ = 0;
     bool                sunGlassOn_ = false;
     glm::mat4           sunGlassMatrix_[4] = {glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)};
-    float               skyLod_ = 0.0f, skyScale_ = 1.0f, exposure_ = 1.0f;
+    float               skyLod_ = 0.0f, skyScale_ = 1.0f, exposure_ = 1.0f, exposureWas_ = 0.0f;
+    std::string         arriving_;
+    std::function<void(ComputeShader&)> bindArriving_;
     float               bounceExposure_[kMaxLevels]{};  // the pre-exposure each level's was kept at
     bool                bounceKnown_[kMaxLevels]{};
     int                 bounceFresh_[kMaxLevels] = {};  // turns left in which its blocks without light are looked for

@@ -41,6 +41,7 @@ void SSGITestLayer::OnAttach() {
     renderer.SetRadianceCascadesEnabled(false);
     renderer.SetSparseRCEnabled(false);
     renderer.SetSSGIEnabled(false);
+    renderer.SetScreenProbeGi(false);  // (it takes SSGI's place, which is what is tested here)
     
     // Find existing DirectionalLightComponent entity from map, or create one
     auto lightView = scene_->GetAllEntitiesWith<se::TransformComponent, se::DirectionalLightComponent>();

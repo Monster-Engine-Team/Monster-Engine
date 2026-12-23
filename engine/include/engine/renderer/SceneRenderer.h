@@ -341,6 +341,8 @@ class SceneRenderer {
         glm::quat Rotation{1.0f, 0.0f, 0.0f, 0.0f};
         int       Kind = 0;                       // 0 a box, 1 a ball, 2 a cylinder along its own y
         Vector3   Color{0.0f};                    // the share of each colour it sends back (linear; for LocalGiPass's feedback; 0: none)
+        Vector3   Glow{0.0f};                     // the light it sends of its own (linear): it is there for the indirect light alone, no lamp's shadow
+        bool      ColorDrawn = false;             // Color is what is drawn of it all over (no picture on it): the indirect light goes by it
     };
     void SetStaticOccluders(const std::vector<Occluder>& shapes);
     // The bounce of light that moves (LocalGiPass.h): what such light falls on this frame, as
@@ -580,7 +582,9 @@ class SceneRenderer {
     SSGIPass* GetSSGIPass() { return ssgiPass_.get(); }
     // The diffuse GI of screen probes traced on the screen and through lit voxels (Lumen's Screen
     // Probe Gather: ScreenProbeGather.h, gi/VoxelLighting.h). When on it takes the place of the
-    // sky's diffuse light and the fills (its rays that meet nothing see the sky), and of SSGI.
+    // sky's diffuse light and the fills (its rays that meet nothing see the sky), and of SSGI. On unless
+    // turned off: the engine's own GI, its probes sharing their rays as split radiance cascades
+    // (gi/SplitCascades.h; ScreenProbeConfig::Split).
     void SetScreenProbeGi(bool on) { screenProbeGi_ = on; }
     bool IsScreenProbeGi() const { return screenProbeGi_; }
     // The screen probes' light on every surface times this (1: as gathered). Above 1 their rays leave
@@ -745,8 +749,9 @@ class SceneRenderer {
     void DrawShadowClusters(int view, const Matrix4& lightSpace);
     std::shared_ptr<Shader> ClusterVariant(const Shader& shader) const;
 
-    bool TrackMover(VertexArray& mesh, const glm::mat4& world);
+    bool TrackMover(VertexArray& mesh, const glm::mat4& world, const TextureMaterial* look, const glm::vec3& glow);
     std::vector<gi::VoxelLighting::Mover>       moversNow_;     // this frame's
+    std::vector<glm::mat4>                       moverYields_;   // boxes at rest that go back to the voxels, others needing their place
     std::vector<std::pair<glm::vec3, glm::vec3>> moverRefresh_;  // boxes of the voxels to fill again
     uint64_t                                    placeFrame_ = 1;
     std::vector<glm::vec3>                      panelsMoved_;  // doors that moved this frame, for the screen probes
@@ -828,7 +833,7 @@ class SceneRenderer {
     bool     bounceReady_ = false;
     bool     ssgiReady_   = false;  // SSGI traced this frame (it needs last frame's picture)
     float    screenProbeIntensity_ = 1.0f;
-    bool     screenProbeGi_ = false, screenProbeReady_ = false, screenProbeGlow_ = true;
+    bool     screenProbeGi_ = true, screenProbeReady_ = false, screenProbeGlow_ = true;
     float    historyPreExposure_ = 1.0f;  // the pre-exposure the history picture was drawn at
     std::unique_ptr<ScreenProbeGather>  screenProbes_;
     // The post passes over hdrColorTexture_ into a framebuffer, set for a view of the probes (0: the picture).
@@ -878,6 +883,7 @@ class SceneRenderer {
     // What stands still, for the lamps' traced shadows: a tree of boxes (SSBO binding 4) over the
     // shapes (binding 5).
     uint32_t occluderNodes_ = 0, occluderShapes_ = 0, occluderStamp_ = 0;
+    std::vector<gi::VoxelLighting::Glowing> occluderGlows_;  // those that glow
     std::unique_ptr<LocalGiPass> localGi_;
     std::unique_ptr<ClusterRenderer> clusters_;
     std::unique_ptr<AutoClusters>    autoClusters_;
@@ -976,6 +982,7 @@ class SceneRenderer {
     uint32_t                  particleVao_ = 0, particleVbo_ = 0;
     size_t                    particleCapacity_ = 0;
     void                      RenderParticlePass();
+    bool                      ParticlesTakeLight() const;
     int      glassBehindW_ = 0, glassBehindH_ = 0, glassBehindFormat_ = 0;
     bool     glassBehindOn_ = false;
     int      glassPass_     = 0;  // what a pane's draw writes (model.frag uGlassPass): 1 its let-through, 2 its own light, 3 its offsets

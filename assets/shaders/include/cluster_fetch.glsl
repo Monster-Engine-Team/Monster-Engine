@@ -60,7 +60,7 @@ vec3 seClusterTint = vec3(1.0);
 // Each material list's surface as the G-buffer keeps it, read where one draw holds many lists.
 struct SeClusterSurface {
     vec4 base;  // its colour, how much of a mirror it is
-    vec4 glow;  // its light, 1: baked
+    vec4 glow;  // its light; how rough it is, and 2 more where its bounced light is baked
 };
 layout(std430, binding = 5) readonly buffer SeClusterSurfaces { SeClusterSurface seClusterSurfaces[]; };
 uniform int uClusterSurface;  // 1: the surface is the table's, not the uniforms'
