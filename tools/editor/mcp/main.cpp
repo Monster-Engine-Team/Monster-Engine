@@ -278,7 +278,7 @@ class Worker {
                        ? result
                        : Said(error, true);
         }
-        const int seconds = call.tool == "build_game_code" || call.tool == "export_game" ? 1800 : 120;
+        const int seconds = call.tool == "compile_game_code" || call.tool == "build_game" ? 1800 : 120;
         if (editors_.Run(call.tool, call.arguments, seconds, waiting, result, error)) return result;
         if (call.tool == "editor_status") return Said(error, false);
         return Said(error, true);

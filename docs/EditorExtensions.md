@@ -1,6 +1,6 @@
 # Extend the editor
 
-A project adds its own windows, menu entries and inspectors to the [editor](Editor.md), from its [game code](GameCode.md), with Dear ImGui. *Build game code* (Ctrl+B) puts them in place with the editor open.
+A project adds its own windows, menu entries and inspectors to the [editor](Editor.md), from its [game code](GameCode.md), with Dear ImGui. *Compile game code* (Ctrl+B) puts them in place with the editor open.
 
 `src/Editor.cpp`:
 
@@ -71,7 +71,7 @@ editor.Inspector<Health>("Health", [](se::EditorContext& e, Health& health) {
 - `Changed()` after each change to the scene: what changes in a frame is one step to undo. `Changed(entity)` also loads the meshes and files its fields name.
 - An undo makes the entities again: do not keep a `se::Entity` between frames, ask `Selected()` or the scene.
 - To destroy the entity or remove the component being drawn, use `e.Later([] { ... })`.
-- A window lives while it is open. Which ones are open is remembered in the project's `saved/`; its members start again with each build.
+- A window lives while it is open. Which ones are open is remembered in the project's `saved/`; its members start again each time the code is compiled.
 - An exception shows in the window, with *Try again*, and in the Console. The editor goes on. A crash (a null pointer) takes the editor down.
 - A program without the editor never calls `SE_GAME_EDITOR`.
 

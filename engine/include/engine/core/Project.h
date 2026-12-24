@@ -40,7 +40,7 @@ class Project {
                      std::string* error = nullptr);
 
     // Opens a project and locks it: a second program that opens it fails, until this one closes
-    // it or ends. `saved` is the folder to use in place of the project's saved/: an exported game
+    // it or ends. `saved` is the folder to use in place of the project's saved/: a built game
     // may be where its player cannot write.
     static bool Open(const std::filesystem::path& path, std::string* error = nullptr,
                      const std::filesystem::path& saved = {});

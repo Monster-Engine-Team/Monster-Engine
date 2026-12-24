@@ -1,6 +1,6 @@
 /**
- * monster_player - runs an exported game: the project in the program's own folder. The editor
- * copies this program there under the game's name (tools/editor/src/Exporter.h).
+ * monster_player - runs a built game: the project in the program's own folder. The editor
+ * copies this program there under the game's name (tools/editor/src/CodeCompiler.h).
  */
 #include <GLFW/glfw3.h>
 
@@ -9,7 +9,7 @@
 #include <memory>
 #include <utility>
 
-#include "ExportedGame.h"
+#include "BuiltGame.h"
 #include "Platform.h"
 #include "engine/Application.h"
 #include "engine/Layer.h"
@@ -23,8 +23,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
-mst::ExportedGame game;
-std::string       failure;  // why the game cannot start
+mst::BuiltGame game;
+std::string    failure;  // why the game cannot start
 
 class GameLayer : public se::Layer {
    public:
@@ -88,8 +88,8 @@ int Run() {
     fs::current_path(folder, ec);
     se::ProjectInfo project;
     if (!se::Project::Read(folder, project, &failure)) return 1;
-    if (!mst::ReadExportedGame(folder, game)) {
-        failure = "This program runs a game that the editor exported: File > Export game";
+    if (!mst::ReadBuiltGame(folder, game)) {
+        failure = "This program runs a game that the editor built: File > Build game";
         return 1;
     }
     if (!se::Project::Open(folder, &failure, SavedFolder(project.name))) return 1;

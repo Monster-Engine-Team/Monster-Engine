@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 project(@PROJECT@ LANGUAGES CXX)
 
-# The editor builds this ("Build game code") and passes MONSTER_ENGINE: the sdk/ folder in the
+# The editor compiles this ("Compile game code") and passes MONSTER_ENGINE: the sdk/ folder in the
 # build folder of an engine built with SE_ENGINE_SHARED. By hand: cmake -DMONSTER_ENGINE=<that folder>
 if (NOT MONSTER_ENGINE)
     message(FATAL_ERROR "Set MONSTER_ENGINE to the sdk folder of the engine's build")

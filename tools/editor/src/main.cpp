@@ -2,7 +2,7 @@
 #include <iostream>
 
 #include "EditorLayer.h"
-#include "Exporter.h"
+#include "GameBuild.h"
 #include "Platform.h"
 #include "ProjectList.h"
 #include "engine/Application.h"
@@ -10,7 +10,7 @@
 
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i)
-        if (std::strcmp(argv[i], "--export") == 0) return mst::ExportFromArgs(argc, argv);
+        if (std::strcmp(argv[i], "--build") == 0) return mst::BuildFromArgs(argc, argv);
 
     std::string error;
     if (!se::Project::OpenFromArgs(argc, argv, &error)) {

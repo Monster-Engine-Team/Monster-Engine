@@ -9,7 +9,7 @@
 #include <string>
 
 #include "Document.h"
-#include "Exporter.h"
+#include "GameBuild.h"
 #include "Extensions.h"
 #include "GameCode.h"
 #include "ui/Widgets.h"
@@ -21,7 +21,7 @@ enum class Tool { Select, Move, Rotate, Scale };
 struct Editor {
     Document   document;
     GameCode   game;
-    Exporter   exporter;  // (one of the two at a time: both build the game's code)
+    GameBuild  build;  // (one of the two at a time: both compile the game's code)
     Extensions extensions{*this};
 
     Tool  tool       = Tool::Move;
@@ -44,9 +44,11 @@ struct Editor {
     // Writes the scene to a file of the project, and its picture.
     std::function<bool(const std::filesystem::path&, std::string* error)> saveScene;
 
-    // Builds the game's code and loads it, unless an export is building it.
-    void Build() {
-        if (!exporter.Running()) game.Build();
+    // Compiles the game's code and loads it, unless a build of the game does.
+    void Compile() {
+        if (build.Running()) return;
+        build.Forget();
+        game.Compile();
     }
 
     // Adds an entity where the viewport looks, and selects it.

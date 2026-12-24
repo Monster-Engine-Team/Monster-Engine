@@ -55,7 +55,7 @@ class GameModule {
 
     // Loads a copy of `dll`, made in `copyDir`, so that the game can be built again meanwhile, and
     // registers its components under the module `name`. With an empty `copyDir` it loads `dll`
-    // itself, as an exported game does.
+    // itself, as a built game does.
     bool Load(const std::filesystem::path& dll, const std::filesystem::path& copyDir,
               const std::string& name, std::string* error = nullptr);
 

@@ -11,7 +11,7 @@ const char* const kInstructions =
 - Changes appear in the editor at once and can be undone. They are in the file only after scene_file save.
 - While the game plays, changes go to a running copy and are lost at stop.
 - Look at the result with screenshot.
-- Game code is C++ in the project's src/. Read engine_docs docs/GameCode.md before writing any. After changing it, build_game_code compiles it and loads it, or returns the errors. Its components are then in list_component_types.
+- Game code is C++ in the project's src/. Read engine_docs docs/GameCode.md before writing any. After changing it, compile_game_code compiles it and loads it, or returns the errors. Its components are then in list_component_types.
 - A game interface (menus, HUD) is made of entities in a Canvas: create_entities with kind Button, Text, Panel... It is laid out by RectTransform in pixels of the canvas' reference size, y down, by anchors and pivot from 0 (left, top) to 1. A component above a control hears it in OnUIEvent, by the control's action.
 - A project extends the editor with SE_GAME_EDITOR in its code; editor_extensions runs what it adds.)";
 
@@ -98,17 +98,17 @@ const std::vector<ToolInfo>& Tools() {
         {"click_ui", "Click in the game's interface",
          "While the game plays: clicks a button or toggle as the player would.",
          R"("entity": {"type": "string"})", "entity"},
-        {"build_game_code", "Build the game code",
+        {"compile_game_code", "Compile the game code",
          "Compiles the project's src/ and loads it in the editor. Waits for the end; returns the "
          "compiler's errors.",
          ""},
-        {"export_game", "Export the game",
-         "Makes a folder with the game, to run on a computer without the engine: builds the code "
+        {"build_game", "Build the game",
+         "Makes a folder with the game, to run on a computer without the engine: compiles the code "
          "and copies what it needs. The scene must be saved. Waits for the end; returns the "
          "program to run, or the errors.",
-         R"("folder": {"type": "string", "description": "From the project's folder; build/<the project's name> if left out. An earlier export in it is replaced"})"},
+         R"("folder": {"type": "string", "description": "From the project's folder; build/<the project's name> if left out. An earlier build in it is replaced"})"},
         {"read_console", "Read the console",
-         "The editor's log: messages of the engine, the game and the build.",
+         "The editor's log: messages of the engine, the game and the compiler.",
          R"("level": {"type": "string", "enum": ["info", "warning", "error"], "description": "This and worse"},
             "after": {"type": "integer", "description": "Only what came after this number, from the call before"},
             "contains": {"type": "string"},

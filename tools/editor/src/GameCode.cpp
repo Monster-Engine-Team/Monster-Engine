@@ -10,7 +10,7 @@ namespace mst {
 namespace {
 
 fs::path Library() {
-    return GameBuild::Library(se::Project::Root(), se::Project::Info().name);
+    return CodeCompiler::Library(se::Project::Root(), se::Project::Info().name);
 }
 
 // The engine beside this program was built after the game's code: what they share may have another
@@ -47,7 +47,7 @@ bool GameCode::Supported() {
 }
 
 bool GameCode::HasSource() const {
-    return GameBuild::HasSource(se::Project::Root());
+    return CodeCompiler::HasSource(se::Project::Root());
 }
 
 void GameCode::Load(bool built) {
@@ -60,23 +60,23 @@ void GameCode::Load(bool built) {
         return;
     }
     if (!fs::exists(Library(), ec)) {
-        // (a new project, or one just cloned; after a build, one that makes no such file)
+        // (a new project, or one just cloned; after compiling, one that makes no such file)
         if (built) {
             status_ = "Game code not found";
-            errors_.push_back("the build did not make " + ToUtf8(Library()));
-            SE_LOG_ERROR("The build did not make {}", ToUtf8(Library()));
+            errors_.push_back("the compiler did not make " + ToUtf8(Library()));
+            SE_LOG_ERROR("The compiler did not make {}", ToUtf8(Library()));
         } else {
-            Build();
+            Compile();
         }
         return;
     }
     if (OlderThanEngine(Library())) {
         if (!built) {
-            se::Logger()->info("The engine is newer than the game code: building it again");
-            Build();
+            se::Logger()->info("The engine is newer than the game code: compiling it again");
+            Compile();
             return;
         }
-        // (The build had nothing to do and left the file as it was: it is right for this engine.)
+        // (The compiler had nothing to do and left the file as it was: it is right for this engine.)
         fs::last_write_time(Library(), fs::file_time_type::clock::now(), ec);
     }
     std::string error;
@@ -92,22 +92,22 @@ void GameCode::Load(bool built) {
     }
 }
 
-void GameCode::Build() {
-    if (Building() || !Supported() || !HasSource()) return;
+void GameCode::Compile() {
+    if (Compiling() || !Supported() || !HasSource()) return;
     errors_.clear();
-    status_ = "Building game code...";
-    build_.Start(se::Project::Root(), LogBuild);
+    status_ = "Compiling game code...";
+    compiler_.Start(se::Project::Root(), LogBuild);
 }
 
 void GameCode::Update(Document& document) {
-    if (!build_.Update(LogBuild)) return;
-    errors_ = build_.Errors();
+    if (!compiler_.Update(LogBuild)) return;
+    errors_ = compiler_.Errors();
     if (errors_.empty()) {
         Swap(document);
         return;
     }
-    status_ = "Build failed";
-    SE_LOG_ERROR("The game code did not build; {}",
+    status_ = "Compile failed";
+    SE_LOG_ERROR("The game code did not compile; {}",
                  Loaded() ? "the one loaded stays" : "none is loaded");
 }
 

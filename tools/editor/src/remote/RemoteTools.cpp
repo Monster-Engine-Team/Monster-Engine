@@ -870,48 +870,48 @@ Result RemoteTools::ClickUI(const Json& a) {
 
 // ---- code, console
 
-Result RemoteTools::Build(Later& later) {
+Result RemoteTools::Compile(Later& later) {
     auto& game = editor_.game;
     if (!GameCode::Supported())
         throw Wrong("this editor cannot load game code: it was built without SE_ENGINE_SHARED");
     if (!game.HasSource()) throw Wrong("the project has no CMakeLists.txt");
-    if (editor_.exporter.Running()) throw Wrong("the game is being exported: wait for it");
-    game.Build();
+    if (editor_.build.Running()) throw Wrong("the game is being built: wait for it");
+    editor_.Compile();
     later = [this]() -> std::optional<Result> {
-        if (editor_.game.Building()) return std::nullopt;
+        if (editor_.game.Compiling()) return std::nullopt;
         const auto& errors = editor_.game.Errors();
-        if (errors.empty()) return Result{"Built and loaded. The entities have new ids."};
-        std::string out = "The build failed; the code that was loaded stays.\n";
+        if (errors.empty()) return Result{"Compiled and loaded. The entities have new ids."};
+        std::string out = "The code did not compile; the code that was loaded stays.\n";
         for (size_t i = 0; i < errors.size() && i < 50; ++i) out += errors[i] + "\n";
         return Result{out, "", true};
     };
     return {};
 }
 
-Result RemoteTools::Export(const Json& a, Later& later) {
+Result RemoteTools::Build(const Json& a, Later& later) {
     Only(a, {"folder"});
-    auto& exporter = editor_.exporter;
+    auto& build    = editor_.build;
     auto& document = editor_.document;
-    if (exporter.Running()) throw Wrong("the game is being exported already");
-    if (editor_.game.Building()) throw Wrong("the game code is being built: wait for it");
+    if (build.Running()) throw Wrong("the game is being built already");
+    if (editor_.game.Compiling()) throw Wrong("the game code is being compiled: wait for it");
     if (document.Unsaved())
         throw Wrong("'" + document.Name() +
-                    "' has changes that are not saved, and an export has only what is in the "
+                    "' has changes that are not saved, and a build has only what is in the "
                     "files: call scene_file save first");
     const fs::path folder = Get(a, "folder")
                                 ? se::Project::Root() / Inside(String(a, "folder"))
                                 : fs::path();
     const auto     why    = [this] {
-        std::string out    = "The game was not exported.\n";
-        const auto& errors = editor_.exporter.Errors();
+        std::string out    = "The game was not built.\n";
+        const auto& errors = editor_.build.Errors();
         for (size_t i = 0; i < errors.size() && i < 50; ++i) out += errors[i] + "\n";
         return out;
     };
-    if (!exporter.Start(se::Project::Root(), folder, LogBuild)) throw Wrong(why());
+    if (!build.Start(se::Project::Root(), folder, LogBuild)) throw Wrong(why());
     later = [this, why]() -> std::optional<Result> {
-        if (editor_.exporter.Running()) return std::nullopt;
-        if (editor_.exporter.Ended() != Exporter::Result::Done) return Result{why(), "", true};
-        return Result{"Exported. The game runs with " + ToUtf8(editor_.exporter.Program())};
+        if (editor_.build.Running()) return std::nullopt;
+        if (editor_.build.Ended() != GameBuild::Result::Done) return Result{why(), "", true};
+        return Result{"Built. The game runs with " + ToUtf8(editor_.build.Program())};
     };
     return {};
 }
@@ -1166,8 +1166,8 @@ Result RemoteTools::Run(const std::string& tool, const Json& a, Later& later) {
         if (tool == "undo") return Undo(a);
         if (tool == "play") return Play(a, later);
         if (tool == "click_ui") return ClickUI(a);
-        if (tool == "build_game_code") return Build(later);
-        if (tool == "export_game") return Export(a, later);
+        if (tool == "compile_game_code") return Compile(later);
+        if (tool == "build_game") return Build(a, later);
         if (tool == "read_console") return ReadConsole(a);
         if (tool == "run_console_command") return Command(a);
         if (tool == "screenshot") return Screenshot(a, later);

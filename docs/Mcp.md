@@ -29,7 +29,7 @@ Without `--project` it works in the only open editor, or in the one that the cli
 
 Ask the client:
 
-> Make a main menu with a title and a Play button, write the component that answers it, build the code and show me a picture.
+> Make a main menu with a title and a Play button, write the component that answers it, compile the code and show me a picture.
 
 ## Tools
 
@@ -38,16 +38,16 @@ Ask the client:
 | Projects | `editor_status`, `list_projects`, `open_project`, `create_project` |
 | Scene | `get_scene`, `get_entities`, `list_component_types`, `create_entities`, `update_entities`, `delete_entities`, `duplicate_entity`, `select_entity`, `scene_file`, `undo` |
 | Play | `play`, `click_ui`, `screenshot` |
-| Code | `engine_docs`, `list_files`, `read_file`, `write_file`, `build_game_code`, `export_game` |
+| Code | `engine_docs`, `list_files`, `read_file`, `write_file`, `compile_game_code`, `build_game` |
 | Editor | `read_console`, `run_console_command`, `editor_extensions` |
 
-[Game interfaces](systems/GameUI.md) are made with the scene tools. New [windows and menus of the editor](EditorExtensions.md) are game code: the client writes them, builds, and opens them with `editor_extensions`.
+[Game interfaces](systems/GameUI.md) are made with the scene tools. New [windows and menus of the editor](EditorExtensions.md) are game code: the client writes them, compiles, and opens them with `editor_extensions`.
 
 ## What it may do
 
 - Only programs of your own user, on this computer, reach the editor. *Tools > MCP server* turns that off, for every project.
-- Files: only inside the project, without `saved/` and `.git/`. Building runs the project's code, as Ctrl+B does.
-- `export_game` writes [the game](Editor.md#export-the-game) to `build/<name>/`, or to another folder of the project.
+- Files: only inside the project, without `saved/` and `.git/`. Compiling runs the project's code, as Ctrl+B does.
+- `build_game` writes [the game](Editor.md#build-the-game) to `build/<name>/`, or to another folder of the project.
 - It does not throw away unsaved changes unless the client says so (`discard`).
 
 ## Add a tool

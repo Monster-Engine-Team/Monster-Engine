@@ -66,7 +66,7 @@ SE_GAME_MODULE(registry) {
 ```
 
 1. Mude o código em qualquer editor ou IDE e salve.
-2. Clique em *Build game code*, ou use Ctrl+B. O editor continua aberto e carrega o código novo.
+2. Clique em *Compile game code*, ou use Ctrl+B. O editor continua aberto e carrega o código novo.
 3. Selecione uma entidade, *Add component*, **Spin**. Rode.
 
 Os erros vão para o **Console**, e o código que estava carregado continua.
@@ -95,17 +95,17 @@ class MainMenu : public se::Component {
 
 Registre em `SE_GAME_MODULE`, compile com Ctrl+B, adicione ao canvas e rode.
 
-# Exportar o jogo
+# Gerar a build do jogo
 
-Um jogo exportado roda sozinho, em um computador sem a engine.
+A build do jogo roda sozinha, em um computador sem a engine.
 
 1. Salve a cena. O jogo abre a que está marcada em *File > Open this scene at start*.
-2. *File > Export game...*, escolha a pasta e clique em *Export*. O código é compilado antes.
+2. *File > Build game...*, escolha a pasta e clique em *Build*. O código é compilado antes.
 3. A pasta abre quando termina. Rode o `.exe` com o nome do seu projeto.
 
 Para mandar a alguém, envie a pasta inteira, não só o `.exe`.
 
-> Uma exportação anterior na mesma pasta é substituída. Feche o jogo antes de exportar de novo.
+> Uma build anterior na mesma pasta é substituída. Feche o jogo antes de gerar outra.
 
 Os erros vão para o **Console**.
 
@@ -165,7 +165,7 @@ O editor não precisa estar aberto: o cliente pode abrir um projeto ou criar um 
 
 A pasta `docs/` da engine tem uma página, em inglês, para cada parte:
 
-| Editor.md | Editor e hub, exportação, modelos próprios |
+| Editor.md | Editor e hub, build do jogo, modelos próprios |
 | GameCode.md | Componentes, compilação, uso de uma IDE |
 | systems/GameUI.md | Todos os elementos de interface |
 | EditorExtensions.md | Janelas, menus e inspectors |
