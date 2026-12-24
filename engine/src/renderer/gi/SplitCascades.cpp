@@ -471,6 +471,16 @@ SplitCascades::SplitCascades() = default;
 SplitCascades::~SplitCascades() { Shutdown(); }
 
 const char* SplitCascades::RaysGlsl() { return kRaysGlsl; }
+std::string SplitCascades::BlocksGlsl() { return std::string(kRaysGlsl) + kSharedGlsl; }
+
+void SplitCascades::BindBlocks(ComputeShader& shader, int unit) const {
+    Bind(shader, last_);
+    Bind2D(shader, "uProbePos", unit, last_.ProbePos), Bind2D(shader, "uProbeNormal", unit + 1, last_.ProbeNormal);
+    Bind2D(shader, "uRaysIn", unit + 2, last_.Rays), Bind2D(shader, "uStands", unit + 3, stands_);
+    glUniform2i(glGetUniformLocation(shader.GetID(), "uGrid"), last_.Across, last_.Down);
+    glUniform2i(glGetUniformLocation(shader.GetID(), "uShift"), last_.Jitter.x, last_.Jitter.y);
+    shader.SetInt("uTilePixels", last_.Tile);
+}
 
 bool SplitCascades::Init(const std::string& common) {
     const std::string head = common + kRaysGlsl + kSharedGlsl;
@@ -578,6 +588,7 @@ void SplitCascades::DispatchRays() const {
 
 bool SplitCascades::Execute(const Frame& in, uint32_t lightOut, uint32_t harmonicsOut) {
     if (!resolve_ || in.Across != across_ || in.Down != down_) return false;
+    last_ = in;
     Begin(*stand_, in);
     glBindImageTexture(0, stands_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32UI);
     for (int c = 1; c <= kTop; ++c) {

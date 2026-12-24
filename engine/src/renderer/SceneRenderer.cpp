@@ -2010,7 +2010,7 @@ void SceneRenderer::FinishFrame() {
             ScreenProbeGather::Inputs in;
             in.Depth = gbuffer_->GetDepthTexture(), in.Normal = gbuffer_->GetNormalTexture(), in.Moved = gbuffer_->GetMovedTexture();
             in.View = sceneData_.ViewMatrix, in.Projection = sceneData_.ProjectionMatrix;
-            if (uint32_t view = screenProbes_->DrawView(in, hdrColorTexture_, probeGiTexture_, temporalResolveOn_ && temporalResolve_ ? temporalResolve_->GetMemory() : 0)) {
+            if (uint32_t view = screenProbes_->DrawView(in, hdrColorTexture_, probeGiTexture_, temporalResolveOn_ && temporalResolve_ ? temporalResolve_->GetMemory() : 0, 0, voxelLighting_.get())) {
                 const int kind = screenProbes_->Config().DebugView;
                 if (taaOn_ && (kind == 1 || kind == 4 || kind == 5)) {
                     if (!viewResolve_) viewResolve_ = std::make_unique<TemporalResolve>();

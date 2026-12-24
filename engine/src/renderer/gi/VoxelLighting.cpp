@@ -1526,20 +1526,10 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     // (SE_GI_VOXEL_SURFACE=0: the lamps' light at the voxel's centre, as before: for checks.)
     static const bool atSurface = [] { const char* v = std::getenv("SE_GI_VOXEL_SURFACE"); return !(v && v[0] == '0'); }();
     shade_->SetInt("uAtSurface", atSurface ? 1 : 0);
-    shade_->SetInt("uBounceOn", config_.Bounce ? 1 : 0);
     // (SE_GI_SUN_WHOLE=1: whole voxels stop the sun, one ray a side, as before, for checks.)
     static const bool sunWhole = [] { const char* v = std::getenv("SE_GI_SUN_WHOLE"); return v && v[0] == '1'; }();
     shade_->SetInt("uSunWhole", sunWhole ? 1 : 0);
-    glActiveTexture(GL_TEXTURE9);
-    glBindTexture(GL_TEXTURE_3D, bounceTex_);
-    shade_->SetInt("uBounce", 9);
-    glActiveTexture(GL_TEXTURE0);
-    for (int k = 0; k < config_.Levels; ++k) {
-        const std::string at    = "[" + std::to_string(k) + "]";
-        const glm::ivec3  first = centre_[k] - r / 2;
-        glUniform4i(glGetUniformLocation(shade_->GetID(), ("uBounceFirst" + at).c_str()), first.x, first.y, first.z, 0);
-        shade_->SetFloat("uBounceScale" + at, bounceExposure_[k] > 0.0f ? exposure_ / bounceExposure_[k] : 1.0f);
-    }
+    BindBounce(*shade_, 9);
     shade_->SetVec3("uSunDir", sunDir);
     shade_->SetVec3("uSunLight", sunLight);
     // (SE_GI_SUN_GLASS=0: the sun on the voxels whole, through glass or not, as before: for checks.)
@@ -1814,6 +1804,22 @@ void VoxelLighting::BindNear(ComputeShader& shader, int unit) const {
     glBindTexture(GL_TEXTURE_3D, normal_);
     shader.SetInt("uVoxNormal", unit);
     glActiveTexture(GL_TEXTURE0);
+}
+
+std::string VoxelLighting::BounceGlsl() { return std::string(kAnchorGlsl) + kBounceReadGlsl; }
+
+void VoxelLighting::BindBounce(ComputeShader& shader, int unit) const {
+    glActiveTexture(GL_TEXTURE0 + unit);
+    glBindTexture(GL_TEXTURE_3D, bounceTex_);
+    shader.SetInt("uBounce", unit);
+    shader.SetInt("uBounceOn", config_.Bounce ? 1 : 0);
+    glActiveTexture(GL_TEXTURE0);
+    for (int k = 0; k < config_.Levels; ++k) {
+        const std::string at    = "[" + std::to_string(k) + "]";
+        const glm::ivec3  first = centre_[k] - config_.Resolution / 2;
+        glUniform4i(glGetUniformLocation(shader.GetID(), ("uBounceFirst" + at).c_str()), first.x, first.y, first.z, 0);
+        shader.SetFloat("uBounceScale" + at, bounceExposure_[k] > 0.0f ? exposure_ / bounceExposure_[k] : 1.0f);
+    }
 }
 
 void VoxelLighting::Bind(ComputeShader& shader, int firstUnit) const {

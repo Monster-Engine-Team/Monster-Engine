@@ -159,6 +159,9 @@ class VoxelLighting {
     const glm::vec3& SunLight() const { return sunLight_; }
     float            GlowScale() const { return glowOn_ ? exposure_ : 0.0f; }
     void BindNear(ComputeShader& shader, int unit) const;
+    // The light the surfaces send one another as the blocks of voxels hold it (voxBlock, voxBounce), after NearGlsl().
+    static std::string BounceGlsl();
+    void BindBounce(ComputeShader& shader, int unit) const;
     // What a ray that meets nothing sees, for the next Update: a cubemap (0: black), its level, its scale.
     void SetSky(uint32_t cube, float lod, float scale) { sky_ = cube, skyLod_ = lod, skyScale_ = scale; }
     // Only voxMarch, voxLevelAt and voxSize (the mask, unit firstUnit): for a pass that writes the light.

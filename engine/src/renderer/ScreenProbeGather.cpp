@@ -2058,6 +2058,8 @@ void main() {
 }
 )";
 
+std::string CommonGlsl() { return std::string(kCommon) + ShaderPreprocessor::ProcessFile("assets/shaders/include/blue_noise.glsl") + kCommonTail; }
+
 std::shared_ptr<ComputeShader> Make(const std::string& body, const char* name) {
     auto shader = std::make_shared<ComputeShader>();
     if (!shader->LoadFromSource("#version 430 core\n" + body)) {
@@ -2092,7 +2094,7 @@ ScreenProbeGather::ScreenProbeGather() = default;
 ScreenProbeGather::~ScreenProbeGather() { Shutdown(); }
 
 bool ScreenProbeGather::Init() {
-    const std::string common = std::string(kCommon) + ShaderPreprocessor::ProcessFile("assets/shaders/include/blue_noise.glsl") + kCommonTail;
+    const std::string common = CommonGlsl();
     place_     = Make(common + kPlace, "place");
     mark_      = Make(common + kMark, "adaptive mark");
     spawn_     = Make(common + kSpawn, "adaptive spawn");
@@ -2187,7 +2189,7 @@ void ScreenProbeGather::BindHits(ComputeShader& s, const gi::VoxelLighting& voxe
 // shows and then the voxels, into the probes; and out of them each pixel's light.
 bool ScreenProbeGather::GatherWorld(const Inputs& in, const gi::VoxelLighting& voxels) {
     if (!worldRays_) {
-        const std::string common = std::string(kCommon) + ShaderPreprocessor::ProcessFile("assets/shaders/include/blue_noise.glsl") + kCommonTail;
+        const std::string common = CommonGlsl();
         const std::string march = std::string(gi::VoxelLighting::TraceGlsl()) + gi::VoxelLighting::NearGlsl() + gi::VoxelLighting::ShapesGlsl();
         World().Blocked(march + kWorldBlocked, [this](ComputeShader& shader) { worldVoxels_->Bind(shader, 6), worldVoxels_->BindNear(shader, 14), worldVoxels_->BindShapes(shader); });
         worldRays_ = Make(march + common + gi::WorldCascades::Glsl() + kWorldMeets + kWorldThen + kWorldShown + kWorldRays, "world rays");
@@ -2749,7 +2751,7 @@ void ScreenProbeGather::DrawReference(const Inputs& in, const gi::VoxelLighting&
     if (!truth_) truth_ = Make2D(GL_RGBA32F, width_, height_), truthView_ = glm::mat4(0.0f);
     if (config_.World && worldKnown_) {  // (by the grid's own rays: what its probes should add up to)
         if (!referenceWorld_) {
-            const std::string common = std::string(kCommon) + ShaderPreprocessor::ProcessFile("assets/shaders/include/blue_noise.glsl") + kCommonTail;
+            const std::string common = CommonGlsl();
             referenceWorld_ = Make("#define SE_WORLD\n" + std::string(gi::VoxelLighting::TraceGlsl()) + gi::VoxelLighting::NearGlsl() + gi::VoxelLighting::ShapesGlsl() + common + gi::WorldCascades::Glsl() + kWorldMeets + kReference, "reference by the grid's rays");
         }
         reference_ = referenceWorld_;
@@ -2824,6 +2826,10 @@ uint32_t ScreenProbeGather::DrawView(const Inputs& in, uint32_t picture, uint32_
     if (view <= 0) view = config_.DebugView;
     if (view <= 0 || !gatherView_ || !ready_ || !picture || !gi) return 0;
     if (view >= 18 && view <= 20 && !DrawCache(in, view)) return 0;  // (no cache: the picture as it is)
+    if (gi::StageViews::Has(view)) {
+        const gi::StageViews::Inputs stage{in.Depth, in.Normal, picture, viewOut_, glm::inverse(in.Projection * in.View), width_, height_};
+        return stages_.Draw(view, stage, CommonGlsl(), voxels, config_.Split ? cascades_.get() : nullptr) ? viewOut_ : 0;
+    }
     if (const int of = view == kViewGrid ? 2 : view; voxels && voxels->Ready() && surface_ && (of == 2 || of == 3 || of == 6)) {
         DrawVoxels(in, *voxels, of, false);
         glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);

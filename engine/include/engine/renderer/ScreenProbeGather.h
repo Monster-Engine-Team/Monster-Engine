@@ -24,6 +24,7 @@
 #include <glm.hpp>
 
 #include "engine/renderer/GpuMarks.h"
+#include "engine/renderer/gi/StageViews.h"
 
 namespace se {
 class ComputeShader;
@@ -167,6 +168,7 @@ struct ScreenProbeConfig {
     // The world probes' cache (gi::RadianceCache), as this frame's update left it: 18 the light it holds for the
     // surface under each pixel, 19 how old that light is (green fresh, yellow a round of its schedule, red
     // older, magenta where probes are missing), 20 its atlas, a probe a tile. With the cache off: the picture.
+    // 21 to 31 the passes one by one: gi::StageViews.
     // Drawn over the finished picture (DrawView): what is gathered does not know of them.
     int DebugView = 0;
     // Keeps the composite pass's texels, which the filter writes over, for views 13, 16 and 17 to be drawn after the
@@ -209,8 +211,8 @@ class ScreenProbeGather {
     // view: another one than Config().DebugView (0: that), of the same frame; for the voxels' views it needs voxels.
     uint32_t DrawView(const Inputs& in, uint32_t picture, uint32_t gi, uint32_t age, int view = 0, const gi::VoxelLighting* voxels = nullptr);
     // Whether a view shows light (shown as the picture is: exposed) and not a colour that stands for something.
-    static bool ViewIsLight(int view) { return view == 1 || view == 2 || view == 5 || (view >= 13 && view <= 15) || view == kViewGrid || view == 18 || view == 20; }
-    static constexpr int kViewGrid = 17, kViewLast = 20;
+    static bool ViewIsLight(int view) { return view == 1 || view == 2 || view == 5 || (view >= 13 && view <= 15) || view == kViewGrid || view == 18 || view == 20 || gi::StageViews::IsLight(view); }
+    static constexpr int kViewGrid = 17, kViewLast = gi::StageViews::kFromHowFar;
     // The probes' light along the way each pixel's surface mirrors the eye (irradiance / pi about
     // that way): what a rough surface reflects (Lumen's RoughSpecularIndirect, its
     // ROUGH_SPECULAR_ALONG_REFLECTION_DIRECTION path).
@@ -277,6 +279,7 @@ class ScreenProbeGather {
     uint32_t          aoNow_ = 0, frames_[2] = {0, 0}, moving_ = 0, probeMoving_ = 0, specNow_ = 0, near_[2] = {0, 0}, spec_[2] = {0, 0};  // moving_: 1 where a ray's light is changing; probeMoving_: each probe's share of such rays
     std::unique_ptr<gi::RadianceCache> cache_;
     std::unique_ptr<gi::SplitCascades> cascades_;
+    gi::StageViews                     stages_;
     std::unique_ptr<gi::WorldCascades> world_;
     const gi::VoxelLighting*           worldVoxels_ = nullptr;  // this frame's, while the probes ask what stands between them
     float                              worldScale_ = 1.0f;
