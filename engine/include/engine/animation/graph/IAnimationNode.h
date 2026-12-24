@@ -29,6 +29,10 @@ public:
     
     virtual std::string GetName() const = 0;
     
+    // How many times it has played through since Reset, for the exit time of a state. A node
+    // without an end is always through.
+    virtual float GetProgress() const { return 1.0f; }
+    
     virtual void SetPlaybackSpeed(float speed) { playbackSpeed_ = speed; }
     virtual float GetPlaybackSpeed() const { return playbackSpeed_; }
     

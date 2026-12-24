@@ -64,7 +64,11 @@ struct ShapeView {
     float zoom    = 1.0f;
     int   clip    = -1;  // none: as it was made
     float seconds = 0.0f;
+    // In place of a clip: each bone's own transform, from its parent.
+    std::shared_ptr<const std::vector<glm::mat4>> pose;
 };
+Framing   FrameOf(const Shape& shape, const ShapeView& view);   // of a pose, or all of a clip
+glm::vec3 MiddleOf(const Shape& shape, const ShapeView& view);  // of the bones
 // See-through where the shape is not. `close`: the shape fills the picture, instead of having
 // room to turn.
 Pixels DrawShape(const Shape& shape, const Framing& framing, const ShapeView& view, int width,

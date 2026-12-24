@@ -22,6 +22,11 @@
 
 namespace mst {
 
+// A path of the project, with a button to choose one and room to drop one: true when it changed.
+// `extensions`: ".png .jpg".
+bool FileField(Editor& editor, const std::string& extensions, std::string& value);
+bool HasExtension(const std::string& list, const std::filesystem::path& file);
+
 class HierarchyPanel {
    public:
     void Draw(Editor& editor);
@@ -176,6 +181,7 @@ class ContentPanel {
     void Open(Editor& editor, const Item& item);
     void Import();
     void NewFolder();
+    void NewGraph();
     void Popups(Editor& editor);
     void Ask(const char* popup, const std::filesystem::path& path);
 

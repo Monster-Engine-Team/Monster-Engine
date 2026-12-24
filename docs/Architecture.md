@@ -12,7 +12,7 @@
 | `libs/mmath` | Math library. |
 | `assets` | Shaders, fonts, models, textures, maps. Copied next to each app at build. |
 | `apps` | Samples: `third_person_game`, `animation_test`, `ssgi_test`. |
-| `tools` | Editors: `map_editor`, `ui_editor`, `animation_editor`. |
+| `tools` | `editor` (the editor, the hub, the MCP server, the player), `map_editor`, `ui_editor`. |
 | `docs` | This wiki's source. `docs/planning` and `docs/notes` stay out of the wiki. |
 
 Everything sits in namespace `se`. Sub-namespaces: `se::anim`, `se::nav`, `se::ai`, `se::ui`.

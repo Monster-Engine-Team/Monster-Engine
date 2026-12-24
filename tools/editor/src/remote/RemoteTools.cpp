@@ -759,6 +759,51 @@ Result RemoteTools::Status() {
     return {json.GetString()};
 }
 
+Result RemoteTools::AnimationGraph(const Json& a) {
+    Only(a, {"path", "discard", "states_of", "values"});
+    if (Get(a, "path")) {
+        const fs::path  path = Inside(String(a, "path"));
+        std::error_code ec;
+        std::string     error;
+        if (!fs::is_regular_file(path, ec)) throw Wrong("there is no file '" + Slashes(path) + "'");
+        if (animation_.Unsaved() && !Bool(a, "discard", false))
+            throw Wrong("'" + Slashes(editor_.graph) +
+                        "' has changes that are not saved: pass discard true to lose them");
+        if (!animation_.Load(editor_, path, &error)) throw Wrong(error);
+    }
+    if (editor_.graph.empty()) throw Wrong("no graph is open: pass path");
+    if (const Json* node = Get(a, "states_of")) {
+        if (!node->IsInt()) throw Wrong("'states_of' is the id of a node, or 0");
+        if (!animation_.Enter(node->GetInt()))
+            throw Wrong("node " + std::to_string(node->GetInt()) + " is no state machine");
+    }
+    const auto& parameters = animation_.Asset().parameters;
+    if (const Json* values = Get(a, "values")) {
+        if (!values->IsObject()) throw Wrong("'values' is an object: {\"speed\": 2.5}");
+        for (const auto& [key, value] : values->GetObject()) {
+            const std::string name = key.GetString();
+            if (std::none_of(parameters.begin(), parameters.end(),
+                             [&](const auto& p) { return p.name == name; }))
+                throw Wrong("the graph has no parameter '" + name + "'");
+            if (!value.IsNumber() && !value.IsBool())
+                throw Wrong("'" + name + "' is a number, or true or false");
+            animation_.Set(name, value.IsNumber()  ? value.GetFloat()
+                                 : value.GetBool() ? 1.0f
+                                                   : 0.0f);
+        }
+    }
+    std::string out = "In the Animation panel: " + Slashes(editor_.graph);
+    if (animation_.Unsaved()) out += " (not saved)";
+    for (const auto& p : parameters) {
+        char value[32];
+        std::snprintf(value, sizeof(value), "%g", animation_.Value(p.name));
+        out += "\n" + p.name + " = " + value;
+    }
+    for (const auto& n : animation_.Asset().nodes)
+        if (const std::string state = animation_.StateOf(n.id); !state.empty())
+            out += "\nNode " + std::to_string(n.id) + " is in the state '" + state + "'";
+    return {out};
+}
 Result RemoteTools::SceneFile(const Json& a) {
     Only(a, {"action", "path", "discard"});
     const std::string action   = String(a, "action");
@@ -1164,6 +1209,7 @@ Result RemoteTools::Run(const std::string& tool, const Json& a, Later& later) {
         if (tool == "duplicate_entity") return Duplicate(a);
         if (tool == "select_entity") return Select(a);
         if (tool == "scene_file") return SceneFile(a);
+        if (tool == "animation_graph") return AnimationGraph(a);
         if (tool == "undo") return Undo(a);
         if (tool == "play") return Play(a, later);
         if (tool == "click_ui") return ClickUI(a);

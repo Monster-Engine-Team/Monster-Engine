@@ -11,7 +11,7 @@ file(GLOB SHARED_SOURCES CONFIGURE_DEPENDS ${SHARED_DIR}/*.cpp ${SHARED_DIR}/ui/
 
 add_executable(monster_editor ${EDITOR_SOURCES} ${SHARED_SOURCES})
 target_include_directories(monster_editor PRIVATE src ${SHARED_DIR})
-target_link_libraries(monster_editor PRIVATE simple_engine ImGui)
+target_link_libraries(monster_editor PRIVATE simple_engine ImGui imnodes)
 
 file(GLOB HUB_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/hub/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/hub/*.h)
 file(GLOB HUB_SHARED_SOURCES CONFIGURE_DEPENDS ${SHARED_DIR}/*.cpp ${SHARED_DIR}/ui/*.cpp)

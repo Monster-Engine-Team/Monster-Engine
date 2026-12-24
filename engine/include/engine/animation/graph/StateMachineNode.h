@@ -13,12 +13,13 @@ namespace anim {
 class AnimationGraph;
 
 struct StateTransition {
-    std::string fromState;
+    std::string fromState;  // empty: every state
     std::string toState;
     std::function<bool(const AnimationGraph&)> condition;
     float duration = 0.25f;
     bool hasExitTime = false;
     float exitTime = 1.0f;
+    std::string trigger;  // a parameter that is off again once the transition is made
 };
 
 struct AnimationState {

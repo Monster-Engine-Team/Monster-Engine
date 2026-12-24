@@ -129,19 +129,24 @@ struct Canvas {
     }
 };
 
+const se::AnimationClip* ClipOf(const Shape& shape, const ShapeView& view) {
+    return !view.pose && view.clip >= 0 && view.clip < static_cast<int>(shape.clips.size())
+               ? shape.clips[static_cast<size_t>(view.clip)].get()
+               : nullptr;
+}
+
 // Each bone's place, or what it does to the vertices that hang on it: what se::Animator works out.
-std::vector<glm::mat4> Pose(const Shape& shape, int clip, float seconds, bool skin) {
-    const auto*            moves = clip >= 0 && clip < static_cast<int>(shape.clips.size())
-                                       ? shape.clips[static_cast<size_t>(clip)].get()
-                                       : nullptr;
-    const float            time  = moves ? seconds * moves->GetTicksPerSecond() : 0.0f;
+std::vector<glm::mat4> Pose(const Shape& shape, const ShapeView& view, bool skin) {
+    const auto*            moves = ClipOf(shape, view);
+    const float            time  = moves ? view.seconds * moves->GetTicksPerSecond() : 0.0f;
+    const bool             posed = view.pose && view.pose->size() == shape.bones.size();
     std::vector<glm::mat4> world(shape.bones.size(), glm::mat4(1.0f));
     std::vector<char>      done(shape.bones.size(), 0);
     const auto             place = [&](auto& self, size_t i) -> const glm::mat4& {
         if (done[i]) return world[i];
         done[i]             = 1;
         const auto& bone    = shape.bones[i];
-        glm::mat4   local   = bone.LocalTransform;
+        glm::mat4   local   = posed ? (*view.pose)[i] : bone.LocalTransform;
         const auto* channel = moves ? moves->FindChannel(bone.Name) : nullptr;
         if (channel)
             local = glm::translate(glm::mat4(1.0f), channel->GetPosition(time)) *
@@ -187,11 +192,9 @@ Points Place(const ShapePart& part, const std::vector<glm::mat4>& skin) {
 }
 
 // The bones as slim diamonds, each from its parent to itself.
-ShapePart Bones(const Shape& shape, int clip, float seconds) {
-    const auto  place = Pose(shape, clip, seconds, false);
-    const auto* moves = clip >= 0 && clip < static_cast<int>(shape.clips.size())
-                            ? shape.clips[static_cast<size_t>(clip)].get()
-                            : nullptr;
+ShapePart Bones(const Shape& shape, const ShapeView& view) {
+    const auto  place = Pose(shape, view, false);
+    const auto* moves = ClipOf(shape, view);
     const auto  moved = [&](int i) {
         return !moves || moves->FindChannel(shape.bones[static_cast<size_t>(i)].Name);
     };
@@ -231,16 +234,16 @@ ShapePart Bones(const Shape& shape, int clip, float seconds) {
 }
 
 // The shape's parts and their vertices as the view has them.
-std::vector<std::pair<const ShapePart*, Points>> Placed(const Shape& shape, int clip, float seconds,
+std::vector<std::pair<const ShapePart*, Points>> Placed(const Shape& shape, const ShapeView& view,
                                                         ShapePart& bones) {
     std::vector<std::pair<const ShapePart*, Points>> out;
     if (shape.parts.empty()) {
-        bones = Bones(shape, clip, seconds);
+        bones = Bones(shape, view);
         out.emplace_back(&bones, Place(bones, {}));
         return out;
     }
     std::vector<glm::mat4> skin;
-    if (clip >= 0 && !shape.bones.empty()) skin = Pose(shape, clip, seconds, true);
+    if ((view.clip >= 0 || view.pose) && !shape.bones.empty()) skin = Pose(shape, view, true);
     for (const auto& part : shape.parts) out.emplace_back(&part, Place(part, skin));
     return out;
 }
@@ -304,15 +307,30 @@ Shape Ball(const Surface& surface) {
 }
 
 Framing FrameOf(const Shape& shape, int clip) {
+    ShapeView view;
+    view.clip = clip;
+    return FrameOf(shape, view);
+}
+
+glm::vec3 MiddleOf(const Shape& shape, const ShapeView& view) {
+    glm::vec3 sum(0.0f);
+    if (shape.bones.empty()) return sum;
+    for (const auto& place : Pose(shape, view, false)) sum += glm::vec3(place[3]);
+    sum /= static_cast<float>(shape.bones.size());
+    return shape.parts.empty() ? sum : glm::vec3(shape.rootInverse * glm::vec4(sum, 1.0f));
+}
+
+// (Of a clip: all along it.)
+Framing FrameOf(const Shape& shape, const ShapeView& view) {
     glm::vec3   low(std::numeric_limits<float>::max()), high(std::numeric_limits<float>::lowest());
-    const bool  moves = clip >= 0 && clip < static_cast<int>(shape.clips.size());
-    const float length =
-        moves ? shape.clips[static_cast<size_t>(clip)]->GetDurationInSeconds() : 0.0f;
-    const int steps = moves && length > 0.0f ? 8 : 1;
+    const auto* moves  = ClipOf(shape, view);
+    const float length = moves ? moves->GetDurationInSeconds() : 0.0f;
+    const int   steps  = moves && length > 0.0f ? 8 : 1;
     for (int i = 0; i < steps; ++i) {
         ShapePart bones;
-        for (const auto& [part, points] :
-             Placed(shape, clip, length * static_cast<float>(i) / static_cast<float>(steps), bones))
+        ShapeView at = view;
+        at.seconds   = length * static_cast<float>(i) / static_cast<float>(steps);
+        for (const auto& [part, points] : Placed(shape, at, bones))
             for (const auto& p : points.at)
                 if (std::isfinite(p.x + p.y + p.z))
                     low = glm::min(low, p), high = glm::max(high, p);
@@ -326,7 +344,7 @@ Pixels DrawShape(const Shape& shape, const Framing& framing, const ShapeView& vi
     Pixels picture;
     if (width < 1 || height < 1) return picture;
     ShapePart  bones;
-    const auto placed = Placed(shape, view.clip, view.seconds, bones);
+    const auto placed = Placed(shape, view, bones);
 
     // Turned into the camera's space: x right, y up, z towards it.
     const float     yaw = glm::radians(view.yaw), pitch = glm::radians(view.pitch);

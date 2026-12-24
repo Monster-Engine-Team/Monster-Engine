@@ -1,6 +1,8 @@
 #include "engine/animation/graph/ClipNode.h"
 #include "engine/animation/advanced/Pose.h"
 
+#include <cmath>
+
 namespace se {
 namespace anim {
 
@@ -20,6 +22,7 @@ void ClipNode::Evaluate(const AnimationContext& ctx, Pose& outPose) {
     // Advance time
     float deltaTime = ctx.deltaTime * playbackSpeed_;
     currentTime_ += deltaTime;
+    played_ += deltaTime;
     
     float duration = clip_->GetDurationInSeconds();
     if (duration <= 0.0f) {
@@ -37,13 +40,20 @@ void ClipNode::Evaluate(const AnimationContext& ctx, Pose& outPose) {
         }
     }
     
-    // Sample pose from clip
-    outPose.SetFromClip(clip_.get(), currentTime_, ctx.skeleton);
+    // Sample pose from clip. (At its very end SetFromClip would begin again.)
+    const float time = finished_ ? std::nextafter(duration, 0.0f) : currentTime_;
+    outPose.SetFromClip(clip_.get(), time, ctx.skeleton);
 }
 
 void ClipNode::Reset() {
     currentTime_ = 0.0f;
+    played_ = 0.0f;
     finished_ = false;
+}
+
+float ClipNode::GetProgress() const {
+    const float duration = clip_ ? clip_->GetDurationInSeconds() : 0.0f;
+    return duration > 0.0f ? played_ / duration : 1.0f;
 }
 
 float ClipNode::GetNormalizedTime() const {

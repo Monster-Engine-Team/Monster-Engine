@@ -293,6 +293,10 @@ void AssetView::Buttons(Editor& editor) {
         beside();
         if (ui::TextButton("Open", ui::Icon::Scene)) editor.openScene(s.path);
     }
+    if (look.icon == ui::Icon::Person) {
+        beside();
+        if (ui::TextButton("Open", ui::Icon::Person)) editor.openGraph(s.path);
+    }
     if (look.icon == ui::Icon::Model && s.file && s.file->shape && !s.file->shape->parts.empty()) {
         beside();
         if (ui::TextButton("Add to the scene", ui::Icon::Plus, false, !editor.document.Playing()))

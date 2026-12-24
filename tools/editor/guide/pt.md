@@ -17,6 +17,7 @@ O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctr
 | Hierarchy | As entidades da cena. Arraste uma sobre outra para torná-la filha. |
 | Viewport | A cena. Clique para selecionar, arraste as setas para mover. |
 | UI | Os menus e o HUD do jogo. |
+| Animation | O que move um personagem. Abre com um duplo clique em um grafo de animação. |
 | Inspector | Os componentes da entidade selecionada, ou uma prévia do arquivo selecionado. |
 | Content Browser | Os arquivos do projeto, cada um com sua imagem: `assets/` e o código em `src/`. |
 | Console | Mensagens, erros e comandos. |
@@ -78,6 +79,27 @@ SE_GAME_MODULE(registry) {
 Os erros vão para o **Console**, e o código que estava carregado continua.
 
 Para ir ao código de um componente, dê um duplo clique no nome dele no **Inspector**. Outro editor ou IDE: *Tools > Code editor*.
+
+# Animar um personagem
+
+Um grafo de animação diz qual animação toca, e quando ela dá lugar a outra.
+
+1. No **Content Browser**, clique com o botão direito em uma pasta de `assets/`, *New animation graph*. Dê um nome e um duplo clique nele.
+2. No painel **Animation**, escolha o seu personagem em *Shown on*.
+3. *Node > State machine*. O primeiro nó já vai para o *Output*; os outros, arraste do lado direito deles. Dê um duplo clique nele.
+4. Solte ali uma animação para cada estado, como Idle e Walk. Em um arquivo com várias, escolha em *Which*.
+5. Arraste do lado direito de Idle até Walk. Em *When*, escolha *New switch*. Faça o mesmo na volta, e escolha *Off* em *Is*.
+6. Ligue e desligue o valor em *Parameters*: a figura anda e para. Salve com Ctrl+S.
+7. Selecione o personagem na cena. No **Animator** dele, escolha o arquivo em *Graph*.
+
+O jogo muda os valores pelo nome:
+
+```
+auto& animator = GetEntity().GetComponent<se::AnimatorComponent>();
+animator.SetBool("Switch", true);
+```
+
+Para ir de andar a correr pela velocidade, use um *Blend space 1D* no lugar da máquina de estados.
 
 # Interface do jogo
 
@@ -176,6 +198,7 @@ A pasta `docs/` da engine tem uma página, em inglês, para cada parte:
 | Editor.md | Editor e hub, build do jogo, modelos próprios |
 | GameCode.md | Componentes, compilação, uso de uma IDE |
 | systems/GameUI.md | Todos os elementos de interface |
+| systems/Animation.md | Grafos de animação, e animação por código |
 | EditorExtensions.md | Janelas, menus e inspectors |
 | Mcp.md | As ferramentas do servidor MCP |
 | ecs/Scene.md | Entidades e componentes |

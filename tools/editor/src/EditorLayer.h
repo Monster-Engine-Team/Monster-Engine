@@ -8,6 +8,7 @@
 
 #include "Editor.h"
 #include "engine/Layer.h"
+#include "panels/Animation.h"
 #include "panels/Panels.h"
 #include "remote/Remote.h"
 #include "ui/Guide.h"
@@ -50,6 +51,7 @@ class EditorLayer : public se::Layer {
     InspectorPanel                inspector_;
     ViewportPanel                 viewport_;
     InterfacePanel                interface_;
+    AnimationPanel                animation_;
     ContentPanel                  content_;
     std::unique_ptr<Remote>       remote_;
     ui::Guide                     guide_;

@@ -6,6 +6,7 @@
 #include "../CodeEditor.h"
 #include "Panels.h"
 #include "engine/Log.h"
+#include "engine/animation/graph/GraphAsset.h"
 #include "engine/core/Project.h"
 #include "engine/ui/ImGuiTheme.h"
 
@@ -226,6 +227,8 @@ void ContentPanel::Open(Editor& editor, const Item& item) {
         Go(item.path);
     } else if (const auto look = LookOf(item.path, false); look.icon == ui::Icon::Scene) {
         editor.openScene(item.path);
+    } else if (look.icon == ui::Icon::Person) {
+        editor.openGraph(item.path);
     } else if (look.icon == ui::Icon::Code) {
         OpenCode({item.path, 1});
     }
@@ -362,9 +365,9 @@ void ContentPanel::Tile(Editor& editor, const Item& item, ImVec2 size, bool line
         ImGui::EndDragDropSource();
     }
     if (ImGui::BeginPopupContextItem("##menu")) {
-        if (ImGui::MenuItem(
-                "Open", nullptr, false,
-                item.folder || look.icon == ui::Icon::Scene || look.icon == ui::Icon::Code))
+        if (ImGui::MenuItem("Open", nullptr, false,
+                            item.folder || look.icon == ui::Icon::Scene ||
+                                look.icon == ui::Icon::Code || look.icon == ui::Icon::Person))
             open = true;
         if (ImGui::MenuItem("Show in Explorer")) ShowInFolder(item.path);
         if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(ToUtf8(item.path).c_str());
@@ -404,6 +407,17 @@ void ContentPanel::NewFolder() {
     Ask("Rename", made);
 }
 
+void ContentPanel::NewGraph() {
+    const fs::path made = FreePath(folder_, "New animation", se::anim::GraphAsset::kExtension);
+    std::string    error;
+    readAt_ = {};
+    if (se::anim::GraphAsset::New().Save(made, &error)) {
+        Ask("Rename", made);
+    } else {
+        SE_LOG_ERROR("{}", error);
+    }
+}
+
 void ContentPanel::Popups(Editor& editor) {
     if (popup_) ImGui::OpenPopup(popup_);
     popup_ = nullptr;
@@ -430,6 +444,7 @@ void ContentPanel::Popups(Editor& editor) {
                 } else {
                     if (selected_ == target_) selected_ = to;
                     if (editor.asset == target_) editor.asset = to;
+                    if (editor.graph == target_) editor.graph = to;
                 }
             }
             readAt_ = {};
@@ -576,6 +591,8 @@ void ContentPanel::Files(Editor& editor) {
     if (ImGui::BeginPopupContextWindow(
             "##folder", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
         if (ImGui::MenuItem("New folder")) NewFolder();
+        if (ImGui::MenuItem("New animation graph", nullptr, false, *folder_.begin() == "assets"))
+            NewGraph();
         if (ImGui::MenuItem("Import...")) Import();
         if (ImGui::MenuItem("Show in Explorer")) ShowInFolder(folder_);
         ImGui::EndPopup();

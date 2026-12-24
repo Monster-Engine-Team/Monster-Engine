@@ -6,12 +6,14 @@
 #include "engine/animation/Animator.h"
 #include "engine/animation/AnimationClip.h"
 #include "engine/animation/AnimatorController.h"
+#include "engine/animation/graph/AnimationGraph.h"
 #include "engine/resources/ModelData.h"
 
 namespace se {
 
 // Component for entities with skeletal animation.
-// Supports simple clip playback or full state machine via AnimatorController.
+// Supports simple clip playback, a full state machine via AnimatorController, or a graph made in
+// the editor (.animgraph), which then takes the place of both.
 // AnimationSystem auto-ticks this component every frame.
 struct AnimatorComponent {
     std::unique_ptr<Animator> animator;
@@ -25,6 +27,8 @@ struct AnimatorComponent {
     std::shared_ptr<const std::vector<glm::mat4>> sharedPose;
     
     std::string ClipFile;  // the clip to start with, for scene files (ComponentRegistry)
+    std::string GraphFile;  // the graph to start with, likewise: PlayGraph
+    std::shared_ptr<anim::AnimationGraph> graph;
     bool autoPlay = true;
     bool playing = false;
     float speed = 1.0f;
@@ -73,6 +77,9 @@ struct AnimatorComponent {
     // High-level: Load and play animation from file path
     bool PlayClip(const std::string& path, bool loopAnim = true);
     
+    // Loads a graph (.animgraph) and plays it from its start. Init comes first.
+    bool PlayGraph(const std::string& path);
+    
     // Crossfade to a new clip with smooth transition
     void CrossfadeTo(std::shared_ptr<AnimationClip> clip, float duration = 0.25f, bool loopAnim = true) {
         if (animator && clip) {
@@ -108,6 +115,10 @@ struct AnimatorComponent {
     // Called by AnimationSystem (not by user code)
     void Update(float deltaTime) {
         if (!animator || !playing) return;
+        if (graph) {
+            UpdateGraph(deltaTime * speed);
+            return;
+        }
         
         animator->SetSpeed(speed);
         animator->Update(deltaTime);
@@ -122,20 +133,24 @@ struct AnimatorComponent {
         }
     }
     
-    // State machine parameter control
+    // Parameters of the graph and of the controller
     void SetBool(const std::string& name, bool value) {
+        if (graph) graph->SetBool(name, value);
         if (controller) controller->SetBool(name, value);
     }
     
     void SetFloat(const std::string& name, float value) {
+        if (graph) graph->SetFloat(name, value);
         if (controller) controller->SetFloat(name, value);
     }
     
     void SetInt(const std::string& name, int value) {
+        if (graph) graph->SetInt(name, value);
         if (controller) controller->SetInt(name, value);
     }
     
     void SetTrigger(const std::string& name) {
+        if (graph) graph->SetTrigger(name);
         if (controller) controller->SetTrigger(name);
     }
     
@@ -171,6 +186,9 @@ struct AnimatorComponent {
     const std::string& GetCurrentStateName() const {
         return currentStateName;
     }
+    
+private:
+    void UpdateGraph(float deltaTime);
 };
 
 }  // namespace se
