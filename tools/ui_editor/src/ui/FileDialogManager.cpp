@@ -2,7 +2,13 @@
 
 #include <imgui.h>
 
+#include <filesystem>
+
 namespace ued {
+
+static std::string WithExtension(const std::string& name) {
+    return std::filesystem::path(name).extension() == ".rml" ? name : name + ".rml";
+}
 
 void FileDialogManager::ShowSaveDialog(DialogCallback callback) {
     showSave_ = true;
@@ -29,13 +35,15 @@ void FileDialogManager::RenderSaveDialog() {
         ImGui::Separator();
         
         ImGui::InputText("File Name", saveFileName_, sizeof(saveFileName_));
+        if (std::error_code ec; std::filesystem::exists(WithExtension(saveFileName_), ec))
+            ImGui::TextUnformatted("This file exists. Saving replaces it, and its .rcss.");
         
         ImGui::Separator();
         
         if (ImGui::Button("Save", ImVec2(120, 0))) {
             FileDialogResult result;
             result.confirmed = true;
-            result.filename = std::string(saveFileName_) + ".rml";
+            result.filename = WithExtension(saveFileName_);
             
             if (saveCallback_) {
                 saveCallback_(result);
@@ -67,14 +75,14 @@ void FileDialogManager::RenderOpenDialog() {
         ImGui::Separator();
         
         ImGui::InputText("File Name", openFileName_, sizeof(openFileName_));
-        ImGui::TextDisabled("(Enter filename without extension)");
+        ImGui::TextDisabled("(From the folder the editor runs in, or a whole path)");
         
         ImGui::Separator();
         
         if (ImGui::Button("Open", ImVec2(120, 0))) {
             FileDialogResult result;
             result.confirmed = true;
-            result.filename = std::string(openFileName_) + ".rml";
+            result.filename = WithExtension(openFileName_);
             
             if (openCallback_) {
                 openCallback_(result);

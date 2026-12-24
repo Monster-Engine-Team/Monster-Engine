@@ -8,8 +8,6 @@
 
 namespace ued {
 
-class UIWidgetTree;
-
 class UIPreviewRenderer {
 public:
     UIPreviewRenderer();
@@ -19,7 +17,7 @@ public:
     void Shutdown();
     
     void SetViewport(int width, int height);
-    void UpdateFromWidgetTree(const UIWidgetTree& tree, const std::string& styleContent);
+    void Update(const std::string& rml, const std::string& filepath);
     void Render();
     
     GLuint GetTextureId() const { return textureColorbuffer_; }
@@ -47,8 +45,7 @@ private:
     int width_ = 0;
     int height_ = 0;
     
-    std::string lastRmlContent_;
-    std::string lastStyleContent_;
+    std::string lastRml_, lastPath_;
 };
 
 }  // namespace ued
