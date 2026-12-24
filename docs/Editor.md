@@ -17,6 +17,7 @@ In a static build both run, but the editor does not load game code.
 ## Hub
 
 - **New project**: pick a template (Empty, Third person, Crowd), a name and a location. The editor opens and builds the game code.
+- **Getting started**: the guide, in English or Portuguese. The editor has it too, in *Help > Getting started* (F1).
 - **Open folder**: a project made elsewhere, such as one just cloned.
 - **Remove from the list** leaves the files alone. **Locate** finds a project whose folder moved.
 - An older project says *Will be upgraded*: opening it writes this engine's version in its file.
@@ -53,6 +54,7 @@ Drag a tab to move a panel. The *Layout* menu puts the panels back, saves where 
 | F2, Del | Rename, delete: the selected entity, or the file when the Content Browser has the focus |
 | Ctrl+P, Esc | Play, stop |
 | Ctrl+B | Build the game code |
+| F1 | The getting started guide |
 
 ## Play
 
@@ -61,6 +63,10 @@ Play runs a copy of the scene: physics, components, the scene's camera. **Stop t
 The game hears the keyboard while the viewport has the focus. `NativeUi` screens cover the whole window, not only the viewport.
 
 Scenes are `.mstscene` ([Scene files](ecs/SceneFiles.md)). `.mstmap` files of the map editor open too. *File > Open this scene at start* sets the project's `startScene`.
+
+## The guide
+
+One Markdown file a language in `tools/editor/guide/`: `en.md`, `pt.md`. Each `# ` starts a page. Change every language in the same commit; another file there is another language. It opens in the system's language, and remembers the one you choose.
 
 ## A template of your own
 

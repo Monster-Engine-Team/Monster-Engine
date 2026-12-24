@@ -1,8 +1,8 @@
 #include "Remote.h"
 
 #include <rapidjson/document.h>
-#include <rapidjson/prettywriter.h>
 #include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
 
 #include <fstream>
 
@@ -54,18 +54,6 @@ void Remote::Want(bool on) {
         fs::create_directories(OffFile().parent_path(), ec);
         std::ofstream(OffFile()) << "MCP server turned off in the editor's Tools menu\n";
     }
-}
-
-std::string Remote::Setup() {
-    rapidjson::StringBuffer                          json;
-    rapidjson::PrettyWriter<rapidjson::StringBuffer> w(json);
-    w.SetIndent(' ', 2);
-    w.StartObject(), w.Key("mcpServers"), w.StartObject(), w.Key("monster-engine"), w.StartObject();
-    w.Key("command"), w.String(ToUtf8(ProgramFolder() / "monster_mcp.exe").c_str());
-    w.Key("args"), w.StartArray();
-    w.String("--project"), w.String(ToUtf8(se::Project::Root()).c_str());
-    w.EndArray(), w.EndObject(), w.EndObject(), w.EndObject();
-    return json.GetString();
 }
 
 void Remote::Start() {

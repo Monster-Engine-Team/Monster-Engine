@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iterator>
 
+#include "McpSetup.h"
 #include "ProjectList.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
@@ -80,6 +81,11 @@ void EditorLayer::OnAttach() {
     se::Logger()->info("Project '{}' open", se::Project::Info().name);
     remote_ = std::make_unique<Remote>(*editor_, viewport_, interface_, *console_);
     if (Remote::Wanted()) remote_->Start();
+    guide_.actions["mcp"]  = [] { return McpSetup(se::Project::Root()); };
+    guide_.actions["docs"] = [] {
+        ShowInFolder(fs::path(MST_ENGINE_SOURCE) / "docs" / "Wiki.md");
+        return std::string();
+    };
 }
 
 void EditorLayer::OnDetach() {
@@ -269,7 +275,7 @@ void EditorLayer::Menus() {
         }
         ui::Tip("Lets an MCP client of yours work in this editor");
         if (ImGui::MenuItem("Copy MCP setup")) {
-            ImGui::SetClipboardText(Remote::Setup().c_str());
+            ImGui::SetClipboardText(McpSetup(se::Project::Root()).c_str());
             se::Logger()->info("Copied: paste it in the MCP client's configuration");
         }
         e.extensions.MenuEntries("Tools");
@@ -277,6 +283,8 @@ void EditorLayer::Menus() {
     }
     e.extensions.OtherMenus();
     if (ImGui::BeginMenu("Help")) {
+        if (ImGui::MenuItem("Getting started", "F1")) showGuide_ = true;
+        ui::Tip("English and Portuguese");
         if (ImGui::MenuItem("About")) about_ = true;
         e.extensions.MenuEntries("Help");
         ImGui::EndMenu();
@@ -453,6 +461,7 @@ void EditorLayer::Shortcuts() {
     const auto pressed  = [](ImGuiKey key) { return ImGui::IsKeyPressed(key, false); };
     const auto selected = document.Selected();
     e.extensions.Shortcuts();
+    if (pressed(ImGuiKey_F1)) showGuide_ = !showGuide_;
     if (io.KeyCtrl) {
         if (pressed(ImGuiKey_S)) e.next = [this, as = io.KeyShift] { as ? SaveAs() : Save(); };
         if (pressed(ImGuiKey_N)) IfSaved([&document] { document.New(); });
@@ -549,6 +558,17 @@ void EditorLayer::Questions() {
     }
 }
 
+void EditorLayer::Guide() {
+    if (!showGuide_) return;
+    ImGui::SetNextWindowSize({ui::Em(72), ui::Em(46)}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_FirstUseEver,
+                            {0.5f, 0.5f});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui::Em(), ui::Em()));
+    if (ImGui::Begin((guide_.Title() + "###Guide").c_str(), &showGuide_)) guide_.Draw();
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
 void EditorLayer::OnImGuiRender() {
     ImGuizmo::BeginFrame();
     ImGuiIO& io = ImGui::GetIO();
@@ -580,6 +600,7 @@ void EditorLayer::OnImGuiRender() {
     content_.Draw(*editor_);
     console_->Draw();
     editor_->extensions.DrawWindows();
+    Guide();
     Questions();
     Shortcuts();
     editor_->document.EndFrame(ImGui::IsAnyItemActive() || ImGuizmo::IsUsing());

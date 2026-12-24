@@ -13,6 +13,7 @@
 #include "engine/Layer.h"
 #include "engine/core/Project.h"
 #include "engine/renderer/Texture.h"
+#include "ui/Guide.h"
 
 namespace mst {
 
@@ -54,7 +55,8 @@ class HubLayer : public se::Layer {
     bool                                      failed_ = false;  // the message is an error
     double                                    until_  = 0;      // when it goes away
 
-    bool        new_      = false;
+    ui::Guide   guide_;
+    bool        new_ = false, showGuide_ = false;
     size_t      template_ = 0;
     std::string name_     = "MyGame", location_;
 

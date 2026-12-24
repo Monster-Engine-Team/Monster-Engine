@@ -336,6 +336,14 @@ fs::path DocumentsFolder() {
     return out;
 }
 
+std::string SystemLanguage() {
+    wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
+    LCIDToLocaleName(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT), name,
+                     LOCALE_NAME_MAX_LENGTH, 0);
+    const std::wstring language(name);
+    return ToUtf8(language.substr(0, language.find(L'-')));
+}
+
 void ShowError(const std::string& title, const std::string& text) {
     MessageBoxW(nullptr, FromUtf8(text).c_str(), FromUtf8(title).c_str(), MB_OK | MB_ICONERROR);
 }
@@ -376,6 +384,10 @@ fs::path UserDataFolder() {
 fs::path DocumentsFolder() {
     const char* home = std::getenv("HOME");
     return home ? home : ".";
+}
+std::string SystemLanguage() {
+    const char* language = std::getenv("LANG");
+    return std::string(language ? language : "en").substr(0, 2);
 }
 void ShowError(const std::string& title, const std::string& text) {
     std::fprintf(stderr, "%s: %s\n", title.c_str(), text.c_str());

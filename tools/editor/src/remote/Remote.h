@@ -35,8 +35,6 @@ class Remote {
     // The user's choice, kept for every project. On, unless turned off.
     static bool Wanted();
     static void Want(bool on);
-    // What to put in an MCP client's configuration, for this project.
-    static std::string Setup();
 
    private:
     struct Request {

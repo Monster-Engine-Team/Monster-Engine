@@ -1,0 +1,162 @@
+language: Português
+title: Primeiros passos
+copy: Copiar
+copied: Copiado
+next: Próximo:
+
+# Seu primeiro projeto
+
+1. Abra o **Monster Hub** e clique em *New project*.
+2. Escolha um modelo. **Empty** tem uma luz e um chão, **Third person** tem um personagem que anda, **Crowd** tem centenas deles.
+3. Dê um nome, escolha a pasta e clique em *Create and open*.
+
+O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctrl+P para rodar a cena. Esc para.
+
+## O que fica onde
+
+| Hierarchy | As entidades da cena. Arraste uma sobre outra para torná-la filha. |
+| Viewport | A cena. Clique para selecionar, arraste as setas para mover. |
+| UI | Os menus e o HUD do jogo. |
+| Inspector | Os componentes da entidade selecionada. |
+| Content Browser | Os arquivos do projeto, em `assets/`. |
+| Console | Mensagens, erros e comandos. |
+
+*Layout > Default* põe os painéis de volta no lugar.
+
+# Editar uma cena
+
+1. *Create > Cube* põe um cubo na cena.
+2. Arraste as setas dele. **W** move, **E** gira, **R** muda a escala.
+3. Mude os valores no **Inspector**. *Add component* dá a ele mais funções.
+4. Salve com Ctrl+S.
+
+Para usar um modelo, clique em *Import* no **Content Browser** e arraste o arquivo para a **Viewport**.
+
+> O que você muda com o jogo rodando se perde ao parar. Pare primeiro, depois edite.
+
+## Teclas
+
+| Botão direito + W A S D | Voar. Com Shift é mais rápido. |
+| F | Olhar para a entidade selecionada |
+| Q W E R | Selecionar, mover, girar, escalar |
+| Ctrl+Z, Ctrl+Y | Desfazer, refazer |
+| Ctrl+D, Del | Duplicar, apagar |
+| Ctrl+P, Esc | Rodar, parar |
+| Ctrl+B | Compilar o código do jogo |
+| F1 | Este guia |
+
+# Código do jogo
+
+O código do jogo é C++, na pasta `src/` do projeto. Uma classe feita a partir de `se::Component` vira um componente do **Inspector**. O modelo **Empty** já vem com este em `src/Game.cpp`:
+
+```
+class Spin : public se::Component {
+   public:
+    float speed = 90.0f;  // degrees a second
+
+    void Update(float dt) override {
+        auto& transform = GetEntity().GetComponent<se::TransformComponent>();
+        transform.SetRotation(transform.Rotation + se::Vector3(0.0f, speed * dt, 0.0f));
+    }
+};
+
+SE_GAME_MODULE(registry) {
+    registry.Register<Spin>("Spin").Field("speed", &Spin::speed).Range(-720, 720);
+}
+```
+
+1. Mude o código em qualquer editor ou IDE e salve.
+2. Clique em *Build game code*, ou use Ctrl+B. O editor continua aberto e carrega o código novo.
+3. Selecione uma entidade, *Add component*, **Spin**. Rode.
+
+Os erros vão para o **Console**, e o código que estava carregado continua.
+
+# Interface do jogo
+
+Menus e HUDs são feitos com o mouse, na aba **UI**, ao lado da **Viewport**.
+
+1. *Add > Button*. Um canvas é criado junto.
+2. Arraste para o lugar. *Anchors*, no **Inspector**, prende o botão a um lado da tela.
+3. Escreva `play` em `action`, no botão.
+
+Um componente no botão, ou em qualquer coisa acima dele, recebe o clique:
+
+```
+#include "engine/ecs/Component.h"
+#include "engine/ui/scene/SceneUI.h"
+
+class MainMenu : public se::Component {
+   public:
+    void OnUIEvent(const se::UIEvent& event) override {
+        if (event.action == "play") SE_LOG_WARN("The game starts");
+    }
+};
+```
+
+Registre em `SE_GAME_MODULE`, compile com Ctrl+B, adicione ao canvas e rode.
+
+# Janelas próprias
+
+Um projeto pode acrescentar janelas, menus e inspectors a este editor. Ponha isto em `src/Editor.cpp` e use Ctrl+B:
+
+```
+#include <imgui.h>
+
+#include "engine/editor/EditorExtensions.h"
+
+class Notes : public se::EditorWindow {
+   public:
+    void OnGUI(se::EditorContext& editor) override {
+        ImGui::TextUnformatted("Hello from my window");
+        if (ImGui::Button("New entity")) editor.Changed(editor.GetScene().CreateEntity("New"));
+    }
+};
+
+SE_GAME_EDITOR(editor) {
+    editor.Window<Notes>("Notes");
+}
+```
+
+Ela abre em *View > Notes*.
+
+# Servidor MCP
+
+O `monster_mcp` deixa um cliente MCP trabalhar neste editor: montar cenas e interfaces, escrever e compilar código do jogo, rodar, tirar imagens. O que ele faz na cena aparece na hora, e Ctrl+Z desfaz. Os arquivos que ele escreve não têm desfazer.
+
+## Conectar
+
+1. Clique no botão. Ele copia a configuração.
+2. Cole no arquivo de configuração do cliente MCP.
+3. Abra o cliente de novo.
+
+[Copiar configuração do MCP](action:mcp)
+
+O mesmo está no menu do editor: *Tools > Copy MCP setup*. Um cliente que pede um comando em vez de um arquivo quer o caminho que está em `command`.
+
+## Experimente
+
+Peça ao cliente:
+
+> Faça um menu principal com um título e um botão Jogar, escreva o componente que responde a ele, compile o código e me mostre uma imagem.
+
+O editor não precisa estar aberto: o cliente pode abrir um projeto ou criar um novo. Com vários editores abertos, diga qual é o projeto.
+
+## Quem pode usar
+
+- Só programas do seu próprio usuário, neste computador.
+- Ele lê e escreve arquivos só dentro do projeto.
+- *Tools > MCP server* desliga, para todos os projetos.
+
+# Saiba mais
+
+A pasta `docs/` da engine tem uma página, em inglês, para cada parte:
+
+| Editor.md | Editor e hub, modelos próprios |
+| GameCode.md | Componentes, compilação, uso de uma IDE |
+| systems/GameUI.md | Todos os elementos de interface |
+| EditorExtensions.md | Janelas, menus e inspectors |
+| Mcp.md | As ferramentas do servidor MCP |
+| ecs/Scene.md | Entidades e componentes |
+| Wiki.md | A lista de todas as páginas |
+
+[Mostrar a pasta docs](action:docs)

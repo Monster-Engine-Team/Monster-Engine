@@ -26,8 +26,7 @@ target_compile_definitions(monster_editor PRIVATE
         MST_GENERATOR="${CMAKE_GENERATOR}"
         MST_PLATFORM="${CMAKE_GENERATOR_PLATFORM}"
         MST_TOOLSET="${CMAKE_GENERATOR_TOOLSET}"
-        MST_SDK="${CMAKE_BINARY_DIR}/sdk"
-        MST_ENGINE_SOURCE="${CMAKE_SOURCE_DIR}")
+        MST_SDK="${CMAKE_BINARY_DIR}/sdk")
 
 # The MCP server: a program of its own, without the engine's library.
 file(GLOB MCP_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/mcp/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/mcp/*.h)
@@ -45,6 +44,7 @@ add_dependencies(monster_editor monster_mcp)
 
 foreach (target monster_editor monster_hub)
     target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/engine/third_party/glfw/deps)  # stb_image_write.h
+    target_compile_definitions(${target} PRIVATE MST_ENGINE_SOURCE="${CMAKE_SOURCE_DIR}")
     if (MSVC)
         set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
         target_compile_options(${target} PRIVATE /utf-8)
@@ -55,7 +55,7 @@ foreach (target monster_editor monster_hub)
     se_copy_engine_dlls(${target})
 endforeach ()
 
-# The engine's assets and the templates beside the programs.
+# The engine's assets, the templates and the guide beside the programs.
 file(GLOB_RECURSE ENGINE_SHADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/assets/shaders/*)
 add_custom_target(copy_editor_assets ALL DEPENDS ${ENGINE_SHADERS}
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets/shaders ${CMAKE_CURRENT_BINARY_DIR}/assets/shaders
@@ -63,6 +63,7 @@ add_custom_target(copy_editor_assets ALL DEPENDS ${ENGINE_SHADERS}
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets/config ${CMAKE_CURRENT_BINARY_DIR}/assets/config
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets/models/bodykun ${CMAKE_CURRENT_BINARY_DIR}/assets/models/bodykun
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/templates ${CMAKE_CURRENT_BINARY_DIR}/templates
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/guide ${CMAKE_CURRENT_BINARY_DIR}/guide
         VERBATIM)
 add_dependencies(monster_editor copy_editor_assets)
 add_dependencies(monster_hub copy_editor_assets)

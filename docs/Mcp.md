@@ -10,7 +10,7 @@ Build it. It ends up beside `monster_editor.exe`:
 cmake --build build/dll --config RelWithDebInfo --target monster_mcp monster_hub monster_editor
 ```
 
-In the editor, *Tools > Copy MCP setup* copies the configuration for the open project. Paste it in your client's:
+In the editor, *Tools > Copy MCP setup* copies the configuration for the open project. The *Getting started* guide (F1) has the same button and these steps, in English and Portuguese. Paste it in your client's:
 
 ```json
 {

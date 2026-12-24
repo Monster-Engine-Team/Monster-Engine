@@ -10,6 +10,7 @@
 #include "engine/Layer.h"
 #include "panels/Panels.h"
 #include "remote/Remote.h"
+#include "ui/Guide.h"
 
 namespace mst {
 
@@ -31,6 +32,7 @@ class EditorLayer : public se::Layer {
     void LayoutMenu();
     void Shortcuts();
     void Questions();
+    void Guide();
     void Title();
 
     void IfSaved(std::function<void()> then);  // asks about unsaved changes first
@@ -48,11 +50,12 @@ class EditorLayer : public se::Layer {
     InterfacePanel                interface_;
     ContentPanel                  content_;
     std::unique_ptr<Remote>       remote_;
+    ui::Guide                     guide_;
 
     std::function<void()> afterQuestion_;
     bool        ask_ = false, about_ = false, resetLayout_ = false, focusViewport_ = false;
-    bool        askLayout_ = false;
-    bool        active_    = true;
+    bool        askLayout_ = false, showGuide_ = false;
+    bool        active_ = true;
     std::string title_, layoutName_;
 };
 

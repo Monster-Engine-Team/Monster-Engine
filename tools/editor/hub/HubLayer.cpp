@@ -10,6 +10,7 @@
 #include <ctime>
 #include <utility>
 
+#include "McpSetup.h"
 #include "Platform.h"
 #include "engine/Application.h"
 #include "engine/ui/ImGuiTheme.h"
@@ -105,6 +106,11 @@ void HubLayer::OnAttach() {
     Reload();
     location_ =
         Shown(list_.location.empty() ? DocumentsFolder() / "Monster Projects" : list_.location);
+    guide_.actions["mcp"]  = [] { return McpSetup(); };
+    guide_.actions["docs"] = [] {
+        ShowInFolder(fs::path(MST_ENGINE_SOURCE) / "docs" / "Wiki.md");
+        return std::string();
+    };
 }
 
 void HubLayer::Reload() {
@@ -227,7 +233,12 @@ void HubLayer::OnImGuiRender() {
     Header();
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Em(2.2f), Em(1.8f)));
     ImGui::BeginChild("Page", {0, 0}, ImGuiChildFlags_AlwaysUseWindowPadding);
-    new_ ? NewProject() : Projects();
+    if (showGuide_) {
+        guide_.Draw();
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) showGuide_ = false;
+    } else {
+        new_ ? NewProject() : Projects();
+    }
     ImGui::EndChild();
     ImGui::PopStyleVar();
     ImGui::End();
@@ -255,11 +266,19 @@ void HubLayer::Header() {
     ImGui::TextDisabled("Engine v" SIMPLEENGINE_VERSION_STRING);
     ImGui::EndGroup();
 
-    if (!new_) {
+    if (showGuide_) {
+        const float back = ui::ButtonWidth("Back to projects");
+        ImGui::SetCursorScreenPos(
+            {at.x + wide - pad - back, at.y + (high - ImGui::GetFrameHeight()) * 0.5f});
+        if (ImGui::Button("Back to projects")) showGuide_ = false;
+    } else if (!new_) {
         const float primary = ui::ButtonWidth("New project"),
-                    other   = ui::ButtonWidth("Open folder");
-        ImGui::SetCursorScreenPos({at.x + wide - pad - primary - other - Em(0.8f),
+                    other   = ui::ButtonWidth("Open folder"),
+                    guide   = ui::ButtonWidth(guide_.Title().c_str());
+        ImGui::SetCursorScreenPos({at.x + wide - pad - primary - other - guide - Em(1.6f),
                                    at.y + (high - ImGui::GetFrameHeight()) * 0.5f});
+        if (ImGui::Button((guide_.Title() + "###guide").c_str())) showGuide_ = true;
+        ImGui::SameLine(0, Em(0.8f));
         if (ImGui::Button("Open folder")) next_ = [this] { OpenFolder(); };
         ImGui::SameLine(0, Em(0.8f));
         if (ui::PrimaryButton("New project", {0, 0}, !templates_.empty()))

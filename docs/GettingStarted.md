@@ -1,5 +1,7 @@
 # Getting Started
 
+This page builds the engine. To make a game in the editor, open *Getting started* in the hub, or press F1 in the [editor](Editor.md).
+
 ## Need
 
 - Windows 10/11, Visual Studio 2022 (C++ workload), CMake 3.16+.

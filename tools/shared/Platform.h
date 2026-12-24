@@ -35,6 +35,7 @@ bool StartProgram(const std::filesystem::path& program, const std::vector<std::s
 std::filesystem::path ProgramFolder();    // this program's
 std::filesystem::path UserDataFolder();   // the engine's, for this user
 std::filesystem::path DocumentsFolder();  // the user's
+std::string           SystemLanguage();   // "en", "pt"
 
 // A command run in the background, without a window, its output read line by line.
 class Command {

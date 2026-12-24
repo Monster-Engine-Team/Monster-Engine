@@ -8,6 +8,8 @@ works is in `docs/` (the wiki).
 - Everything in this repository is in English: code, identifiers, comments, docs, scripts, log and
   error messages, commit messages, branch names.
 - Text in another language that you come across gets translated in the same change.
+- The one exception: the translations of the editor's guide, `tools/editor/guide/<language>.md`. They
+  follow `en.md`: change them in the same commit.
 
 ## Writing
 
