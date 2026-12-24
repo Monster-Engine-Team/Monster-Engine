@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <map>
 
+#include "../CodeEditor.h"
 #include "../InterfaceTools.h"
 #include "Panels.h"
 #include "engine/Log.h"
@@ -215,10 +216,15 @@ void InspectorPanel::Component(Editor& editor, se::Entity entity, const se::Comp
     const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
     const float  side = max.y - min.y;
     ImGui::OpenPopupOnItemClick("##menu", ImGuiPopupFlags_MouseButtonRight);
+    const bool ours = !type.module.empty();  // in the project's DLL, not in the engine
+    if (ours && ImGui::IsItemHovered()) {
+        ui::Tip("Double-click opens its code");
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            OpenCode(FindComponentCode(type.name));
+    }
     ImGui::PopStyleVar();
 
-    if (!type.module.empty()) {
-        // It lives in the project's DLL, not in the engine.
+    if (ours) {
         const char*  tag  = "Game code";
         const ImVec2 text = ImGui::CalcTextSize(tag);
         const ImVec2 at{max.x - side * 1.3f - text.x - ui::Em(0.8f),
@@ -234,6 +240,7 @@ void InspectorPanel::Component(Editor& editor, se::Entity entity, const se::Comp
         {max.x - side * 1.15f, min.y + (side - ImGui::GetFrameHeight()) * 0.5f});
     if (ui::IconButton("##more", ui::Icon::More, "Options")) ImGui::OpenPopup("##menu");
     if (ImGui::BeginPopup("##menu")) {
+        if (ours && ImGui::MenuItem("Open the code")) OpenCode(FindComponentCode(type.name));
         if (ImGui::MenuItem("Copy values"))
             copiedType_ = type.name, copied_ = se::SceneFile::WriteComponent(type, component);
         if (ImGui::MenuItem("Paste values", nullptr, false, copiedType_ == type.name)) {

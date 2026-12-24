@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "../CodeEditor.h"
 #include "Panels.h"
 #include "engine/Log.h"
 #include "engine/core/Project.h"
@@ -130,6 +131,8 @@ void ContentPanel::Open(Editor& editor, const Item& item) {
         Go(item.path);
     } else if (const auto look = LookOf(item.path, false); look.icon == ui::Icon::Scene) {
         editor.openScene(item.path);
+    } else if (look.icon == ui::Icon::Code) {
+        OpenCode({item.path, 1});
     }
 }
 
@@ -182,7 +185,9 @@ void ContentPanel::Tile(Editor& editor, const Item& item, float width) {
     }
     bool open = twice;
     if (ImGui::BeginPopupContextItem("##menu")) {
-        if (ImGui::MenuItem("Open", nullptr, false, item.folder || look.icon == ui::Icon::Scene))
+        if (ImGui::MenuItem(
+                "Open", nullptr, false,
+                item.folder || look.icon == ui::Icon::Scene || look.icon == ui::Icon::Code))
             open = true;
         if (ImGui::MenuItem("Show in Explorer")) ShowInFolder(item.path);
         if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(ToUtf8(item.path).c_str());
@@ -242,7 +247,9 @@ void ContentPanel::Popups() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", {ui::Em(7), 0})) ImGui::CloseCurrentPopup();
-        ImGui::TextDisabled("Scenes that use the file by its old name will not find it.");
+        ImGui::TextDisabled(*target_.begin() == "src"
+                                ? "Files that include it by its old name will not find it."
+                                : "Scenes that use the file by its old name will not find it.");
         ImGui::EndPopup();
     }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
@@ -296,7 +303,7 @@ void ContentPanel::Draw(Editor& editor) {
     fs::path so, go;
     for (const auto& part : folder_) {
         so /= part;
-        if (so != "assets")
+        if (so != *folder_.begin())
             ui::Space(0.2f), ImGui::AlignTextToFramePadding(), ImGui::TextDisabled("/"),
                 ui::Space(0.2f);
         ImGui::PushID(ToUtf8(so).c_str());
@@ -315,7 +322,11 @@ void ContentPanel::Draw(Editor& editor) {
         ImGui::TableSetupColumn("files");
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        if (ImGui::BeginChild("tree")) Tree("assets"), reveal_ = false;
+        if (ImGui::BeginChild("tree")) {
+            Tree("assets");
+            if (std::error_code ec; fs::is_directory("src", ec)) Tree("src");
+            reveal_ = false;
+        }
         ImGui::EndChild();
         ImGui::TableNextColumn();
         if (ImGui::BeginChild("tiles")) {

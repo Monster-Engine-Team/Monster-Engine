@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iterator>
 
+#include "CodeEditor.h"
 #include "McpSetup.h"
 #include "ProjectList.h"
 #include "engine/Application.h"
@@ -38,6 +39,18 @@ std::vector<fs::path> SavedLayouts() {
         if (it->path().extension() == ".ini") files.push_back(it->path());
     std::sort(files.begin(), files.end());
     return files;
+}
+
+void CodeEditorMenu() {
+    if (!ImGui::BeginMenu("Code editor")) return;
+    ImGui::TextDisabled("%s", CodeEditorName().c_str());
+    ImGui::Separator();
+    if (ImGui::MenuItem("Find VS Code")) SetCodeEditor({});
+    if (ImGui::MenuItem("Choose a program...")) {
+        const auto files = PickFiles("Code editor", {"Programs", ".exe"}, {});
+        if (!files.empty()) SetCodeEditor(files.front());
+    }
+    ImGui::EndMenu();
 }
 
 }  // namespace
@@ -267,6 +280,8 @@ void EditorLayer::Menus() {
         if (ImGui::MenuItem("Build game code", "Ctrl+B", false,
                             GameCode::Supported() && e.game.HasSource() && !e.game.Building()))
             e.game.Build();
+        if (ImGui::MenuItem("Open the code project")) OpenCode();
+        CodeEditorMenu();
         if (ImGui::MenuItem("Show the project's folder")) ShowInFolder(se::Project::Root());
         ImGui::Separator();
         if (ImGui::MenuItem("MCP server", nullptr, remote_->Running())) {

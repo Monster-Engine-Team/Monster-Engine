@@ -18,7 +18,7 @@ The editor opens and builds the game code. Press *Play* at the top, or Ctrl+P, t
 | Viewport | The scene. Click to select, drag the arrows to move. |
 | UI | The game's menus and HUD. |
 | Inspector | The components of the selected entity. |
-| Content Browser | The project's files, in `assets/`. |
+| Content Browser | The project's files: `assets/` and the code in `src/`. |
 | Console | Messages, errors and commands. |
 
 *Layout > Default* puts the panels back in place.
@@ -71,11 +71,13 @@ SE_GAME_MODULE(registry) {
 }
 ```
 
-1. Change the code in any editor or IDE, and save.
+1. *Tools > Open the code project* opens it in **VS Code**, ready to complete the engine's names. Change the code, and save.
 2. Press *Build game code*, or Ctrl+B. The editor stays open and loads the new code.
 3. Select an entity, *Add component*, **Spin**. Play.
 
 Errors go to the **Console**, and the code that was loaded stays.
+
+To go to the code of a component, double-click its name in the **Inspector**. Another editor or IDE: *Tools > Code editor*.
 
 # Game interface
 

@@ -18,7 +18,7 @@ O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctr
 | Viewport | A cena. Clique para selecionar, arraste as setas para mover. |
 | UI | Os menus e o HUD do jogo. |
 | Inspector | Os componentes da entidade selecionada. |
-| Content Browser | Os arquivos do projeto, em `assets/`. |
+| Content Browser | Os arquivos do projeto: `assets/` e o código em `src/`. |
 | Console | Mensagens, erros e comandos. |
 
 *Layout > Default* põe os painéis de volta no lugar.
@@ -71,11 +71,13 @@ SE_GAME_MODULE(registry) {
 }
 ```
 
-1. Mude o código em qualquer editor ou IDE e salve.
+1. *Tools > Open the code project* abre o código no **VS Code**, pronto para completar os nomes da engine. Mude o código e salve.
 2. Clique em *Build game code*, ou use Ctrl+B. O editor continua aberto e carrega o código novo.
 3. Selecione uma entidade, *Add component*, **Spin**. Rode.
 
 Os erros vão para o **Console**, e o código que estava carregado continua.
+
+Para ir ao código de um componente, dê um duplo clique no nome dele no **Inspector**. Outro editor ou IDE: *Tools > Code editor*.
 
 # Interface do jogo
 
