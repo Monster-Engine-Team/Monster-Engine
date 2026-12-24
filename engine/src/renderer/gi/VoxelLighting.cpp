@@ -732,6 +732,7 @@ layout(rgba8, binding = 2) uniform writeonly image3D uNormal;
 layout(r32ui, binding = 3) uniform uimage3D uGlow;
 uniform int  uRes, uLevel;
 uniform vec4 uBox;  // the level's lowest corner (m), its voxel's size (m)
+uniform ivec3 uPartFrom, uPartTo;  // the voxels that are being filled
 bool voxVeil = false;
 
 bool apart(vec3 a, vec3 v0, vec3 v1, vec3 v2) {
@@ -751,6 +752,17 @@ bool overlaps(vec3 v0, vec3 v1, vec3 v2) {
     vec3 n = cross(e0, e1);
     return abs(dot(n, v0)) <= 0.5 * (abs(n.x) + abs(n.y) + abs(n.z));
 }
+// The part of an edge that is between two rows, along the row.
+void inRow(vec2 a, vec2 b, float lo, float hi, inout vec2 span) {
+    float d = b.y - a.y, t0 = 0.0, t1 = 1.0;
+    if (abs(d) > 1e-9) {
+        float ta = (lo - a.y) / d, tb = (hi - a.y) / d;
+        t0 = max(t0, min(ta, tb)), t1 = min(t1, max(ta, tb));
+        if (t0 > t1) return;
+    } else if (a.y < lo || a.y > hi) return;
+    float u0 = mix(a.x, b.x, t0), u1 = mix(a.x, b.x, t1);
+    span = vec2(min(span.x, min(u0, u1)), max(span.y, max(u0, u1)));
+}
 void voxWrite(vec3 p0, vec3 p1, vec3 p2, vec3 nv, vec3 albedo, vec3 glow) {
     vec3  nf  = cross(p1 - p0, p2 - p0);
     float len = length(nf);
@@ -765,21 +777,37 @@ void voxWrite(vec3 p0, vec3 p1, vec3 p2, vec3 nv, vec3 albedo, vec3 glow) {
     // shone as wide as the voxel.)
     vec3  hair = uBox.xyz + nf * (1e-3 * uBox.w);
     vec3  g0 = (p0 - hair) / uBox.w, g1 = (p1 - hair) / uBox.w, g2 = (p2 - hair) / uBox.w;
-    ivec3 lo = max(ivec3(floor(min(min(g0, g1), g2))), ivec3(0));
+    ivec3 lo = max(ivec3(floor(min(min(g0, g1), g2))), uPartFrom);
     // An edge exactly on the far boundary has zero area in the next voxel.
     // Keep a planar triangle in its own slice even on a grid plane.
     vec3 high = max(max(g0, g1), g2);
-    ivec3 hi = min(max(ivec3(ceil(high)) - 1, ivec3(floor(min(min(g0, g1), g2)))), ivec3(uRes - 1));
+    ivec3 hi = min(max(ivec3(ceil(high)) - 1, ivec3(floor(min(min(g0, g1), g2)))), uPartTo - 1);
     if (any(greaterThan(lo, hi))) return;
     uint glowBits = dot(glow, glow) > 0.0 ? voxPack(glow) : 0u;
     uint other    = onShape(p0, p1, p2) ? 0u : 1u << 30u;
     int  zOff     = uLevel * uRes;
-    for (int z = lo.z; z <= hi.z; ++z)
-        for (int y = lo.y; y <= hi.y; ++y)
-            for (int x = lo.x; x <= hi.x; ++x) {
-                vec3 cc = vec3(x, y, z) + 0.5;
+    // Row by row of the plane it lies closest to, only the voxels it can touch: over the box round it a floor or a
+    // roof kept one thread for 14 ms, and the GPU with it.
+    vec3 size = abs(nf);
+    int  w = size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2, u = (w + 1) % 3, v = (w + 2) % 3;
+    float deep = 0.5 * (size[u] + size[v]) / size[w] + 1e-3, plane = dot(nf, g0);
+    vec2  a0 = vec2(g0[u], g0[v]), a1 = vec2(g1[u], g1[v]), a2 = vec2(g2[u], g2[v]);
+    for (int row = lo[v]; row <= hi[v]; ++row) {
+        vec2 span = vec2(1e9, -1e9);
+        inRow(a0, a1, float(row), float(row + 1), span);
+        inRow(a1, a2, float(row), float(row + 1), span);
+        inRow(a2, a0, float(row), float(row + 1), span);
+        if (span.x > span.y) continue;
+        int last = min(hi[u], int(floor(span.y + 1e-3)));
+        for (int col = max(lo[u], int(floor(span.x - 1e-3))); col <= last; ++col) {
+            float mid = (plane - nf[u] * (float(col) + 0.5) - nf[v] * (float(row) + 0.5)) / nf[w];
+            int   top = min(hi[w], int(floor(mid + deep)));
+            for (int up = max(lo[w], int(ceil(mid - deep - 1.0))); up <= top; ++up) {
+                ivec3 c;
+                c[u] = col, c[v] = row, c[w] = up;
+                vec3 cc = vec3(c) + 0.5;
                 if (!overlaps(g0 - cc, g1 - cc, g2 - cc)) continue;
-                ivec3 at = ivec3(x, y, z + zOff);
+                ivec3 at = ivec3(c.x, c.y, c.z + zOff);
                 if (voxVeil) { imageAtomicOr(uMask, at, kVeil); continue; }
                 // (alpha: how far the triangle's plane is from the voxel's centre along the normal, in
                 // voxels, -1..1 as 0..1: where the surface is, for its light to be worked out there)
@@ -787,12 +815,14 @@ void voxWrite(vec3 p0, vec3 p1, vec3 p2, vec3 nv, vec3 albedo, vec3 glow) {
                 imageAtomicOr(uMask, at, (glowBits != 0u ? sides | (sides << 6u) : sides) | other);
                 for (int side = 0; side < 6; ++side) {
                     if ((sides & (1u << uint(side))) == 0u) continue;
-                    ivec3 as = ivec3(x + side * uRes, y, z + zOff);
+                    ivec3 as = ivec3(c.x + side * uRes, c.y, c.z + zOff);
                     imageStore(uAlbedo, as, vec4(albedo, 1.0));
                     imageStore(uNormal, as, nOut);
                 }
                 if (glowBits != 0u) imageAtomicMax(uGlow, at, glowBits);
             }
+        }
+    }
 }
 )";
 
@@ -868,10 +898,12 @@ struct Lamp { vec4 posRange; vec4 color; vec4 dirCone; vec4 extra; };
 layout(std430, binding = 6) readonly buffer VoxL { Lamp lamps[]; };
 layout(std430, binding = 5) buffer VoxJ { uint groups[4]; uint blocks[]; };
 uniform int uLevel, uLampCount, uLightShare, uLightTurn, uChangedCount;
+uniform ivec3 uLitFrom, uLitTo;  // the voxels that have their light already (ShiftLevel): a block that is not all in there is lit
 void main() {
     ivec3 wg = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(wg * 4, ivec3(uVoxRes)))) return;
-    if (uLightShare > 1 && (wg.x + 3 * wg.y + 5 * wg.z + uLightTurn) % uLightShare != 0) {
+    bool has = all(greaterThanEqual(wg * 4, uLitFrom)) && all(lessThanEqual(min(wg * 4 + 4, ivec3(uVoxRes)), uLitTo));
+    if (has && uLightShare > 1 && (wg.x + 3 * wg.y + 5 * wg.z + uLightTurn) % uLightShare != 0) {
         vec3  mid = uVoxLevel[uLevel].xyz + (vec3(wg) * 4.0 + 2.0) * uVoxLevel[uLevel].w;
         float out0 = 3.5 * uVoxLevel[uLevel].w;  // (the block's corner)
         bool  hit = false;
@@ -1225,13 +1257,13 @@ bool VoxelLighting::Init(const VoxelLightingConfig& config) {
     nextBounce_ = 0, bounceTurn_ = 0;
     hurried_.clear();
     plainSignature_ = 0, plainAge_ = 1000;
-    nextLight_ = fills_ = 0;
+    nextLight_ = fills_ = mended_ = movedFor_ = 0;
     ready_     = true;
     return true;
 }
 
 void VoxelLighting::Shutdown() {
-    for (uint32_t* t : {&mask_, &glow_, &albedo_, &normal_, &light_, &bounceTex_, &dist_, &distWork_[0], &distWork_[1]})
+    for (uint32_t* t : {&mask_, &glow_, &albedo_, &normal_, &light_, &bounceTex_, &dist_, &distWork_[0], &distWork_[1], &shiftWork_})
         if (*t) glDeleteTextures(1, t), *t = 0;
     for (uint32_t* b : {&workBuf_, &matBuf_, &lampBuf_, &meanBuf_, &jobBuf_, &lightJobBuf_, &hurryBuf_})
         if (*b) glDeleteBuffers(1, b), *b = 0;
@@ -1316,7 +1348,7 @@ void VoxelLighting::Fill(ClusterRenderer& clusters, int level, const Box* part) 
 
     clusters.LeafClustersIn(of.lo, of.hi, work_);
     lastClusters_ += work_.size();
-    if (!part) ++fills_;
+    ++(part ? mended_ : fills_);
     if (work_.empty()) {
         FillPlain(level, part ? &of : nullptr);
         return;
@@ -1339,6 +1371,8 @@ void VoxelLighting::Fill(ClusterRenderer& clusters, int level, const Box* part) 
     voxelize_->SetInt("uLevel", level);
     voxelize_->SetInt("uWorkCount", static_cast<int>(work_.size()));
     voxelize_->SetVec4("uBox", glm::vec4(lo, s));
+    glUniform3i(glGetUniformLocation(voxelize_->GetID(), "uPartFrom"), from.x, from.y, from.z);
+    glUniform3i(glGetUniformLocation(voxelize_->GetID(), "uPartTo"), to.x, to.y, to.z);
     constexpr size_t kGroups = 65535;
     for (size_t first = 0; first < work_.size(); first += kGroups) {
         voxelize_->SetInt("uWorkFirst", static_cast<int>(first));
@@ -1397,6 +1431,9 @@ void VoxelLighting::FillPlain(int level, const Box* part) {
     voxelizePlain_->SetInt("uRes", r);
     voxelizePlain_->SetInt("uLevel", level);
     voxelizePlain_->SetVec4("uBox", glm::vec4(lo, s));
+    const glm::ivec3 from = part ? glm::ivec3(glm::round((part->lo - lo) / s)) : glm::ivec3(0), to = part ? glm::ivec3(glm::round((part->hi - lo) / s)) : glm::ivec3(r);
+    glUniform3i(glGetUniformLocation(voxelizePlain_->GetID(), "uPartFrom"), from.x, from.y, from.z);
+    glUniform3i(glGetUniformLocation(voxelizePlain_->GetID(), "uPartTo"), to.x, to.y, to.z);
     constexpr uint32_t kGroups = 65535, kThreads = 128;
     for (const PlainMesh& m : *plain_) {
         if (!m.Vertices || !m.Indices || m.IndexCount < 3 || m.Stride < 6) continue;
@@ -1459,7 +1496,8 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     const int r = config_.Resolution, lampCount = static_cast<int>(lamps.size());
     // (SE_GI_LIGHT_SHARE=1: the whole level every time, as before: for checks.)
     static const int shareAsked = [] { const char* v = std::getenv("SE_GI_LIGHT_SHARE"); return v && v[0] ? std::max(std::atoi(v), 1) : 0; }();
-    const int        share      = shareAsked ? shareAsked : std::max(config_.LightShare, 1);
+    // (A level filled again has its new edge to light: little of the rest with it.)
+    const int        share      = shareAsked ? shareAsked : std::max(config_.LightShare, 1) * ((lastRefilled_ >> level & 1) ? std::max(config_.LightRest, 1) : 1);
     // What has changed since the level was lit: a light by more than 2 % (the exposure is in them,
     // and drifts), a place by 5 cm (a fifth of the finest voxel) or a direction by 1.5 degrees (a
     // torch in a hand is never quite still). Lamps are told by what they are, not by their place in
@@ -1524,6 +1562,8 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     lightSelect_->SetInt("uLightShare", whole ? 1 : share);
     lightSelect_->SetInt("uLightTurn", static_cast<int>(lightTurn_[level]++ % static_cast<uint32_t>(share)));
     lightSelect_->SetInt("uChangedCount", whole ? 0 : count);
+    glUniform3i(glGetUniformLocation(lightSelect_->GetID(), "uLitFrom"), litFrom_.x, litFrom_.y, litFrom_.z);
+    glUniform3i(glGetUniformLocation(lightSelect_->GetID(), "uLitTo"), litTo_.x, litTo_.y, litTo_.z);
     lightSelect_->Dispatch((blocks + 3) / 4, (blocks + 3) / 4, (blocks + 3) / 4);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
     shade_->Bind();
@@ -1599,6 +1639,7 @@ int VoxelLighting::HurryLevel() const {
 
 void VoxelLighting::SetMovers(const std::vector<Mover>& movers) {
     movers_.clear(), moversWere_.clear(), movingGlows_.clear();
+    if (std::any_of(movers.begin(), movers.end(), [](const Mover& m) { return m.Moved; })) ++movedFor_;
     for (const Mover& m : movers) {
         if (glm::dot(m.Glow, m.Glow) > 0.0f) movingGlows_.push_back({m.Box, m.Glow});
         if (movers_.size() >= 5 * kMaxMovers) break;
@@ -1663,7 +1704,7 @@ void VoxelLighting::RunBounce(int level, int pass, const glm::ivec3& wasFirst) {
     BindMarch(*select_, 8);
     common(*select_);
     select_->SetInt("uPass", pass);
-    select_->SetInt("uShare", std::max(1, config_.BounceShare) * (still_ > config_.RestAfter || !hurried_.empty() ? std::max(1, config_.BounceRest) : 1));
+    select_->SetInt("uShare", std::max(1, config_.BounceShare) * (hurried_.empty() ? 1 : std::max(1, config_.BounceRest)));
     if (!hurried_.empty()) {
         static thread_local std::vector<Lamp> near1;
         near1.clear();
@@ -1730,18 +1771,26 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     if (++plainAge_ >= 30 && plainWanted_ != plainSignature_) {
         plainSignature_ = plainWanted_, plainAge_ = 0;
         still_ = 0;  // (a door opened: the light behind it comes through)
-        for (bool& f : filled_) f = false;
+        for (bool& s : stale_) s = true;
     }
     int refilled[kMaxLevels], refills = 0;
+    bool      kept = false;  // the one filled again was there before: only its new edge is filled and lit
+    // (SE_GI_LIGHT_SHARE: every level whole each time, for checks.)
+    static const bool everyTime = [] { const char* v = std::getenv("SE_GI_LIGHT_SHARE"); return v && v[0]; }();
+    const int moved = std::max(2, static_cast<int>(std::ceil(config_.RefillMoved / config_.FinestVoxel)));
     for (int k = 0; k < config_.Levels; ++k) {
         const float      s  = VoxelSize(k);
         const glm::ivec3 at = 2 * glm::ivec3(glm::round(eye / (2.0f * s)));  // (whole blocks of the bounced light)
-        if (filled_[k] && glm::all(glm::lessThanEqual(glm::abs(at - centre_[k]), glm::ivec3(config_.RefillMoved)))) continue;
+        if (filled_[k] && !stale_[k] && glm::all(glm::lessThanEqual(glm::abs(at - centre_[k]), glm::ivec3(moved)))) continue;
+        if (filled_[k] && refills > 0) continue;  // (one an update: what it holds is good for the few that the others wait)
         const glm::ivec3 was = centre_[k];
+        kept       = filled_[k] && !stale_[k] && !everyTime && ShiftLevel(k, at - was);
+        stale_[k]  = false;
         centre_[k] = at;
         lowest_[k] = (glm::vec3(at) - static_cast<float>(config_.Resolution / 2)) * s;
         filled_[k] = true;
-        Fill(clusters, k);
+        if (kept) FillEdge(clusters, k);
+        else Fill(clusters, k);
         BuildDistance(k);
         if (config_.Bounce) RunBounce(k, 1, bounceKnown_[k] ? was - config_.Resolution / 2 : glm::ivec3(1 << 24));
         bounceKnown_[k] = true;
@@ -1767,6 +1816,17 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     // (Three updates in four to the level of a lamp that has just changed, the fourth to the next in turn.)
     const int  urgent = HurryLevel();
     const bool first  = urgent >= 0 && ++hurryTurn_ % 4 != 0;
+    // At rest one update in LightRest: a sixteenth of a level takes the GPU as long as a quarter, for it waits
+    // for the slowest of its rays.
+    const bool rests = still_ > config_.RestAfter && hurried_.empty() && !everyTime;
+    // And the bounce half way between two of them, not in the same frame.
+    const int  turns = std::max(config_.LightRest, 1), turn = static_cast<int>(restTurn_++ % static_cast<uint32_t>(turns));
+    if (kept) restTurn_ = 1;
+    if (rests && refills == 0 && relight_ == 0 && turn != 0) {
+        if (turn == turns / 2) BounceTurn(first ? urgent : -1);
+        return;
+    }
+    if (!kept) litFrom_ = glm::ivec3(0), litTo_ = glm::ivec3(config_.Resolution);
     if (refills == 0) {
         const int level = first ? urgent : nextLight_;
         Light(level, toSun, sunLight, lamps, false);
@@ -1774,7 +1834,8 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
         lastLitLevels_ = 1 << level;
         if (!first) nextLight_ = (nextLight_ + 1) % config_.Levels;
     } else {
-        for (int i = 0; i < refills; ++i) Light(refilled[i], toSun, sunLight, lamps, true);
+        for (int i = 0; i < refills; ++i) Light(refilled[i], toSun, sunLight, lamps, !kept);
+        litFrom_ = glm::ivec3(0), litTo_ = glm::ivec3(config_.Resolution);
         lastLitLevels_ = lastRefilled_;
     }
     for (int k = 0; k < config_.Levels; ++k)
@@ -1782,28 +1843,73 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     relight_ = 0;
     if (marks_) marks_->Mark("voxels: lit");
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-    if (config_.Mips) {
-        const int r = config_.Resolution;
-        down_->Bind();
-        BindMarch(*down_, 8);
-        glBindImageTexture(4, light_, 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
-        // (only the levels from the finest one lit on: what is under them has not changed)
-        int finest = 0;
-        while (finest < config_.Levels && !(lastLitLevels_ >> finest & 1)) ++finest;
-        for (int k = std::max(finest, 1); k < config_.Levels; ++k) {
-            down_->SetInt("uLevel", k);
-            down_->Dispatch(r / 4, r / 4, r / 4);
-            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-        }
-    }
+    if (config_.Mips) Coarser();
     if (marks_) marks_->Mark("voxels: coarser");
-    if (config_.Bounce) {
-        const int level = first ? urgent : nextBounce_;
-        steadyFor_      = !hurried_.empty() && still_ < config_.HurryFresh ? steadyFor_ + 1 : 0;
-        RunBounce(level, 0, glm::ivec3(0));
-        bounceExposure_[level] = exposure_;
-        if (!first) nextBounce_ = (nextBounce_ + 1) % config_.Levels;
+    if (!rests || turns < 2) BounceTurn(first ? urgent : -1);
+}
+
+// The light bounced once more in one level: `level`, or the next in turn (-1).
+void VoxelLighting::BounceTurn(int level) {
+    if (!config_.Bounce) return;
+    const bool next = level < 0;
+    if (next) level = nextBounce_;
+    steadyFor_ = !hurried_.empty() && still_ < config_.HurryFresh ? steadyFor_ + 1 : 0;
+    RunBounce(level, 0, glm::ivec3(0));
+    bounceExposure_[level] = exposure_;
+    if (next) nextBounce_ = (nextBounce_ + 1) % config_.Levels;
+}
+
+// The light of each level taken over by the ones coarser than it, where they overlap.
+void VoxelLighting::Coarser() {
+    const int r = config_.Resolution;
+    down_->Bind();
+    BindMarch(*down_, 8);
+    glBindImageTexture(4, light_, 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
+    // (only the levels from the finest one lit on: what is under them has not changed)
+    int finest = 0;
+    while (finest < config_.Levels && !(lastLitLevels_ >> finest & 1)) ++finest;
+    for (int k = std::max(finest, 1); k < config_.Levels; ++k) {
+        down_->SetInt("uLevel", k);
+        down_->Dispatch(r / 4, r / 4, r / 4);
+        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     }
+}
+
+// What a level holds moved with it by `by` voxels, a side at a time through a copy: the part that is still in
+// it is litFrom_ to litTo_. False: nothing of it is left.
+bool VoxelLighting::ShiftLevel(int level, const glm::ivec3& by) {
+    const int r = config_.Resolution;
+    if (glm::any(glm::greaterThanEqual(glm::abs(by), glm::ivec3(r)))) return false;
+    if (!shiftWork_) shiftWork_ = Make3D(GL_R32UI, r, r, r);
+    const glm::ivec3 from = glm::max(by, glm::ivec3(0)), to = glm::max(-by, glm::ivec3(0)), size = r - glm::abs(by);
+    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+    const std::pair<uint32_t, int> held[] = {{mask_, 1}, {glow_, 1}, {albedo_, 6}, {normal_, 6}, {light_, 6}};  // (and its sides)
+    for (const auto& [texture, sides] : held)
+        for (int side = 0; side < sides; ++side) {
+            glCopyImageSubData(texture, GL_TEXTURE_3D, 0, side * r + from.x, from.y, level * r + from.z, shiftWork_, GL_TEXTURE_3D, 0, 0, 0, 0, size.x, size.y, size.z);
+            glCopyImageSubData(shiftWork_, GL_TEXTURE_3D, 0, 0, 0, 0, texture, GL_TEXTURE_3D, 0, side * r + to.x, to.y, level * r + to.z, size.x, size.y, size.z);
+        }
+    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    litFrom_ = to, litTo_ = to + size;
+    return true;
+}
+
+// Of a level that ShiftLevel moved, what came into it: the slabs outside litFrom_ to litTo_, an axis at a time.
+void VoxelLighting::FillEdge(ClusterRenderer& clusters, int level) {
+    const float s = VoxelSize(level);
+    glm::ivec3  from(0), to(config_.Resolution);
+    for (int axis = 0; axis < 3; ++axis) {
+        glm::ivec3 lo = from, hi = to;
+        if (litFrom_[axis] > 0) hi[axis] = litFrom_[axis];
+        else lo[axis] = litTo_[axis];
+        from[axis] = litFrom_[axis], to[axis] = litTo_[axis];
+        if (glm::any(glm::lessThanEqual(hi, lo))) continue;
+        // (Half a voxel in from each end: Fill takes whole voxels.)
+        const Box slab{lowest_[level] + (glm::vec3(lo) + 0.5f) * s, lowest_[level] + (glm::vec3(hi) - 0.5f) * s};
+        Fill(clusters, level, &slab);
+        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    }
+    ++fills_;
 }
 
 void VoxelLighting::BindMarch(ComputeShader& shader, int unit) const {
