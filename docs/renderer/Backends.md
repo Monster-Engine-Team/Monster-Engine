@@ -25,6 +25,7 @@ Mapping, short:
 - Render targets hold the same bytes as on GL: no Y flip in your shaders, no matrix change.
 - Buffers updated every frame use a per-frame ring. Buffers nobody writes for 3 frames move to GPU memory.
 - 2 frames in flight.
+- An ImGui panel dragged out of the window is drawn in a texture and shown with `vkgl::PresentTexture`: each such window has a swapchain of its own.
 
 A GL function vkgl does not implement logs its name once. Add it in `engine/src/gfx/vkgl/VkGlEntry.cpp`.
 

@@ -21,7 +21,7 @@ O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctr
 | Content Browser | Os arquivos do projeto: `assets/` e o código em `src/`. |
 | Console | Mensagens, erros e comandos. |
 
-*Layout > Default* põe os painéis de volta no lugar.
+Arraste a aba de um painel para movê-lo, inclusive para fora da janela (um segundo monitor, por exemplo). *Layout > Default* põe os painéis de volta no lugar.
 
 # Editar uma cena
 

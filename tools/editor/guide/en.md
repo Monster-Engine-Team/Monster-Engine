@@ -21,7 +21,7 @@ The editor opens and builds the game code. Press *Play* at the top, or Ctrl+P, t
 | Content Browser | The project's files: `assets/` and the code in `src/`. |
 | Console | Messages, errors and commands. |
 
-*Layout > Default* puts the panels back in place.
+Drag a panel's tab to move it, out of the window too (a second monitor, for example). *Layout > Default* puts the panels back in place.
 
 # Edit a scene
 

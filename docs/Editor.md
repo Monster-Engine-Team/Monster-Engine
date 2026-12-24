@@ -43,7 +43,7 @@ The editor alone: `monster_editor --project <folder>`. Two projects can be open 
 
 Windows, menus and inspectors of your own: [Extend the editor](EditorExtensions.md). Let an MCP client work in it: [MCP server](Mcp.md).
 
-Drag a tab to move a panel. The *Layout* menu puts the panels back, saves where they are under a name, and loads it again in any project.
+Drag a tab to move a panel, out of the window too: it gets a window of its own, for a second monitor. The *Layout* menu puts the panels back, saves where they are under a name, and loads it again in any project.
 
 ## Keys
 

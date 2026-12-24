@@ -320,6 +320,17 @@ struct Ctx {
     std::vector<VkSemaphore> swapDone;  // per swapchain image
     int              swapInterval = 1;
     std::atomic<bool> swapDirty   = true;  // (the worker finds out, the window's thread acts)
+    // The windows beside the main one (PresentTexture), touched by the windows' thread only.
+    struct Other {
+        VkSurfaceKHR             surface   = VK_NULL_HANDLE;
+        VkSwapchainKHR           swapchain = VK_NULL_HANDLE;
+        VkExtent2D               extent{};
+        std::vector<VkImage>     images;
+        std::vector<VkSemaphore> done;                 // per picture
+        VkSemaphore              acquired[kFrames]{};  // per frame in flight
+        bool                     dirty = true, usable = false;
+    };
+    std::unordered_map<struct GLFWwindow*, Other> others;
     // frames
     FrameRes         frames[kFrames];
     uint32_t         frameIndex  = 0;
