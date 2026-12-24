@@ -4,17 +4,16 @@ All build with the engine (`cmake --build build --config RelWithDebInfo --target
 
 `monster_hub` and `monster_editor` have [a page of their own](Editor.md). They run from any folder.
 
-The other three editors take `--project <folder>` to work in a [project](core/Project.md). `map_editor` then opens its start scene.
+The other two editors take `--project <folder>` to work in a [project](core/Project.md). `map_editor` then opens its start scene.
 
 | Target | What it edits | Files |
 |--------|---------------|-------|
 | `monster_hub` | The list of projects; makes new ones. `--new <name> --template <name> --in <folder>` makes one without a window. | `.mstproj` |
-| `monster_editor` | Scenes of a project, with its game code. `--build <folder> --project <folder>` [builds the game](Editor.md#build-the-game) without a window. | `.mstscene` |
+| `monster_editor` | Scenes, [animation graphs](systems/Animation.md#animation-graphs) and interfaces of a project, with its game code. `--build <folder> --project <folder>` [builds the game](Editor.md#build-the-game) without a window. | `.mstscene`, `.animgraph` |
 | `monster_player` | Nothing: it is the program of a built game. | |
 | `monster_mcp` | What the editor does, for an [MCP client](Mcp.md). | |
 | `map_editor` | Levels: place meshes and models, materials, colliders, sun, player start. | `.mstmap`, `.mstmat` |
 | `ui_editor` | RmlUi screens: a `.rml` and the `.rcss` of the same name beside it. `ui_editor menu.rml` opens one. | `.rml`, `.rcss` |
-| `animation_editor` | Animator assets: states, clips, transitions. | `.json` |
 | `se_lod_tool` | Prints the LOD levels of a model, writes them as `.obj`. Not built by default. | see [Level of detail](renderer/LevelOfDetail.md) |
 
 Load a map in a game with `MapLoader::Load(scene, path)` ([Resources](systems/Resources.md)).

@@ -50,7 +50,6 @@ add_subdirectory(apps/cluster_samples)
 add_subdirectory(tools/editor)
 add_subdirectory(tools/map_editor)
 add_subdirectory(tools/ui_editor)
-add_subdirectory(tools/animation_editor)
 
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         PROPERTY VS_STARTUP_PROJECT monster_editor)

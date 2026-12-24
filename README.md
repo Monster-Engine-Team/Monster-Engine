@@ -26,7 +26,7 @@ Editor and project hub: [Editor](docs/Editor.md). Your first app in code: [Getti
 |--------|-------|
 | `engine/` | The library (`simple_engine`): headers in `include/engine/`, sources in `src/` with the same folders, `third_party/`, `tools/lod_tool`. |
 | `apps/` | Samples: `third_person_game`, `animation_test`, `ssgi_test`, `cluster_samples` (`crowd_sample`, `sponza_sample`). |
-| `tools/` | `editor` (`monster_editor`, `monster_hub`, `monster_mcp`, `monster_player`), and `map_editor`, `ui_editor`, `animation_editor`. |
+| `tools/` | `editor` (`monster_editor`, `monster_hub`, `monster_mcp`, `monster_player`), and `map_editor`, `ui_editor`. |
 | `assets/` | Shaders, fonts, textures and maps shared by every app. |
 | `libs/` | `mmath`. |
 | `docs/` | Wiki source. |
