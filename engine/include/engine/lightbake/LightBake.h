@@ -25,7 +25,7 @@ struct BakeSettings {
     uint32_t  firstPaths     = 64;     // a texel, for the light that later paths end on. 0: every path goes its whole way
     uint32_t  glimpsePaths   = 128;    // a point, for the quick look at the light that says where texels halve
     int       settlePasses   = 4;      // of least squares over the whole map, in each round
-    int       settleRounds   = 24;
+    int       settleRounds   = 12;
     BakedLean lean           = BakedLean::LumaSh;
     // False: the map holds everything but what comes straight from the sun and the lamps, for a program that
     // draws those itself with their shadows. What they light and what bounces off it is in the map either way.

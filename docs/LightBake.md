@@ -94,7 +94,7 @@ All in `BakeSettings`, so a bake always ends. Those with a star are the numbers 
 | `bounces` | 32 * | surfaces one path meets |
 | `firstPaths` | 64 | paths a texel of the first map, which later paths end on |
 | `glimpsePaths` | 128 * | paths a point of the quick look that says where texels halve |
-| `settlePasses`, `settleRounds` | 4, 24 | least squares over the map: passes in a round, rounds |
+| `settlePasses`, `settleRounds` | 4, 12 | least squares over the map: passes in a round, rounds |
 
 `straight = false` leaves out of the map what comes straight from the sun and the lamps, for a program that draws those itself with their shadows. What they light, and what bounces off it, stays.
 
