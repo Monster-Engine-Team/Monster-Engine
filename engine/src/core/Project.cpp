@@ -34,6 +34,7 @@ struct State {
     bool        open = false;
     ProjectInfo info;
     fs::path    root;
+    fs::path    saved;
     fs::path    before;  // the working directory before Open
 #ifdef _WIN32
     HANDLE lock = INVALID_HANDLE_VALUE;
@@ -206,7 +207,7 @@ bool Project::Read(const fs::path& path, ProjectInfo& out, std::string* error) {
     return true;
 }
 
-bool Project::Open(const fs::path& path, std::string* error) {
+bool Project::Open(const fs::path& path, std::string* error, const fs::path& saved) {
     State& s = S();
     if (s.open) return Fail(error, "a project is already open: " + s.root.string());
     fs::path    file;
@@ -217,9 +218,10 @@ bool Project::Open(const fs::path& path, std::string* error) {
     std::error_code ec;
     const fs::path  root = fs::canonical(file, ec).parent_path();
     if (ec) return Fail(error, "cannot open " + file.string() + ": " + ec.message());
-    fs::create_directories(root / "saved", ec);
-    if (ec) return Fail(error, "cannot create " + (root / "saved").string() + ": " + ec.message());
-    if (!Lock(s, root / "saved" / "project.lock"))
+    const fs::path own = saved.empty() ? root / "saved" : fs::absolute(saved, ec);
+    fs::create_directories(own, ec);
+    if (ec) return Fail(error, "cannot create " + own.string() + ": " + ec.message());
+    if (!Lock(s, own / "project.lock"))
         return Fail(error, info.name + " is already open in another program");
 
     s.before = fs::current_path(ec);
@@ -228,7 +230,7 @@ bool Project::Open(const fs::path& path, std::string* error) {
         Unlock(s);
         return Fail(error, "cannot enter " + root.string() + ": " + ec.message());
     }
-    s.info = std::move(info), s.root = root, s.open = true;
+    s.info = std::move(info), s.root = root, s.saved = own, s.open = true;
     return true;
 }
 
@@ -247,7 +249,7 @@ void Project::Close() {
     std::error_code ec;
     fs::current_path(s.before, ec);
     Unlock(s);
-    s.open = false, s.info = {}, s.root.clear(), s.before.clear();
+    s.open = false, s.info = {}, s.root.clear(), s.saved.clear(), s.before.clear();
 }
 
 bool Project::IsOpen() {
@@ -263,7 +265,7 @@ fs::path Project::Root() {
 }
 
 fs::path Project::SavedDir() {
-    return S().open ? S().root / "saved" : fs::path();
+    return S().saved;
 }
 
 fs::path EngineRoot() {

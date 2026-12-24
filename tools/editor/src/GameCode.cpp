@@ -9,11 +9,8 @@ namespace fs = std::filesystem;
 namespace mst {
 namespace {
 
-fs::path BuildFolder() {
-    return se::Project::SavedDir() / "build";
-}
 fs::path Library() {
-    return BuildFolder() / "bin" / MST_CONFIG / (se::Project::Info().name + ".dll");
+    return CodeCompiler::Library(se::Project::Root(), se::Project::Info().name);
 }
 
 // The engine beside this program was built after the game's code: what they share may have another
@@ -31,6 +28,16 @@ bool OlderThanEngine(const fs::path& library) {
 
 }  // namespace
 
+void LogBuild(Level level, const std::string& line) {
+    if (level == Level::Error) {
+        SE_LOG_ERROR("{}", line);
+    } else if (level == Level::Warning) {
+        SE_LOG_WARN("{}", line);
+    } else {
+        se::Logger()->info("{}", line);
+    }
+}
+
 bool GameCode::Supported() {
 #ifdef SE_SHARED
     return true;
@@ -40,8 +47,7 @@ bool GameCode::Supported() {
 }
 
 bool GameCode::HasSource() const {
-    std::error_code ec;
-    return fs::exists(se::Project::Root() / "CMakeLists.txt", ec);
+    return CodeCompiler::HasSource(se::Project::Root());
 }
 
 void GameCode::Load(bool built) {
@@ -54,23 +60,23 @@ void GameCode::Load(bool built) {
         return;
     }
     if (!fs::exists(Library(), ec)) {
-        // (a new project, or one just cloned; after a build, one that makes no such file)
+        // (a new project, or one just cloned; after compiling, one that makes no such file)
         if (built) {
             status_ = "Game code not found";
-            errors_.push_back("the build did not make " + ToUtf8(Library()));
-            SE_LOG_ERROR("The build did not make {}", ToUtf8(Library()));
+            errors_.push_back("the compiler did not make " + ToUtf8(Library()));
+            SE_LOG_ERROR("The compiler did not make {}", ToUtf8(Library()));
         } else {
-            Build();
+            Compile();
         }
         return;
     }
     if (OlderThanEngine(Library())) {
         if (!built) {
-            se::Logger()->info("The engine is newer than the game code: building it again");
-            Build();
+            se::Logger()->info("The engine is newer than the game code: compiling it again");
+            Compile();
             return;
         }
-        // (The build had nothing to do and left the file as it was: it is right for this engine.)
+        // (The compiler had nothing to do and left the file as it was: it is right for this engine.)
         fs::last_write_time(Library(), fs::file_time_type::clock::now(), ec);
     }
     std::string error;
@@ -86,74 +92,23 @@ void GameCode::Load(bool built) {
     }
 }
 
-void GameCode::Build() {
-    if (Building() || !Supported() || !HasSource()) return;
+void GameCode::Compile() {
+    if (Compiling() || !Supported() || !HasSource()) return;
     errors_.clear();
-    se::Logger()->info("Building the game code ({})", MST_CONFIG);
-    Run(Step::Configure);
-}
-
-void GameCode::Run(Step step) {
-    std::vector<std::string> args;
-    if (step == Step::Configure) {
-        args = {MST_CMAKE,
-                "-S",
-                ToUtf8(se::Project::Root()),
-                "-B",
-                ToUtf8(BuildFolder()),
-                "-G",
-                MST_GENERATOR,
-                "-DMONSTER_ENGINE=" MST_SDK,
-                "-DCMAKE_BUILD_TYPE=" MST_CONFIG};
-        if (*MST_PLATFORM) args.insert(args.end(), {"-A", MST_PLATFORM});
-        if (*MST_TOOLSET) args.insert(args.end(), {"-T", MST_TOOLSET});
-    } else {
-        args = {MST_CMAKE, "--build", ToUtf8(BuildFolder()), "--config", MST_CONFIG};
-        // (Without node reuse: the helpers MSBuild leaves running would hold the output open.)
-        if (std::string(MST_GENERATOR).starts_with("Visual Studio"))
-            args.insert(args.end(),
-                        {"--", "/m", "/nologo", "/verbosity:minimal", "/nodeReuse:false"});
-    }
-    std::string error;
-    if (!command_.Start(args, se::Project::Root(), &error)) {
-        errors_.push_back("cannot run " MST_CMAKE ": " + error);
-        SE_LOG_ERROR("Cannot run {}: {}", MST_CMAKE, error);
-        step_   = Step::None;
-        status_ = "Build failed";
-        return;
-    }
-    step_   = step;
-    status_ = "Building game code...";
+    status_ = "Compiling game code...";
+    compiler_.Start(se::Project::Root(), LogBuild);
 }
 
 void GameCode::Update(Document& document) {
-    if (!Building()) return;
-    const bool ended = !command_.Running();  // (asked before the lines are taken: none is missed)
-    for (const auto& line : command_.TakeLines()) {
-        if (line.find("error") != std::string::npos &&
-            (line.find(": error") != std::string::npos ||
-             line.find(": fatal error") != std::string::npos || line.starts_with("CMake Error"))) {
-            errors_.push_back(line);
-            SE_LOG_ERROR("{}", line);
-        } else if (line.find(": warning") != std::string::npos) {
-            SE_LOG_WARN("{}", line);
-        } else if (line.find_first_not_of(" \t") != std::string::npos) {
-            se::Logger()->info("{}", line);
-        }
-    }
-    if (!ended) return;
-    if (command_.ExitCode() != 0) {
-        step_   = Step::None;
-        status_ = "Build failed";
-        if (errors_.empty()) errors_.push_back("see the Console");
-        SE_LOG_ERROR("The game code did not build; {}",
-                     Loaded() ? "the one loaded stays" : "none is loaded");
-    } else if (step_ == Step::Configure) {
-        Run(Step::Compile);
-    } else {
-        step_ = Step::None;
+    if (!compiler_.Update(LogBuild)) return;
+    errors_ = compiler_.Errors();
+    if (errors_.empty()) {
         Swap(document);
+        return;
     }
+    status_ = "Compile failed";
+    SE_LOG_ERROR("The game code did not compile; {}",
+                 Loaded() ? "the one loaded stays" : "none is loaded");
 }
 
 void GameCode::Swap(Document& document) {

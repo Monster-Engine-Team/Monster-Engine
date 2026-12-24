@@ -1,12 +1,17 @@
+#include <cstring>
 #include <iostream>
 
 #include "EditorLayer.h"
+#include "GameBuild.h"
 #include "Platform.h"
 #include "ProjectList.h"
 #include "engine/Application.h"
 #include "engine/core/Project.h"
 
 int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--build") == 0) return mst::BuildFromArgs(argc, argv);
+
     std::string error;
     if (!se::Project::OpenFromArgs(argc, argv, &error)) {
         mst::ShowError("Cannot open the project", error);

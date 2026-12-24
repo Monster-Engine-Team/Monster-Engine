@@ -1,4 +1,4 @@
-// The game's own components. "Build game code" in the editor compiles this folder and loads it.
+// The game's own components. "Compile game code" in the editor compiles this folder and loads it.
 #include "engine/core/GameModule.h"
 #include "engine/ecs/Component.h"
 #include "engine/ecs/SimpleComponents.h"

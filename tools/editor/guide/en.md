@@ -10,15 +10,15 @@ next: Next:
 2. Pick a template. **Empty** has a light and a ground, **Third person** has a character that walks, **Crowd** has hundreds of them.
 3. Give it a name and a folder, and press *Create and open*.
 
-The editor opens and builds the game code. Press *Play* at the top, or Ctrl+P, to run the scene. Esc stops it.
+The editor opens and compiles the game code. Press *Play* at the top, or Ctrl+P, to run the scene. Esc stops it.
 
 ## What is where
 
 | Hierarchy | The scene's entities. Drag one onto another to make it a child. |
 | Viewport | The scene. Click to select, drag the arrows to move. |
 | UI | The game's menus and HUD. |
-| Inspector | The components of the selected entity. |
-| Content Browser | The project's files: `assets/` and the code in `src/`. |
+| Inspector | The components of the selected entity, or a preview of the selected file. |
+| Content Browser | The project's files, each with its picture: `assets/` and the code in `src/`. |
 | Console | Messages, errors and commands. |
 
 Drag a panel's tab to move it, out of the window too (a second monitor, for example). *Layout > Default* puts the panels back in place.
@@ -30,7 +30,7 @@ Drag a panel's tab to move it, out of the window too (a second monitor, for exam
 3. Change its values in the **Inspector**. *Add component* gives it more to do.
 4. Save with Ctrl+S.
 
-To use a model, press *Import* in the **Content Browser** and drag the file into the **Viewport**.
+To use a model, press *Import* in the **Content Browser** and drag the file into the **Viewport**. Click a file to see it in the **Inspector**: turn a model, play an animation or a sound.
 
 ## The game's camera
 
@@ -48,7 +48,7 @@ The entity tagged *Game camera* in the **Hierarchy** is what the player sees. To
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+D, Del | Duplicate, delete |
 | Ctrl+P, Esc | Play, stop |
-| Ctrl+B | Build the game code |
+| Ctrl+B | Compile the game code |
 | F1 | This guide |
 
 # Game code
@@ -72,7 +72,7 @@ SE_GAME_MODULE(registry) {
 ```
 
 1. *Tools > Open the code project* opens it in **VS Code**, ready to complete the engine's names. Change the code, and save.
-2. Press *Build game code*, or Ctrl+B. The editor stays open and loads the new code.
+2. Press *Compile game code*, or Ctrl+B. The editor stays open and loads the new code.
 3. Select an entity, *Add component*, **Spin**. Play.
 
 Errors go to the **Console**, and the code that was loaded stays.
@@ -101,7 +101,21 @@ class MainMenu : public se::Component {
 };
 ```
 
-Register it in `SE_GAME_MODULE`, build with Ctrl+B, add it to the canvas and play.
+Register it in `SE_GAME_MODULE`, compile with Ctrl+B, add it to the canvas and play.
+
+# Build the game
+
+A built game runs by itself, on a computer without the engine.
+
+1. Save the scene. The game opens the one marked in *File > Open this scene at start*.
+2. *File > Build game...*, choose the folder and press *Build*. The code is compiled first.
+3. The folder opens when it is ready. Run the `.exe` with your project's name.
+
+To give it to someone, send the whole folder, not only the `.exe`.
+
+> An earlier build in the same folder is replaced. Close the game before you build again.
+
+Errors go to the **Console**.
 
 # Windows of your own
 
@@ -145,7 +159,7 @@ The same is in the editor's menu: *Tools > Copy MCP setup*. A client that asks f
 
 Ask the client:
 
-> Make a main menu with a title and a Play button, write the component that answers it, build the code and show me a picture.
+> Make a main menu with a title and a Play button, write the component that answers it, compile the code and show me a picture.
 
 The editor does not have to be open: the client can open a project, or make a new one. With several editors open, say which project.
 
@@ -159,8 +173,8 @@ The editor does not have to be open: the client can open a project, or make a ne
 
 The `docs/` folder of the engine has a page for each part:
 
-| Editor.md | Editor and hub, templates of your own |
-| GameCode.md | Components, building, an IDE |
+| Editor.md | Editor and hub, building the game, templates of your own |
+| GameCode.md | Components, compiling, an IDE |
 | systems/GameUI.md | Every interface element |
 | EditorExtensions.md | Windows, menus and inspectors |
 | Mcp.md | The MCP server's tools |

@@ -28,6 +28,8 @@ enum class Icon {
     More,
     Close,
     Back,
+    Forward,
+    Up,
     Folder,
     File,
     Scene,

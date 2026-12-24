@@ -14,6 +14,7 @@ spec.StartMaximized = false;
 spec.Fullscreen     = false;
 spec.EnableImGui    = true;        // default: Debug builds only
 spec.CloseOnEscape  = false;       // default: true
+spec.DeveloperConsole = false;     // default: true, the ` key opens it
 se::Application app(spec);
 ```
 

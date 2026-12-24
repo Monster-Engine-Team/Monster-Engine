@@ -32,7 +32,7 @@ Buttons and menus of the game: [Game interface](systems/GameUI.md). Windows in t
 
 One `SE_GAME_MODULE` in the whole project. Field types and options: [Scene files](ecs/SceneFiles.md).
 
-## Build
+## Compile
 
 `CMakeLists.txt` at the project's root (templates have it):
 
@@ -44,7 +44,7 @@ file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp src/*.h)
 monster_game(MyGame ${SOURCES})
 ```
 
-The name is the project's. In the editor: *Build game code* (Ctrl+B). Errors go to the Console, and the code that was loaded stays.
+The name is the project's. In the editor: *Compile game code* (Ctrl+B). Errors go to the Console, and the code that was loaded stays.
 
 ## Write it in VS Code
 
@@ -64,9 +64,9 @@ cmake -S . -B saved/build -G "Visual Studio 17 2022" -A x64 -T v143,version=14.4
 
 ## Reload
 
-A new build is loaded with the editor open. The scene is written down, the code swapped, the scene read back: fields keep their values, new ones get their default. If the game is playing, it stops first.
+New code is loaded with the editor open. The scene is written down, the code swapped, the scene read back: fields keep their values, new ones get their default. If the game is playing, it stops first.
 
-- An engine built after the game's code has it built again when the project opens.
+- An engine built after the game's code has it compiled again when the project opens.
 - Same configuration as the editor (Debug with Debug). Another one is refused.
 - A scene that uses a component whose code is not loaded keeps its values and says so.
 - Statics and singletons of the game start again with each load.
@@ -80,5 +80,7 @@ se::GameModule game;
 std::string    error;
 if (!game.Load("saved/build/bin/RelWithDebInfo/MyGame.dll", "saved/game", "MyGame", &error)) SE_LOG_ERROR("{}", error);
 ```
+
+The second argument is where a copy of the DLL is made, so that the code can be compiled again meanwhile. Empty loads the DLL itself. To give a game to others there is no program to write: [build it](Editor.md#build-the-game).
 
 The program needs the engine as a DLL ([Getting started](GettingStarted.md#engine-as-a-dll)). Destroy the scenes before `Unload`.

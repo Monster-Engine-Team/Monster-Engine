@@ -116,8 +116,13 @@ void EditorLayer::OnUpdate(float dt) {
     if (active && !std::exchange(active_, active)) se::SceneUI::ReloadImages();
     active_ = active;
     editor_->game.Update(editor_->document);
+    if (editor_->build.Update(LogBuild) && std::exchange(showBuild_, false) &&
+        editor_->build.Ended() == GameBuild::Result::Done)
+        ShowInFolder(editor_->build.Program());
     if (auto next = std::exchange(editor_->next, nullptr)) next();
     remote_->Update();
+    editor_->previews.Update();
+    PictureOfScene(dt);
     Title();
     // The game hears the keys only while its picture has the focus.
     auto&      input      = se::InputManager::Get();
@@ -141,6 +146,27 @@ void EditorLayer::Title() {
     glfwSetWindowTitle(se::Application::Get().GetWindow().GetNativeWindow(), title_.c_str());
 }
 
+void EditorLayer::KeepPicture() {
+    std::vector<uint8_t> rgba;
+    int                  width = 0, height = 0;
+    if (viewport_.Pixels(rgba, width, height))
+        editor_->previews.Keep(editor_->document.Path(), rgba, width, height);
+}
+
+// A scene that was never saved here gets its picture a moment after it is opened.
+void EditorLayer::PictureOfScene(float dt) {
+    const auto& document = editor_->document;
+    if (document.Playing()) return;
+    if (std::exchange(pictured_, document.Number()) != document.Number()) sinceOpen_ = 0.0f;
+    if (sinceOpen_ < 0.0f || (sinceOpen_ += dt) < 2.0f) return;
+    if (!document.Path().empty() && !document.Unsaved()) {
+        const auto& picture = editor_->previews.Get(document.Path());
+        if (!picture.ready) return;
+        if (!picture.texture) KeepPicture();
+    }
+    sinceOpen_ = -1.0f;
+}
+
 // ---- files
 
 void EditorLayer::IfSaved(std::function<void()> then) {
@@ -161,6 +187,7 @@ bool EditorLayer::SaveTo(const fs::path& path, std::string* error) {
     if (se::Project::Info().startScene.empty() && !se::Project::SetStartScene(ToUtf8(path), &why))
         SE_LOG_ERROR("{}", why);
     viewport_.SavePicture(ThumbnailOf(se::Project::Root()));
+    KeepPicture();
     se::Logger()->info("Saved {}", ToUtf8(path));
     return true;
 }
@@ -233,6 +260,10 @@ void EditorLayer::Menus() {
             if (!se::Project::SetStartScene(path, &error)) SE_LOG_ERROR("{}", error);
         }
         ImGui::Separator();
+        if (ImGui::MenuItem("Build game...", nullptr, false,
+                            GameCode::Supported() && !e.build.Running() && !e.game.Compiling()))
+            IfSaved([this] { askBuild_ = true; });
+        ui::Tip("Makes a folder with the game, to run without the engine");
         if (ImGui::MenuItem("Open another project...")) {
             std::string error;
             if (!StartProgram(ProgramFolder() / "monster_hub.exe", {}, &error))
@@ -277,9 +308,10 @@ void EditorLayer::Menus() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Tools")) {
-        if (ImGui::MenuItem("Build game code", "Ctrl+B", false,
-                            GameCode::Supported() && e.game.HasSource() && !e.game.Building()))
-            e.game.Build();
+        if (ImGui::MenuItem("Compile game code", "Ctrl+B", false,
+                            GameCode::Supported() && e.game.HasSource() && !e.game.Compiling() &&
+                                !e.build.Running()))
+            e.Compile();
         if (ImGui::MenuItem("Open the code project")) OpenCode();
         CodeEditorMenu();
         if (ImGui::MenuItem("Show the project's folder")) ShowInFolder(se::Project::Root());
@@ -366,15 +398,16 @@ void EditorLayer::Toolbar() {
 
         const bool  code = e.game.HasSource();
         const float right =
-            (code ? ui::ButtonWidth("Build game code", ui::Icon::Build) + ui::Em(0.4f) : 0) +
+            (code ? ui::ButtonWidth("Compile game code", ui::Icon::Build) + ui::Em(0.4f) : 0) +
             ui::ButtonWidth("Layout", ui::Icon::Layout) + ui::Em(0.5f);
         ImGui::SameLine(std::max((ImGui::GetWindowWidth() + middle) * 0.5f + side * 3,
                                  ImGui::GetWindowWidth() - right));
         if (code) {
             if (ui::TextButton(
-                    e.game.Building() ? "Building...###build" : "Build game code###build",
-                    ui::Icon::Build, false, GameCode::Supported() && !e.game.Building()))
-                e.game.Build();
+                    e.game.Compiling() ? "Compiling...###compile" : "Compile game code###compile",
+                    ui::Icon::Build, false,
+                    GameCode::Supported() && !e.game.Compiling() && !e.build.Running()))
+                e.Compile();
             ui::Tip(GameCode::Supported() ? "Compile src/ and load it (Ctrl+B)"
                                           : "This editor was built without SE_ENGINE_SHARED");
             ui::Space(0.4f);
@@ -411,7 +444,12 @@ void EditorLayer::StatusBar() {
         ImGui::TextUnformatted(left.c_str());
         char right[160];
         std::snprintf(right, sizeof(right), "%s     %s     %.0f FPS",
-                      editor_->game.Status().c_str(), se::vkgl::Active() ? "Vulkan" : "OpenGL",
+                      (editor_->build.Ended() == GameBuild::Result::Done &&
+                               !editor_->build.Running()
+                           ? editor_->game.Status()
+                           : editor_->build.Status())
+                          .c_str(),
+                      se::vkgl::Active() ? "Vulkan" : "OpenGL",
                       ImGui::GetIO().Framerate);
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(right).x - ui::Em(0.8f));
         ImGui::TextUnformatted(right);
@@ -481,7 +519,7 @@ void EditorLayer::Shortcuts() {
         if (pressed(ImGuiKey_S)) e.next = [this, as = io.KeyShift] { as ? SaveAs() : Save(); };
         if (pressed(ImGuiKey_N)) IfSaved([&document] { document.New(); });
         if (pressed(ImGuiKey_P)) e.next = [this] { Play(); };
-        if (pressed(ImGuiKey_B)) e.game.Build();
+        if (pressed(ImGuiKey_B)) e.Compile();
         if (pressed(ImGuiKey_F) && io.KeyShift && selected.IsValid()) e.moveToView = true;
         if (pressed(ImGuiKey_D) && selected.IsValid())
             e.next = [&document, selected] { document.Select(document.Duplicate(selected)); };
@@ -556,6 +594,36 @@ void EditorLayer::Questions() {
             out.close();
             if (!out) SE_LOG_ERROR("Cannot write {}", ToUtf8(file));
             layoutName_.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", {ui::Em(7), 0})) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (askBuild_) {
+        ImGui::OpenPopup("Build game");
+        if (buildFolder_.empty())
+            buildFolder_ = ToUtf8(
+                GameBuild::DefaultFolder(se::Project::Root(), se::Project::Info().name));
+    }
+    askBuild_ = false;
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, {0.5f, 0.5f});
+    if (ImGui::BeginPopupModal("Build game", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("A folder with the game, to run without the engine:");
+        ImGui::SetNextItemWidth(ui::Em(32));
+        ui::InputText("##folder", buildFolder_, "Folder");
+        ImGui::SameLine();
+        if (ImGui::Button("Browse...")) {
+            const auto picked = PickFolder("Build in", se::Project::Root());
+            // (Into a folder of its own: the one picked may have other things.)
+            if (!picked.empty())
+                buildFolder_ = ToUtf8(picked / FromUtf8(se::Project::Info().name));
+        }
+        ImGui::TextDisabled("An earlier build in that folder is replaced.");
+        ImGui::Dummy({0, ui::Em(0.5f)});
+        if (ui::PrimaryButton("Build", {ui::Em(7), 0}, !buildFolder_.empty())) {
+            showBuild_ = editor_->build.Start(se::Project::Root(), FromUtf8(buildFolder_),
+                                                  LogBuild);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();

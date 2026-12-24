@@ -44,6 +44,12 @@ The project's folder becomes the working directory, so `"assets/..."` is the pro
 
 A project opens in one program at a time. A second one gets an error. Two different projects can be open at once.
 
+A program that runs where it cannot write gives another folder in place of `saved/`:
+
+```cpp
+se::Project::Open("C:/Program Files/MyGame", &error, "C:/Users/me/AppData/Local/MyGame");
+```
+
 ## Create and read
 
 ```cpp

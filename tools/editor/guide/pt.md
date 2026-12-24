@@ -17,8 +17,8 @@ O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctr
 | Hierarchy | As entidades da cena. Arraste uma sobre outra para torná-la filha. |
 | Viewport | A cena. Clique para selecionar, arraste as setas para mover. |
 | UI | Os menus e o HUD do jogo. |
-| Inspector | Os componentes da entidade selecionada. |
-| Content Browser | Os arquivos do projeto: `assets/` e o código em `src/`. |
+| Inspector | Os componentes da entidade selecionada, ou uma prévia do arquivo selecionado. |
+| Content Browser | Os arquivos do projeto, cada um com sua imagem: `assets/` e o código em `src/`. |
 | Console | Mensagens, erros e comandos. |
 
 Arraste a aba de um painel para movê-lo, inclusive para fora da janela (um segundo monitor, por exemplo). *Layout > Default* põe os painéis de volta no lugar.
@@ -30,7 +30,7 @@ Arraste a aba de um painel para movê-lo, inclusive para fora da janela (um segu
 3. Mude os valores no **Inspector**. *Add component* dá a ele mais funções.
 4. Salve com Ctrl+S.
 
-Para usar um modelo, clique em *Import* no **Content Browser** e arraste o arquivo para a **Viewport**.
+Para usar um modelo, clique em *Import* no **Content Browser** e arraste o arquivo para a **Viewport**. Clique em um arquivo para vê-lo no **Inspector**: gire um modelo, toque uma animação ou um som.
 
 ## A câmera do jogo
 
@@ -72,7 +72,7 @@ SE_GAME_MODULE(registry) {
 ```
 
 1. *Tools > Open the code project* abre o código no **VS Code**, pronto para completar os nomes da engine. Mude o código e salve.
-2. Clique em *Build game code*, ou use Ctrl+B. O editor continua aberto e carrega o código novo.
+2. Clique em *Compile game code*, ou use Ctrl+B. O editor continua aberto e carrega o código novo.
 3. Selecione uma entidade, *Add component*, **Spin**. Rode.
 
 Os erros vão para o **Console**, e o código que estava carregado continua.
@@ -102,6 +102,20 @@ class MainMenu : public se::Component {
 ```
 
 Registre em `SE_GAME_MODULE`, compile com Ctrl+B, adicione ao canvas e rode.
+
+# Gerar a build do jogo
+
+A build do jogo roda sozinha, em um computador sem a engine.
+
+1. Salve a cena. O jogo abre a que está marcada em *File > Open this scene at start*.
+2. *File > Build game...*, escolha a pasta e clique em *Build*. O código é compilado antes.
+3. A pasta abre quando termina. Rode o `.exe` com o nome do seu projeto.
+
+Para mandar a alguém, envie a pasta inteira, não só o `.exe`.
+
+> Uma build anterior na mesma pasta é substituída. Feche o jogo antes de gerar outra.
+
+Os erros vão para o **Console**.
 
 # Janelas próprias
 
@@ -159,7 +173,7 @@ O editor não precisa estar aberto: o cliente pode abrir um projeto ou criar um 
 
 A pasta `docs/` da engine tem uma página, em inglês, para cada parte:
 
-| Editor.md | Editor e hub, modelos próprios |
+| Editor.md | Editor e hub, build do jogo, modelos próprios |
 | GameCode.md | Componentes, compilação, uso de uma IDE |
 | systems/GameUI.md | Todos os elementos de interface |
 | EditorExtensions.md | Janelas, menus e inspectors |
