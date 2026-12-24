@@ -22,7 +22,7 @@ $link                      = Join-Path ([Environment]::GetFolderPath('Desktop'))
 $shortcut                  = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
 $shortcut.TargetPath       = $hub
 $shortcut.WorkingDirectory = Split-Path -Parent $hub
-$shortcut.IconLocation     = Join-Path $root 'tools\editor\hub\monster_hub.ico'
+$shortcut.IconLocation     = Join-Path $root 'tools\editor\monster.ico'
 $shortcut.Description      = 'Monster Engine: projects and editor'
 $shortcut.WindowStyle      = 7  # minimized: only the console, until the hub lets it go
 $shortcut.Save()
