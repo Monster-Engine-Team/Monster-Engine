@@ -1390,11 +1390,8 @@ void SceneRenderer::RenderGlassPass() {
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
     glassBehindOn_ = false;
     if (hdrFBO_ != 0 && hdrColorTexture_ != 0 && static_cast<GLuint>(target) == hdrFBO_ && debugMode_ == 0) {
-        GLint w = 0, h = 0, format = 0;
+        const GLint w = hdrWidth_, h = hdrHeight_, format = kHdrFormat;
         glBindTexture(GL_TEXTURE_2D, hdrColorTexture_);
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
         if (w > 0 && h > 0) {
             if (glassBehind_ == 0 || w != glassBehindW_ || h != glassBehindH_ || format != glassBehindFormat_) {
                 if (glassBehind_ != 0) glDeleteTextures(1, &glassBehind_);
@@ -1918,11 +1915,8 @@ void SceneRenderer::FinishFrame() {
         // The picture as it is now, before the lens, kept for the next frame's reflections of
         // what is on the screen (a copy: the post-process passes write over their input's chain).
         if ((screenReflections_ || (ssgiPass_ && ssgiPass_->IsReady()) || screenProbeGi_) && hdrColorTexture_ != 0) {
-            GLint w = 0, h = 0, format = 0;
+            const GLint w = hdrWidth_, h = hdrHeight_, format = kHdrFormat;
             glBindTexture(GL_TEXTURE_2D, hdrColorTexture_);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
             if (w > 0 && h > 0) {
                 if (historyTexture_ == 0 || w != historyWidth_ || h != historyHeight_ || format != historyFormat_) {
                     if (historyTexture_ != 0) glDeleteTextures(1, &historyTexture_);
@@ -6112,7 +6106,8 @@ void SceneRenderer::InitHDRFramebuffer() {
     // Color attachment (HDR)
     glGenTextures(1, &hdrColorTexture_);
     glBindTexture(GL_TEXTURE_2D, hdrColorTexture_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, screenWidth_, screenHeight_, 0, GL_RGBA, GL_FLOAT, nullptr);
+    hdrWidth_ = screenWidth_, hdrHeight_ = screenHeight_;
+    glTexImage2D(GL_TEXTURE_2D, 0, kHdrFormat, hdrWidth_, hdrHeight_, 0, GL_RGBA, GL_FLOAT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

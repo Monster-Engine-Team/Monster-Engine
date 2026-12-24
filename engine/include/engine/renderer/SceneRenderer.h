@@ -1221,6 +1221,9 @@ class SceneRenderer {
     
     // HDR Scene Framebuffer (for post-processing input)
     GLuint hdrFBO_ = 0;
+    // Its size and form are kept here: asked of the driver, the frame waits till every call before is carried out.
+    static constexpr int kHdrFormat = 0x881A;  // GL_RGBA16F
+    int    hdrWidth_ = 0, hdrHeight_ = 0;
     GLuint hdrColorTexture_ = 0;
     GLuint hdrDepthRBO_ = 0;
     void InitHDRFramebuffer();
