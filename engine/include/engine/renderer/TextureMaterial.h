@@ -62,6 +62,9 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     // normal incidence); false, a sheet (a pane, a car window), only by how its face waves (the
     // pixel normal's offset from the mesh's: a flat sheet lets what is behind it through unbent).
     bool GlassSolid = false;
+    // Bars far thinner than a voxel of the GI (a window's frame, a baluster): a veil in the voxels, which lets a
+    // set share of the light by (kVeilOpen), where each would be a wall as wide as its voxel.
+    bool Slender = false;
     // How the surface is shaded (model.frag). 0: the standard model with the fields above.
     // 1 (terrain): ground whose finish is worked out from where it is (height over the water,
     // slope, noise): dry and wet sand, grass, rock, a sea floor with caustics.

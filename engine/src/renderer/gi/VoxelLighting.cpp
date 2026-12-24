@@ -25,7 +25,8 @@ namespace {
 // x + s res of the light texture, in the same slab. Bits 6..11: the sides that glow. Bits 12..17: the
 // sides whose voxel holds more than one surface (kMixedSource), 18..23: those whose block of two
 // voxels a side does. Their light is no mean of one surface's: nothing is filtered over them. Light is packed as RGB9E5 (three 9-bit
-// mantissas, a shared exponent): what a 32-bit image can hold without losing the bright lamps.
+// mantissas, a shared exponent): what a 32-bit image can hold without losing the bright lamps. Bit 31: bars
+// too thin for a voxel (TextureMaterial::Slender) go through it: it stops no ray, and dims what comes through.
 const char* kMarchGlsl = R"(
 uniform int  uVoxRes;
 uniform int  uVoxLevels;
@@ -42,6 +43,11 @@ uniform int  uMoverCount;
 uniform vec4 uMovers[5 * 8];  // (kMaxMovers)
 uniform vec4 uMoversWere[3 * 8];  // the rows of the same where they were the last frame
 int  voxMoved = -1;           // which one voxMover met last
+const uint  kVeil = 1u << 31u;
+// Of the light that comes to a window, what its bars let by, by path tracing: 0.6 goes between those of a sash window
+// of 0.9 m, and what they send on themselves makes it 0.7. Once a ray: how many voxels they lie in says nothing.
+const float kVeilOpen = 0.7;
+float voxOpen = 1.0;          // of what the last march found (or of the sky, where it found nothing), what comes through
 bool voxAlone = false;        // the marches leave them out (whoever asks meets them himself, now and then)
 vec4 voxMoverRow(int i, int k, bool then) { return then ? uMoversWere[3 * i + k] : uMovers[5 * i + k]; }
 // Where o + d t meets the first of them from tMin on; tMax: none. then: where they were the last frame.
@@ -104,7 +110,8 @@ vec3 voxPlanes(vec3 o, vec3 d, vec3 p) {
 // (voxMet: which of the voxel's sides the ray met, where the march knows it: voxMarchNear.)
 int voxMet = -1;
 bool voxMarch(vec3 o, vec3 d, float tMin, float tMax, out int level, out ivec3 cell, out float tHit) {
-    voxMet = -1;
+    voxMet  = -1;
+    voxOpen = 1.0;
     float tAsked = tMax;
     tMax  = voxMover(o, d, tMin, tMax);
     level = -1;
@@ -128,7 +135,12 @@ bool voxMarch(vec3 o, vec3 d, float tMin, float tMax, out int level, out ivec3 c
         vec3  tDelta = vec3(abs(d.x) > 1e-7 ? s / abs(d.x) : 1e30, abs(d.y) > 1e-7 ? s / abs(d.y) : 1e30, abs(d.z) > 1e-7 ? s / abs(d.z) : 1e30);
         int   zOff   = k * uVoxRes;
         for (int i = 0; i < 3 * uVoxRes; ++i) {
-            if (texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + zOff), 0).r != 0u) {
+            uint m = texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + zOff), 0).r;
+            if (m >= kVeil) {
+                m ^= kVeil;
+                if (t > tMin) voxOpen = kVeilOpen;  // (not of one it begins in: what stands beside a window is not behind it)
+            }
+            if (m != 0u) {
                 level = k, cell = c, tHit = t;
                 return true;
             }
@@ -310,7 +322,7 @@ bool voxFront(int k, ivec3 c, vec3 o, vec3 d) {
 // voxMarch under another name, stopped where `stops` says.
 std::string MarchThat(const char* as, const char* stops) {
     std::string       march(kMarchGlsl);
-    const std::string name = "bool voxMarch(vec3 o, vec3 d, float tMin,", hit = ", 0).r != 0u) {", skip = "uVoxSkip == 1";
+    const std::string name = "bool voxMarch(vec3 o, vec3 d, float tMin,", hit = "if (m != 0u) {", skip = "uVoxSkip == 1";
     march = march.substr(march.find(name));
     march.replace(0, name.size(), as);
     march.replace(march.find(hit), hit.size(), stops);
@@ -320,7 +332,7 @@ std::string MarchThat(const char* as, const char* stops) {
 
 const std::string& NearSource() {
     static const std::string s = std::string(kFrontGlsl) + "uniform int uVoxSkipNear;\n" +
-                                 MarchThat("bool voxMarchNear(vec3 o, vec3 d, float tNear, float tMin,", ", 0).r != 0u && (t >= tNear || voxFront(k, c, o, d))) {");
+                                 MarchThat("bool voxMarchNear(vec3 o, vec3 d, float tNear, float tMin,", "if (m != 0u && (t >= tNear || voxFront(k, c, o, d))) {");
     return s;
 }
 
@@ -439,7 +451,7 @@ float rnd() {
     return float((w >> 22u) ^ w) / 4294967296.0;
 }
 bool solid(ivec3 c, int zOff) {
-    return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, ivec3(uVoxRes))) && texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + zOff), 0).r != 0u;
+    return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, ivec3(uVoxRes))) && (texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + zOff), 0).r & ~kVeil) != 0u;
 }
 )";
 const char* kBounceSelect = R"(
@@ -544,6 +556,7 @@ void main() {
         // averaged with the floor under it, and the floor then gives off the lamp's light over all its width)
         if (voxMarchNear(p, d, 1.0e6, 0.0, uMaxDistance, lv, hc, th)) l = voxRadiance(lv, hc, d);
         else l = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
+        l *= voxOpen;
         // Do not accumulate escaped light even if the other rays keep this block alive.
         if (uBuried == 1 && voxBack) l = vec3(0.0);
         float top = max(max(l.r, l.g), l.b);
@@ -650,7 +663,7 @@ void main() {
     ivec3 b = ivec3(gl_GlobalInvocationID) * 2;
     if (any(greaterThanEqual(b, ivec3(uVoxRes)))) return;
     uint m[8], other[8], any8 = 0u;
-    for (int i = 0; i < 8; ++i) m[i] = maskAt(uLevel, b + ivec3(i & 1, (i >> 1) & 1, i >> 2)), other[i] = m[i] & (1u << 30u), m[i] &= 4095u, any8 |= m[i];
+    for (int i = 0; i < 8; ++i) m[i] = maskAt(uLevel, b + ivec3(i & 1, (i >> 1) & 1, i >> 2)), other[i] = m[i] & (kVeil | 1u << 30u), m[i] &= 4095u, any8 |= m[i];
     if (any8 == 0u) return;
     uint  own[8];
     uint  block = 0u, seen = 0u;
@@ -711,7 +724,7 @@ void main() {
 // normal leans along by more than 0.2), its colour and normal on those sides, and its glow (the
 // brightest a voxel is given, on the sides it is given for: the mask's bits 6 to 11. On all of them, the
 // ceiling round a lamp against it glowed as the lamp as far as the voxel went). voxWrite: p0 to p2 in the world, nv a normal on the triangle's outer
-// side.
+// side. voxVeil: the triangle is of bars too thin for a voxel, and only marks those it lies in (kVeil).
 const char* kVoxelWriteGlsl = R"(
 layout(r32ui, binding = 0) uniform uimage3D uMask;
 layout(rgba8, binding = 1) uniform writeonly image3D uAlbedo;
@@ -719,6 +732,7 @@ layout(rgba8, binding = 2) uniform writeonly image3D uNormal;
 layout(r32ui, binding = 3) uniform uimage3D uGlow;
 uniform int  uRes, uLevel;
 uniform vec4 uBox;  // the level's lowest corner (m), its voxel's size (m)
+bool voxVeil = false;
 
 bool apart(vec3 a, vec3 v0, vec3 v1, vec3 v2) {
     float p0 = dot(v0, a), p1 = dot(v1, a), p2 = dot(v2, a);
@@ -766,6 +780,7 @@ void voxWrite(vec3 p0, vec3 p1, vec3 p2, vec3 nv, vec3 albedo, vec3 glow) {
                 vec3 cc = vec3(x, y, z) + 0.5;
                 if (!overlaps(g0 - cc, g1 - cc, g2 - cc)) continue;
                 ivec3 at = ivec3(x, y, z + zOff);
+                if (voxVeil) { imageAtomicOr(uMask, at, kVeil); continue; }
                 // (alpha: how far the triangle's plane is from the voxel's centre along the normal, in
                 // voxels, -1..1 as 0..1: where the surface is, for its light to be worked out there)
                 vec4  nOut = vec4(nf * 0.5 + 0.5, clamp(dot(nf, g0 - cc) * 0.5 + 0.5, 0.0, 1.0));
@@ -806,7 +821,8 @@ void main() {
     Cpy  cp     = cpy[job.x];
     uint bucket = cp.mesh.w + (c.packed & 0xFFFFFu);
     vec4 albedo = mats[2u * bucket];
-    if (albedo.a < 0.5) return;
+    if (albedo.a <= 0.0) return;
+    voxVeil = albedo.a < 1.0;
     vec3 glow = mats[2u * bucket + 1u].rgb;
     uint i0 = idx[c.firstIndex + 3u * t], i1 = idx[c.firstIndex + 3u * t + 1u], i2 = idx[c.firstIndex + 3u * t + 2u];
     vec3 p0 = (cp.world * vec4(vtx[i0].posU.xyz, 1.0)).xyz;
@@ -977,7 +993,7 @@ float sunOpen(vec3 surf, vec3 n, int side, float s) {
         bool stopped = voxMarchNear(o, uSunDir, 1.0e6, 0.0, 1.0e4, lv, hc, th);
         if (voxBack) continue;
         all1 += 1.0;
-        if (!stopped) seen += 1.0;
+        if (!stopped) seen += voxOpen;
     }
     return seen / max(all1, 1.0);
 }
@@ -1027,8 +1043,9 @@ void main() {
             float dist = length(ray);
             // (The march stops short of the lamp, by its fitting and the voxels that fitting lies
             // in, as far as a voxel's corner: what holds the bulb is not its shadow.)
+            voxOpen = 1.0;
             if (dist > 1e-3 && voxMarch(from, ray / dist, 0.0, dist - (0.3 + 1.75 * s), lv, hc, th)) continue;
-            e += add;
+            e += add * voxOpen;
         }
         // (No surface sends back more than 0.95 of what comes round again: in a closed white room the
         // light would grow without end.)
@@ -1154,7 +1171,7 @@ const char* VoxelLighting::MarchGlsl() { return kMarchGlsl; }
 const char* VoxelLighting::NearGlsl() { return NearSource().c_str(); }
 
 const std::string& VoxelLighting::ShapesGlsl() {
-    static const std::string s = TreeSource() + kKnownGlsl + MarchThat("bool voxMarchElse(vec3 o, vec3 d, float tMin,", ", 0).r >= 1u << 30u && voxFront(k, c, o, d)) {");
+    static const std::string s = TreeSource() + kKnownGlsl + MarchThat("bool voxMarchElse(vec3 o, vec3 d, float tMin,", "if (m >= 1u << 30u && voxFront(k, c, o, d)) {");
     return s;
 }
 
@@ -1243,7 +1260,7 @@ void VoxelLighting::Materials(ClusterRenderer& clusters) {
         glow              = glm::vec4(bucket.Emissive * bucket.EmissiveFactor, 0.0f);
         if (const auto& look = bucket.Look) {
             // (As model.frag reads it: the map alone where there is one, else the colour.)
-            albedo = glm::vec4(glm::length(glm::vec3(look->BaseColor)) < 0.01f ? glm::vec3(0.5f) : glm::vec3(look->BaseColor), look->Glass > 0.0f ? 0.0f : 1.0f);
+            albedo = glm::vec4(glm::length(glm::vec3(look->BaseColor)) < 0.01f ? glm::vec3(0.5f) : glm::vec3(look->BaseColor), look->Glass > 0.0f ? 0.0f : look->Slender ? 0.5f : 1.0f);  // (0: no voxel has it; 0.5: a veil)
             glow   = glm::vec4(look->EmissiveColor, 0.0f);
         }
     }

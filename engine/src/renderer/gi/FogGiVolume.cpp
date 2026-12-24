@@ -139,6 +139,7 @@ void main() {
     if (voxMarch(pp.xyz, d, 0.0, cache ? min(reach, uMaxDistance) : uMaxDistance, lv, cell, th)) light = voxRadianceCone(lv, cell, pp.xyz + d * (th + 0.05 * voxSize(lv)), d, 0.808 * th);
     else if (cache) light = cached;
     else light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
+    light *= voxOpen;
     float top = max(max(light.r, light.g), light.b);
     if (top > uMaxRay) light *= uMaxRay / top;
     imageStore(uOut, id, vec4(max(light, vec3(0.0)), 1.0));

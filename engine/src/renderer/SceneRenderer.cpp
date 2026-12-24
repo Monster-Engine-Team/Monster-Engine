@@ -2137,7 +2137,7 @@ bool SceneRenderer::TrackMover(VertexArray& mesh, const glm::mat4& world, const 
     static const bool on = [] { const char* v = std::getenv("SE_GI_MOVERS"); return !(v && v[0] == '0'); }();
     constexpr int     kMoverStill = 300;
     constexpr float   kPanelHalf  = 0.15f;  // m
-    if (!on || !screenProbeGi_ || !mesh.HasLocalBounds()) return false;
+    if (!on || !screenProbeGi_ || !mesh.HasLocalBounds() || (look && look->Slender)) return false;
     const glm::vec3 mid = 0.5f * (mesh.LocalBoundsMin() + mesh.LocalBoundsMax()), half = 0.5f * (mesh.LocalBoundsMax() - mesh.LocalBoundsMin());
     const glm::vec3 size(half.x * glm::length(glm::vec3(world[0])), half.y * glm::length(glm::vec3(world[1])), half.z * glm::length(glm::vec3(world[2])));
     const float middle = size.x + size.y + size.z - std::min({size.x, size.y, size.z}) - std::max({size.x, size.y, size.z});

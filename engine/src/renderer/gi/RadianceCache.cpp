@@ -275,7 +275,7 @@ void main() {
         if (!valid) light = vec3(0.0);
         else if (hit) light = voxRadianceCone(lv, hc, o + d * (th + 0.05 * voxSize(lv)), d, tanHalf * th);
         else light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
-        imageStore(uOut, tile + t, vec4(max(light, vec3(0.0)), valid ? 1.0 : 0.0));
+        imageStore(uOut, tile + t, vec4(max(light * voxOpen, vec3(0.0)), valid ? 1.0 : 0.0));
     }
     if (part == 0u && gl_LocalInvocationIndex == 0u) rcProbes[q].state.y = uFrameNo;
 }

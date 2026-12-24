@@ -586,6 +586,9 @@ void main() {
         src   = 4;
         light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
     }
+#ifdef SE_VOXELS
+    light *= voxOpen;  // (1 where the screen told it: no march was made)
+#endif
     float top = max(max(light.r, light.g), light.b);
     if (top > uMaxRay) light *= uMaxRay / top;
     imageStore(uRays, at, vec4(max(light, vec3(0.0)), max(dist, 1e-3)));
@@ -643,17 +646,19 @@ uniform float uHitPre, uHitPreWas;
 uniform vec3  uHitSunDir, uHitSunLight;
 // Something stands between p and the sun: what stands still as it is, what moves as a box where it is now, the rest as
 // the voxels have it.
-bool sunWasStopped = false;  // ... the last frame, by what moves
+bool  sunWasStopped = false;  // ... the last frame, by what moves
+float sunThrough    = 1.0;    // where nothing stands there, what of it the bars on its way let by
 bool sunStopped(vec3 p) {
     sunWasStopped = true;
     if (occludedStatic(p, p + uHitSunDir * 200.0)) return true;
     int   met = voxMet, moved = voxMoved, lv;  // (of the ray whose light this is)
     bool  back = voxBack, alone = voxAlone;
+    float open = voxOpen;
     ivec3 cell;
     float th;
     voxAlone = uWorldThenOn == 1;
     bool  stopped = voxMarchElse(p, uHitSunDir, 0.0, 200.0, lv, cell, th) || voxBack;
-    voxAlone = alone, sunWasStopped = stopped;
+    voxAlone = alone, sunWasStopped = stopped, sunThrough = voxOpen, voxOpen = open;
     if (!stopped && uWorldThenOn == 1) sunWasStopped = voxMoverAt(p, uHitSunDir, 0.0, 200.0, true) < 200.0, stopped = voxMoverAt(p, uHitSunDir, 0.0, 200.0, false) < 200.0;
     voxMet = met, voxMoved = moved, voxBack = back;
     return stopped;
@@ -710,8 +715,8 @@ vec3 arrivesAt(vec3 p, vec3 n, out float sure) {
     if (uHitExact == 10) e = arrived = vec3(1.0 - sure), sure = 1.0;
     if (uHitExact != 7 && nl > 0.0 && dot(uHitSunLight, uHitSunLight) > 0.0 && dot(p, p) >= 0.0) {
         bool stopped = sunStopped(p + n * 0.004);
-        if (!stopped) e += uHitSunLight * nl * 0.31830989;
-        if (!sunWasStopped) arrived += uHitSunLight * nl * 0.31830989;
+        if (!stopped) e += uHitSunLight * (sunThrough * nl * 0.31830989);
+        if (!sunWasStopped) arrived += uHitSunLight * (sunThrough * nl * 0.31830989);
     }
     return e;
 }
@@ -784,13 +789,15 @@ int voxelsTell(vec3 p, vec3 d, float past, float far, vec3 open, float clear, fl
         p += open * clear;
         met = voxMarchElse(p, d, past, far, lv, cell, th);
     }
-    vec3 a = abs(d);
+    vec3  a       = abs(d);
+    float through = voxOpen;
     if (!met && !voxBack && shape < 0 && min(a.x, min(a.y, a.z)) < 0.01) {
         // (Still nothing: leaning as little the other way it must see out as well, or it slid along a roof.)
         vec3  lean = vec3(a.x < 0.01 ? -d.x : d.x, a.y < 0.01 ? -d.y : d.y, a.z < 0.01 ? -d.z : d.z);
         int   l;
         ivec3 c;
         if (voxMarchElse(p, lean, past, 16.0, l, c, th) || voxBack) { lv = -1; return 3; }
+        voxOpen = through;
     }
     // (However far off that surface is: a ray that all but slides along a wall is in it for metres.)
     if (voxBack || (!met && shape < 0)) { lv = -1; return voxBack ? 3 : 0; }
@@ -805,15 +812,17 @@ int voxelsTell(vec3 p, vec3 d, float past, float far, vec3 open, float clear, fl
         if (uOccShapes[shape].color.a > 0.5) voxGives = max(uOccShapes[shape].color.r, max(uOccShapes[shape].color.g, uOccShapes[shape].color.b));
         bool told = shapeTells(voxAt, voxFaced, tanHalf * th, light, lv, cell);
         if (uHitExact > 0 && uOccShapes[shape].color.a > 0.5) light = shapeLight(uOccShapes[shape], voxAt, voxFaced, light), told = true;
+        light *= voxOpen, lightWas *= voxOpen;
         if (told) return 2;
         lv = -1;
         return 3;
     }
     if (lv < 0 && voxMoved >= 0) {
         voxFaced = voxMoverFaces(voxMoved, p + d * th), light = moverLight(voxMoved, p + d * th, voxFaced);
+        light *= voxOpen, lightWas *= voxOpen;
         return 2;
     }
-    light = max(voxRadianceCone(lv, cell, p + d * (th + 0.05 * voxSize(lv)), d, tanHalf * th), vec3(0.0));
+    light = voxOpen * max(voxRadianceCone(lv, cell, p + d * (th + 0.05 * voxSize(lv)), d, tanHalf * th), vec3(0.0));
     int side = sideOf(lv, cell, d);
     if (side >= 0) voxFaced = voxPlane(lv, cell, side).xyz;
     return 2;
@@ -972,7 +981,7 @@ void main() {
         src = voxelsTell(p + n * bias, d, max(0.0, seen - 2.0 * voxSize(k >= 0 ? k : uVoxLevels - 1)), uMaxDistance, normalize(uEyeAt - p), min(uBack, 0.25 * ahead), worldSize(int(worldLevel(p))),
                          light, dist, lv, cell);
         if (src == 3) { imageStore(uFoundOut, ray, uHitExact == 5 ? vec4(1.0, 0.0, 0.0, 0.5) : vec4(0.0)); return; }
-        if (src == 0) light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0), dist = kWorldSky;
+        if (src == 0) light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * (voxOpen * uSkyScale) : vec3(0.0), dist = kWorldSky;
         if (voxAlone) moversTell(voxStart.xyz, d, src, light, dist, lv, was), imageStore(uThenOut, ray, worldHalf(was));
         if (src == 0) src = 4;
         // An exact shape, where the screen shows it: with the light of that very place, finer than a voxel's.
@@ -1029,7 +1038,7 @@ void main() {
         voxStart = vec4(p.xyz + n * 0.001, 1.0);
         int src = voxelsTell(o, d, 0.0, uMaxDistance, back, 0.1, worldSize(int(worldLevel(p.xyz)) + uWorldSecond), light, dist, lv, cell);
         if (src == 0)
-            light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0), dist = kWorldSky;
+            light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * (voxOpen * uSkyScale) : vec3(0.0), dist = kWorldSky;
         if (voxAlone && src != 3) moversTell(voxStart.xyz, d, src, light, dist, lv, was);
         found = vec4(light, max(dist, 1e-3));
         int side = sideOf(lv, cell, d);
@@ -1168,7 +1177,7 @@ void main() {
     vec3  o = p + n * max(2.0 * ahead * uPixelScale, 0.005);
     voxWide = max(rough * rough, 0.01);
     int src = voxelsTell(o, d, 0.0, uMaxDistance, eye, min(0.15, 0.25 * ahead), worldSize(int(worldLevel(p))), light, dist, lv, cell);
-    if (src == 0) light = uHasSky == 1 ? textureLod(uSky, d, rough * uSkyMips).rgb * uSkyScale : vec3(0.0);
+    if (src == 0) light = uHasSky == 1 ? textureLod(uSky, d, rough * uSkyMips).rgb * (voxOpen * uSkyScale) : vec3(0.0);
     else if (src == 3) light = soft.rgb;
     else if (voxExact && shownAt(o + d * dist, 0.5, shown)) light = shown;
     imageStore(uSpec, px, vec4(mix(max(light, vec3(0.0)), soft.rgb, clamp((rough - 0.3) / 0.1, 0.0, 1.0)), 1.0));
@@ -2043,10 +2052,10 @@ void main() {
         vec3  light;
         int   met = voxelsTell(o, d, 0.0, uMaxDistance, n, 0.0, 0.1, light, th, lv, cell);
         if (met == 2) sum += light;
-        else if (met == 0 && uHasSky == 1) sum += textureLod(uSky, d, uSkyLod).rgb * uSkyScale;
+        else if (met == 0 && uHasSky == 1) sum += voxOpen * textureLod(uSky, d, uSkyLod).rgb * uSkyScale;
 #else
-        if (voxMarchNear(o, d, 1.0e6, 0.0, uMaxDistance, lv, cell, th)) sum += voxRadiance(lv, cell, d);
-        else if (!voxBack && uHasSky == 1) sum += textureLod(uSky, d, uSkyLod).rgb * uSkyScale;
+        if (voxMarchNear(o, d, 1.0e6, 0.0, uMaxDistance, lv, cell, th)) sum += voxOpen * voxRadiance(lv, cell, d);
+        else if (!voxBack && uHasSky == 1) sum += voxOpen * textureLod(uSky, d, uSkyLod).rgb * uSkyScale;
 #endif
     }
     vec4 had = uFresh == 1 ? vec4(0.0) : imageLoad(uSum, px);
