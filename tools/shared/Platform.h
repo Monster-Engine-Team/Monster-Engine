@@ -28,6 +28,10 @@ bool MoveToTrash(const std::filesystem::path& path);
 // A message in a window of its own, for a program that has none yet.
 void ShowError(const std::string& title, const std::string& text);
 
+// Closes the console that the system opened for this program alone, as from a shortcut. One it was
+// started from stays.
+void CloseOwnConsole();
+
 // Starts a program that lives on by itself.
 bool StartProgram(const std::filesystem::path& program, const std::vector<std::string>& args,
                   std::string* error = nullptr);

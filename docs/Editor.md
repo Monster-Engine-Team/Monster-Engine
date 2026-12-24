@@ -12,6 +12,12 @@ cmake --build build/dll --config RelWithDebInfo --target monster_hub monster_edi
 build\dll\tools\editor\RelWithDebInfo\monster_hub.exe
 ```
 
+For a shortcut on the desktop. With `-Build` it runs the two CMake commands first, as on a new computer:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\create_shortcut.ps1 -Build
+```
+
 In a static build both run, but the editor does not load game code.
 
 ## Hub

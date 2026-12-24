@@ -60,6 +60,8 @@ int main(int argc, char** argv) {
         return NewProject(argc, argv);
     }
 
+    mst::CloseOwnConsole();
+
     se::ApplicationSpecification spec;
     spec.Name            = "Monster Hub";
     spec.WindowWidth     = 1120;

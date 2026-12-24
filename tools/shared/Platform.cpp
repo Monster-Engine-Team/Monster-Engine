@@ -336,6 +336,11 @@ fs::path DocumentsFolder() {
     return out;
 }
 
+void CloseOwnConsole() {
+    DWORD processes[2];
+    if (GetConsoleProcessList(processes, 2) == 1) FreeConsole();
+}
+
 std::string SystemLanguage() {
     wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
     LCIDToLocaleName(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT), name,
@@ -385,6 +390,7 @@ fs::path DocumentsFolder() {
     const char* home = std::getenv("HOME");
     return home ? home : ".";
 }
+void        CloseOwnConsole() {}
 std::string SystemLanguage() {
     const char* language = std::getenv("LANG");
     return std::string(language ? language : "en").substr(0, 2);
