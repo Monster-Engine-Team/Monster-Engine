@@ -70,6 +70,38 @@ The game hears the keyboard while the viewport has the focus. `NativeUi` screens
 
 Scenes are `.mstscene` ([Scene files](ecs/SceneFiles.md)). `.mstmap` files of the map editor open too. *File > Open this scene at start* sets the project's `startScene`.
 
+## Export the game
+
+*File > Export game* makes a folder with the game, to run on a computer without the engine, the editor or a compiler. It builds the game code first. `build/<name>/` of the project, unless you choose another folder:
+
+```
+MyGame.exe        opens the start scene
+MyGame.mstproj    name and start scene
+*.dll             the game's code, the engine, the C++ runtime
+assets/           the project's, and the engine's shaders, fonts and config
+```
+
+Without a window, also while the project is open in an editor:
+
+```powershell
+monster_editor --export C:/Exports/MyGame --project C:/Games/MyGame
+```
+
+| Exit code | Means |
+|-----------|-------|
+| 0 | Done |
+| 1 | Wrong arguments, or the project cannot be exported there |
+| 2 | The game code did not build |
+| 3 | The files cannot be written, such as when the game is running |
+
+- An earlier export in the folder is replaced whole. A folder with anything else in it is refused.
+- Scenes are exported as they are in their files: save first.
+- The game is built as the editor was, RelWithDebInfo or Release. A Debug editor does not export.
+- Everything in `assets/` goes along. `src/` and `saved/` stay out.
+- The player's cache, logs and settings go to `%LOCALAPPDATA%/<name>/`. A game that does not start says why, and `logs/engine.log` there has the rest.
+- Esc and the ` key do nothing of their own. To let the player leave: `se::Application::Get().Close()`.
+- It needs 64-bit Windows 10 or 11. The licences of the libraries (OpenAL Soft is LGPL) are not put in the folder: add them before you give the game to others.
+
 ## The guide
 
 One Markdown file a language in `tools/editor/guide/`: `en.md`, `pt.md`. Each `# ` starts a page. Change every language in the same commit; another file there is another language. It opens in the system's language, and remembers the one you choose.

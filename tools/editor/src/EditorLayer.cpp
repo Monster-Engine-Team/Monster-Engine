@@ -103,6 +103,9 @@ void EditorLayer::OnUpdate(float dt) {
     if (active && !std::exchange(active_, active)) se::SceneUI::ReloadImages();
     active_ = active;
     editor_->game.Update(editor_->document);
+    if (editor_->exporter.Update(LogBuild) && std::exchange(showExport_, false) &&
+        editor_->exporter.Ended() == Exporter::Result::Done)
+        ShowInFolder(editor_->exporter.Program());
     if (auto next = std::exchange(editor_->next, nullptr)) next();
     remote_->Update();
     Title();
@@ -220,6 +223,10 @@ void EditorLayer::Menus() {
             if (!se::Project::SetStartScene(path, &error)) SE_LOG_ERROR("{}", error);
         }
         ImGui::Separator();
+        if (ImGui::MenuItem("Export game...", nullptr, false,
+                            GameCode::Supported() && !e.exporter.Running() && !e.game.Building()))
+            IfSaved([this] { askExport_ = true; });
+        ui::Tip("Makes a folder with the game, to run without the engine");
         if (ImGui::MenuItem("Open another project...")) {
             std::string error;
             if (!StartProgram(ProgramFolder() / "monster_hub.exe", {}, &error))
@@ -265,8 +272,9 @@ void EditorLayer::Menus() {
     }
     if (ImGui::BeginMenu("Tools")) {
         if (ImGui::MenuItem("Build game code", "Ctrl+B", false,
-                            GameCode::Supported() && e.game.HasSource() && !e.game.Building()))
-            e.game.Build();
+                            GameCode::Supported() && e.game.HasSource() && !e.game.Building() &&
+                                !e.exporter.Running()))
+            e.Build();
         if (ImGui::MenuItem("Show the project's folder")) ShowInFolder(se::Project::Root());
         ImGui::Separator();
         if (ImGui::MenuItem("MCP server", nullptr, remote_->Running())) {
@@ -358,8 +366,9 @@ void EditorLayer::Toolbar() {
         if (code) {
             if (ui::TextButton(
                     e.game.Building() ? "Building...###build" : "Build game code###build",
-                    ui::Icon::Build, false, GameCode::Supported() && !e.game.Building()))
-                e.game.Build();
+                    ui::Icon::Build, false,
+                    GameCode::Supported() && !e.game.Building() && !e.exporter.Running()))
+                e.Build();
             ui::Tip(GameCode::Supported() ? "Compile src/ and load it (Ctrl+B)"
                                           : "This editor was built without SE_ENGINE_SHARED");
             ui::Space(0.4f);
@@ -396,7 +405,12 @@ void EditorLayer::StatusBar() {
         ImGui::TextUnformatted(left.c_str());
         char right[160];
         std::snprintf(right, sizeof(right), "%s     %s     %.0f FPS",
-                      editor_->game.Status().c_str(), se::vkgl::Active() ? "Vulkan" : "OpenGL",
+                      (editor_->exporter.Ended() == Exporter::Result::Done &&
+                               !editor_->exporter.Running()
+                           ? editor_->game.Status()
+                           : editor_->exporter.Status())
+                          .c_str(),
+                      se::vkgl::Active() ? "Vulkan" : "OpenGL",
                       ImGui::GetIO().Framerate);
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(right).x - ui::Em(0.8f));
         ImGui::TextUnformatted(right);
@@ -466,7 +480,7 @@ void EditorLayer::Shortcuts() {
         if (pressed(ImGuiKey_S)) e.next = [this, as = io.KeyShift] { as ? SaveAs() : Save(); };
         if (pressed(ImGuiKey_N)) IfSaved([&document] { document.New(); });
         if (pressed(ImGuiKey_P)) e.next = [this] { Play(); };
-        if (pressed(ImGuiKey_B)) e.game.Build();
+        if (pressed(ImGuiKey_B)) e.Build();
         if (pressed(ImGuiKey_D) && selected.IsValid())
             e.next = [&document, selected] { document.Select(document.Duplicate(selected)); };
         if (ImGui::IsKeyPressed(ImGuiKey_Z))
@@ -540,6 +554,36 @@ void EditorLayer::Questions() {
             out.close();
             if (!out) SE_LOG_ERROR("Cannot write {}", ToUtf8(file));
             layoutName_.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", {ui::Em(7), 0})) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (askExport_) {
+        ImGui::OpenPopup("Export game");
+        if (exportFolder_.empty())
+            exportFolder_ = ToUtf8(
+                Exporter::DefaultFolder(se::Project::Root(), se::Project::Info().name));
+    }
+    askExport_ = false;
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, {0.5f, 0.5f});
+    if (ImGui::BeginPopupModal("Export game", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("A folder with the game, to run without the engine:");
+        ImGui::SetNextItemWidth(ui::Em(32));
+        ui::InputText("##folder", exportFolder_, "Folder");
+        ImGui::SameLine();
+        if (ImGui::Button("Browse...")) {
+            const auto picked = PickFolder("Export to", se::Project::Root());
+            // (Into a folder of its own: the one picked may have other things.)
+            if (!picked.empty())
+                exportFolder_ = ToUtf8(picked / FromUtf8(se::Project::Info().name));
+        }
+        ImGui::TextDisabled("An earlier export in that folder is replaced.");
+        ImGui::Dummy({0, ui::Em(0.5f)});
+        if (ui::PrimaryButton("Export", {ui::Em(7), 0}, !exportFolder_.empty())) {
+            showExport_ = editor_->exporter.Start(se::Project::Root(), FromUtf8(exportFolder_),
+                                                  LogBuild);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();

@@ -875,6 +875,7 @@ Result RemoteTools::Build(Later& later) {
     if (!GameCode::Supported())
         throw Wrong("this editor cannot load game code: it was built without SE_ENGINE_SHARED");
     if (!game.HasSource()) throw Wrong("the project has no CMakeLists.txt");
+    if (editor_.exporter.Running()) throw Wrong("the game is being exported: wait for it");
     game.Build();
     later = [this]() -> std::optional<Result> {
         if (editor_.game.Building()) return std::nullopt;
@@ -883,6 +884,34 @@ Result RemoteTools::Build(Later& later) {
         std::string out = "The build failed; the code that was loaded stays.\n";
         for (size_t i = 0; i < errors.size() && i < 50; ++i) out += errors[i] + "\n";
         return Result{out, "", true};
+    };
+    return {};
+}
+
+Result RemoteTools::Export(const Json& a, Later& later) {
+    Only(a, {"folder"});
+    auto& exporter = editor_.exporter;
+    auto& document = editor_.document;
+    if (exporter.Running()) throw Wrong("the game is being exported already");
+    if (editor_.game.Building()) throw Wrong("the game code is being built: wait for it");
+    if (document.Unsaved())
+        throw Wrong("'" + document.Name() +
+                    "' has changes that are not saved, and an export has only what is in the "
+                    "files: call scene_file save first");
+    const fs::path folder = Get(a, "folder")
+                                ? se::Project::Root() / Inside(String(a, "folder"))
+                                : fs::path();
+    const auto     why    = [this] {
+        std::string out    = "The game was not exported.\n";
+        const auto& errors = editor_.exporter.Errors();
+        for (size_t i = 0; i < errors.size() && i < 50; ++i) out += errors[i] + "\n";
+        return out;
+    };
+    if (!exporter.Start(se::Project::Root(), folder, LogBuild)) throw Wrong(why());
+    later = [this, why]() -> std::optional<Result> {
+        if (editor_.exporter.Running()) return std::nullopt;
+        if (editor_.exporter.Ended() != Exporter::Result::Done) return Result{why(), "", true};
+        return Result{"Exported. The game runs with " + ToUtf8(editor_.exporter.Program())};
     };
     return {};
 }
@@ -1138,6 +1167,7 @@ Result RemoteTools::Run(const std::string& tool, const Json& a, Later& later) {
         if (tool == "play") return Play(a, later);
         if (tool == "click_ui") return ClickUI(a);
         if (tool == "build_game_code") return Build(later);
+        if (tool == "export_game") return Export(a, later);
         if (tool == "read_console") return ReadConsole(a);
         if (tool == "run_console_command") return Command(a);
         if (tool == "screenshot") return Screenshot(a, later);

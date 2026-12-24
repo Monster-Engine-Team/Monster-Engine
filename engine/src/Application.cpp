@@ -120,9 +120,11 @@ Application::Application(const ApplicationSpecification& specification) : specif
     ConsoleSystem::Get().Init();
     ServiceLocator::Get().ProvideConsoleSystem(&ConsoleSystem::Get());
     PushOverlay<ui::NativeUiLayer>();
-    PushOverlay<DeveloperConsoleLayer>();
-    if (const char* open = std::getenv("SE_CONSOLE_OPEN"); open && open[0] == '1') {
-        ConsoleSystem::Get().SetVisible(true);
+    if (specification.DeveloperConsole) {
+        PushOverlay<DeveloperConsoleLayer>();
+        if (const char* open = std::getenv("SE_CONSOLE_OPEN"); open && open[0] == '1') {
+            ConsoleSystem::Get().SetVisible(true);
+        }
     }
 
     SE_LOG_INFO("Application initialized successfully");

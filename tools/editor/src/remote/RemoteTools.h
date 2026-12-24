@@ -51,6 +51,7 @@ class RemoteTools {
     Result Undo(const Json& a);
     Result Play(const Json& a, Later& later);
     Result Build(Later& later);
+    Result Export(const Json& a, Later& later);
     Result ReadConsole(const Json& a);
     Result Command(const Json& a);
     Result Screenshot(const Json& a, Later& later);

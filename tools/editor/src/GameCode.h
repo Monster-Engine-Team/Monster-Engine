@@ -8,12 +8,14 @@
 #include <string>
 #include <vector>
 
-#include "Platform.h"
+#include "GameBuild.h"
 #include "engine/core/GameModule.h"
 
 namespace mst {
 
 class Document;
+
+void LogBuild(Level level, const std::string& line);  // what a build says, to the Console
 
 class GameCode {
    public:
@@ -26,7 +28,7 @@ class GameCode {
         return module_.IsLoaded();
     }
     bool Building() const {
-        return step_ != Step::None;
+        return build_.Running();
     }
     // What to show: "Game code loaded", "Building game code...", ...
     const std::string& Status() const {
@@ -53,13 +55,10 @@ class GameCode {
 
    private:
     void Load(bool built);
-    enum class Step { None, Configure, Compile };
-    void Run(Step step);
     void Swap(Document& document);
 
     se::GameModule           module_;
-    Command                  command_;
-    Step                     step_   = Step::None;
+    GameBuild                build_;
     std::string              status_ = "No game code";
     std::vector<std::string> errors_;
 };

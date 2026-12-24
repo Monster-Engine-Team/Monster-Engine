@@ -95,6 +95,20 @@ class MainMenu : public se::Component {
 
 Registre em `SE_GAME_MODULE`, compile com Ctrl+B, adicione ao canvas e rode.
 
+# Exportar o jogo
+
+Um jogo exportado roda sozinho, em um computador sem a engine.
+
+1. Salve a cena. O jogo abre a que está marcada em *File > Open this scene at start*.
+2. *File > Export game...*, escolha a pasta e clique em *Export*. O código é compilado antes.
+3. A pasta abre quando termina. Rode o `.exe` com o nome do seu projeto.
+
+Para mandar a alguém, envie a pasta inteira, não só o `.exe`.
+
+> Uma exportação anterior na mesma pasta é substituída. Feche o jogo antes de exportar de novo.
+
+Os erros vão para o **Console**.
+
 # Janelas próprias
 
 Um projeto pode acrescentar janelas, menus e inspectors a este editor. Ponha isto em `src/Editor.cpp` e use Ctrl+B:
@@ -151,7 +165,7 @@ O editor não precisa estar aberto: o cliente pode abrir um projeto ou criar um 
 
 A pasta `docs/` da engine tem uma página, em inglês, para cada parte:
 
-| Editor.md | Editor e hub, modelos próprios |
+| Editor.md | Editor e hub, exportação, modelos próprios |
 | GameCode.md | Componentes, compilação, uso de uma IDE |
 | systems/GameUI.md | Todos os elementos de interface |
 | EditorExtensions.md | Janelas, menus e inspectors |

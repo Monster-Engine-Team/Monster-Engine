@@ -42,7 +42,30 @@ if (WIN32)
 endif ()
 add_dependencies(monster_editor monster_mcp)
 
-foreach (target monster_editor monster_hub)
+# What an exported game runs on: the editor copies it under the game's name (src/Exporter.h).
+file(GLOB PLAYER_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/player/*.cpp)
+add_executable(monster_player WIN32 ${PLAYER_SOURCES} ${SHARED_DIR}/Platform.cpp ${SHARED_DIR}/ExportedGame.cpp)
+target_include_directories(monster_player PRIVATE ${SHARED_DIR})
+target_link_libraries(monster_player PRIVATE simple_engine)
+if (MSVC)
+    target_sources(monster_player PRIVATE player/player.manifest)
+    target_link_options(monster_player PRIVATE /ENTRY:mainCRTStartup)
+    # The C++ runtime, for a computer without it. In a folder apart: the editor uses the system's.
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+    include(InstallRequiredSystemLibraries)
+    if (CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+        add_custom_command(TARGET monster_player POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:monster_player>/runtime
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
+                    $<TARGET_FILE_DIR:monster_player>/runtime
+                VERBATIM)
+    else ()
+        message(WARNING "The C++ runtime's DLLs were not found: the editor will not export games")
+    endif ()
+endif ()
+add_dependencies(monster_editor monster_player)
+
+foreach (target monster_editor monster_hub monster_player)
     target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/engine/third_party/glfw/deps)  # stb_image_write.h
     target_compile_definitions(${target} PRIVATE MST_ENGINE_SOURCE="${CMAKE_SOURCE_DIR}")
     if (MSVC)

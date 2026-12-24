@@ -27,6 +27,7 @@ struct ApplicationSpecification {
     bool                  Resizable      = true;
     bool                  EnableImGui    = SE_DEBUG != 0;  // debug windows; a tool sets it for every build
     bool                  CloseOnEscape  = true;
+    bool                  DeveloperConsole = true;  // the ` key opens the console
     std::filesystem::path IconPath;
 };
 

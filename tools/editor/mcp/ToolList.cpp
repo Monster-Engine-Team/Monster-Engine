@@ -102,6 +102,11 @@ const std::vector<ToolInfo>& Tools() {
          "Compiles the project's src/ and loads it in the editor. Waits for the end; returns the "
          "compiler's errors.",
          ""},
+        {"export_game", "Export the game",
+         "Makes a folder with the game, to run on a computer without the engine: builds the code "
+         "and copies what it needs. The scene must be saved. Waits for the end; returns the "
+         "program to run, or the errors.",
+         R"("folder": {"type": "string", "description": "From the project's folder; build/<the project's name> if left out. An earlier export in it is replaced"})"},
         {"read_console", "Read the console",
          "The editor's log: messages of the engine, the game and the build.",
          R"("level": {"type": "string", "enum": ["info", "warning", "error"], "description": "This and worse"},

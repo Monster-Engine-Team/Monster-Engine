@@ -71,4 +71,6 @@ std::string    error;
 if (!game.Load("saved/build/bin/RelWithDebInfo/MyGame.dll", "saved/game", "MyGame", &error)) SE_LOG_ERROR("{}", error);
 ```
 
+The second argument is where a copy of the DLL is made, so that the code can be built again meanwhile. Empty loads the DLL itself. To give a game to others there is no program to write: [export it](Editor.md#export-the-game).
+
 The program needs the engine as a DLL ([Getting started](GettingStarted.md#engine-as-a-dll)). Destroy the scenes before `Unload`.
