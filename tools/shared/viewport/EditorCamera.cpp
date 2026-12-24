@@ -10,6 +10,7 @@ namespace mst {
 EditorCamera::EditorCamera() {
     // Position camera at (0, 5, 15) looking towards origin
     camera_.SetPosition({0.0f, 5.0f, 15.0f});
+    camera_.SetClip(kNear, kFar);
     
     // Camera convention: yaw=0 looks at +X, yaw=-90 looks at -Z
     yaw_ = -90.0f;  // Looking towards -Z (towards origin from positive Z)
@@ -103,7 +104,7 @@ void EditorCamera::FocusOnPoint(const Vector3& point) {
 }
 
 void EditorCamera::SetOrbitDistance(float distance) {
-    focusDistance_ = std::clamp(distance, 1.0f, 100.0f);
+    focusDistance_ = std::clamp(distance, 1.0f, kFar * 0.5f);
 }
 
 void EditorCamera::MoveForward(float delta) {

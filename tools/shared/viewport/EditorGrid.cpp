@@ -40,16 +40,8 @@ void EditorGrid::LoadShader() {
 }
 
 void EditorGrid::CreateGridMesh() {
-    // Create a large quad on the Y=0 plane
-    const float size = 100.0f;
-    
-    float vertices[] = {
-        // Position (x, y, z)
-        -size, 0.0f, -size,
-         size, 0.0f, -size,
-         size, 0.0f,  size,
-        -size, 0.0f,  size
-    };
+    // The whole screen: the shader finds the ground behind each pixel.
+    float vertices[] = {-1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f};
 
     unsigned int indices[] = {
         0, 1, 2,
@@ -71,7 +63,7 @@ void EditorGrid::CreateGridMesh() {
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
 
     // Position attribute
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
     glEnableVertexAttribArray(0);
 
     glBindVertexArray(0);
@@ -87,10 +79,10 @@ void EditorGrid::Draw(const glm::mat4& view, const glm::mat4& projection, GLuint
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     shader_->bind();
-    shader_->setMat4("uView", view);
-    shader_->setMat4("uProj", projection);
+    shader_->setMat4("uFromView", glm::inverse(view));
+    shader_->setVec2("uLens", glm::vec2(projection[0][0], projection[1][1]));
+    shader_->setVec2("uDepth", glm::vec2(projection[2][2], projection[3][2]));
     shader_->setFloat("uGridSize", gridSize_);
-    shader_->setFloat("uGridFade", fadeDistance_);
     shader_->setVec3("uGridColor", gridColor_);
     shader_->setVec3("uAxisXColor", axisXColor_);
     shader_->setVec3("uAxisZColor", axisZColor_);
@@ -114,6 +106,7 @@ void EditorGrid::Render(const glm::mat4& view, const glm::mat4& projection) {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
+    glDisable(GL_CULL_FACE);
     Draw(view, projection, 0, glm::vec2(1.0f));
 }
 
