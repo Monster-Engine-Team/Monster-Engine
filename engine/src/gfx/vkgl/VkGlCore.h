@@ -466,6 +466,7 @@ void        AddPresentTime(double ms);    // SE_VK_PROFILE
 void        PrintCallStats();             // "## vk call ..." when SE_VK_PROFILE=1
 void        PrintProgramStatistics();     // "## vk shader stats ..." when SE_VK_SHADER_STATS=1
 void        MeasureProgram(GLuint name, Program& p);  // (SE_VK_SHADER_STATS) before a program goes
+void        PrintMemory();                // "## vk memory: ..." at the frame SE_VK_MEMORY names
 void        PrintDrawSections();          // "## vk draw ..." when SE_VK_PROFILE=1             // "## vk frame: ..."  // "## vk shaders: ..." (programs, cache hits, glslang and driver time)
 void        DestroyProgram(Program& p);
 void        SetUniform(Program& p, GLint location, int components, int count, const float* f, const GLint* i,

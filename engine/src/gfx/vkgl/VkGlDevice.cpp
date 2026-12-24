@@ -791,6 +791,7 @@ void PresentFrame(int w, int h, bool queued) {
         Trace("end of frame %llu", static_cast<unsigned long long>(g->frameSerial));
     }
     ++g->frameSerial;
+    PrintMemory();
     g->tracing = g->traceFrame && g->frameSerial == g->traceFrame;
     if (g->tracing) Trace("frame %llu (backbuffer t%u, front t%u)", static_cast<unsigned long long>(g->frameSerial), g->backColor, g->frontColor);
     FrameRes& n = Frame();

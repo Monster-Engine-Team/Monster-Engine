@@ -10,6 +10,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_VK_VALIDATION` | off | `1`: Vulkan validation layers |
 | `SE_VK_PROFILE` | off | `1`: GPU time per draw section |
 | `SE_VK_TRACE` | off | `<frame>`: print that frame's commands. `read`: frame after the first screen read-back |
+| `SE_VK_MEMORY` | off | `<frame>`: print what holds the card's memory at that frame, the most first |
 | `SE_VK_SKIP` | none | `<program id>`: skip draws with that shader |
 | `SE_VK_NO_D24` | off | `1`: draw as on a GPU without 24-bit depth (AMD) |
 | `SE_TEXTURE_ASYNC` | on | `0`: decode textures in place |
