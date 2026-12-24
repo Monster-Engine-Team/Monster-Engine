@@ -31,9 +31,16 @@ void LoadMesh(Entity, MeshRenderComponent& mesh) {
 }
 
 void StartClip(Entity entity, AnimatorComponent& anim) {
-    if (anim.ClipFile.empty() || !entity.HasComponent<SkinnedModelComponent>()) return;
+    anim.graph = nullptr;
+    if (!entity.HasComponent<SkinnedModelComponent>()) return;
     const auto data = entity.GetComponent<SkinnedModelComponent>().GetModelData();
     if (!data) return;
+    if (!anim.GraphFile.empty()) {
+        anim.Init(data);
+        anim.playing = anim.PlayGraph(anim.GraphFile) && anim.autoPlay;
+        return;
+    }
+    if (anim.ClipFile.empty()) return;
     const bool loop = anim.loop;
     anim.Init(data);
     anim.PlayClip(anim.ClipFile, loop);
@@ -221,6 +228,7 @@ void RegisterEngineComponents(ComponentRegistry& r) {
     r.Register<AnimatorComponent>("Animator")
         .Category("Rendering")
         .Field("clip", &AnimatorComponent::ClipFile).File(".fbx .gltf .glb")
+        .Field("graph", &AnimatorComponent::GraphFile).File(".animgraph")
         .Field("autoPlay", &AnimatorComponent::autoPlay)
         .Field("speed", &AnimatorComponent::speed).Range(0, 10).Step(0.01f)
         .Field("loop", &AnimatorComponent::loop)

@@ -27,11 +27,13 @@ public:
     float GetCurrentTime() const { return currentTime_; }
     float GetNormalizedTime() const;
     bool HasFinished() const { return finished_; }
+    float GetProgress() const override;
     
 private:
     std::string name_ = "ClipNode";
     std::shared_ptr<AnimationClip> clip_;
     float currentTime_ = 0.0f;
+    float played_ = 0.0f;  // seconds since Reset, all rounds of a loop together
     bool loop_ = true;
     bool finished_ = false;
 };

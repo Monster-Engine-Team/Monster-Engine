@@ -109,6 +109,7 @@ void StateMachineNode::Evaluate(const AnimationContext& ctx, Pose& outPose) {
     // Handle transition blending
     if (isTransitioning_) {
         UpdateTransition(ctx.deltaTime);
+        if (!isTransitioning_) currentStateData = GetState(currentState_);  // (it just ended)
         
         auto* targetStateData = GetState(targetState_);
         if (targetStateData && targetStateData->node) {
@@ -147,14 +148,13 @@ void StateMachineNode::CheckTransitions(const AnimationContext& ctx) {
     if (!ctx.graph) return;
     
     for (const auto& transition : transitions_) {
-        if (transition.fromState != currentState_) continue;
+        if (!transition.fromState.empty() && transition.fromState != currentState_) continue;
+        if (transition.toState == currentState_ || !GetState(transition.toState)) continue;
         
         // Check exit time if required
         if (transition.hasExitTime) {
             auto* state = GetState(currentState_);
-            if (state && state->node) {
-                // TODO: Get normalized time from node
-            }
+            if (state && state->node && state->node->GetProgress() < transition.exitTime) continue;
         }
         
         // Evaluate condition
@@ -162,9 +162,9 @@ void StateMachineNode::CheckTransitions(const AnimationContext& ctx) {
             TransitionTo(transition.toState, transition.duration);
             
             // Notify graph of state change
-            if (ctx.graph) {
-                const_cast<AnimationGraph*>(ctx.graph)->NotifyStateChanged(currentState_, transition.toState);
-            }
+            auto* graph = const_cast<AnimationGraph*>(ctx.graph);
+            if (!transition.trigger.empty()) graph->ResetTrigger(transition.trigger);
+            graph->NotifyStateChanged(currentState_, transition.toState);
             break;
         }
     }
@@ -173,7 +173,7 @@ void StateMachineNode::CheckTransitions(const AnimationContext& ctx) {
 void StateMachineNode::UpdateTransition(float dt) {
     if (!isTransitioning_) return;
     
-    transitionProgress_ += dt / transitionDuration_;
+    transitionProgress_ = transitionDuration_ > 0.0f ? transitionProgress_ + dt / transitionDuration_ : 1.0f;
     
     if (transitionProgress_ >= 1.0f) {
         transitionProgress_ = 1.0f;
