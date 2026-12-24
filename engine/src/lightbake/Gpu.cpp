@@ -1,6 +1,6 @@
 #include "Gpu.h"
 
-#include "engine/lightbake/Aside.h"
+#include "engine/lightbake/Parallel.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -26,6 +26,12 @@ VKAPI_ATTR VkBool32 VKAPI_CALL Complain(VkDebugUtilsMessageSeverityFlagBitsEXT, 
 }
 
 constexpr uint64_t kStaging = 32ull << 20;
+
+// One core copies slower than the card takes it.
+void Copy(void* to, const void* from, uint64_t bytes) {
+    constexpr uint64_t kPart = 2ull << 20;
+    Parallel((bytes + kPart - 1) / kPart, [&](size_t i) { std::memcpy(static_cast<char*>(to) + i * kPart, static_cast<const char*>(from) + i * kPart, std::min(kPart, bytes - i * kPart)); }, 1);
+}
 
 }  // namespace
 
@@ -302,7 +308,7 @@ void Gpu::Write(const Buffer& to, const void* from, uint64_t bytes) {
     Data& d = *data_;
     for (uint64_t at = 0; at < bytes; at += kStaging) {
         const uint64_t part = std::min(kStaging, bytes - at);
-        std::memcpy(d.mapped, static_cast<const char*>(from) + at, part);
+        Copy(d.mapped, static_cast<const char*>(from) + at, part);
         d.Begin();
         const VkBufferCopy copy{0, at, part};
         vkCmdCopyBuffer(d.commands, d.staging.buffer, to.buffer, 1, &copy);
@@ -319,7 +325,7 @@ void Gpu::Read(const Buffer& from, void* to, uint64_t bytes) {
         vkCmdCopyBuffer(d.commands, from.buffer, d.staging.buffer, 1, &copy);
         d.Barrier();
         Submit();
-        std::memcpy(static_cast<char*>(to) + at, d.mapped, part);
+        Copy(static_cast<char*>(to) + at, d.mapped, part);
     }
 }
 

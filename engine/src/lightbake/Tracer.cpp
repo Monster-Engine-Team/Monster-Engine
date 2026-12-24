@@ -1,7 +1,9 @@
 #include "engine/lightbake/Tracer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
 #include <numeric>
 #include <stdexcept>
@@ -13,6 +15,7 @@
 #include "spv/sight.h"
 #include "spv/trace.h"
 #include "Gpu.h"
+#include "engine/lightbake/Parallel.h"
 #include "engine/lightbake/Steps.h"
 #include "shaders/shared.h"
 
@@ -241,28 +244,51 @@ namespace {
 
 // Ranges [first, last) of the caller's list that go to the card together, with their places side by side.
 struct Piece {
-    size_t                 first = 0, last = 0;
-    std::vector<gpu::Spot> spots;
-    std::vector<gpu::Span> spans;
+    size_t                     first = 0, last = 0;
+    std::span<const gpu::Spot> spots;
+    std::vector<gpu::Span>     spans;
 };
+
+static_assert(sizeof(Place) == sizeof(gpu::Spot) && offsetof(Place, normal) == offsetof(gpu::Spot, normal) && offsetof(Place, face) == offsetof(gpu::Spot, face));
+
+// The places of a piece as the card takes them, in `copy` where they are not so already. There are 64 to a
+// texel, gigabytes in all: they are copied only where they have to be, and by every core.
+std::span<const gpu::Spot> SpotsOf(std::span<const Place> places, std::span<const Range> ranges, const std::vector<gpu::Span>& spans, std::vector<gpu::Spot>& copy) {
+    constexpr size_t  kTogether = 1024;  // ranges
+    const size_t      count     = spans.empty() ? 0 : spans.back().first + size_t{spans.back().count};
+    std::atomic<bool> broken = false, asTheyAre = true;
+    Parallel(ranges.size(), [&](size_t i) {
+        if (ranges[i].first != ranges[0].first + spans[i].first) asTheyAre = false;
+        for (const Place& p : places.subspan(ranges[i].first, ranges[i].count)) {
+            if (!Finite(p.at) || !Usable(p.face)) broken = true;
+            if (!Usable(p.normal)) asTheyAre = false;
+        }
+    }, kTogether);
+    if (broken) throw std::invalid_argument("a place whose position or face is not a number");
+    if (asTheyAre && count) return {reinterpret_cast<const gpu::Spot*>(&places[ranges[0].first]), count};
+    if (copy.size() < count) copy.resize(count);
+    Parallel(ranges.size(), [&](size_t i) {
+        for (uint32_t k = 0; k < ranges[i].count; ++k) {
+            const Place& p          = places[ranges[i].first + k];
+            copy[spans[i].first + k] = {p.at, Usable(p.normal) ? p.normal : p.face, p.face};
+        }
+    }, kTogether);
+    return std::span(copy).first(count);
+}
 
 template <class F>
 void InPieces(std::span<const Place> places, std::span<const Range> ranges, uint32_t batches, F work) {
-    const size_t most = std::max<size_t>(kMostSlots / batches, 1);
-    Piece        piece;
-    for (size_t i = 0; i < ranges.size(); ++i) {
-        const Range& r = ranges[i];
-        piece.spans.push_back({static_cast<uint32_t>(piece.spots.size()), r.count});
-        for (uint32_t k = 0; k < r.count; ++k) {
-            const Place& p = places[r.first + k];
-            if (!Finite(p.at) || !Usable(p.face)) throw std::invalid_argument("a place whose position or face is not a number");
-            piece.spots.push_back({p.at, Usable(p.normal) ? p.normal : p.face, p.face});
+    const size_t           most = std::max<size_t>(kMostSlots / batches, 1);
+    std::vector<gpu::Spot> copy;
+    for (Piece piece; piece.last < ranges.size(); piece.first = piece.last) {
+        uint32_t spots = 0;
+        piece.spans.clear();
+        for (; piece.last < ranges.size() && piece.spans.size() < most && spots < kMostPlaces; ++piece.last) {
+            piece.spans.push_back({spots, ranges[piece.last].count});
+            spots += ranges[piece.last].count;
         }
-        piece.last = i + 1;
-        if (piece.last == ranges.size() || piece.spans.size() == most || piece.spots.size() >= kMostPlaces) {
-            work(piece);
-            piece = {.first = piece.last, .last = piece.last};
-        }
+        piece.spots = SpotsOf(places, ranges.subspan(piece.first, piece.last - piece.first), piece.spans, copy);
+        work(piece);
     }
 }
 
@@ -463,9 +489,12 @@ std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const
         }
         for (auto* b : {&spots, &spans, &list, &total}) d.gpu.Free(*b);
 
-        for (uint32_t i = 0; i < count; ++i) {
-            Traced& t = answer[piece.first + i];
-            Half    h;
+        std::atomic<uint64_t> allPaths = 0, allRays = 0;
+        Parallel(count, [&](size_t at) {
+            const uint32_t i = static_cast<uint32_t>(at);
+            Traced&        t = answer[piece.first + i];
+            Half           h;
+            uint64_t       rays = 0;
             if (stops) {
                 const Half *a = &kept[2 * static_cast<size_t>(i)], *b = a + 1;
                 h.light    = 0.5 * (a->light + b->light);
@@ -481,10 +510,11 @@ std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const
             t.error           = vec3(glm::sqrt(h.variance));
             for (const gpu::Sum& s : Runs(i, 0, batches)) {
                 t.paths += s.paths;
-                d.spent.rays += s.rays;
+                rays += s.rays;
             }
-            d.spent.paths += t.paths;
-        }
+            allPaths += t.paths, allRays += rays;
+        }, 1024);
+        d.spent.paths += allPaths, d.spent.rays += allRays;
     });
     return answer;
 }

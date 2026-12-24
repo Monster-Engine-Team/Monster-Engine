@@ -30,6 +30,10 @@ class Gpu {
 
     template <class T>
     Buffer Make(const std::vector<T>& values) {
+        return Make(std::span<const T>(values));
+    }
+    template <class T>
+    Buffer Make(std::span<const T> values) {
         const uint64_t bytes = values.size() * sizeof(T);
         Buffer         b     = Make(bytes);
         if (bytes) Write(b, values.data(), bytes);
