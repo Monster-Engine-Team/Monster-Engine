@@ -97,6 +97,7 @@ constexpr ImVec4 kWhite{1, 1, 1, 1};
 }  // namespace
 
 void HubLayer::OnAttach() {
+    logo_      = Picture(se::EngineRoot() / "logo.png");
     templates_ = LoadTemplates();
     if (templates_.empty()) {
         message_ = "No project templates were found beside the hub. Build monster_hub again.";
@@ -254,10 +255,7 @@ void HubLayer::Header() {
     list->AddLine({at.x, at.y + high}, {at.x + wide, at.y + high},
                   ImGui::GetColorU32(theme::Border));
     const ImVec2 logo(at.x + pad, at.y + (high - mark) * 0.5f);
-    list->AddRectFilled(logo, {logo.x + mark, logo.y + mark}, ImGui::GetColorU32(theme::Accent),
-                        Em(0.35f));
-    ui::DrawIcon(list, ui::Icon::Cube, {logo.x + mark * 0.5f, logo.y + mark * 0.5f}, Em(1.7f),
-                 ImGui::GetColorU32(theme::OnAccent));
+    DrawPicture(logo_, logo, {mark, mark});
 
     ImGui::SetCursorScreenPos({logo.x + mark + Em(0.9f), at.y + Em(1.35f)});
     ImGui::BeginGroup();

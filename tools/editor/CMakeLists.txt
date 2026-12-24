@@ -65,6 +65,7 @@ add_custom_target(copy_editor_assets ALL DEPENDS ${ENGINE_SHADERS}
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets/models/bodykun ${CMAKE_CURRENT_BINARY_DIR}/assets/models/bodykun
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/templates ${CMAKE_CURRENT_BINARY_DIR}/templates
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/guide ${CMAKE_CURRENT_BINARY_DIR}/guide
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/logo.png ${CMAKE_CURRENT_BINARY_DIR}/logo.png
         VERBATIM)
 add_dependencies(monster_editor copy_editor_assets)
 add_dependencies(monster_hub copy_editor_assets)

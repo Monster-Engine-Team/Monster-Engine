@@ -51,6 +51,7 @@ class HubLayer : public se::Layer {
     std::vector<Row>                          rows_;
     std::vector<Template>                     templates_;
     std::vector<std::shared_ptr<se::Texture>> previews_;
+    std::shared_ptr<se::Texture>              logo_;
     std::string                               search_, message_;
     bool                                      failed_ = false;  // the message is an error
     double                                    until_  = 0;      // when it goes away
