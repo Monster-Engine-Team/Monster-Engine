@@ -17,8 +17,8 @@ O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctr
 | Hierarchy | As entidades da cena. Arraste uma sobre outra para torná-la filha. |
 | Viewport | A cena. Clique para selecionar, arraste as setas para mover. |
 | UI | Os menus e o HUD do jogo. |
-| Inspector | Os componentes da entidade selecionada. |
-| Content Browser | Os arquivos do projeto, em `assets/`. |
+| Inspector | Os componentes da entidade selecionada, ou uma pr�via do arquivo selecionado. |
+| Content Browser | Os arquivos do projeto, em `assets/`, cada um com sua imagem. |
 | Console | Mensagens, erros e comandos. |
 
 *Layout > Default* põe os painéis de volta no lugar.
@@ -30,7 +30,7 @@ O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctr
 3. Mude os valores no **Inspector**. *Add component* dá a ele mais funções.
 4. Salve com Ctrl+S.
 
-Para usar um modelo, clique em *Import* no **Content Browser** e arraste o arquivo para a **Viewport**.
+Para usar um modelo, clique em *Import* no **Content Browser** e arraste o arquivo para a **Viewport**. Clique em um arquivo para v�-lo no **Inspector**: gire um modelo, toque uma anima��o ou um som.
 
 > O que você muda com o jogo rodando se perde ao parar. Pare primeiro, depois edite.
 

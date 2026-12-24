@@ -17,8 +17,8 @@ The editor opens and compiles the game code. Press *Play* at the top, or Ctrl+P,
 | Hierarchy | The scene's entities. Drag one onto another to make it a child. |
 | Viewport | The scene. Click to select, drag the arrows to move. |
 | UI | The game's menus and HUD. |
-| Inspector | The components of the selected entity. |
-| Content Browser | The project's files, in `assets/`. |
+| Inspector | The components of the selected entity, or a preview of the selected file. |
+| Content Browser | The project's files, in `assets/`, each with its picture. |
 | Console | Messages, errors and commands. |
 
 *Layout > Default* puts the panels back in place.
@@ -30,7 +30,7 @@ The editor opens and compiles the game code. Press *Play* at the top, or Ctrl+P,
 3. Change its values in the **Inspector**. *Add component* gives it more to do.
 4. Save with Ctrl+S.
 
-To use a model, press *Import* in the **Content Browser** and drag the file into the **Viewport**.
+To use a model, press *Import* in the **Content Browser** and drag the file into the **Viewport**. Click a file to see it in the **Inspector**: turn a model, play an animation or a sound.
 
 > What you change while the game plays is lost on Stop. Stop first, then edit.
 

@@ -8,10 +8,12 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "../Editor.h"
+#include "AssetView.h"
 #include "engine/ui/scene/SceneUI.h"
 #include "engine/ui/scene/UIComponents.h"
 #include "viewport/EditorCamera.h"
@@ -57,6 +59,7 @@ class InspectorPanel {
     std::string search_;
     std::string copiedType_, copied_;  // one component's values
     bool        moveToAnchor_ = true;
+    AssetView   asset_;
 };
 
 class ViewportPanel {
@@ -146,23 +149,41 @@ class ContentPanel {
         std::string           name;
         bool                  folder = false;
     };
+    // What a folder holds, read again when it changes.
+    struct Folder {
+        std::filesystem::file_time_type       time{};
+        std::chrono::steady_clock::time_point looked{};
+        std::vector<std::filesystem::path>    folders, shown;  // shown: a few files with a picture
+        size_t                                count = 0;
+    };
+    const Folder& In(const std::filesystem::path& folder);
+
     void Tree(const std::filesystem::path& folder);
     void Go(const std::filesystem::path& folder);
+    void Step(std::vector<std::filesystem::path>& from, std::vector<std::filesystem::path>& to);
     void Read();
-    void Tile(Editor& editor, const Item& item, float width);
+    void Toolbar();
+    void Crumbs(float width);
+    void Files(Editor& editor);
+    void Tile(Editor& editor, const Item& item, ImVec2 size, bool line);
+    void Picture(Editor& editor, const Item& item, ImVec2 low, ImVec2 high);
     void Open(Editor& editor, const Item& item);
     void Import();
-    void Popups();
+    void NewFolder();
+    void Popups(Editor& editor);
     void Ask(const char* popup, const std::filesystem::path& path);
 
-    std::filesystem::path                 folder_ = "assets";
-    std::vector<Item>                     items_;
-    std::chrono::steady_clock::time_point readAt_{};
-    std::string                           search_, newName_;
-    std::filesystem::path                 selected_;
-    std::filesystem::path                 target_;  // of a popup
-    const char*                           popup_  = nullptr;
-    bool                                  reveal_ = false;  // the tree opens down to the folder
+    std::filesystem::path                   folder_ = "assets";
+    std::vector<Item>                       items_;
+    std::chrono::steady_clock::time_point   readAt_{};
+    std::string                             search_, newName_;
+    std::filesystem::path                   selected_;
+    std::filesystem::path                   target_;  // of a popup
+    std::vector<std::filesystem::path>      back_, forward_;
+    std::unordered_map<std::string, Folder> known_;
+    float       tile_   = 7.6f;  // the tiles' width, in ems; small: a list
+    const char* popup_  = nullptr;
+    bool        reveal_ = false;  // the tree opens down to the folder
 };
 
 class ConsolePanel {

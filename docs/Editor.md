@@ -37,13 +37,30 @@ The editor alone: `monster_editor --project <folder>`. Two projects can be open 
 | Hierarchy | The scene's entities. Drag one onto another to make it a child, near a line's edge to change the order. |
 | Viewport | The scene. Click to select, drag the arrows, drop models from the Content Browser. |
 | UI | The game's menus and HUD, on a screen of any size: [Game interface](systems/GameUI.md). |
-| Inspector | The selected entity's components. **Game code** marks the project's own. |
-| Content Browser | The project's `assets/`. Double-click a scene to open it. Delete sends files to the recycle bin. |
+| Inspector | The selected entity's components. **Game code** marks the project's own. With a file selected: its [preview](#assets) and facts. |
+| Content Browser | The project's `assets/`, with a [picture of each file](#assets). Double-click a scene to open it. Delete sends files to the recycle bin. |
 | Console | Log, compiler output, [console commands](core/Console.md). |
 
 Windows, menus and inspectors of your own: [Extend the editor](EditorExtensions.md). Let an MCP client work in it: [MCP server](Mcp.md).
 
 Drag a tab to move a panel. The *Layout* menu puts the panels back, saves where they are under a name, and loads it again in any project.
+
+## Assets
+
+The Content Browser shows what is in a file, and a folder shows the first files in it. Click a file to see more in the Inspector:
+
+| File | Picture | In the Inspector |
+|------|---------|------------------|
+| `.fbx` `.gltf` `.glb` `.obj` | The model, or the skeleton of a file with only animations | Turn it by dragging, zoom with the wheel, double-click to reset; play its animations. Triangles, materials, size, bones |
+| `.png` `.jpg` `.tga` `.bmp` `.psd` `.hdr` | The image | Size, channels |
+| `.mstmat` | A ball of the material | Color, metallic, roughness, textures |
+| `.wav` | The wave | Play it. Length, rate |
+| `.mstscene` | The scene, as it was when last saved | Entities, *Open* |
+| `.txt` `.md`, code | An icon | The text |
+
+Other files keep an icon. The slider beside the search sets the pictures' size; all the way to the left is a list. The arrows between the folders of the path list the folders inside.
+
+The pictures are kept in the project's `saved/cache/preview/`, and made again when a file changes.
 
 ## Keys
 
@@ -58,6 +75,7 @@ Drag a tab to move a panel. The *Layout* menu puts the panels back, saves where 
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+D | Duplicate |
 | F2, Del | Rename, delete: the selected entity, or the file when the Content Browser has the focus |
+| Arrows, Enter, Backspace | In the Content Browser: choose, open, go up a folder. The mouse's side buttons go back and forward |
 | Ctrl+P, Esc | Play, stop |
 | Ctrl+B | Compile the game code |
 | F1 | The getting started guide |

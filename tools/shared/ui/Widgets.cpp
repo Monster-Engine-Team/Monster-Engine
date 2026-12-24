@@ -100,6 +100,12 @@ void DrawIcon(ImDrawList* d, Icon icon, ImVec2 c, float size, ImU32 col) {
         case Icon::Back:
             line(3, 8, 13, 8), poly({{7, 4}, {3, 8}, {7, 12}}, false);
             break;
+        case Icon::Forward:
+            line(3, 8, 13, 8), poly({{9, 4}, {13, 8}, {9, 12}}, false);
+            break;
+        case Icon::Up:
+            line(8, 3, 8, 13), poly({{4, 7}, {8, 3}, {12, 7}}, false);
+            break;
         case Icon::Folder:
             poly({{1.8f, 3.5f},
                   {6, 3.5f},
