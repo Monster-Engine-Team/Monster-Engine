@@ -109,6 +109,13 @@ const char* ClusterRenderer::ViewName(int mode) {
     return mode >= 0 && mode < kViewModes ? names[mode] : "off";
 }
 
+// Room for `more`, by half as much again: a reserve of just what one mesh needs copies all the others for each
+// (two thousand meshes stopped a level's first frame for half a minute).
+template <class T>
+static void MakeRoom(std::vector<T>& v, size_t more) {
+    if (v.size() + more > v.capacity()) v.reserve(std::max(v.size() + more, v.capacity() + v.capacity() / 2));
+}
+
 int ClusterRenderer::Add(const ModelVertex* vertices, size_t vertexCount, const ClusterMesh& mesh, const std::vector<std::shared_ptr<Material>>& shading,
                          const std::vector<std::shared_ptr<TextureMaterial>>& looks, const glm::vec2* lightUVs, const glm::uvec2* skin) {
     if (!vertices || vertexCount == 0 || mesh.Empty() || shading.empty()) return -1;
@@ -124,15 +131,15 @@ int ClusterRenderer::Add(const ModelVertex* vertices, size_t vertexCount, const 
     const uint32_t baseVertex = static_cast<uint32_t>(vertices_.size()), baseIndex = static_cast<uint32_t>(indices_.size());
     info.firstVertex = baseVertex, info.vertexCount = static_cast<uint32_t>(vertexCount);
     info.firstIndex = baseIndex, info.indexCount = static_cast<uint32_t>(mesh.Indices.size());
-    vertices_.reserve(vertices_.size() + vertexCount);
-    extras_.reserve(extras_.size() + vertexCount);
+    MakeRoom(vertices_, vertexCount);
+    MakeRoom(extras_, vertexCount);
     for (size_t i = 0; i < vertexCount; ++i) {
         const ModelVertex& v    = vertices[i];
         const float        side = glm::dot(glm::cross(v.Normal, v.Tangent), v.Bitangent) < 0.0f ? -1.0f : 1.0f;
         vertices_.push_back({glm::vec4(v.Position, v.TexCoord.x), glm::vec4(v.Normal, v.TexCoord.y), glm::vec4(v.Tangent, side)});
         extras_.push_back({lightUVs ? lightUVs[i] : glm::vec2(-1.0f), skin ? skin[i] : glm::uvec2(0u)});
     }
-    indices_.reserve(indices_.size() + mesh.Indices.size());
+    MakeRoom(indices_, mesh.Indices.size());
     for (uint32_t i : mesh.Indices) indices_.push_back(baseVertex + i);
     glm::vec3 lo(1e30f), hi(-1e30f);
     for (const ClusterMeshCluster& c : mesh.Clusters) {
