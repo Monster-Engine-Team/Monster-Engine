@@ -13,6 +13,7 @@
 #include "../include/point_lights.glsl"
 #include "../include/scene_light.glsl"
 #include "../include/sun_shadow.glsl"
+#include "../include/unlit.glsl"
 
 // 0 keeps the engine's fills under the indirect light (a floor of 8% of the diffuse colour, an
 // all-round ambient, a rim light); 1 removes them: only light that is there.
@@ -212,6 +213,10 @@ void main() {
     
     // Build material and shading data
     MaterialInputs material = getMaterialInputs(normal);
+#ifdef SE_UNLIT
+    FragColor = vec4(unlitSurface(material.baseColor.rgb, normal, material.emissive.rgb), material.baseColor.a);
+    return;
+#endif
     material.roughness = specularAntiAliasing(material.roughness, normal);
     ShadingData shading = initShadingData(v_FragPos, normal, v_ViewPos);
     

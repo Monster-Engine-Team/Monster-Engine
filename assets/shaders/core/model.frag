@@ -25,6 +25,7 @@ in vec4 v_BakedLean2;
 #include "../include/sun_shadow.glsl"
 #include "../include/decals.glsl"
 #include "../include/glass.glsl"
+#include "../include/unlit.glsl"
 
 // 0 keeps the engine's fills under the indirect light (a floor of 8% of the diffuse colour, an
 // all-round ambient, a rim light); 1 removes them: only light that is there.
@@ -326,7 +327,11 @@ void main() {
     // 43 % of it and slowed the scene pass by 13 %.
 #ifdef SE_WATER
     if (uShading == 2) {
+#ifdef SE_UNLIT
+        FragColor = vec4(unlitSurface(vec3(0.03, 0.12, 0.14), normalize(v_Normal), vec3(0.0)), 1.0) * 0.7;  // (premultiplied)
+#else
         FragColor = owShadeWater();
+#endif
         return;
     }
 #endif
@@ -417,6 +422,12 @@ void main() {
 #endif
     // Marks on the surface (a hole, a stain, a skid): its own colour and roughness there.
     if (uDecalCount > 0 && uGlass <= 0.0) applyDecals(v_FragPos, normalize(v_Normal), material.baseColor.rgb, material.roughness, normal);
+#ifdef SE_UNLIT
+    // (A pane in its two draws: what it lets through, then a little of its own over that.)
+    if (uGlass > 0.0) FragColor = uGlassPass == 1 ? vec4(uGlassTint * 0.8, 1.0) : vec4(vec3(0.03), 1.0);
+    else FragColor = vec4(unlitSurface(material.baseColor.rgb, normal, material.emissive.rgb), material.baseColor.a);
+    return;
+#endif
     material.roughness = specularAntiAliasing(material.roughness, normal);
     
     // 3. Initialize ShadingData

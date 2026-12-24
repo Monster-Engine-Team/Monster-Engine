@@ -5,6 +5,8 @@
 #include <string>
 #include "engine/renderer/BloomPass.h"
 #include "engine/renderer/ColorGradingPass.h"
+#include "engine/renderer/FXAAPass.h"
+#include "engine/renderer/ScreenBlurPass.h"
 #include "engine/renderer/TonemappingPass.h"
 #include "engine/Log.h"
 
@@ -134,6 +136,27 @@ void PostProcessPipeline::Execute(GLuint sceneTexture, GLuint sceneDepth, GLuint
             pingPongIndex = 1 - pingPongIndex;
         }
     }
+}
+
+void PostProcessPipeline::ExecutePlain(GLuint sceneTexture, GLuint targetFBO, uint32_t targetWidth, uint32_t targetHeight) {
+    auto* tone = GetPass<TonemappingPass>();
+    if (!tone) return;
+    std::vector<bool> enabled;
+    for (const auto& pass : passes_) {
+        enabled.push_back(pass->IsEnabled());
+        const bool kept = dynamic_cast<FXAAPass*>(pass.get()) || dynamic_cast<ScreenBlurPass*>(pass.get());
+        pass->SetEnabled(pass.get() == tone || (kept && pass->IsEnabled()));
+    }
+    const TonemapOperator curve = tone->GetOperator();
+    const bool            srgb  = tone->IsOutputSrgb();
+    tone->SetOperator(TonemapOperator::PbrNeutral);
+    tone->SetOutputSrgb(true);
+    tone->SetFixedExposure(1.0f);
+    Execute(sceneTexture, 0, targetFBO, targetWidth, targetHeight);
+    tone->SetOperator(curve);
+    tone->SetOutputSrgb(srgb);
+    tone->SetFixedExposure(0.0f);
+    for (size_t i = 0; i < passes_.size(); ++i) passes_[i]->SetEnabled(enabled[i]);
 }
 
 void PostProcessPipeline::RenderUI() {
