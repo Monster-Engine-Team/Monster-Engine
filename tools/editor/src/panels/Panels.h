@@ -37,6 +37,7 @@ class HierarchyPanel {
     std::vector<Line>                lines_;               // what the open entities show
     std::unordered_set<entt::entity> closed_;              // their children are hidden
     entt::entity                     shown_ = entt::null;  // the selection it last scrolled to
+    se::Entity                       camera_;              // the one the game looks through
 
     std::string  search_;
     entt::entity renaming_ = entt::null;
@@ -78,7 +79,10 @@ class ViewportPanel {
 
    private:
     void Controls(Editor& editor);
+    void CameraMenu(Editor& editor);
     void MoveCamera(Editor& editor);
+    // The one looked through instead of the editor's: the selected camera, else the game's.
+    se::Entity Through(Editor& editor) const;
     void Shapes(Editor& editor);
     void Gizmo(Editor& editor);
     void Pick(Editor& editor);
@@ -94,9 +98,11 @@ class ViewportPanel {
     std::unique_ptr<EditorFramebuffer> target_;
     std::unique_ptr<EditorGrid>        grid_;
     EditorCamera                       camera_;
+    Camera                             lens_;  // while looking through a camera of the scene
     glm::mat4                          view_{1.0f}, projection_{1.0f};
     ImVec2                             at_{0, 0}, size_{1280, 720};
-    bool                               focused_ = false, hovered_ = false, looking_ = false;
+    bool                               focused_ = false, hovered_ = false;
+    bool                               looking_ = false, panning_ = false;  // a drag, begun here
     bool                               showGrid_ = true, showColliders_ = true, showIcons_ = true;
     bool                               showUI_   = false;
     float                              speed_    = 1.0f;

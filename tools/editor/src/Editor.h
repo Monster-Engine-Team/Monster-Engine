@@ -31,6 +31,8 @@ struct Editor {
     std::function<void()> next;
 
     bool focusSelected  = false;  // the viewport moves to the selected entity
+    bool moveToView     = false;  // the selected entity goes where the viewport looks from
+    bool throughCamera  = false;  // the viewport shows what the game's camera sees
     bool renameSelected = false;  // the hierarchy opens its name for typing
     bool showUI         = false;  // the UI panel comes to the front
     bool filesFocused   = false;  // F2 and Del are for the Content Browser's file
@@ -49,6 +51,7 @@ struct Editor {
     void       Delete(se::Entity entity);
 
     se::Vector3 newEntityAt{0.0f};
+    se::Matrix4 view{1.0f};  // where the viewport looks from, in the world: for a new camera
 };
 
 // What the Create menu makes, the game's interface aside.

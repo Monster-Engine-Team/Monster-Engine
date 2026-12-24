@@ -32,12 +32,18 @@ The editor opens and builds the game code. Press *Play* at the top, or Ctrl+P, t
 
 To use a model, press *Import* in the **Content Browser** and drag the file into the **Viewport**.
 
+## The game's camera
+
+The entity tagged *Game camera* in the **Hierarchy** is what the player sees. To place it, fly to where it should be, select it and press Ctrl+Shift+F. *Perspective > Look through the game's camera* shows its picture.
+
 > What you change while the game plays is lost on Stop. Stop first, then edit.
 
 ## Keys
 
 | Right mouse + W A S D | Fly. Shift is faster. |
+| Middle mouse, wheel | Pan, zoom |
 | F | Look at the selected entity |
+| Ctrl+Shift+F | Move the selected entity to the view |
 | Q W E R | Select, move, rotate, scale |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+D, Del | Duplicate, delete |

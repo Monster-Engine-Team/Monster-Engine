@@ -1,9 +1,11 @@
 #include <ImGuizmo.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <cmath>
 #include <gtc/type_ptr.hpp>
 #include <limits>
+#include <utility>
 
 #include "../InterfaceTools.h"
 #include "Panels.h"
@@ -16,6 +18,7 @@
 #include "engine/ecs/SceneFile.h"
 #include "engine/ecs/SimpleComponents.h"
 #include "engine/ecs/SkinnedModelComponent.h"
+#include "engine/gameplay/PlayerController.h"
 #include "engine/physics/Collider.h"
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/resources/Model.h"
@@ -72,6 +75,52 @@ float Hit(const glm::vec3& from, const glm::vec3& along, const glm::mat4& world,
     return first;
 }
 
+// How far the mouse went this frame, in a drag begun with that button. At an edge of the screen it
+// began on, the mouse goes on from the other side.
+ImVec2 DragWithoutEdges(ImGuiMouseButton button) {
+    const ImGuiIO& io     = ImGui::GetIO();
+    GLFWwindow*    window = se::Application::Get().GetWindow().GetNativeWindow();
+    int            left = 0, top = 0, count = 0;
+    glfwGetWindowPos(window, &left, &top);
+    const ImVec2 at(static_cast<float>(left), static_cast<float>(top));
+    // (ImGui counts from the window's corner, or from the desktop's when panels may leave it.)
+    const bool    desktop = (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0;
+    const ImVec2  corner  = desktop ? ImVec2(0, 0) : at;
+    const ImVec2  began = io.MouseClickedPos[button], mouse = io.MousePos;
+    const ImVec2  moved    = io.MouseDelta;
+    GLFWmonitor** monitors = glfwGetMonitors(&count);
+    for (int i = 0; i < count; ++i) {
+        const GLFWvidmode* mode = glfwGetVideoMode(monitors[i]);
+        int                x = 0, y = 0;
+        glfwGetMonitorPos(monitors[i], &x, &y);
+        const ImVec2 low(static_cast<float>(x) - corner.x, static_cast<float>(y) - corner.y);
+        const ImVec2 high(low.x + static_cast<float>(mode->width) - 1,
+                          low.y + static_cast<float>(mode->height) - 1);
+        if (began.x < low.x || began.x > high.x || began.y < low.y || began.y > high.y) continue;
+        ImVec2 to = mouse;
+        if (mouse.x <= low.x) to.x = high.x - 1;
+        if (mouse.x >= high.x) to.x = low.x + 1;
+        if (mouse.y <= low.y) to.y = high.y - 1;
+        if (mouse.y >= high.y) to.y = low.y + 1;
+        if ((to.x != mouse.x || to.y != mouse.y) && glfwGetWindowAttrib(window, GLFW_FOCUSED)) {
+            ImGui::TeleportMousePos(to);
+            glfwSetCursorPos(window, to.x + corner.x - at.x, to.y + corner.y - at.y);
+        }
+        // (A move from before the jump may still arrive after it.)
+        const bool jumped = std::abs(moved.x) > (high.x - low.x) * 0.5f ||
+                            std::abs(moved.y) > (high.y - low.y) * 0.5f;
+        return jumped ? ImVec2(0, 0) : moved;
+    }
+    return moved;
+}
+
+// Something in the scene brings a camera of its own when it runs.
+bool MakesOwnCamera(se::Scene& scene) {
+    for (const auto e : scene.GetRegistry().view<se::ScriptComponent>())
+        if (se::Entity(e, &scene).FindComponent<se::PlayerController>()) return true;
+    return false;
+}
+
 }  // namespace
 
 void ViewportPanel::Render(Editor& editor) {
@@ -93,6 +142,10 @@ void ViewportPanel::Render(Editor& editor) {
         } else {
             noCamera_ = true;
         }
+    } else if (se::Entity seen = Through(editor); seen.IsValid()) {
+        se::Scene::SetUpCamera(lens_, seen.ComputeWorldMatrix(),
+                               seen.GetComponent<se::CameraComponent>());
+        camera = &lens_;
     }
     const float aspect = static_cast<float>(width) / static_cast<float>(height);
     view_              = camera->getViewMatrix();
@@ -117,6 +170,13 @@ void ViewportPanel::Render(Editor& editor) {
     const auto& window = se::Application::Get().GetWindow();
     glViewport(0, 0, static_cast<GLsizei>(window.GetWidth()),
                static_cast<GLsizei>(window.GetHeight()));
+}
+
+se::Entity ViewportPanel::Through(Editor& editor) const {
+    if (!editor.throughCamera || editor.document.Playing()) return {};
+    const se::Entity selected = editor.document.Selected();
+    if (selected.IsValid() && selected.HasComponent<se::CameraComponent>()) return selected;
+    return editor.document.Scene().GetCameraEntity();
 }
 
 bool ViewportPanel::ToScreen(const glm::vec3& world, ImVec2& out) const {
@@ -159,7 +219,7 @@ se::Vector3 ViewportPanel::RayThrough(ImVec2 screen) const {
 }
 
 se::Vector3 ViewportPanel::GroundUnder(ImVec2 screen) const {
-    const glm::vec3 eye = camera_.GetPosition(), ray = RayThrough(screen);
+    const glm::vec3 eye = glm::vec3(glm::inverse(view_)[3]), ray = RayThrough(screen);
     const float     t = std::abs(ray.y) > 1e-4f ? -eye.y / ray.y : -1.0f;
     return t > 0.0f && t < 200.0f ? eye + ray * t : eye + ray * 8.0f;
 }
@@ -167,11 +227,22 @@ se::Vector3 ViewportPanel::GroundUnder(ImVec2 screen) const {
 void ViewportPanel::MoveCamera(Editor& editor) {
     const ImGuiIO& io = ImGui::GetIO();
     if (hovered_ && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) looking_ = true;
+    if (hovered_ && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) panning_ = true;
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) looking_ = false;
-    const bool panning = hovered_ && ImGui::IsMouseDown(ImGuiMouseButton_Middle);
-    if (looking_ || panning)
-        camera_.OnMouseMove(io.MouseDelta.x, io.MouseDelta.y, false, panning, looking_);
-    if (hovered_ && io.MouseWheel != 0.0f) {
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Middle)) panning_ = false;
+    const bool wheel = (hovered_ || looking_) && io.MouseWheel != 0.0f;
+    if (editor.throughCamera && (looking_ || panning_ || wheel || editor.focusSelected)) {
+        // To move is to leave the scene's camera, from where it stands.
+        const glm::mat4 from = glm::inverse(view_);
+        camera_.Look(glm::vec3(from[3]), glm::vec3(from[3] - from[2]));
+        editor.throughCamera = false;
+    }
+    if (looking_ || panning_) {
+        const ImVec2 moved =
+            DragWithoutEdges(looking_ ? ImGuiMouseButton_Right : ImGuiMouseButton_Middle);
+        camera_.OnMouseMove(moved.x, moved.y, false, panning_, looking_);
+    }
+    if (wheel) {
         if (looking_) {
             speed_ = std::clamp(speed_ * (io.MouseWheel > 0 ? 1.25f : 0.8f), 0.05f,
                                 50.0f);  // while flying the wheel sets the speed
@@ -212,6 +283,7 @@ void ViewportPanel::Shapes(Editor& editor) {
     const auto  selected = editor.document.Selected();
     const ImU32 accent   = ImGui::GetColorU32(se::theme::Accent);
     const ImU32 green    = ImGui::GetColorU32(se::theme::Fade(se::theme::AxisY, 0.75f));
+    const auto  through  = Through(editor);
 
     const auto circle = [&](const glm::vec3& center, const glm::vec3& a, const glm::vec3& b,
                             float from, float to) {
@@ -227,7 +299,8 @@ void ViewportPanel::Shapes(Editor& editor) {
     constexpr float kPi = 3.14159265f;
 
     for (const auto e : scene.GetRegistry().view<se::TransformComponent, se::NameComponent>()) {
-        se::Entity      entity(e, &scene);
+        se::Entity entity(e, &scene);
+        if (entity == through) continue;
         const glm::mat4 world  = entity.ComputeWorldMatrix();
         const bool      chosen = entity == selected;
         if (chosen) {
@@ -308,7 +381,7 @@ void ViewportPanel::Shapes(Editor& editor) {
 void ViewportPanel::Gizmo(Editor& editor) {
     const auto entity = editor.document.Selected();
     if (!entity.IsValid() || IsUI(entity) || editor.tool == Tool::Select ||
-        editor.document.Playing())
+        editor.document.Playing() || entity == Through(editor))
         return;
     ImGuizmo::SetOrthographic(false);
     ImGuizmo::SetDrawlist();
@@ -378,25 +451,51 @@ void ViewportPanel::DropTarget(Editor& editor) {
     ImGui::EndDragDropTarget();
 }
 
+void ViewportPanel::CameraMenu(Editor& editor) {
+    auto&            camera   = camera_.GetCamera();
+    const se::Entity selected = editor.document.Selected();
+    const bool       placed   = selected.IsValid() && !IsUI(selected);
+    const bool       through  = Through(editor).IsValid();
+    float angle = camera.GetZoom(), nearest = camera.GetNear(), furthest = camera.GetFar();
+    ImGui::SetNextItemWidth(ui::Em(9));
+    if (ImGui::SliderFloat("Field of view", &angle, 20, 90, "%.0f")) camera.SetZoom(angle);
+    ImGui::SetNextItemWidth(ui::Em(9));
+    ImGui::SliderFloat("Camera speed", &speed_, 0.05f, 50, "%.2f", ImGuiSliderFlags_Logarithmic);
+    constexpr auto kClip = ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp;
+    ImGui::SetNextItemWidth(ui::Em(9));
+    bool clip = ImGui::SliderFloat("Draw from, m", &nearest, 0.01f, 10, "%.2f", kClip);
+    ui::Tip("What is nearer is not drawn. Raise it if distant surfaces flicker.");
+    ImGui::SetNextItemWidth(ui::Em(9));
+    clip |= ImGui::SliderFloat("Draw up to, m", &furthest, 50, 100000, "%.0f", kClip);
+    if (clip) camera.SetClip(nearest, furthest);
+    ImGui::Separator();
+    if (ImGui::MenuItem("Look through the game's camera", nullptr, through,
+                        through || editor.document.Scene().GetCameraEntity().IsValid()))
+        editor.throughCamera = !through;
+    if (ImGui::MenuItem("Go to the selected entity", "F", false, placed))
+        editor.focusSelected = true;
+    if (ImGui::MenuItem("Move the selected entity here", "Ctrl+Shift+F", false, placed))
+        editor.moveToView = true;
+    if (ImGui::MenuItem("Back to the center")) {
+        camera_ = EditorCamera();
+        camera_.GetCamera().SetZoom(angle), camera_.GetCamera().SetClip(nearest, furthest);
+        editor.throughCamera = false;
+    }
+}
+
 void ViewportPanel::Controls(Editor& editor) {
     const ImVec2 corner{at_.x + ui::Em(0.6f), at_.y + ui::Em(0.6f)};
     ImGui::SetCursorScreenPos(corner);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ui::Em(0.5f), ui::Em(0.2f)));
     if (!editor.document.Playing()) {
-        if (ui::TextButton("Perspective")) ImGui::OpenPopup("view");
+        const se::Entity seen = Through(editor);
+        std::string      name = "Perspective";
+        if (seen.IsValid()) name = seen.GetComponent<se::NameComponent>().Name;
+        if (ui::TextButton((name + "###view").c_str(),
+                           seen.IsValid() ? ui::Icon::Camera : ui::Icon::None, seen.IsValid()))
+            ImGui::OpenPopup("view");
         if (ImGui::BeginPopup("view")) {
-            auto& camera = camera_.GetCamera();
-            float angle  = camera.GetZoom();
-            ImGui::SetNextItemWidth(ui::Em(9));
-            if (ImGui::SliderFloat("Field of view", &angle, 20, 90, "%.0f")) camera.SetZoom(angle);
-            ImGui::SetNextItemWidth(ui::Em(9));
-            ImGui::SliderFloat("Camera speed", &speed_, 0.05f, 50, "%.2f",
-                               ImGuiSliderFlags_Logarithmic);
-            ImGui::Separator();
-            if (ImGui::MenuItem("Go to the selected entity", "F", false,
-                                editor.document.Selected().IsValid()))
-                editor.focusSelected = true;
-            if (ImGui::MenuItem("Back to the center")) camera_ = EditorCamera();
+            CameraMenu(editor);
             ImGui::EndPopup();
         }
         ui::Space(0.35f);
@@ -407,6 +506,13 @@ void ViewportPanel::Controls(Editor& editor) {
             ImGui::MenuItem("Icons", nullptr, &showIcons_);
             ImGui::MenuItem("Interface", nullptr, &showUI_);
             ImGui::EndPopup();
+        }
+        if (auto& scene = editor.document.Scene();
+            !scene.GetCameraEntity().IsValid() && !MakesOwnCamera(scene)) {
+            ui::Space(0.35f);
+            if (ui::TextButton("No camera", ui::Icon::Camera, true))
+                editor.next = [&editor] { editor.Create("Main Camera", "Camera"); };
+            ui::Tip("The game has no active camera to look through. Click to add one here.");
         }
         char text[64];
         std::snprintf(text, sizeof(text), "Snap %g m, %g°###snap", editor.snapMove,
@@ -483,6 +589,12 @@ void ViewportPanel::Draw(Editor& editor) {
     const bool playing = editor.document.Playing();
     list->PushClipRect(at_, {at_.x + room.x, at_.y + room.y}, true);
     if (!playing) {
+        editor.view         = glm::inverse(view_);
+        const auto selected = editor.document.Selected();
+        if (std::exchange(editor.moveToView, false) && selected.IsValid() && !IsUI(selected)) {
+            PlaceInWorld(selected, editor.view, true, true, false);
+            editor.document.Touch();
+        }
         MoveCamera(editor);
         Shapes(editor);
         Gizmo(editor);

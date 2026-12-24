@@ -180,6 +180,17 @@
           "mass": 20
         }
       }
+    },
+    {
+      "id": 12,
+      "name": "Main Camera",
+      "components": {
+        "Transform": {
+          "position": [0.7, 2.42, 2.93],
+          "rotation": [-12, 0, 0]
+        },
+        "Camera": {}
+      }
     }
   ]
 }

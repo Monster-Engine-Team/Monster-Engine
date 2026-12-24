@@ -467,6 +467,7 @@ void EditorLayer::Shortcuts() {
         if (pressed(ImGuiKey_N)) IfSaved([&document] { document.New(); });
         if (pressed(ImGuiKey_P)) e.next = [this] { Play(); };
         if (pressed(ImGuiKey_B)) e.game.Build();
+        if (pressed(ImGuiKey_F) && io.KeyShift && selected.IsValid()) e.moveToView = true;
         if (pressed(ImGuiKey_D) && selected.IsValid())
             e.next = [&document, selected] { document.Select(document.Duplicate(selected)); };
         if (ImGui::IsKeyPressed(ImGuiKey_Z))

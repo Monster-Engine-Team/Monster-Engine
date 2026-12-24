@@ -200,20 +200,27 @@ void Scene::OnUpdate(float deltaTime) {
     UpdateEntityCamera();
 }
 
+Entity Scene::GetCameraEntity() {
+    for (auto [entity, transform, lens] : registry_.view<TransformComponent, CameraComponent>().each())
+        if (lens.Active) return {entity, this};
+    return {};
+}
+
+void Scene::SetUpCamera(Camera& camera, const Matrix4& world, const CameraComponent& lens) {
+    const Vector3 forward = glm::normalize(-Vector3(world[2]));
+    camera.SetPosition(Vector3(world[3]));
+    camera.SetYaw(glm::degrees(std::atan2(forward.z, forward.x)));
+    camera.SetPitch(glm::degrees(std::asin(glm::clamp(forward.y, -1.0f, 1.0f))));
+    camera.SetZoom(lens.FieldOfView);
+    camera.SetClip(lens.Near, lens.Far);
+}
+
 void Scene::UpdateEntityCamera() {
-    entity_camera_on_ = false;
-    for (auto [entity, transform, lens] : registry_.view<TransformComponent, CameraComponent>().each()) {
-        if (!lens.Active) continue;
-        const Vector3 forward = glm::normalize(-Vector3(transform.WorldMatrix[2]));
-        if (!entity_camera_) entity_camera_ = std::make_unique<Camera>();
-        entity_camera_->SetPosition(Vector3(transform.WorldMatrix[3]));
-        entity_camera_->SetYaw(glm::degrees(std::atan2(forward.z, forward.x)));
-        entity_camera_->SetPitch(glm::degrees(std::asin(glm::clamp(forward.y, -1.0f, 1.0f))));
-        entity_camera_->SetZoom(lens.FieldOfView);
-        entity_camera_->SetClip(lens.Near, lens.Far);
-        entity_camera_on_ = true;
-        return;
-    }
+    Entity entity     = GetCameraEntity();
+    entity_camera_on_ = entity.IsValid();
+    if (!entity_camera_on_) return;
+    if (!entity_camera_) entity_camera_ = std::make_unique<Camera>();
+    SetUpCamera(*entity_camera_, entity.GetComponent<TransformComponent>().WorldMatrix, entity.GetComponent<CameraComponent>());
 }
 
 void Scene::OnRender(const Camera& camera, float aspectRatio) {

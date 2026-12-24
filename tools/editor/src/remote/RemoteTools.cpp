@@ -957,6 +957,7 @@ Result RemoteTools::Screenshot(const Json& a, Later& later) {
         Only(*camera, {"position", "target"});
         if (editor_.document.Playing()) throw Wrong("while the game plays, the camera is its own");
         viewport_.Look(Vector(*camera, "position"), Vector(*camera, "target"));
+        editor_.throughCamera = false;
     }
     // Drawn once more with all that was changed; the window a few times: its panels need it.
     later = [this, picture, view,

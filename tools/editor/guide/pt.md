@@ -32,12 +32,18 @@ O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctr
 
 Para usar um modelo, clique em *Import* no **Content Browser** e arraste o arquivo para a **Viewport**.
 
+## A câmera do jogo
+
+A entidade marcada *Game camera* na **Hierarchy** é o que o jogador vê. Para posicioná-la, voe até o lugar, selecione a câmera e aperte Ctrl+Shift+F. *Perspective > Look through the game's camera* mostra a imagem dela.
+
 > O que você muda com o jogo rodando se perde ao parar. Pare primeiro, depois edite.
 
 ## Teclas
 
 | Botão direito + W A S D | Voar. Com Shift é mais rápido. |
+| Botão do meio, roda | Deslizar, aproximar |
 | F | Olhar para a entidade selecionada |
+| Ctrl+Shift+F | Mover a entidade selecionada para a vista |
 | Q W E R | Selecionar, mover, girar, escalar |
 | Ctrl+Z, Ctrl+Y | Desfazer, refazer |
 | Ctrl+D, Del | Duplicar, apagar |

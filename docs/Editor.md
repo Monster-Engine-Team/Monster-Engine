@@ -50,8 +50,10 @@ Drag a tab to move a panel. The *Layout* menu puts the panels back, saves where 
 | Key | Does |
 |-----|------|
 | Right mouse + W A S D, Q E | Fly; Shift is faster, the wheel sets the speed |
-| Middle mouse, wheel | Pan, zoom |
+| Middle mouse, wheel | Pan, zoom. A drag goes on outside the viewport until the button is released |
 | F | Look at the selected entity |
+| Ctrl+Shift+F | Move the selected entity to where the view is |
+| Up, down | In the Hierarchy: the entity above, below |
 | Q W E R | Select, move, rotate, scale |
 | X | World or local axes |
 | Ctrl+S, Ctrl+O, Ctrl+N | Save, open, new scene |
@@ -61,6 +63,21 @@ Drag a tab to move a panel. The *Layout* menu puts the panels back, saves where 
 | Ctrl+P, Esc | Play, stop |
 | Ctrl+B | Build the game code |
 | F1 | The getting started guide |
+
+## The viewport's camera
+
+Its menu, *Perspective*, has the field of view, the speed, and what is drawn: *Draw from* and *Draw up to*, in meters. Surfaces that flicker far away want a larger *Draw from*.
+
+The grid is on the ground and has no end. Its cells grow with the distance: 1 m, 10 m, 100 m...
+
+## The game's camera
+
+An entity with a `Camera` component: the first active one, tagged *Game camera* in the Hierarchy. To place it:
+
+- *Look through the game's camera*, in the *Perspective* menu, shows what the game will show.
+- Fly to the place, select the camera and press Ctrl+Shift+F.
+
+A `PlayerController` moves that camera behind its pawn, with the lens it has. *No camera* above the viewport means that the game has nothing to look through; click it to add one.
 
 ## Play
 

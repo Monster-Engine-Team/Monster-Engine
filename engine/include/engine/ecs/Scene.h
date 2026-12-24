@@ -18,6 +18,7 @@ class ComponentSystem;
 class PhysicsSystem;
 class SceneUI;
 struct ScriptComponent;
+struct CameraComponent;
 
 struct SceneSettings {
     bool EnablePhysics = true;
@@ -78,6 +79,11 @@ class Scene {
     const Camera* GetActiveCamera() const {
         return const_cast<Scene*>(this)->GetActiveCamera();
     }
+
+    // The entity whose CameraComponent the game looks through: the first active one. Invalid: none.
+    Entity GetCameraEntity();
+    // Sets a camera to look from that place in the world with that lens.
+    static void SetUpCamera(Camera& camera, const Matrix4& world, const CameraComponent& lens);
 
     // Physics access - returns nullptr if physics not enabled
     PhysicsSystem* GetPhysicsSystem() {

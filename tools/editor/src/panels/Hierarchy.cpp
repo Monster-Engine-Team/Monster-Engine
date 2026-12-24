@@ -1,3 +1,5 @@
+#include <imgui_internal.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -16,6 +18,11 @@ bool Contains(const std::string& text, const std::string& part) {
                return std::tolower(static_cast<unsigned char>(a)) ==
                       std::tolower(static_cast<unsigned char>(b));
            }) != text.end();
+}
+
+// The keyboard has just moved onto the last item.
+bool ReachedByKey() {
+    return ImGui::GetItemID() != 0 && GImGui->NavJustMovedToId == ImGui::GetItemID();
 }
 
 bool IsUnder(se::Entity entity, se::Entity above) {
@@ -105,7 +112,8 @@ void HierarchyPanel::Row(Editor& editor, const Line& line) {
     }
     if (chosen) ImGui::PopStyleColor();
 
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen())
+    if ((ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) ||
+        ReachedByKey())
         editor.document.Select(entity);
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) editor.document.Select(entity);
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
@@ -120,6 +128,11 @@ void HierarchyPanel::Row(Editor& editor, const Line& line) {
     AcceptEntity(editor, entity);
     if (ImGui::BeginPopupContextItem("##menu")) {
         if (ImGui::MenuItem("Focus", "F")) editor.focusSelected = true;
+        if (!IsUI(entity) && ImGui::MenuItem("Move to the view", "Ctrl+Shift+F"))
+            editor.moveToView = true;
+        if (entity.HasComponent<se::CameraComponent>() &&
+            ImGui::MenuItem("Look through it", nullptr, editor.throughCamera))
+            editor.throughCamera = !editor.throughCamera;
         if (ImGui::MenuItem("Rename", "F2")) editor.renameSelected = true;
         if (ImGui::MenuItem("Duplicate", "Ctrl+D"))
             editor.next = [&editor, entity] {
@@ -167,6 +180,10 @@ void HierarchyPanel::Row(Editor& editor, const Line& line) {
     } else {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(name.c_str());
+        if (entity == camera_) {
+            ImGui::SameLine(0, ui::Em(0.6f));
+            ImGui::TextColored(se::theme::Accent, "Game camera");
+        }
     }
 
     ImGui::Unindent(indent);
@@ -180,7 +197,8 @@ void HierarchyPanel::Found(Editor& editor, se::Entity entity) {
     ImGui::PushID(static_cast<int>(entt::to_integral(entity.GetHandle())));
     const ImVec2 row = ImGui::GetCursorScreenPos();
     if (ImGui::Selectable("##found", editor.document.Selected() == entity,
-                          ImGuiSelectableFlags_None, {0, ImGui::GetFrameHeight()}))
+                          ImGuiSelectableFlags_None, {0, ImGui::GetFrameHeight()}) ||
+        ReachedByKey())
         editor.document.Select(entity);
     ui::DrawIcon(ImGui::GetWindowDrawList(), IconOf(entity),
                  {row.x + ui::Em(0.8f), row.y + ImGui::GetFrameHeight() * 0.5f}, ui::Em(),
@@ -227,7 +245,7 @@ void HierarchyPanel::Draw(Editor& editor) {
         const ImVec2 at = ImGui::GetCursorScreenPos();
         ImGui::Selectable("##scene", false, ImGuiSelectableFlags_None,
                           {0, ImGui::GetFrameHeight()});
-        if (ImGui::IsItemClicked()) editor.document.Select({});
+        if (ImGui::IsItemClicked() || ReachedByKey()) editor.document.Select({});
         AcceptEntity(editor, {});
         ui::DrawIcon(ImGui::GetWindowDrawList(), ui::Icon::Scene,
                      {at.x + ui::Em(0.8f), at.y + ImGui::GetFrameHeight() * 0.5f}, ui::Em(),
@@ -244,6 +262,7 @@ void HierarchyPanel::Draw(Editor& editor) {
             for (se::Entity e = selected.GetParent(); e.IsValid(); e = e.GetParent())
                 closed_.erase(e.GetHandle());
         }
+        camera_ = scene.GetCameraEntity();
         lines_.clear();
         for (se::Entity entity : se::SceneFile::InOrder(scene)) {
             if (search_.empty()) {
@@ -281,9 +300,11 @@ void HierarchyPanel::Draw(Editor& editor) {
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         const float rest = std::max(ImGui::GetContentRegionAvail().y, ui::Em(2));
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);  // (the arrows stop at the last entity)
         if (ImGui::InvisibleButton("##rest",
                                    {std::max(1.0f, ImGui::GetContentRegionAvail().x), rest}))
             editor.document.Select({});
+        ImGui::PopItemFlag();
         AcceptEntity(editor, {});
         if (ImGui::BeginPopupContextItem("##restmenu")) {
             CreateMenu(editor);
