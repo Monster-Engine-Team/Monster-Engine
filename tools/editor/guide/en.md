@@ -17,6 +17,7 @@ The editor opens and compiles the game code. Press *Play* at the top, or Ctrl+P,
 | Hierarchy | The scene's entities. Drag one onto another to make it a child. |
 | Viewport | The scene. Click to select, drag the arrows to move. |
 | UI | The game's menus and HUD. |
+| Animation | What moves a character. Opens with a double-click on an animation graph. |
 | Inspector | The components of the selected entity, or a preview of the selected file. |
 | Content Browser | The project's files, each with its picture: `assets/` and the code in `src/`. |
 | Console | Messages, errors and commands. |
@@ -78,6 +79,27 @@ SE_GAME_MODULE(registry) {
 Errors go to the **Console**, and the code that was loaded stays.
 
 To go to the code of a component, double-click its name in the **Inspector**. Another editor or IDE: *Tools > Code editor*.
+
+# Animate a character
+
+An animation graph says which animation plays, and when it gives way to another.
+
+1. In the **Content Browser**, right-click in a folder of `assets/`, *New animation graph*. Give it a name and double-click it.
+2. In the **Animation** panel, choose your character in *Shown on*.
+3. *Node > State machine*. The first node goes to the *Output* by itself; for another, drag from its right side. Double-click it.
+4. Drop an animation there for each state, such as Idle and Walk. In a file with several, choose *Which*.
+5. Drag from the right side of Idle to Walk. In *When*, choose *New switch*. Do the same back, and choose *Off* in *Is*.
+6. Turn the switch on and off under *Parameters*: the figure walks and stops. Save with Ctrl+S.
+7. Select the character in the scene. In its **Animator**, choose the file in *Graph*.
+
+The game sets the values by their names:
+
+```
+auto& animator = GetEntity().GetComponent<se::AnimatorComponent>();
+animator.SetBool("Switch", true);
+```
+
+To go from walk to run by speed, use a *Blend space 1D* in place of the state machine.
 
 # Game interface
 
@@ -176,6 +198,7 @@ The `docs/` folder of the engine has a page for each part:
 | Editor.md | Editor and hub, building the game, templates of your own |
 | GameCode.md | Components, compiling, an IDE |
 | systems/GameUI.md | Every interface element |
+| systems/Animation.md | Animation graphs, and animation in code |
 | EditorExtensions.md | Windows, menus and inspectors |
 | Mcp.md | The MCP server's tools |
 | ecs/Scene.md | Entities and components |

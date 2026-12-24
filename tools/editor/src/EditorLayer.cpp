@@ -71,6 +71,7 @@ void EditorLayer::OnAttach() {
         });
     };
 
+    editor_->openGraph = [this](const fs::path& path) { animation_.Open(*editor_, path); };
     editor_->saveScene = [this](const fs::path& path, std::string* error) {
         return SaveTo(path, error);
     };
@@ -83,7 +84,7 @@ void EditorLayer::OnAttach() {
         SE_LOG_ERROR("{}", error);
 
     se::Application::Get().SetCloseGuard([this] {
-        if (!editor_->document.Unsaved()) return true;
+        if (!editor_->document.Unsaved() && !animation_.Unsaved()) return true;
         Quit();
         return false;
     });
@@ -92,7 +93,7 @@ void EditorLayer::OnAttach() {
         !se::Project::SetStartScene(se::Project::Info().startScene, &error))
         SE_LOG_ERROR("{}", error);
     se::Logger()->info("Project '{}' open", se::Project::Info().name);
-    remote_ = std::make_unique<Remote>(*editor_, viewport_, interface_, *console_);
+    remote_ = std::make_unique<Remote>(*editor_, viewport_, interface_, animation_, *console_);
     if (Remote::Wanted()) remote_->Start();
     guide_.actions["mcp"]  = [] { return McpSetup(se::Project::Root()); };
     guide_.actions["docs"] = [] {
@@ -220,7 +221,7 @@ bool EditorLayer::SaveAs() {
 }
 
 void EditorLayer::Quit() {
-    IfSaved([] { se::Application::Get().Close(); });
+    IfSaved([this] { animation_.IfSaved(*editor_, [] { se::Application::Get().Close(); }); });
 }
 
 void EditorLayer::Play() {
@@ -298,6 +299,9 @@ void EditorLayer::Menus() {
         for (const char* name : {"Hierarchy", "Viewport", InterfacePanel::kTitle, "Inspector",
                                  "Content Browser", "Console"})
             if (ImGui::MenuItem(name)) ImGui::SetWindowFocus(name);
+        if (ImGui::MenuItem(AnimationPanel::kTitle, nullptr, false, !e.graph.empty()))
+            ImGui::SetWindowFocus(AnimationPanel::kTitle);
+        ui::Tip("Opens with an animation graph of the Content Browser");
         e.extensions.WindowMenu();
         e.extensions.MenuEntries("View");
         ImGui::Separator();
@@ -506,11 +510,13 @@ void EditorLayer::Shortcuts() {
     if (document.Playing()) {
         // The rest of the keyboard is the game's.
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) e.next = [&document] { document.Stop(); };
+        if (!viewport_.Focused() && !io.WantTextInput) animation_.Shortcuts(e);
         return;
     }
     if (io.WantTextInput ||
         ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
         return;
+    if (animation_.Shortcuts(e)) return;
     const auto pressed  = [](ImGuiKey key) { return ImGui::IsKeyPressed(key, false); };
     const auto selected = document.Selected();
     e.extensions.Shortcuts();
@@ -681,6 +687,9 @@ void EditorLayer::OnImGuiRender() {
     if (const auto* window = ImGui::FindWindowByName("Viewport"))
         ImGui::SetNextWindowDockID(window->DockId, ImGuiCond_FirstUseEver);
     interface_.Draw(*editor_);
+    if (const auto* window = ImGui::FindWindowByName("Viewport"))
+        ImGui::SetNextWindowDockID(window->DockId, ImGuiCond_FirstUseEver);
+    animation_.Draw(*editor_);
     content_.Draw(*editor_);
     console_->Draw();
     editor_->extensions.DrawWindows();

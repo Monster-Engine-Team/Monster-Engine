@@ -19,8 +19,8 @@ namespace mst {
 class Remote {
    public:
     Remote(Editor& editor, ViewportPanel& viewport, InterfacePanel& interface,
-           ConsolePanel& console)
-        : tools_{editor, viewport, interface, console} {}
+           AnimationPanel& animation, ConsolePanel& console)
+        : tools_{editor, viewport, interface, animation, console} {}
     ~Remote() {
         Stop();
     }

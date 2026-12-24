@@ -37,8 +37,9 @@ The editor alone: `monster_editor --project <folder>`. Two projects can be open 
 | Hierarchy | The scene's entities. Drag one onto another to make it a child, near a line's edge to change the order. |
 | Viewport | The scene. Click to select, drag the arrows, drop models from the Content Browser. |
 | UI | The game's menus and HUD, on a screen of any size: [Game interface](systems/GameUI.md). |
+| Animation | An [animation graph](systems/Animation.md#animation-graphs): its nodes, its states, and the figure that plays it. Opens with a double-click on an `.animgraph`. |
 | Inspector | The selected entity's components. **Game code** marks the project's own. With a file selected: its [preview](#assets) and facts. |
-| Content Browser | The project's `assets/` and `src/`, with a [picture of each file](#assets). Double-click a scene to open it, code to open it [in VS Code](GameCode.md#write-it-in-vs-code). Delete sends files to the recycle bin. |
+| Content Browser | The project's `assets/` and `src/`, with a [picture of each file](#assets). Double-click a scene or an animation graph to open it, code to open it [in VS Code](GameCode.md#write-it-in-vs-code). Delete sends files to the recycle bin. |
 | Console | Log, compiler output, [console commands](core/Console.md). |
 
 Windows, menus and inspectors of your own: [Extend the editor](EditorExtensions.md). Let an MCP client work in it: [MCP server](Mcp.md).
@@ -56,6 +57,7 @@ The Content Browser shows what is in a file, and a folder shows the first files 
 | `.mstmat` | A ball of the material | Color, metallic, roughness, textures |
 | `.wav` | The wave | Play it. Length, rate |
 | `.mstscene` | The scene, as it was when last saved | Entities, *Open* |
+| `.animgraph` | An icon | Its model, nodes, parameters, *Open* |
 | `.txt` `.md`, code | An icon | The text |
 
 Other files keep an icon. The slider beside the search sets the pictures' size; all the way to the left is a list. The arrows between the folders of the path list the folders inside.
@@ -81,6 +83,8 @@ The pictures are kept in the project's `saved/cache/preview/`, and made again wh
 | Ctrl+P, Esc | Play, stop |
 | Ctrl+B | Compile the game code |
 | F1 | The getting started guide |
+
+While the Animation panel has the focus, Ctrl+S, Ctrl+Z, Ctrl+Y, Ctrl+D and Del are for its graph, F shows all of it, and Backspace goes back from the states.
 
 ## The viewport's camera
 

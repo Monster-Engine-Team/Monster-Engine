@@ -42,11 +42,14 @@ struct Editor {
 
     std::filesystem::path asset;  // what the Inspector shows while no entity is selected
     AssetPreviews         previews;
+    std::filesystem::path graph;  // the animation graph in the Animation panel
 
     se::Vector2 uiScreen{1920.0f, 1080.0f};  // the player's, in the UI panel
 
     // Opens a scene, asking about unsaved changes first.
     std::function<void(const std::filesystem::path&)> openScene;
+    // Shows an animation graph in its panel, asking about unsaved changes of another first.
+    std::function<void(const std::filesystem::path&)> openGraph;
     // Writes the scene to a file of the project, and its picture.
     std::function<bool(const std::filesystem::path&, std::string* error)> saveScene;
 

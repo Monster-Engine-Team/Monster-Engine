@@ -37,6 +37,7 @@ Ask the client:
 |------|-------|
 | Projects | `editor_status`, `list_projects`, `open_project`, `create_project` |
 | Scene | `get_scene`, `get_entities`, `list_component_types`, `create_entities`, `update_entities`, `delete_entities`, `duplicate_entity`, `select_entity`, `scene_file`, `undo` |
+| Animation | `animation_graph` |
 | Play | `play`, `click_ui`, `screenshot` |
 | Code | `engine_docs`, `list_files`, `read_file`, `write_file`, `compile_game_code`, `build_game` |
 | Editor | `read_console`, `run_console_command`, `editor_extensions` |

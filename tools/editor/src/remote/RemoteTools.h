@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 
+#include "../panels/Animation.h"
 #include "../panels/Panels.h"
 
 namespace mst {
@@ -27,8 +28,12 @@ class RemoteTools {
     using Later = std::function<std::optional<Result>()>;
 
     RemoteTools(Editor& editor, ViewportPanel& viewport, InterfacePanel& interface,
-                ConsolePanel& console)
-        : editor_(editor), viewport_(viewport), interface_(interface), console_(console) {}
+                AnimationPanel& animation, ConsolePanel& console)
+        : editor_(editor),
+          viewport_(viewport),
+          interface_(interface),
+          animation_(animation),
+          console_(console) {}
 
     // The result, or `later`. What goes wrong is a result with `failed`.
     Result                Run(const std::string& tool, const Json& arguments, Later& later);
@@ -48,6 +53,7 @@ class RemoteTools {
     Result Duplicate(const Json& a);
     Result Select(const Json& a);
     Result SceneFile(const Json& a);
+    Result AnimationGraph(const Json& a);
     Result Undo(const Json& a);
     Result Play(const Json& a, Later& later);
     Result Compile(Later& later);
@@ -78,6 +84,7 @@ class RemoteTools {
     Editor&         editor_;
     ViewportPanel&  viewport_;
     InterfacePanel& interface_;
+    AnimationPanel& animation_;
     ConsolePanel&   console_;
     // Made by the request, and the components still to be written.
     std::vector<std::pair<se::Entity, const Json*>> made_;

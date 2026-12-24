@@ -98,8 +98,74 @@ att.RotationOffset = {0.0f, 90.0f, 0.0f};   // degrees
 
 Updated every frame after animation.
 
-## State machine
+## Animation graphs
+
+A graph (`.animgraph`) says which clips play, how they mix, and when one gives way to another. The game only sets its parameters. It is made in the [editor](../Editor.md):
+
+1. In the Content Browser, right-click in a folder of `assets/` and choose *New animation graph*. Double-click it.
+2. Choose the model in *Shown on*, or drop a clip on the graph.
+3. Add nodes with the right button. Drag from the right side of a node to where its pose goes. What reaches the *Output* is what the figure does.
+4. *Parameters* are the values that the game sets. Change them there to try the graph.
+5. Save with Ctrl+S, and choose the file in `graph`, in the figure's `Animator`. A scene that plays takes the new graph at once.
+
+| Node | Does |
+|------|------|
+| Clip | Plays an animation |
+| Blend | Mixes two poses by a weight, or by a parameter from 0 to 1 |
+| Blend space 1D, 2D | Clips along a line or on a plane, by one or two parameters: idle, walk, run, by speed |
+| State machine | One clip at a time. Double-click it to see the states |
+| Layer | A pose over another, from a bone down: wave while walking |
+
+In a state machine, drag from the right side of a state to another to make a transition. Click its arrow to say when it is followed: a parameter, and *After the clip*. *Any state* starts the ones that may happen at any moment, such as a hit.
+
+A transition takes a switch, a number above or below a value, or a trigger. A trigger is off again once a transition followed it.
+
+In code:
+
+```cpp
+#include "engine/ecs/AnimatorComponent.h"
+
+auto& animator = hero.GetComponent<se::AnimatorComponent>();
+animator.PlayGraph("assets/hero.animgraph");  // not needed when `graph` is set in the scene
+
+animator.SetFloat("speed", 2.5f);
+animator.SetBool("grounded", true);
+animator.SetTrigger("jump");
+```
+
+The file is JSON. A clip is `file`, or `file#name` for one of several in it:
+
+```json
+{
+  "animgraph": 1,
+  "model": "assets/models/bodykun/BodyKun.glb",
+  "parameters": [{ "name": "moving", "type": "switch", "value": 0 }],
+  "nodes": [
+    { "id": 1, "kind": "output", "place": [400, 100], "inputs": [2] },
+    { "id": 2, "kind": "stateMachine", "name": "Moves", "place": [100, 100], "start": 1,
+      "states": [
+        { "id": 1, "name": "Idle", "clip": "assets/models/bodykun/BodyKun.glb#idle", "place": [0, 0] },
+        { "id": 2, "name": "Walk", "clip": "assets/models/bodykun/BodyKun.glb#walk", "place": [300, 0] }
+      ],
+      "transitions": [
+        { "from": 1, "to": 2, "when": "on", "parameter": "moving", "duration": 0.2 },
+        { "from": 2, "to": 1, "when": "off", "parameter": "moving", "duration": 0.2 }
+      ] }
+  ]
+}
+```
+
+| Of | Values |
+|----|--------|
+| `type` of a parameter | `number`, `switch`, `trigger` |
+| `kind` of a node | `output`, `clip`, `blend`, `blendSpace1D`, `blendSpace2D`, `stateMachine`, `layer` |
+| `when` of a transition | `always`, `on`, `off`, `above`, `below` (these two with `value`); `from` 0 is any state; `waits` and `exitTime` for *After the clip* |
+| `clip` | `clip`, `speed`, `loop` |
+| `blend`, `layer` | `inputs` (two), `weight` or `parameter`; `bone` of a layer |
+| `blendSpace1D`, `blendSpace2D` | `parameter`, `parameterY`, `low`, `high`, `samples` of `{ "clip": ..., "at": [x, y] }` |
+
+## State machine in code
 
 `AnimatorController` holds states (clip, loop, speed) and transitions at a normalized time. `animComp.SetController(ctrl)` and the component follows it by itself.
 
-Headers: `engine/animation/*.h`, `engine/ecs/AnimatorComponent.h`.
+Headers: `engine/animation/*.h`, `engine/animation/graph/GraphAsset.h`, `engine/ecs/AnimatorComponent.h`.

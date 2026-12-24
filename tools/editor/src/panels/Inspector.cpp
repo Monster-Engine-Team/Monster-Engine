@@ -15,14 +15,6 @@ namespace fs = std::filesystem;
 namespace mst {
 namespace {
 
-bool HasExtension(const std::string& list, const fs::path& file) {
-    std::string extension = ToUtf8(file.extension());
-    std::transform(extension.begin(), extension.end(), extension.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return !extension.empty() &&
-           (" " + list + " ").find(" " + extension + " ") != std::string::npos;
-}
-
 // One number of a vector, with its axis' color at the left.
 bool Axis(const char* id, float& value, float step, const ImVec4& color, float width) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -45,49 +37,6 @@ bool DrawVector(float* v, int count, float step) {
     for (int i = 0; i < count; ++i) {
         if (i) ImGui::SameLine(0, gap);
         changed |= Axis(ids[i], v[i], step, colors[i], width);
-    }
-    return changed;
-}
-
-bool DrawFile(Editor& editor, const se::ComponentField& field, std::string& value) {
-    const float browse = ImGui::GetFrameHeight() * 1.15f;
-    ImGui::SetNextItemWidth(-browse - ui::Em(0.3f));
-    bool changed = ui::TextField("##file", value, "None");
-    if (!value.empty() && ImGui::BeginItemTooltip()) {
-        const auto& picture = editor.previews.Get(FromUtf8(value));
-        if (picture.texture) {
-            const float  side = ui::Em(9);
-            const ImVec2 at   = ImGui::GetCursorScreenPos();
-            DrawFitted(ImGui::GetWindowDrawList(), picture.texture, picture.width, picture.height,
-                       at, {at.x + side, at.y + side});
-            ImGui::Dummy({side, side});
-        }
-        ImGui::TextUnformatted(value.c_str());
-        ImGui::EndTooltip();
-    }
-    if (ImGui::BeginDragDropTarget()) {
-        const auto* payload = ImGui::GetDragDropPayload();
-        if (payload && payload->IsDataType(kDragAsset)) {
-            const std::string path = static_cast<const char*>(payload->Data);
-            if (HasExtension(field.files, FromUtf8(path)) &&
-                ImGui::AcceptDragDropPayload(kDragAsset))
-                value = path, changed = true;
-        }
-        ImGui::EndDragDropTarget();
-    }
-    ImGui::SameLine(0, ui::Em(0.3f));
-    if (ui::IconButton("##browse", ui::Icon::Folder, "Choose a file of the project")) {
-        const auto picked = PickFiles("Choose a file", {"Files", field.files}, "assets");
-        if (!picked.empty()) {
-            std::error_code ec;
-            const fs::path  inside = fs::relative(picked[0], fs::current_path(), ec);
-            if (ec || inside.empty() || *inside.begin() == "..") {
-                SE_LOG_ERROR("{} is outside the project: import it in the Content Browser first",
-                             ToUtf8(picked[0]));
-            } else {
-                value = ToUtf8(inside), changed = true;
-            }
-        }
     }
     return changed;
 }
@@ -157,7 +106,7 @@ bool DrawValue(Editor& editor, const se::ComponentField& f, void* component) {
             return DrawVector(static_cast<float*>(p), 4, f.step);
         case se::FieldType::String: {
             auto& text = *static_cast<std::string*>(p);
-            if (!f.files.empty()) return DrawFile(editor, f, text);
+            if (!f.files.empty()) return FileField(editor, f.files, text);
             if (f.isMultiline) return ui::TextArea("##text", text, 3.5f);
             if (f.options.empty()) return ui::TextField("##text", text);
             bool changed = false;
@@ -189,6 +138,57 @@ bool DrawValue(Editor& editor, const se::ComponentField& f, void* component) {
 }
 
 }  // namespace
+
+bool HasExtension(const std::string& list, const fs::path& file) {
+    std::string extension = ToUtf8(file.extension());
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return !extension.empty() &&
+           (" " + list + " ").find(" " + extension + " ") != std::string::npos;
+}
+
+bool FileField(Editor& editor, const std::string& extensions, std::string& value) {
+    const float browse = ImGui::GetFrameHeight() * 1.15f;
+    ImGui::SetNextItemWidth(-browse - ui::Em(0.3f));
+    bool changed = ui::TextField("##file", value, "None");
+    if (!value.empty() && ImGui::BeginItemTooltip()) {
+        const auto& picture = editor.previews.Get(FromUtf8(value));
+        if (picture.texture) {
+            const float  side = ui::Em(9);
+            const ImVec2 at   = ImGui::GetCursorScreenPos();
+            DrawFitted(ImGui::GetWindowDrawList(), picture.texture, picture.width, picture.height,
+                       at, {at.x + side, at.y + side});
+            ImGui::Dummy({side, side});
+        }
+        ImGui::TextUnformatted(value.c_str());
+        ImGui::EndTooltip();
+    }
+    if (ImGui::BeginDragDropTarget()) {
+        const auto* payload = ImGui::GetDragDropPayload();
+        if (payload && payload->IsDataType(kDragAsset)) {
+            const std::string path = static_cast<const char*>(payload->Data);
+            if (HasExtension(extensions, FromUtf8(path)) &&
+                ImGui::AcceptDragDropPayload(kDragAsset))
+                value = path, changed = true;
+        }
+        ImGui::EndDragDropTarget();
+    }
+    ImGui::SameLine(0, ui::Em(0.3f));
+    if (ui::IconButton("##browse", ui::Icon::Folder, "Choose a file of the project")) {
+        const auto picked = PickFiles("Choose a file", {"Files", extensions}, "assets");
+        if (!picked.empty()) {
+            std::error_code ec;
+            const fs::path  inside = fs::relative(picked[0], fs::current_path(), ec);
+            if (ec || inside.empty() || *inside.begin() == "..") {
+                SE_LOG_ERROR("{} is outside the project: import it in the Content Browser first",
+                             ToUtf8(picked[0]));
+            } else {
+                value = ToUtf8(inside), changed = true;
+            }
+        }
+    }
+    return changed;
+}
 
 // All of them, or the one named.
 static bool Fields(Editor& editor, const se::ComponentType& type, void* component,

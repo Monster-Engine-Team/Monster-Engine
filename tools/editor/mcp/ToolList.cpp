@@ -86,6 +86,16 @@ const std::vector<ToolInfo>& Tools() {
             "path": {"type": "string", "description": "From the project's folder: assets/scenes/level.mstscene. For save: the open file if left out"},
             "discard": {"type": "boolean", "description": "For new and open: lose the changes that are not saved. Ask the user first"})",
          "action", false, true},
+        {"animation_graph", "Animation graph",
+         "Opens an .animgraph in the Animation panel, where its figure plays it, sets the values "
+         "the "
+         "game would set, and tells the state each state machine is in. The file is JSON: "
+         "engine_docs docs/systems/Animation.md. Write it with write_file, look with screenshot "
+         "of the window.",
+         R"("path": {"type": "string", "description": "From the project's folder; the open graph if left out"},
+            "values": {"type": "object", "description": "By name: {\"speed\": 2.5, \"jump\": true}"},
+            "states_of": {"type": "integer", "description": "The id of a state machine to show the states of; 0 for the graph"},
+            "discard": {"type": "boolean", "description": "Lose the changes of the open graph that are not saved. Ask the user first"})"},
         {"undo", "Undo or redo", "Takes back the last changes to the scene, or redoes them.",
          R"("steps": {"type": "integer"}, "redo": {"type": "boolean"})"},
         {"play", "Play",

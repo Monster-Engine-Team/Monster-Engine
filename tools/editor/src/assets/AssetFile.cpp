@@ -12,6 +12,7 @@
 #include "Platform.h"
 #include "engine/animation/AnimationLoader.h"
 #include "engine/animation/SkinnedModelLoader.h"
+#include "engine/animation/graph/GraphAsset.h"
 #include "engine/assets/MaterialAssetSerializer.h"
 #include "engine/audio/Audio.h"
 #include "engine/ui/ImGuiTheme.h"
@@ -255,6 +256,8 @@ AssetLook LookOf(const fs::path& path, bool folder) {
     if (OneOf(e, {".fbx", ".gltf", ".glb", ".obj"}))
         return {ui::Icon::Model, se::theme::AxisZ, "Model"};
     if (OneOf(e, {".mstmat"})) return {ui::Icon::Material, se::theme::AxisY, "Material"};
+    if (OneOf(e, {se::anim::GraphAsset::kExtension}))
+        return {ui::Icon::Person, se::theme::Hex(0xf78c6c), "Animation graph"};
     if (OneOf(e, {".png", ".jpg", ".jpeg", ".tga", ".hdr", ".psd", ".exr", ".bmp", ".ktx", ".dds"}))
         return {ui::Icon::Image, se::theme::Hex(0xc792ea), "Image"};
     if (OneOf(e, {".wav", ".ogg", ".mp3", ".flac"}))
@@ -287,6 +290,18 @@ AssetFile ReadAsset(const fs::path& path, int longest) {
             const auto bytes = Bytes(path);
             out.facts.push_back(
                 {"Entities", Count(CountOf({bytes.begin(), bytes.end()}, "\"components\""))});
+        } else if (OneOf(e, {se::anim::GraphAsset::kExtension})) {
+            se::anim::GraphAsset graph;
+            std::string          error;
+            if (!se::anim::GraphAsset::Load(path, graph, &error)) {
+                out.facts.push_back({"Cannot be read", error});
+                return out;
+            }
+            if (!graph.model.empty()) out.facts.push_back({"Shown on", graph.model});
+            out.facts.push_back({"Nodes", Count(graph.nodes.size())});
+            std::string names;
+            for (const auto& p : graph.parameters) names += (names.empty() ? "" : ", ") + p.name;
+            if (!names.empty()) out.facts.push_back({"Parameters", names});
         } else if (LookOf(path, false).icon == ui::Icon::Code) {
             Words(out, path);
         }
