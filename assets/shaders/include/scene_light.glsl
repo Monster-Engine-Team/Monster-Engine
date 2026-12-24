@@ -396,6 +396,9 @@ bool ssrMarch(vec3 from, vec3 r, float grain, out float hit, out float gap, out 
     return false;
 }
 
+#ifdef SE_FEW_TEXTURES
+vec4 screenReflection(vec3 worldPos, vec3 n, vec3 r, float perceptualRoughness) { return vec4(0.0); }
+#else
 // The colour a point of the world had on the screen in the last frame, and how far to trust it
 // (it fades out towards the screen's edges).
 bool ssrHistory(vec3 p, float spread, out vec3 seen, out float trust) {
@@ -456,6 +459,7 @@ vec4 screenReflection(vec3 worldPos, vec3 n, vec3 r, float perceptualRoughness) 
     }
     return vec4(min(seen, vec3(16.0)), trust);
 }
+#endif
 // The indirect light of a surface. `skyDiffuse` and `skySpecular` are what the sky gives it (the
 // environment map, as if nothing stood between). Where a probe volume covers the point, the
 // probes' light takes the diffuse part's place and the sky's reflection is cut down to how open

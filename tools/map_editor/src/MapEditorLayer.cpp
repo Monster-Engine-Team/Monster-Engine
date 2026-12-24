@@ -5,6 +5,7 @@
 #include <glad/glad.h>
 #include <ImGuizmo.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include "commands/EntityCommands.h"
 #include "engine/Application.h"
@@ -77,8 +78,8 @@ void MapEditorLayer::OnRender() {
     auto& scene = context_->GetScene();
     
     renderer.BeginFrame();
-    renderer.RenderGrid(camera);
     renderer.RenderScene(camera, scene);
+    renderer.RenderGrid(camera);
     renderer.RenderColliderDebug(camera, scene);
     renderer.EndFrame();
 }
@@ -152,6 +153,20 @@ void MapEditorLayer::SetupDockspace() {
     ImGui::PopStyleVar(3);
     
     ImGuiID dockspaceId = ImGui::GetID("MapEditorDockSpace");
+    if (!ImGui::DockBuilderGetNode(dockspaceId)) {
+        // The layout of the first run; after that it is the user's.
+        ImGui::DockBuilderAddNode(dockspaceId, ImGuiDockNodeFlags_DockSpace);
+        ImGui::DockBuilderSetNodeSize(dockspaceId, viewport->Size);
+        ImGuiID center = dockspaceId;
+        ImGuiID left   = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.18f, nullptr, &center);
+        ImGuiID right  = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.28f, nullptr, &center);
+        ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.06f, nullptr, &center);
+        ImGui::DockBuilderDockWindow("Hierarchy", left);
+        ImGui::DockBuilderDockWindow("Properties", right);
+        ImGui::DockBuilderDockWindow("Status Bar", bottom);
+        ImGui::DockBuilderDockWindow("Viewport", center);
+        ImGui::DockBuilderFinish(dockspaceId);
+    }
     ImGui::DockSpace(dockspaceId, ImVec2(0.0f, 0.0f), dockspaceFlags);
 }
 

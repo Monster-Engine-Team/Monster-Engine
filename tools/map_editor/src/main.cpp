@@ -24,6 +24,7 @@ int main(int argc, char** argv) {
         spec.Resizable      = true;
         spec.StartMaximized = false;
         spec.EnableImGui    = true;
+        spec.CloseOnEscape  = false;
 
         se::Application app(spec);
 

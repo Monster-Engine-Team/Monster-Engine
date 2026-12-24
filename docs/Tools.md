@@ -13,7 +13,7 @@ The other three editors take `--project <folder>` to work in a [project](core/Pr
 | `monster_player` | Nothing: it is the program of a built game. | |
 | `monster_mcp` | What the editor does, for an [MCP client](Mcp.md). | |
 | `map_editor` | Levels: place meshes and models, materials, colliders, sun, player start. | `.mstmap`, `.mstmat` |
-| `ui_editor` | RmlUi screens. | `.rml`, `.rcss` |
+| `ui_editor` | RmlUi screens: a `.rml` and the `.rcss` of the same name beside it. `ui_editor menu.rml` opens one. | `.rml`, `.rcss` |
 | `animation_editor` | Animator assets: states, clips, transitions. | `.json` |
 | `se_lod_tool` | Prints the LOD levels of a model, writes them as `.obj`. Not built by default. | see [Level of detail](renderer/LevelOfDetail.md) |
 

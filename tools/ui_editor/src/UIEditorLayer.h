@@ -1,6 +1,8 @@
 #pragma once
 
+#include <functional>
 #include <memory>
+#include <string>
 
 #include "core/UIEditorContext.h"
 #include "ui/WidgetPalettePanel.h"
@@ -17,6 +19,8 @@ namespace ued {
 class UIEditorLayer : public se::Layer {
 public:
     UIEditorLayer();
+
+    static inline std::string startFile;  // opened at the start
     ~UIEditorLayer() override;
 
     void OnAttach() override;
@@ -27,7 +31,17 @@ public:
 
 private:
     void SetupDockspace();
+    void DefaultLayout(unsigned dockspace);
     void MainMenuBar();
+    void Shortcuts();
+    void Questions();
+
+    void Open(const std::string& file);
+    void Save(std::function<void()> then = nullptr);
+    void SaveAs(std::function<void()> then = nullptr);
+    void AskToOpen();
+    // Does it, after asking what to do with unsaved changes.
+    void IfSaved(std::function<void()> then);
     
     se::Scope<UIEditorContext> context_;
     
@@ -47,6 +61,9 @@ private:
     bool showPreviewWindow_ = true;
     
     FileDialogManager fileDialogs_;
+    
+    std::string           error_;    // shown until the user closes it
+    std::function<void()> waiting_;  // for the answer about unsaved changes
 };
 
 }  // namespace ued

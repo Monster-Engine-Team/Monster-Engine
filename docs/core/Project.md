@@ -21,7 +21,7 @@ MyGame/
 }
 ```
 
-`startScene` may be empty. Do not commit `saved/`: `Create` writes a `.gitignore` for it.
+`startScene` may be empty. Do not commit `saved/` and `.vscode/`: `Create` writes a `.gitignore` for them.
 
 ## Open
 

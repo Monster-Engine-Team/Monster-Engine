@@ -46,7 +46,17 @@ monster_game(MyGame ${SOURCES})
 
 The name is the project's. In the editor: *Compile game code* (Ctrl+B). Errors go to the Console, and the code that was loaded stays.
 
-By hand or in an IDE, pass the engine's SDK folder, `sdk/` in its DLL build:
+## Write it in VS Code
+
+Double-click a *Game code* component in the Inspector: its class opens. *Tools > Open the code project* opens the whole project, a double-click in the Content Browser one file.
+
+The editor writes `.vscode/` in the project, so completion and *Go to definition* work without a setup. VS Code needs its C/C++ extension (it offers it), and asks once whether you trust the folder. Those files name folders of your computer: do not commit them. To keep your own version of one, delete its first line.
+
+*Tools > Code editor* takes another program.
+
+## Build by hand
+
+Pass the engine's SDK folder, `sdk/` in its DLL build:
 
 ```powershell
 cmake -S . -B saved/build -G "Visual Studio 17 2022" -A x64 -T v143,version=14.44 -DMONSTER_ENGINE=C:/Monster-Engine/build/dll/sdk

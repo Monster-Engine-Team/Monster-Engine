@@ -18,10 +18,10 @@ The editor opens and compiles the game code. Press *Play* at the top, or Ctrl+P,
 | Viewport | The scene. Click to select, drag the arrows to move. |
 | UI | The game's menus and HUD. |
 | Inspector | The components of the selected entity, or a preview of the selected file. |
-| Content Browser | The project's files, in `assets/`, each with its picture. |
+| Content Browser | The project's files, each with its picture: `assets/` and the code in `src/`. |
 | Console | Messages, errors and commands. |
 
-*Layout > Default* puts the panels back in place.
+Drag a panel's tab to move it, out of the window too (a second monitor, for example). *Layout > Default* puts the panels back in place.
 
 # Edit a scene
 
@@ -32,12 +32,18 @@ The editor opens and compiles the game code. Press *Play* at the top, or Ctrl+P,
 
 To use a model, press *Import* in the **Content Browser** and drag the file into the **Viewport**. Click a file to see it in the **Inspector**: turn a model, play an animation or a sound.
 
+## The game's camera
+
+The entity tagged *Game camera* in the **Hierarchy** is what the player sees. To place it, fly to where it should be, select it and press Ctrl+Shift+F. *Perspective > Look through the game's camera* shows its picture.
+
 > What you change while the game plays is lost on Stop. Stop first, then edit.
 
 ## Keys
 
 | Right mouse + W A S D | Fly. Shift is faster. |
+| Middle mouse, wheel | Pan, zoom |
 | F | Look at the selected entity |
+| Ctrl+Shift+F | Move the selected entity to the view |
 | Q W E R | Select, move, rotate, scale |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+D, Del | Duplicate, delete |
@@ -65,11 +71,13 @@ SE_GAME_MODULE(registry) {
 }
 ```
 
-1. Change the code in any editor or IDE, and save.
+1. *Tools > Open the code project* opens it in **VS Code**, ready to complete the engine's names. Change the code, and save.
 2. Press *Compile game code*, or Ctrl+B. The editor stays open and loads the new code.
 3. Select an entity, *Add component*, **Spin**. Play.
 
 Errors go to the **Console**, and the code that was loaded stays.
+
+To go to the code of a component, double-click its name in the **Inspector**. Another editor or IDE: *Tools > Code editor*.
 
 # Game interface
 

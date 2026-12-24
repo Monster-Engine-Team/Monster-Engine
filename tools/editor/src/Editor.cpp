@@ -21,6 +21,7 @@ se::Entity Editor::Create(const std::string& name, const std::string& component,
     const float half = mesh.empty() || mesh == "Plane" ? 0.0f : mesh == "Capsule" ? 1.0f : 0.5f;
     at.SetPosition(glm::round(newEntityAt * 2.0f) * 0.5f + se::Vector3(0.0f, half, 0.0f));
     if (component == "DirectionalLight") at.SetRotation({50, 30, 0});
+    if (component == "Camera") PlaceInWorld(entity, view, true, true, false);
     if (const auto* type = se::ComponentRegistry::Get().Find(component)) {
         void* made = type->add(entity, {});
         if (!mesh.empty()) static_cast<se::MeshRenderComponent*>(made)->Mesh = mesh;

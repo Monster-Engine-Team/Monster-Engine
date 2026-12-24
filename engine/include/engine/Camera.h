@@ -65,6 +65,12 @@ class Camera {
 
     // The nearest and the furthest that is drawn, m (0.1 and 100 unless set).
     void SetClip(float nearPlane, float farPlane) { near_ = nearPlane, far_ = farPlane; }
+    float GetNear() const {
+        return near_;
+    }
+    float GetFar() const {
+        return far_;
+    }
     void SetZoom(float zoom) {
         fov_ = glm::clamp(zoom, 1.0f, 90.0f);
     }

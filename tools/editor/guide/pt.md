@@ -17,11 +17,11 @@ O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctr
 | Hierarchy | As entidades da cena. Arraste uma sobre outra para torná-la filha. |
 | Viewport | A cena. Clique para selecionar, arraste as setas para mover. |
 | UI | Os menus e o HUD do jogo. |
-| Inspector | Os componentes da entidade selecionada, ou uma pr�via do arquivo selecionado. |
-| Content Browser | Os arquivos do projeto, em `assets/`, cada um com sua imagem. |
+| Inspector | Os componentes da entidade selecionada, ou uma prévia do arquivo selecionado. |
+| Content Browser | Os arquivos do projeto, cada um com sua imagem: `assets/` e o código em `src/`. |
 | Console | Mensagens, erros e comandos. |
 
-*Layout > Default* põe os painéis de volta no lugar.
+Arraste a aba de um painel para movê-lo, inclusive para fora da janela (um segundo monitor, por exemplo). *Layout > Default* põe os painéis de volta no lugar.
 
 # Editar uma cena
 
@@ -30,14 +30,20 @@ O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctr
 3. Mude os valores no **Inspector**. *Add component* dá a ele mais funções.
 4. Salve com Ctrl+S.
 
-Para usar um modelo, clique em *Import* no **Content Browser** e arraste o arquivo para a **Viewport**. Clique em um arquivo para v�-lo no **Inspector**: gire um modelo, toque uma anima��o ou um som.
+Para usar um modelo, clique em *Import* no **Content Browser** e arraste o arquivo para a **Viewport**. Clique em um arquivo para vê-lo no **Inspector**: gire um modelo, toque uma animação ou um som.
+
+## A câmera do jogo
+
+A entidade marcada *Game camera* na **Hierarchy** é o que o jogador vê. Para posicioná-la, voe até o lugar, selecione a câmera e aperte Ctrl+Shift+F. *Perspective > Look through the game's camera* mostra a imagem dela.
 
 > O que você muda com o jogo rodando se perde ao parar. Pare primeiro, depois edite.
 
 ## Teclas
 
 | Botão direito + W A S D | Voar. Com Shift é mais rápido. |
+| Botão do meio, roda | Deslizar, aproximar |
 | F | Olhar para a entidade selecionada |
+| Ctrl+Shift+F | Mover a entidade selecionada para a vista |
 | Q W E R | Selecionar, mover, girar, escalar |
 | Ctrl+Z, Ctrl+Y | Desfazer, refazer |
 | Ctrl+D, Del | Duplicar, apagar |
@@ -65,11 +71,13 @@ SE_GAME_MODULE(registry) {
 }
 ```
 
-1. Mude o código em qualquer editor ou IDE e salve.
+1. *Tools > Open the code project* abre o código no **VS Code**, pronto para completar os nomes da engine. Mude o código e salve.
 2. Clique em *Compile game code*, ou use Ctrl+B. O editor continua aberto e carrega o código novo.
 3. Selecione uma entidade, *Add component*, **Spin**. Rode.
 
 Os erros vão para o **Console**, e o código que estava carregado continua.
+
+Para ir ao código de um componente, dê um duplo clique no nome dele no **Inspector**. Outro editor ou IDE: *Tools > Code editor*.
 
 # Interface do jogo
 

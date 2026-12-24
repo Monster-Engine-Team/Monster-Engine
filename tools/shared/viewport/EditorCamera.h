@@ -16,6 +16,9 @@ using se::Matrix4;
 
 class EditorCamera {
    public:
+    // What is drawn, m. Far costs no depth precision to speak of: near sets it.
+    static constexpr float kNear = 0.1f, kFar = 10000.0f;
+
     EditorCamera();
 
     void Update(float deltaTime);

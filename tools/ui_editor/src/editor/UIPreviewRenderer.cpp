@@ -1,10 +1,10 @@
 #include "UIPreviewRenderer.h"
 
-#include <sstream>
+#include <algorithm>
+#include <filesystem>
 
 #include "engine/Log.h"
 #include "engine/core/Project.h"
-#include "core/UIWidgetTree.h"
 
 namespace ued {
 
@@ -157,18 +157,13 @@ void UIPreviewRenderer::ResizeFramebuffer(int width, int height) {
     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
 }
 
-void UIPreviewRenderer::UpdateFromWidgetTree(const UIWidgetTree& tree, const std::string& styleContent) {
+void UIPreviewRenderer::Update(const std::string& rml, const std::string& filepath) {
     if (!initialized_ || !context_) return;
     
-    std::string rmlContent = tree.GenerateRml();
-    
     // Only update if content changed
-    if (rmlContent == lastRmlContent_ && styleContent == lastStyleContent_) {
-        return;
-    }
-    
-    lastRmlContent_ = rmlContent;
-    lastStyleContent_ = styleContent;
+    if (rml == lastRml_ && filepath == lastPath_) return;
+    lastRml_  = rml;
+    lastPath_ = filepath;
     
     // Close existing document
     if (document_) {
@@ -177,7 +172,10 @@ void UIPreviewRenderer::UpdateFromWidgetTree(const UIWidgetTree& tree, const std
     }
     
     // Load the new document from string
-    document_ = context_->LoadDocumentFromMemory(rmlContent);
+    // (With its place on the disk, for the images and sheets it names. RmlUi writes "C|" for "C:".)
+    std::string place = filepath.empty() ? "" : std::filesystem::absolute(filepath).generic_string();
+    std::replace(place.begin(), place.end(), ':', '|');
+    document_ = context_->LoadDocumentFromMemory(rml, place.empty() ? "[preview]" : place);
     if (document_) {
         document_->Show();
     }

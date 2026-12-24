@@ -93,8 +93,8 @@ void CanvasPanel::RenderWidgetOverlay(UIEditorContext& ctx) {
 void CanvasPanel::RenderWidgetBoundsRecursive(const UIWidgetNode* node, ImVec2 offset, UIEditorContext& ctx, int& yOffset) {
     if (!node) return;
     
-    // Skip root body element for rendering overlay
-    if (node->type != "body") {
+    // Only elements, and not the body itself
+    if (node->parent && !node->IsText() && !node->IsRaw()) {
         ImVec2 pos = ImVec2(offset.x + 10, offset.y + 10 + yOffset);
         ImVec2 size = ImVec2(canvasSize_.x - 20, 30);
         
@@ -117,7 +117,7 @@ void CanvasPanel::RenderWidgetBoundsRecursive(const UIWidgetNode* node, ImVec2 o
         
         // Draw label
         std::string label = "<" + node->type + ">";
-        if (!node->id.empty() && node->id != "root") {
+        if (!node->id.empty()) {
             label += " #" + node->id;
         }
         drawList->AddText(ImVec2(pos.x + 5, pos.y + 7), IM_COL32(200, 200, 200, isSelected ? 255 : 150), label.c_str());

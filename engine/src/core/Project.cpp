@@ -161,7 +161,7 @@ bool Project::Create(const fs::path& dir, const ProjectInfo& info, std::string* 
     if (!Write(dir / (info.name + kExtension), written, error)) return false;
 
     if (!fs::exists(dir / ".gitignore", ec))
-        std::ofstream(dir / ".gitignore", std::ios::binary) << "build/\nsaved/\n";
+        std::ofstream(dir / ".gitignore", std::ios::binary) << ".vscode/\nbuild/\nsaved/\n";
     return true;
 }
 

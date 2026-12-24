@@ -22,26 +22,4 @@ target_link_libraries(ssgi_test
 )
 se_copy_engine_dlls(ssgi_test)
 
-set(ASSETS_SOURCE_DIR "${CMAKE_SOURCE_DIR}/assets")
-
-if (EXISTS "${ASSETS_SOURCE_DIR}")
-    file(GLOB_RECURSE SHADER_FILES
-            "${ASSETS_SOURCE_DIR}/shaders/*.vert"
-            "${ASSETS_SOURCE_DIR}/shaders/*.frag"
-    )
-
-    add_custom_target(copy_ssgi_test_assets ALL DEPENDS ${SHADER_FILES})
-
-    add_custom_command(
-            TARGET copy_ssgi_test_assets
-            COMMAND ${CMAKE_COMMAND} -E echo "Assets changed, copying to binary dir..."
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/assets"
-            COMMAND ${CMAKE_COMMAND} -E copy_directory "${ASSETS_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/assets"
-            COMMENT "Copying assets directory"
-            VERBATIM
-    )
-
-    add_dependencies(ssgi_test copy_ssgi_test_assets)
-else ()
-    message(WARNING "Assets dir not found: ${ASSETS_SOURCE_DIR}")
-endif ()
+se_copy_assets(ssgi_test ${CMAKE_SOURCE_DIR}/assets)

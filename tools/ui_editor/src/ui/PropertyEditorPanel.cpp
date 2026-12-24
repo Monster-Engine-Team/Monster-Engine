@@ -1,21 +1,11 @@
 #include "PropertyEditorPanel.h"
 
 #include <cstdio>
-#include <cstring>
 #include <set>
 #include <string>
 
+#include "InputText.h"
 #include "core/UIEditorContext.h"
-
-namespace {
-// Cross-platform safe strncpy
-inline void SafeStrncpy(char* dest, const char* src, size_t destSize) {
-    if (destSize > 0) {
-        std::strncpy(dest, src, destSize - 1);
-        dest[destSize - 1] = '\0';
-    }
-}
-}  // namespace
 
 namespace ued {
 
@@ -32,16 +22,22 @@ void PropertyEditorPanel::Render(UIEditorContext& ctx) {
         return;
     }
     
+    if (selected->IsText() || selected->IsRaw()) {
+        ImGui::TextUnformatted(selected->IsText() ? "Text" : "Comment");
+        ImGui::PushID(selected->uid);
+        if (InputTextBox("##text", selected->textContent, ImVec2(-1, 120))) ctx.GetDocument().SetDirty();
+        ImGui::PopID();
+        ImGui::End();
+        return;
+    }
+    
+    ImGui::PushID(selected->uid);
     ImGui::Text("Widget: %s", selected->type.c_str());
     ImGui::Separator();
     
     if (ImGui::CollapsingHeader("Identity", ImGuiTreeNodeFlags_DefaultOpen)) {
         // ID
-        SafeStrncpy(idBuffer_, selected->id.c_str(), sizeof(idBuffer_));
-        if (ImGui::InputText("ID", idBuffer_, sizeof(idBuffer_))) {
-            selected->id = idBuffer_;
-            ctx.GetDocument().SetDirty();
-        }
+        if (InputText("ID", selected->id)) ctx.GetDocument().SetDirty();
         
         // Type (read-only)
         ImGui::Text("Type: %s", selected->type.c_str());
@@ -58,17 +54,14 @@ void PropertyEditorPanel::Render(UIEditorContext& ctx) {
     if (ImGui::CollapsingHeader("Inline Styles", ImGuiTreeNodeFlags_DefaultOpen)) {
         RenderStyleEditor(ctx, selected);
     }
+    ImGui::PopID();
     
     ImGui::End();
 }
 
 void PropertyEditorPanel::RenderAttributeEditor(UIEditorContext& ctx, UIWidgetNode* node) {
     // Text content
-    SafeStrncpy(textBuffer_, node->textContent.c_str(), sizeof(textBuffer_));
-    if (ImGui::InputTextMultiline("Text", textBuffer_, sizeof(textBuffer_), ImVec2(-1, 60))) {
-        node->textContent = textBuffer_;
-        ctx.GetDocument().SetDirty();
-    }
+    if (InputTextBox("Text", node->textContent, ImVec2(-1, 60))) ctx.GetDocument().SetDirty();
     
     // Class attribute
     std::string classValue;
@@ -78,18 +71,17 @@ void PropertyEditorPanel::RenderAttributeEditor(UIEditorContext& ctx, UIWidgetNo
             break;
         }
     }
-    SafeStrncpy(classBuffer_, classValue.c_str(), sizeof(classBuffer_));
-    if (ImGui::InputText("Class", classBuffer_, sizeof(classBuffer_))) {
+    if (InputText("Class", classValue)) {
         bool found = false;
         for (auto& [key, value] : node->attributes) {
             if (key == "class") {
-                value = classBuffer_;
+                value = classValue;
                 found = true;
                 break;
             }
         }
-        if (!found && strlen(classBuffer_) > 0) {
-            node->attributes.push_back({"class", classBuffer_});
+        if (!found && !classValue.empty()) {
+            node->attributes.push_back({"class", classValue});
         }
         ctx.GetDocument().SetDirty();
     }
@@ -105,21 +97,11 @@ void PropertyEditorPanel::RenderAttributeEditor(UIEditorContext& ctx, UIWidgetNo
         
         ImGui::PushID(i);
         
-        char keyBuf[64], valBuf[256];
-        SafeStrncpy(keyBuf, key.c_str(), sizeof(keyBuf));
-        SafeStrncpy(valBuf, value.c_str(), sizeof(valBuf));
-        
         ImGui::SetNextItemWidth(80);
-        if (ImGui::InputText("##key", keyBuf, sizeof(keyBuf))) {
-            key = keyBuf;
-            ctx.GetDocument().SetDirty();
-        }
+        if (InputText("##key", key)) ctx.GetDocument().SetDirty();
         ImGui::SameLine();
         ImGui::SetNextItemWidth(120);
-        if (ImGui::InputText("##val", valBuf, sizeof(valBuf))) {
-            value = valBuf;
-            ctx.GetDocument().SetDirty();
-        }
+        if (InputText("##val", value)) ctx.GetDocument().SetDirty();
         ImGui::SameLine();
         if (ImGui::SmallButton("X")) {
             toDelete = i;
@@ -151,10 +133,19 @@ static bool IsSizeProperty_(const std::string& prop) {
         "width", "height", "min-width", "min-height", "max-width", "max-height",
         "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
-        "border", "border-width", "border-radius", "font-size", "line-height",
+        "border-width", "border-radius", "font-size",
         "top", "right", "bottom", "left"
     };
     return sizePropSet.find(prop) != sizePropSet.end();
+}
+
+// "50%" is 50 and "%"; a bare number is in px. False for "auto", "0 10px".
+static bool ReadSize_(const std::string& value, float& number, std::string& unit) {
+    char       rest[16] = "";
+    const int  read     = std::sscanf(value.c_str(), "%f%15s", &number, rest);
+    if (read < 1 || value.find(' ') != std::string::npos) return false;
+    unit = read == 2 ? rest : "px";
+    return true;
 }
 
 // Parse hex color to float array
@@ -201,6 +192,7 @@ void PropertyEditorPanel::RenderStyleEditor(UIEditorContext& ctx, UIWidgetNode* 
         ImGui::SameLine();
         
         // Different editors based on property type
+        std::string unit;
         if (IsColorProperty_(prop)) {
             // Color picker
             float col[4] = {0.5f, 0.5f, 0.5f, 1.0f};
@@ -213,23 +205,17 @@ void PropertyEditorPanel::RenderStyleEditor(UIEditorContext& ctx, UIWidgetNode* 
             }
             ImGui::SameLine();
             ImGui::Text("%s", value.c_str());
-        } else if (IsSizeProperty_(prop)) {
-            // Numeric input with px suffix
-            float numVal = 0;
-            std::string strVal = value;
-            // Remove px suffix if present
-            if (strVal.length() > 2 && strVal.substr(strVal.length()-2) == "px") {
-                strVal = strVal.substr(0, strVal.length()-2);
-            }
-            try { numVal = std::stof(strVal); } catch(...) {}
-            
+        } else if (float numVal = 0; IsSizeProperty_(prop) && ReadSize_(value, numVal, unit)) {
+            // A number, in its own unit
             ImGui::SetNextItemWidth(80);
-            if (ImGui::DragFloat("##size", &numVal, 1.0f, 0.0f, 2000.0f, "%.0f")) {
-                value = std::to_string((int)numVal);  // Store without px, formatter will add it
+            if (ImGui::DragFloat("##size", &numVal, 1.0f, 0.0f, 2000.0f, "%.4g")) {
+                char text[32];
+                snprintf(text, sizeof(text), "%.4g", numVal);
+                value = text + unit;
                 ctx.GetDocument().SetDirty();
             }
             ImGui::SameLine();
-            ImGui::TextDisabled("px");
+            ImGui::TextDisabled("%s", unit.c_str());
         } else if (prop == "display") {
             // Dropdown for display
             static const char* displayOpts[] = { "block", "inline", "inline-block", "flex", "none" };
@@ -244,13 +230,8 @@ void PropertyEditorPanel::RenderStyleEditor(UIEditorContext& ctx, UIWidgetNode* 
             }
         } else {
             // Default text input
-            char valBuf[128];
-            SafeStrncpy(valBuf, value.c_str(), sizeof(valBuf));
             ImGui::SetNextItemWidth(100);
-            if (ImGui::InputText("##val", valBuf, sizeof(valBuf))) {
-                value = valBuf;
-                ctx.GetDocument().SetDirty();
-            }
+            if (InputText("##val", value)) ctx.GetDocument().SetDirty();
         }
         
         ImGui::SameLine();

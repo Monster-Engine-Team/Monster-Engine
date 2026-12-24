@@ -38,12 +38,12 @@ The editor alone: `monster_editor --project <folder>`. Two projects can be open 
 | Viewport | The scene. Click to select, drag the arrows, drop models from the Content Browser. |
 | UI | The game's menus and HUD, on a screen of any size: [Game interface](systems/GameUI.md). |
 | Inspector | The selected entity's components. **Game code** marks the project's own. With a file selected: its [preview](#assets) and facts. |
-| Content Browser | The project's `assets/`, with a [picture of each file](#assets). Double-click a scene to open it. Delete sends files to the recycle bin. |
+| Content Browser | The project's `assets/` and `src/`, with a [picture of each file](#assets). Double-click a scene to open it, code to open it [in VS Code](GameCode.md#write-it-in-vs-code). Delete sends files to the recycle bin. |
 | Console | Log, compiler output, [console commands](core/Console.md). |
 
 Windows, menus and inspectors of your own: [Extend the editor](EditorExtensions.md). Let an MCP client work in it: [MCP server](Mcp.md).
 
-Drag a tab to move a panel. The *Layout* menu puts the panels back, saves where they are under a name, and loads it again in any project.
+Drag a tab to move a panel, out of the window too: it gets a window of its own, for a second monitor. The *Layout* menu puts the panels back, saves where they are under a name, and loads it again in any project.
 
 ## Assets
 
@@ -67,8 +67,10 @@ The pictures are kept in the project's `saved/cache/preview/`, and made again wh
 | Key | Does |
 |-----|------|
 | Right mouse + W A S D, Q E | Fly; Shift is faster, the wheel sets the speed |
-| Middle mouse, wheel | Pan, zoom |
+| Middle mouse, wheel | Pan, zoom. A drag goes on outside the viewport until the button is released |
 | F | Look at the selected entity |
+| Ctrl+Shift+F | Move the selected entity to where the view is |
+| Up, down | In the Hierarchy: the entity above, below |
 | Q W E R | Select, move, rotate, scale |
 | X | World or local axes |
 | Ctrl+S, Ctrl+O, Ctrl+N | Save, open, new scene |
@@ -79,6 +81,21 @@ The pictures are kept in the project's `saved/cache/preview/`, and made again wh
 | Ctrl+P, Esc | Play, stop |
 | Ctrl+B | Compile the game code |
 | F1 | The getting started guide |
+
+## The viewport's camera
+
+Its menu, *Perspective*, has the field of view, the speed, and what is drawn: *Draw from* and *Draw up to*, in meters. Surfaces that flicker far away want a larger *Draw from*.
+
+The grid is on the ground and has no end. Its cells grow with the distance: 1 m, 10 m, 100 m...
+
+## The game's camera
+
+An entity with a `Camera` component: the first active one, tagged *Game camera* in the Hierarchy. To place it:
+
+- *Look through the game's camera*, in the *Perspective* menu, shows what the game will show.
+- Fly to the place, select the camera and press Ctrl+Shift+F.
+
+A `PlayerController` moves that camera behind its pawn, with the lens it has. *No camera* above the viewport means that the game has nothing to look through; click it to add one.
 
 ## Play
 

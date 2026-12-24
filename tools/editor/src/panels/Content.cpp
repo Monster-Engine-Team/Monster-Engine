@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "../CodeEditor.h"
 #include "Panels.h"
 #include "engine/Log.h"
 #include "engine/core/Project.h"
@@ -225,6 +226,8 @@ void ContentPanel::Open(Editor& editor, const Item& item) {
         Go(item.path);
     } else if (const auto look = LookOf(item.path, false); look.icon == ui::Icon::Scene) {
         editor.openScene(item.path);
+    } else if (look.icon == ui::Icon::Code) {
+        OpenCode({item.path, 1});
     }
 }
 
@@ -359,7 +362,9 @@ void ContentPanel::Tile(Editor& editor, const Item& item, ImVec2 size, bool line
         ImGui::EndDragDropSource();
     }
     if (ImGui::BeginPopupContextItem("##menu")) {
-        if (ImGui::MenuItem("Open", nullptr, false, item.folder || look.icon == ui::Icon::Scene))
+        if (ImGui::MenuItem(
+                "Open", nullptr, false,
+                item.folder || look.icon == ui::Icon::Scene || look.icon == ui::Icon::Code))
             open = true;
         if (ImGui::MenuItem("Show in Explorer")) ShowInFolder(item.path);
         if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(ToUtf8(item.path).c_str());
@@ -432,7 +437,9 @@ void ContentPanel::Popups(Editor& editor) {
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", {ui::Em(7), 0})) ImGui::CloseCurrentPopup();
-        ImGui::TextDisabled("Scenes that use the file by its old name will not find it.");
+        ImGui::TextDisabled(*target_.begin() == "src"
+                                ? "Files that include it by its old name will not find it."
+                                : "Scenes that use the file by its old name will not find it.");
         ImGui::EndPopup();
     }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
@@ -611,6 +618,7 @@ void ContentPanel::Draw(Editor& editor) {
                                 ImVec2(ImGui::GetStyle().ItemSpacing.x, 0));
             const bool reveal = reveal_;
             Tree("assets");
+            if (std::error_code ec; fs::is_directory("src", ec)) Tree("src");
             if (reveal) reveal_ = false;
             ImGui::PopStyleVar(2);
         }

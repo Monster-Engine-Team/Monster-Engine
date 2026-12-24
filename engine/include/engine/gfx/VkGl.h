@@ -19,6 +19,11 @@ bool Install(GLFWwindow* window);
 bool Active();
 // glfwSwapBuffers: the frame's picture to the window.
 void Present();
+// A texture (rows as GL draws them, bottom first) to a window beside the main one, made without a GL
+// context: a panel dragged out of the program. On the thread the windows were made on, before Present.
+void PresentTexture(GLFWwindow* window, unsigned texture);
+// Before such a window is destroyed.
+void ForgetWindow(GLFWwindow* window);
 // glfwSwapInterval.
 void SetSwapInterval(int interval);
 void Shutdown();
