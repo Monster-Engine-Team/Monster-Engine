@@ -76,6 +76,7 @@ void DepthOfFieldPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     shader_->setFloat("uFocus", focus_);
     shader_->setFloat("uRange", range_);
     shader_->setFloat("uMaxBlur", maxBlur_);
+    shader_->setFloat("uNearShare", nearShare_);
     End();
 }
 
@@ -105,6 +106,7 @@ void DepthOfFieldPass::RenderUI() {
     ImGui::SliderFloat("Focus (m)", &focus_, 0.3f, 60.0f);
     ImGui::SliderFloat("Sharp either side (m)", &range_, 0.0f, 10.0f);
     ImGui::SliderFloat("Widest blur (of the height)", &maxBlur_, 0.0f, 0.03f, "%.4f");
+    ImGui::SliderFloat("Share of it nearer than the focus", &nearShare_, 0.0f, 1.0f);
 }
 
 }  // namespace se

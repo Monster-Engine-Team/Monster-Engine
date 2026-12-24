@@ -443,7 +443,8 @@ class SceneRenderer {
     void SetStars(float light) { stars_ = light; }
     // A lens in focus `focus` m away, sharp `range` m either side, the rest a blur up to
     // `maxBlur` of the picture's height wide (0: none; a portrait lens 0.012). For filmed scenes.
-    void SetDepthOfField(float focus, float range, float maxBlur) { dofFocus_ = focus, dofRange_ = range, dofMaxBlur_ = maxBlur; }
+    // nearShare: how much of that blur what is nearer than the focus gets (a player's own body, kept clear in play).
+    void SetDepthOfField(float focus, float range, float maxBlur, float nearShare = 1.0f) { dofFocus_ = focus, dofRange_ = range, dofMaxBlur_ = maxBlur, dofNearShare_ = nearShare; }
     // What is behind glass bent by it (the distortion passes); off: seen straight through.
     void SetGlassRefraction(bool on) { glassRefraction_ = on; }
     // The sun's light through glass coloured and dimmed by it; off: the glass casts nothing.
@@ -833,7 +834,7 @@ class SceneRenderer {
     int      clusterFrom_ = 24;
     uint32_t clusterBuffer_ = 0;
     Vector4  clusterInfo_{0.0f};
-    float    dofFocus_ = 4.0f, dofRange_ = 1.0f, dofMaxBlur_ = 0.0f, motionShutter_ = 0.0f, motionKeepCentre_ = 0.0f;
+    float    dofFocus_ = 4.0f, dofRange_ = 1.0f, dofMaxBlur_ = 0.0f, dofNearShare_ = 1.0f, motionShutter_ = 0.0f, motionKeepCentre_ = 0.0f;
     UnderwaterSettings underwater_;
     Matrix4  lensPrevViewProj_{1.0f};
     bool     lensPrevValid_ = false;

@@ -65,9 +65,10 @@ public:
     float& Focus() { return focus_; }      // m to what is sharp
     float& Range() { return range_; }      // m either side of it that are sharp too
     float& MaxBlur() { return maxBlur_; }  // the widest disc, as a share of the picture's height
+    float& NearShare() { return nearShare_; }  // of that disc, for what is nearer than the focus (1: as a lens does)
 
 private:
-    float focus_ = 4.0f, range_ = 1.0f, maxBlur_ = 0.012f;
+    float focus_ = 4.0f, range_ = 1.0f, maxBlur_ = 0.012f, nearShare_ = 1.0f;
 };
 
 // The water the camera is in (all per metre: what a ray loses going through a metre of it).

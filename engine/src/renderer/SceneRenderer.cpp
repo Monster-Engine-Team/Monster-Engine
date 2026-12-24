@@ -1858,6 +1858,7 @@ void SceneRenderer::FinishFrame() {
                     focus->Focus()   = dofFocus_;
                     focus->Range()   = dofRange_;
                     focus->MaxBlur() = dofMaxBlur_;
+                    focus->NearShare() = dofNearShare_;
                 }
             }
             if (auto* smear = postProcessPipeline_->GetPass<MotionBlurPass>()) {
