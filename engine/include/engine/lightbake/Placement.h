@@ -18,6 +18,8 @@ struct PlacementAsk {
     bool split      = true;
     // Points with nothing near them are not asked about one by one. Off, to check that it changes nothing.
     bool quick      = true;
+    // Only the texels that have something standing on their surface, or on what they read: for who looks for walls.
+    bool nearOnly   = false;
 };
 
 // A point of the scene's surface.
