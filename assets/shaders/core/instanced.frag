@@ -15,6 +15,7 @@
 #include "../include/point_lights.glsl"
 #include "../include/scene_light.glsl"
 #include "../include/sun_shadow.glsl"
+#include "../include/unlit.glsl"
 
 // 0 keeps the floor under the indirect light; 1 removes it (night).
 uniform float uAmbientFloorCut;
@@ -204,6 +205,11 @@ void main() {
         material.emissive = vec4(pow(texture(uEmissiveMap, v_TexCoord).rgb, vec3(2.2)), 1.0);
     }
     
+#ifdef SE_UNLIT
+    color = vec4(unlitSurface(material.baseColor.rgb, normal, material.emissive.rgb), material.baseColor.a);
+    return;
+#endif
+
     material.reflectance = uReflectance > 0.0 ? uReflectance : 0.5;
     material.clearCoat = uClearCoat;
     material.clearCoatRoughness = uClearCoatRoughness;

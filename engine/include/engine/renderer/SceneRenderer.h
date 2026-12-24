@@ -710,6 +710,14 @@ class SceneRenderer {
     void SetDebugMode(int mode) { debugMode_ = mode; }
     int GetDebugMode() const { return debugMode_; }
 
+    // The picture without light, for runs that are not about how it looks: every surface in its own
+    // colour (unlit.glsl) under a flat sky. No shadow map, G-buffer, GI, occlusion, air, clouds,
+    // history or lens is drawn. Taken at the next BeginFrame.
+    void SetUnlit(bool on) { unlitAsked_ = on; }
+    bool IsUnlit() const { return unlit_; }
+    // The shader to draw with: its SE_UNLIT variant while the picture is unlit, else itself.
+    std::shared_ptr<Shader> UnlitOr(const std::shared_ptr<Shader>& shader) const;
+
    private:
     struct Submission {
         std::shared_ptr<VertexArray> vertex_array;
@@ -1166,6 +1174,10 @@ class SceneRenderer {
     uint32_t shadowTimerFrames_ = 0;
     bool visualizeCascades_ = false;
     int debugMode_ = 0;  // 0=off, 1=AO, 2=Normals, 3=Roughness, 4=Metallic
+    bool unlitAsked_ = false, unlit_ = false;  // SetUnlit; as this frame is drawn
+    bool Lit() const { return debugMode_ == 0 && !unlit_; }
+    void TakeUnlit();
+    void FinishUnlitFrame();
     bool RenderCSMPass();  // false: the cascades were not drawn this frame
     // The sun's cascades kept from frame to frame, as Unreal's r.Shadow.CSMCaching keeps them: each
     // cascade's map of what stays put (the level's meshes, the batches' copies) is kept in the

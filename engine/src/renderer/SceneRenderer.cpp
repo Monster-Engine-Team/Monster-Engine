@@ -249,6 +249,34 @@ constexpr const char* kShadingParamNames[6] = {"uShadingParams[0]", "uShadingPar
                                                "uShadingParams[3]", "uShadingParams[4]", "uShadingParams[5]"};
 constexpr const char* kSpotShadowMatrixNames[8] = {"uSpotShadowMatrix[0]", "uSpotShadowMatrix[1]", "uSpotShadowMatrix[2]", "uSpotShadowMatrix[3]",
                                                    "uSpotShadowMatrix[4]", "uSpotShadowMatrix[5]", "uSpotShadowMatrix[6]", "uSpotShadowMatrix[7]"};
+constexpr float kUnlitSky[4] = {0.42f, 0.55f, 0.70f, 1.0f};  // behind everything in a picture without light (linear)
+
+// What the scene pass starts from, whatever the passes before it left.
+void SetScenePassState() {
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+}
+
+// The units the frame's passes share, empty for the next frame.
+void UnbindFrameTextures() {
+    for (int i = 0; i < 8; ++i) {
+        glActiveTexture(GL_TEXTURE0 + i);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    glActiveTexture(GL_TEXTURE0);
+}
+
+// Particles in a picture without light: an even grey light all round, no sun, no lamps, no probes.
+void SetUnlitParticles(const se::Shader& particles) {
+    particles.setFloat("uAmbientStrength", 4.0f);  // (particle.frag's own sky colour times 0.3 of it: near 0.8)
+    particles.setFloat("uLightIntensity", 0.0f);
+    particles.setInt("uHasIBLCubemaps", 0);
+    particles.setInt("uPointLightCount", 0);
+    particles.setInt("uProbeOn", 0);
+}
 }  // namespace
 
 namespace se {
@@ -497,6 +525,7 @@ void SceneRenderer::Shutdown() {
 
 void SceneRenderer::BeginFrame() {
     SE_PROFILE_SCOPE_COLOR("SceneRenderer::BeginFrame", ProfilerColors::Clouds);
+    TakeUnlit();
     
     // Get viewport dimensions (needed by other code)
     GLint viewport[4];
@@ -605,8 +634,30 @@ void SceneRenderer::BeginFrame() {
             glBindFramebuffer(GL_FRAMEBUFFER, hdrFBO_);
             glViewport(0, 0, screenWidth_, screenHeight_);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            if (unlit_) glClearBufferfv(GL_COLOR, 0, kUnlitSky);
         }
     }
+}
+
+// The change SetUnlit asked for. What lit frames keep from one to the next (kept shadow maps, voxels,
+// histories) is dropped with it: it holds things where they stood when it was made.
+void SceneRenderer::TakeUnlit() {
+    if (unlit_ == unlitAsked_) return;
+    unlit_        = unlitAsked_;
+    historyValid_ = gbufferDrawn_ = bounceReady_ = ssgiReady_ = screenProbeReady_ = fogGiReady_ = clusterReady_ = false;
+    ssaoTexture_  = 0;
+    for (TemporalResolve* resolve : {temporalResolve_.get(), temporalResolveSpec_.get(), taaResolve_.get(), viewResolve_.get()})
+        if (resolve) resolve->Reset();
+    if (fogGi_) fogGi_->Reset();
+    for (SunTurn& turn : sunTurns_) turn = SunTurn{};
+    ForgetKeptShadows(false, Vector3(0.0f), 0.0f);
+    ResetGi();
+    stats_.ShadowGpuMs = stats_.DepthGpuMs = stats_.LocalGiGpuMs = stats_.PrepassGpuMs = stats_.GlassGpuMs = stats_.GlassShadowGpuMs = 0.0f;
+}
+
+std::shared_ptr<Shader> SceneRenderer::UnlitOr(const std::shared_ptr<Shader>& shader) const {
+    std::shared_ptr<Shader> flat = unlit_ && shader ? shader->Variant("SE_UNLIT") : nullptr;
+    return flat ? flat : shader;
 }
 
 void SceneRenderer::BeginScene(const Camera& camera, const Matrix4& projection) {
@@ -620,7 +671,7 @@ void SceneRenderer::BeginScene(const Camera& camera, const Matrix4& projection) 
     // Temporal anti-aliasing: the picture drawn a fraction of a pixel aside each frame, one of 8 places
     // in turn (Unreal's r.TemporalAASamples 8: Halton points of bases 2 and 3 turned into a normal
     // spread of sigma 0.47 px, kept within half a pixel), for the resolve at the frame's end to average.
-    if (taaOn_ && debugMode_ == 0 && screenWidth_ > 0 && screenHeight_ > 0 && projection[3][3] == 0.0f) {
+    if (taaOn_ && Lit() && screenWidth_ > 0 && screenHeight_ > 0 && projection[3][3] == 0.0f) {
         const auto halton = [](int index, int base) {
             float f = 1.0f, r = 0.0f;
             for (int i = index; i > 0; i /= base) f /= static_cast<float>(base), r += f * static_cast<float>(i % base);
@@ -727,6 +778,11 @@ void SceneRenderer::RenderLightPasses() {
         clusters_->SetMerged(mergedLists);
     }
     giMarks_.Frame();  // (from here: the sun's cascades are marked too)
+    if (unlit_) {
+        BuildDecalBuffers();
+        SetScenePassState();
+        return;
+    }
     const auto sunMaps = [&] {
     if (sceneData_.ShadowsEnabled) { 
         SE_PROFILE_GPU_COLOR("ShadowPass", ProfilerColors::Amethyst);
@@ -806,7 +862,7 @@ void SceneRenderer::RenderLightPasses() {
         // does the same further out, and takes its place when on).
         // The moving light's first bounce, point by point, past what moves (LocalGiPass::First).
         if (localGi_) {
-            if (localGiFirst_ && localGiOn_ && debugMode_ == 0)
+            if (localGiFirst_ && localGiOn_ && Lit())
                 localGi_->First(static_cast<uint32_t>(screenWidth_), static_cast<uint32_t>(screenHeight_), gbuffer_->GetDepthTexture(), gbuffer_->GetNormalTexture(),
                                 sceneData_.ProjectionMatrix * sceneData_.ViewMatrix, Vector4(sceneData_.ProjectionMatrix[2][2], sceneData_.ProjectionMatrix[3][2], 0.0f, 0.0f),
                                 Vector3(glm::inverse(sceneData_.ViewMatrix)[3]), localGiBlockers_,
@@ -816,7 +872,7 @@ void SceneRenderer::RenderLightPasses() {
         }
         bounceReady_ = false;
         const bool ssgiOn = ssgiPass_ && ssgiPass_->IsReady() && !screenProbeGi_;
-        if (bounceReach_ > 0.0f && !ssgiOn && !screenProbeGi_ && historyValid_ && historyTexture_ != 0 && debugMode_ == 0) {
+        if (bounceReach_ > 0.0f && !ssgiOn && !screenProbeGi_ && historyValid_ && historyTexture_ != 0 && Lit()) {
             if (!bouncePass_) bouncePass_ = std::make_unique<BouncePass>();
             bounceReady_ = bouncePass_->Execute(static_cast<uint32_t>(screenWidth_), static_cast<uint32_t>(screenHeight_), gbuffer_->GetDepthTexture(), gbuffer_->GetNormalTexture(),
                                                 gbuffer_->GetAlbedoTexture(), historyTexture_, sceneData_.ProjectionMatrix * sceneData_.ViewMatrix, historyViewProj_,
@@ -839,7 +895,7 @@ void SceneRenderer::RenderLightPasses() {
         
         // Screen-space bounce, out to the SSGI reach (needs last frame's picture).
         ssgiReady_ = false;
-        if (ssgiOn && historyValid_ && historyTexture_ != 0 && debugMode_ == 0) {
+        if (ssgiOn && historyValid_ && historyTexture_ != 0 && Lit()) {
             SE_PROFILE_GPU_COLOR("SSGI", ProfilerColors::PeterRiver);
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
             ssgiPass_->Resize(screenWidth_, screenHeight_);
@@ -848,7 +904,7 @@ void SceneRenderer::RenderLightPasses() {
             giMarks_.Mark("ssgi");
         }
         // Screen probes (Lumen's gather): the voxels lit first, then the probes' rays.
-        if (screenProbeGi_ && debugMode_ == 0) {
+        if (screenProbeGi_ && Lit()) {
             SE_PROFILE_GPU_COLOR("ScreenProbeGi", ProfilerColors::PeterRiver);
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
             if (!screenProbes_) screenProbes_ = std::make_unique<ScreenProbeGather>();
@@ -1141,7 +1197,7 @@ void SceneRenderer::RenderLightPasses() {
             // (VolumetricPass::Execute), and the particles where some hang in it that show the light of
             // what is round them. (It ran in every view, about 1 ms of the GPU's frame, for nothing
             // where the air was clear.)
-            const bool airDrawn = (volumetricDensity_ > 0.0f || fogDensity_ > 0.0f || ParticlesTakeLight()) && debugMode_ == 0;
+            const bool airDrawn = (volumetricDensity_ > 0.0f || fogDensity_ > 0.0f || ParticlesTakeLight()) && Lit();
             if (fogGiOn_ && voxels && airDrawn) {
                 if (!fogGi_) fogGi_ = std::make_unique<gi::FogGiVolume>();
                 fogGi_->Marks = &giMarks_;
@@ -1270,11 +1326,7 @@ void SceneRenderer::RenderLightPasses() {
     
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(target));
     glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LESS);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    SetScenePassState();
     giMarks_.Mark("the rest");
     depthSpan_.End();
 }
@@ -1322,10 +1374,10 @@ void SceneRenderer::EndScene() {
     }
     
     // Step 3.4: the air's tables for this frame (AtmospherePass), which the sky is drawn from.
-    UpdateAtmosphere();
+    if (!unlit_) UpdateAtmosphere();
 
     // Step 3.5: Render skybox (after scene, uses depth test LEQUAL trick)
-    {
+    if (!unlit_) {
         SE_PROFILE_GPU_COLOR("Skybox", ProfilerColors::PeterRiver);
         InitSkybox();
         RenderSkybox();
@@ -1389,7 +1441,7 @@ void SceneRenderer::RenderGlassPass() {
     GLint target = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
     glassBehindOn_ = false;
-    if (hdrFBO_ != 0 && hdrColorTexture_ != 0 && static_cast<GLuint>(target) == hdrFBO_ && debugMode_ == 0) {
+    if (hdrFBO_ != 0 && hdrColorTexture_ != 0 && static_cast<GLuint>(target) == hdrFBO_ && Lit()) {
         GLint w = 0, h = 0, format = 0;
         glBindTexture(GL_TEXTURE_2D, hdrColorTexture_);
         glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
@@ -1641,7 +1693,7 @@ void SceneRenderer::RenderGlassPass() {
     }
     glassBehindOn_ = false;
     glDepthMask(GL_TRUE);
-    WriteWaterDepth();
+    if (!unlit_) WriteWaterDepth();
     if (!wasBlend) glDisable(GL_BLEND);
     if (!wasCull) glDisable(GL_CULL_FACE);
     glCullFace(cullMode);
@@ -1727,7 +1779,8 @@ void SceneRenderer::RenderParticlePass() {
     } else {
         sh.setInt("uHasIBLCubemaps", 0);
     }
-    sh.setInt("uHasSceneDepth", gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0 ? 1 : 0);
+    if (unlit_) SetUnlitParticles(sh);
+    sh.setInt("uHasSceneDepth", gbuffer_ && gbuffer_->IsInitialized() && Lit() ? 1 : 0);
     const bool airLight = fogGiReady_ && fogGi_ && screenProbeGi_;
     sh.setInt("uAirLightOn", airLight ? 1 : 0);
     if (airLight) {
@@ -1751,6 +1804,7 @@ void SceneRenderer::RenderParticlePass() {
 
 void SceneRenderer::FinishFrame() {
     SE_PROFILE_SCOPE("SceneRenderer::FinishFrame");
+    if (unlit_) return FinishUnlitFrame();
     afterSpan_.Begin(stats_.AfterGpuMs);
     giMarks_.Mark("after: what came before");
     glassSpan_.Begin(stats_.GlassGpuMs);
@@ -1782,7 +1836,7 @@ void SceneRenderer::FinishFrame() {
         // depth, sun, shadow cascades and lamps.
         // The lens and the shutter (LensPass.h): off unless asked for.
         {
-            const bool    depthThere = gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0;
+            const bool    depthThere = gbuffer_ && gbuffer_->IsInitialized() && Lit();
             const Matrix4 viewProj   = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
             if (auto* sea = postProcessPipeline_->GetPass<UnderwaterPass>()) {
                 sea->SetEnabled(depthThere && underwater_.Enabled);
@@ -1820,7 +1874,7 @@ void SceneRenderer::FinishFrame() {
             lensPrevValid_    = true;
         }
         if (auto* clouds = postProcessPipeline_->GetPass<CloudPass>()) {
-            const bool on = clouds_.Enabled && gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0;
+            const bool on = clouds_.Enabled && gbuffer_ && gbuffer_->IsInitialized() && Lit();
             clouds->SetEnabled(on);
             if (!on) clouds->ClearShade();
             cloudShade_ = clouds->ShadeMap();  // what the next frame's surfaces read
@@ -1840,7 +1894,7 @@ void SceneRenderer::FinishFrame() {
             }
         }
         if (auto* air = postProcessPipeline_->GetPass<VolumetricPass>()) {
-            const bool on = (volumetricDensity_ > 0.0f || fogDensity_ > 0.0f || dust_ > 0.0f) && gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0;
+            const bool on = (volumetricDensity_ > 0.0f || fogDensity_ > 0.0f || dust_ > 0.0f) && gbuffer_ && gbuffer_->IsInitialized() && Lit();
             air->SetEnabled(on);
             // Under the planet's air the sky already holds the haze out to space: this pass lays
             // only its near air over it, and the same over the clouds (which come after it).
@@ -1899,7 +1953,7 @@ void SceneRenderer::FinishFrame() {
 
         // Temporal anti-aliasing: the jittered picture mixed with what it was (TemporalResolve.h), 4 % of
         // the new one a frame (r.TemporalAACurrentFrameWeight).
-        if (taaOn_ && gbuffer_ && gbufferDrawn_ && hdrColorTexture_ != 0 && debugMode_ == 0) {
+        if (taaOn_ && gbuffer_ && gbufferDrawn_ && hdrColorTexture_ != 0 && Lit()) {
             SE_PROFILE_GPU_COLOR("TemporalAA", ProfilerColors::PeterRiver);
             if (!taaResolve_) taaResolve_ = std::make_unique<TemporalResolve>();
             taaResolve_->CurrentWeight() = 0.04f;
@@ -1942,7 +1996,7 @@ void SceneRenderer::FinishFrame() {
                 glGenerateMipmap(GL_TEXTURE_2D);
                 historyViewProj_    = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
                 historyPreExposure_ = preExposure_;
-                historyValid_       = debugMode_ == 0;
+                historyValid_       = Lit();
             }
             glBindTexture(GL_TEXTURE_2D, 0);
         }
@@ -1973,16 +2027,23 @@ void SceneRenderer::FinishFrame() {
 
         RunPost(screenProbeReady_ && screenProbes_ ? screenProbes_->Config().DebugView : 0, static_cast<uint32_t>(originalFBO_), storedViewport_[2], storedViewport_[3]);
 
-        // Clean up texture bindings to prevent interference with next frame
-        for (int i = 0; i < 8; ++i) {
-            glActiveTexture(GL_TEXTURE0 + i);
-            glBindTexture(GL_TEXTURE_2D, 0);
-        }
-        glActiveTexture(GL_TEXTURE0);
+        UnbindFrameTextures();
     }
     afterSpan_.End();
 }
 
+// The end of a frame without light: what is seen through, the particles, and the picture shown as its
+// colours are.
+void SceneRenderer::FinishUnlitFrame() {
+    afterSpan_.Begin(stats_.AfterGpuMs);
+    RenderGlassPass();
+    RenderParticlePass();
+    if (postProcessEnabled_ && postProcessPipeline_ && postProcessPipeline_->IsInitialized() && hdrFBO_ != 0) {
+        postProcessPipeline_->ExecutePlain(hdrColorTexture_, static_cast<GLuint>(originalFBO_), storedViewport_[2], storedViewport_[3]);
+        UnbindFrameTextures();
+    }
+    afterSpan_.End();
+}
 
 void SceneRenderer::RunPost(int giView, uint32_t framebuffer, int width, int height) {
     // Temporarily disable Bloom when debug mode is active
@@ -2847,16 +2908,16 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
     }
     // Reflections of what is on the screen: the last frame's picture (unit 26) and this frame's
     // depth (unit 27), with how the world is seen now and was seen then.
-    const bool mirrorScreen = screenReflections_ && historyValid_ && historyTexture_ != 0 && gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0;
+    const bool mirrorScreen = screenReflections_ && historyValid_ && historyTexture_ != 0 && gbuffer_ && gbuffer_->IsInitialized() && Lit();
     if (uniforms) shader.setInt("uSsrOn", mirrorScreen ? 1 : 0);
     if (uniforms) shader.setFloat("uSsrSharp", reflectionBlur_ ? 0.0f : 1.0f);
     // The depth alone serves the shadows of what touches (contact_shadow.glsl), mirror or not.
-    const bool depthThere = gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0;
+    const bool depthThere = gbuffer_ && gbuffer_->IsInitialized() && Lit();
     static const bool shadeTurns = [] {
         const char* v = std::getenv("SE_SHADE_TURNS");  // 0: every sample in every frame, as without a resolve over time
         return !(v && v[0] == '0');
     }();
-    if (uniforms) shader.setFloat("uShadeTurn", shadeTurns && taaOn_ && debugMode_ == 0 ? 1.0f + static_cast<float>(taaFrame_ % 8u) : 0.0f);
+    if (uniforms) shader.setFloat("uShadeTurn", shadeTurns && taaOn_ && Lit() ? 1.0f + static_cast<float>(taaFrame_ % 8u) : 0.0f);
     if (uniforms) shader.setFloat("uContactShadow", depthThere ? contactShadow_ : 0.0f);
     if (depthThere) {
         glActiveTexture(GL_TEXTURE27);
@@ -2879,7 +2940,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
     }
     // The shade the clouds cast (CloudPass: the map it made in the last frame).
     {
-        const bool on = cloudShade_.Texture != 0 && clouds_.Enabled && clouds_.Shadows && debugMode_ == 0;
+        const bool on = cloudShade_.Texture != 0 && clouds_.Enabled && clouds_.Shadows && Lit();
         CloudPass::BindShade(cloudShade_, shader, on);
     }
     // Marks on the scenery.
@@ -2897,10 +2958,10 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
         }
     }
     if (uniforms) shader.setInt("uDecalPictures", marks > 0 ? decalPictureCount_ : 0);
-    if (uniforms) shader.setVec3("uGroundBounce", !probeGi && debugMode_ == 0 ? groundBounce_ : Vector3(0.0f));
+    if (uniforms) shader.setVec3("uGroundBounce", !probeGi && Lit() ? groundBounce_ : Vector3(0.0f));
     if (uniforms) shader.setVec4("uBakedScale", bakedScale_);
     // Light bounced off what is not baked (unit 30).
-    const bool bounced = bounceReady_ && bouncePass_ && debugMode_ == 0;
+    const bool bounced = bounceReady_ && bouncePass_ && Lit();
     if (uniforms) shader.setVec2("uBounceTexel", bounced ? glm::vec2(1.0f / static_cast<float>(screenWidth_), 1.0f / static_cast<float>(screenHeight_)) : glm::vec2(0.0f));
     if (bounced) {
         glActiveTexture(GL_TEXTURE30);
@@ -2927,7 +2988,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
     }
     // What stands still, for the lamps' rays and the screen's reflections (traced_shadow.glsl):
     // set with no lamp too, the reflections follow it.
-    if (localGi_) localGi_->Bind(shader, localGiOn_ && debugMode_ == 0);
+    if (localGi_) localGi_->Bind(shader, localGiOn_ && Lit());
     else if (uniforms) shader.setInt("uGiOn", 0), shader.setVec2("uGiFirstTexel", glm::vec2(0.0f));
     if (uniforms) shader.setInt("uOccluderCount", occluderCount_);
     if (occluderCount_ > 0) {
@@ -3975,8 +4036,9 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         with(kind == TextureMaterial::kShadingWater, "SE_WATER");
         with(kind == TextureMaterial::kShadingTerrain, "SE_TERRAIN");
         with(kind == TextureMaterial::kShadingFoliage, "SE_FOLIAGE");
-        with(coat > 0.0f, "SE_COAT");
-        with(look && look->Baked, "SE_BAKED");
+        with(coat > 0.0f && !unlit_, "SE_COAT");
+        with(look && look->Baked && !unlit_, "SE_BAKED");
+        with(unlit_, "SE_UNLIT");
     }
     // A cluster list: the same program's SE_CLUSTERS variant (ShaderFor).
     if (submission.Cluster >= 0)
@@ -4475,7 +4537,7 @@ void SceneRenderer::RenderScenePass() {
     depthReused_       = CopyGBufferDepth();
     giMarks_.Mark("scene: depth");
     stats_.DepthReused = depthReused_ ? 1 : 0;
-    std::shared_ptr<Shader> pre = cutoutPrepass_ && !depthReused_ && gbufferShader_ ? gbufferShader_->Variant("SE_CUTOUT") : nullptr;
+    std::shared_ptr<Shader> pre = cutoutPrepass_ && !unlit_ && !depthReused_ && gbufferShader_ ? gbufferShader_->Variant("SE_CUTOUT") : nullptr;
     if (pre && std::any_of(sceneData_.Submissions.begin(), sceneData_.Submissions.end(), [](const Submission& s) { return Prepassed(s); })) {
         SE_PROFILE_GPU_COLOR("CutoutDepth", ProfilerColors::Carrot);
         prepassSpan_.Begin(stats_.PrepassGpuMs);
@@ -4548,9 +4610,9 @@ void SceneRenderer::RenderScenePass() {
         uint32_t instanceCount = instanced.instancedMesh->GetInstanceCount();
         if (instanceCount == 0) continue;
 
-        auto shader = instanced.material->GetShader();
+        const std::shared_ptr<Shader> shader = UnlitOr(instanced.material->GetShader());
         if (!shader) continue;
-        instanced.material->Bind();
+        instanced.material->BindOn(*shader);
 
         // Set uniforms (same as normal rendering, but no uModel - that comes from instance buffer)
         shader->setMat4("uView", sceneData_.ViewMatrix);
@@ -4921,7 +4983,7 @@ void SceneRenderer::InitSkybox() {
 void SceneRenderer::UpdateAtmosphere() {
     AtmospherePass* air = postProcessPipeline_ ? postProcessPipeline_->GetPass<AtmospherePass>() : nullptr;
     if (!air) return;
-    const bool depthThere = gbuffer_ && gbuffer_->IsInitialized() && debugMode_ == 0;
+    const bool depthThere = gbuffer_ && gbuffer_->IsInitialized() && Lit();
     air->Settings()       = atmosphere_;
     air->SetLightScale(preExposure_);
     if (!atmosphere_.Enabled) {

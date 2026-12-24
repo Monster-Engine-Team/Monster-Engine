@@ -24,6 +24,9 @@ public:
 
     void Execute(GLuint sceneTexture, GLuint sceneDepth, GLuint targetFBO = 0, 
                  uint32_t targetWidth = 0, uint32_t targetHeight = 0);
+    // A picture of plain colours, not of light: only taken to the screen (exposure 1, colours kept),
+    // smoothed and blurred under a menu as those two passes are set. Every other pass is left out.
+    void ExecutePlain(GLuint sceneTexture, GLuint targetFBO, uint32_t targetWidth, uint32_t targetHeight);
 
     GLuint GetOutputTexture() const { return pingPongTextures_[currentOutput_]; }
 

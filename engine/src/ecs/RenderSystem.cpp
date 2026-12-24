@@ -390,7 +390,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
 
             // Bind textures from TextureMaterial if present
             auto texMat = submesh.GetTextureMaterial();
-            auto shader = material->GetShader();
+            auto shader = sceneRenderer.UnlitOr(material->GetShader());
             
             // Debug logging for texture/material status (once per frame at start)
             static int debugFrameCount = 0;
@@ -687,7 +687,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         EnsureSkinnedMaterial();
         if (!skinnedMaterial_) continue;
 
-        auto shader = skinnedMaterial_->GetShader();
+        auto shader = sceneRenderer.UnlitOr(skinnedMaterial_->GetShader());
         if (!shader) continue;
 
         shader->bind();
