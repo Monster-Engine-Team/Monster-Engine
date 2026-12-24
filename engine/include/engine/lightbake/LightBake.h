@@ -17,6 +17,7 @@ namespace se::bake {
 struct BakeSettings {
     float     texelsPerMetre = 20.0f;
     int       levels         = 2;      // texels halve up to this many times where surfaces are close or the light changes fast. 0: one size
+    int       coarser        = 3;      // and double up to this many times where nothing is near and the light does not bend. 0: none
     uint32_t  paths          = 512;    // a texel of the largest size, doubled at each finer level
     float     noise          = 0.02f;  // the share of its light a texel may be off by: up to 16 times the paths where it is more. 0: all alike
     uint32_t  mostPaths      = 8192;   // a texel of any size

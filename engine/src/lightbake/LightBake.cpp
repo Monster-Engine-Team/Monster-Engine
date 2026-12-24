@@ -66,6 +66,7 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
     BakeAsk ask;
     ask.texelsPerMetre = settings.texelsPerMetre;
     ask.levels.finest  = settings.levels;
+    ask.levels.coarser = settings.coarser;
     ask.settle.passes  = settings.settlePasses;
     ask.settle.rounds  = settings.settleRounds;
     ask.keepPlaces     = false;

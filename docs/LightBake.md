@@ -87,6 +87,7 @@ All in `BakeSettings`, so a bake always ends. Those with a star are the numbers 
 |---------|-------|----------------|
 | `texelsPerMetre` | 20 | size of a texel |
 | `levels` | 2 | times a texel halves near other surfaces and where the light changes fast |
+| `coarser` | 3 | times it doubles where nothing is near and the light does not bend: a floor in the open. 0 for one size there |
 | `paths` | 512 * | paths a texel of the largest size, doubled at each finer level |
 | `noise` | 0.02 | share of its light a texel may be off by; where it and those beside it are off by more, up to 16 times the paths |
 | `mostPaths` | 8192 | paths a texel of any size |
@@ -126,7 +127,7 @@ Built without the Vulkan SDK, or run without a card that has ray queries, `Bake`
 
 ## How it goes
 
-1. Surfaces are cut where they go on under a thin wall, and by an octree of texel sizes (`Cut.h`, `Octree.h`).
+1. Surfaces are cut where they go on under a thin wall, and by an octree of texel sizes (`Cut.h`, `Octree.h`). Time and memory go with the number of texels, not with that of meshes: a bare floor of 40 x 40 m is most of a simple map, and gets texels of 40 cm.
 2. They are unwrapped by xatlas and laid out so that no read of the map mixes two charts (`Layout.h`).
 3. Each texel gets up to 64 points on the surface it covers, none inside anything (`Placement.h`).
 4. A first map takes a few paths a texel. The paths of the second end on it, and rays are sent to its brightest texels, or what is small and bright would leave spots (`Tracer.h`).

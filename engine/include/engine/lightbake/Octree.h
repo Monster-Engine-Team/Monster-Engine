@@ -9,6 +9,9 @@
 // The edge of a shadow can fall far from everything. So a quick look at the light at the same points
 // asks for smaller texels too, where it changes much within one.
 //
+// Where nothing is near and the light is as good as flat, texels are larger than the map's own: a floor in
+// the open would else cost as much, metre by metre, as the corner of a room.
+//
 // There is one octree for each of the six ways a surface can face, so that a wall is not made fine by
 // what stands behind it. Neighbouring cells are at most one level apart.
 #include <functional>
@@ -24,16 +27,19 @@ using AskNear = std::function<std::vector<Nearness>(std::span<const Place>)>;
 using AskGlimpse = std::function<std::vector<float>(std::span<const Place>)>;  // the light there, roughly: its luminance
 
 struct LevelAsk {
-    int   finest = 2;      // levels under the map's own texel, each half the one before. 0: none
+    int   finest  = 2;     // levels under the map's own texel, each half the one before. 0: none
+    int   coarser = 0;     // levels over it, each twice the one before
     float part   = 8.0f;   // of the distance to what stands around: the largest texel wanted
     float leaf   = 8.0f;   // side of a cell in its own texels
     float change = 0.02f;  // of the light, the most a texel's quarter may bring
     int   rays   = 2;      // how many times the paths each level gets of the one before: small texels are where light bounces most
-    float gap    = 0.05f;  // places less open than this, in metres, keep the large texel: nobody sees into them
+    float gap    = 0.05f;  // places less open than this, in metres, keep the map's own texel: nobody sees into them
+    float calm   = 8.0f;   // texels over the map's own have to be this many times smaller than `part` says
+    float bend   = 0.02f;  // and of the light, the most one of them may be off the plane through those round it
 };
 
 struct LevelCount {
-    std::vector<double> area;  // m2 at each level
+    std::vector<double> area;  // m2 at each level, the largest texels first
     size_t              samples = 0, cells = 0, sloped = 0;  // `sloped`: smallest cells that asked for more because of their light
     int                 before = 0, after = 0;  // triangles
 };

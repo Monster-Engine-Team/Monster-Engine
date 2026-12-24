@@ -50,7 +50,7 @@ Baked BakeMap(const Scene& given, const AskArriving& light, const BakeAsk& ask) 
     out.drawn = ask.cut ? CutAtWalls(whole, Bvh(whole, false), ask.texelsPerMetre, ask.filter, byVertex, &out.cut) : whole;
     done("cut");
     std::vector<float> density;
-    if (ask.near && ask.levels.finest > 0) {
+    if (ask.near && ask.levels.finest + ask.levels.coarser > 0) {
         out.drawn = CutByLevels(out.drawn, ask.near, ask.glimpse, ask.texelsPerMetre, ask.levels, byVertex, density, &out.levels);
         done("levels");
     }
