@@ -27,6 +27,8 @@ struct TraceAsk {
     float dark = 0.0f;          // where the light is under this, the share is of this
     uint32_t bounces = 0;       // the most a path takes before it ends; 0: as many as chance gives it
     bool     recall  = false;   // paths end where Recall has the light
+    uint32_t parts   = 1;       // a run is traced in this many at once, or few ranges leave most of the card idle.
+                                // Of a single batch and without `enough`; it has to divide `paths`
 };
 
 struct Traced {

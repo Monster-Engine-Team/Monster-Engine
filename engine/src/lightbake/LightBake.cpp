@@ -52,6 +52,14 @@ std::vector<uint32_t> TimesNeeded(const std::vector<Traced>& got, float noise) {
     return times;
 }
 
+// In how many parts to trace each run of this many ranges, to keep the card busy.
+uint32_t PartsFor(size_t ranges, uint32_t paths) {
+    constexpr size_t kAtOnce = 1 << 16;
+    uint32_t         parts   = 1;
+    while (parts < 64 && paths % (parts * 2) == 0 && ranges * parts < kAtOnce) parts *= 2;
+    return parts;
+}
+
 Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<BakeStep>& steps) {
     Tracer  tracer(scene);
     bool    known = false;  // there is a first light: paths end on it
@@ -99,6 +107,7 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
             how.paths = std::min(paths * (all - 1), settings.mostPaths - std::min(paths, settings.mostPaths));
             if (some.empty() || !how.paths) continue;
             how.seed += 104729;
+            how.parts = PartsFor(some.size(), how.paths);
             const auto  more  = tracer.Trace(places, some, how);
             const float share = static_cast<float>(how.paths) / static_cast<float>(how.paths + paths);
             for (size_t i = 0; i < members.size(); ++i) {

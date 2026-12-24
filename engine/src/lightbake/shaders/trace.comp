@@ -180,7 +180,7 @@ void main() {
     const uint slot = push.firstSlot + gl_GlobalInvocationID.x, range = push.working.at[slot / push.batches], batch = slot % push.batches;
     const Span span = push.spans.at[range];
     Run        run;
-    run.key = Mix(Mix(push.seed, push.firstRange + range), batch);
+    run.key = Mix(Mix(push.seed, push.firstRange + range), push.apart != 0 ? 0 : batch);
 
     // Each path is added to all those before it, not to those of this step: how many a step takes is a matter
     // of time, and the sum would round one way today and another tomorrow.
@@ -197,8 +197,8 @@ void main() {
     float startDensity;
     bool  sound;
     uint  depth = 0;
-    run.path    = push.firstPath;
-    const uint end = push.firstPath + push.paths;
+    run.path    = push.firstPath + batch * push.apart;
+    const uint end = run.path + push.paths;
 
     // One surface of one path a turn, so that lanes whose paths are short take up new ones.
     while (run.path < end) {

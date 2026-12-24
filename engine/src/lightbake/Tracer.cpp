@@ -415,7 +415,9 @@ std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const
     std::vector<Traced> answer(ranges.size());
     const bool          stops   = ask.enough > 0.0f;
     if (ask.recall && !d.known.address) throw std::invalid_argument("no known light to recall");
-    const uint32_t      batches = std::max((ask.batches + stops) / (1u + stops) * (1u + stops), stops ? 4u : 1u);
+    const bool          parted  = ask.parts > 1;
+    if (parted && (stops || ask.batches > 1 || ask.paths % ask.parts)) throw std::invalid_argument("only a whole run of its own can be traced in parts");
+    const uint32_t      batches = parted ? ask.parts : std::max((ask.batches + stops) / (1u + stops) * (1u + stops), stops ? 4u : 1u);
     const uint32_t      paths = std::max((ask.paths + batches - 1) / batches, 1u), rounds = stops ? std::min(kRounds, paths) : 1;
     InPieces(places, ranges, batches, [&](const Piece& piece) {
         const uint32_t        count = static_cast<uint32_t>(piece.spans.size());
@@ -438,7 +440,8 @@ std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const
                             .take       = (ask.straight ? gpu::kTakeLamps : 0u) | (ask.sky ? gpu::kTakeSky : 0u) | (ask.surfaces ? gpu::kTakeSurfaces : 0u),
                             .plain      = ask.plain,
                             .bounces    = ask.bounces ? ask.bounces : ~0u,
-                            .recall     = ask.recall};
+                            .recall     = ask.recall,
+                            .apart      = parted ? paths : 0u};
 
         // A range stops when its runs agree. Stopping on the numbers that are then kept would favour
         // the runs that missed something bright, so the runs are in two halves and each half is kept
@@ -503,6 +506,7 @@ std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const
                 for (int k = 0; k < 9; ++k) h.radiance[k] = 0.5 * (a->radiance[k] + b->radiance[k]);
             } else {
                 h = MeanOf(Runs(i, 0, batches));
+                if (parted) h.variance = glm::dvec3(0.0);  // parts of one run tell nothing of how far it is off
             }
             t.arriving.light = vec3(h.light);
             for (int k = 0; k < 9; ++k) t.arriving.radiance[k] = vec3(h.radiance[k]);
