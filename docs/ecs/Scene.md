@@ -29,7 +29,7 @@ t.SetRotation({0.0f, 90.0f, 0.0f});                 // degrees
 t.SetScale({2.0f, 2.0f, 2.0f});
 
 Entity found = scene->FindEntityByName("Box");
-scene->DestroyEntity(box);
+scene->DestroyEntity(box);                         // its children too
 ```
 
 Change transforms with `SetPosition` / `SetRotation` / `SetScale`. Writing the fields directly skips the cache refresh.
@@ -74,7 +74,8 @@ Order per frame, inside `scene->OnUpdate(dt)`:
 5. Transforms, then bone attachments.
 
 `OnEnable` / `OnDisable` on `SetEnabled(bool)`. `OnDestroy` on removal.
-`FixedUpdate` is not called by the scene today: call `scene->GetComponentSystem()->FixedUpdate(dt)` yourself if you need it (60 Hz steps).
+`FixedUpdate(dt)` runs before each physics step (60 Hz). A scene without physics does not call it.
+An entity destroyed from a component goes after the `Update` and `LateUpdate` of that frame.
 
 Inside a behaviour: `GetEntity()`, `GetScene()`, `GetComponent<T>()`.
 
@@ -103,4 +104,8 @@ glm::mat4 world = gun.ComputeWorldMatrix();
 auto kids = player.GetChildren();
 ```
 
-Next: [Built-in components](Components.md).
+## Camera
+
+`SetActiveCamera` sets one from code. Without it the scene draws through the first entity with an active `CameraComponent`, along that entity's forward (-Z).
+
+Next: [Built-in components](Components.md), [Scene files](SceneFiles.md).

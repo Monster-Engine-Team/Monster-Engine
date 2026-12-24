@@ -3,6 +3,7 @@
 #include <filesystem>
 
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 #include "engine/resources/MaterialManager.h"
 #include "engine/resources/MeshManager.h"
 
@@ -93,14 +94,8 @@ std::shared_ptr<se::Material> PrimitiveFactory::GetDefaultMaterial() {
     }
     
     // Try to load the instanced shader from assets (core shaders)
-    fs::path assetsPath = fs::current_path() / "assets";
-    if (!fs::exists(assetsPath)) {
-        SE_LOG_WARN("PrimitiveFactory: Assets folder not found, using engine default material");
-        return se::MaterialManager::GetDefaultMaterial();
-    }
-    
-    fs::path vertPath = assetsPath / "shaders" / "core" / "instanced.vert";
-    fs::path fragPath = assetsPath / "shaders" / "core" / "instanced.frag";
+    fs::path vertPath = se::ResolveAsset("assets/shaders/core/instanced.vert");
+    fs::path fragPath = se::ResolveAsset("assets/shaders/core/instanced.frag");
     
     if (!fs::exists(vertPath) || !fs::exists(fragPath)) {
         SE_LOG_WARN("PrimitiveFactory: Instanced shaders not found at {}, using engine default material", vertPath.string());

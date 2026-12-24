@@ -9,6 +9,7 @@
 
 #include "core/PrimitiveFactory.h"
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 #include "engine/resources/MaterialManager.h"
 #include "engine/ecs/SimpleComponents.h"
 
@@ -40,9 +41,8 @@ ColliderDebugRenderer::~ColliderDebugRenderer() {
 }
 
 void ColliderDebugRenderer::CreateShader() {
-    fs::path assetsPath = fs::current_path() / "assets";
-    fs::path vertPath = assetsPath / "shaders" / "utility" / "collider_debug.vert";
-    fs::path fragPath = assetsPath / "shaders" / "utility" / "collider_debug.frag";
+    fs::path vertPath = se::ResolveAsset("assets/shaders/utility/collider_debug.vert");
+    fs::path fragPath = se::ResolveAsset("assets/shaders/utility/collider_debug.frag");
 
     if (!fs::exists(vertPath) || !fs::exists(fragPath)) {
         SE_LOG_ERROR("ColliderDebugRenderer: Shaders not found at {}", vertPath.string());

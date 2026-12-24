@@ -23,12 +23,18 @@ public:
     explicit RigidbodyComponent(const RigidbodyData& data) : data_(data) {}
 
     void Awake() override;
+    void OnDestroy() override;
 
     btRigidBody* GetRigidbody() const {
         return body_;
     }
 
     const RigidbodyData& GetData() const {
+        return data_;
+    }
+
+    // Read when the body is made, in Awake: a change after that does not reach it.
+    RigidbodyData& EditData() {
         return data_;
     }
 

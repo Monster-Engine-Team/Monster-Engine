@@ -20,6 +20,8 @@ class EditorGrid {
     ~EditorGrid();
 
     void Render(const glm::mat4& view, const glm::mat4& projection);
+    // Over a finished picture of that size, hidden by what its depth has in front (0: by nothing).
+    void RenderOver(const glm::mat4& view, const glm::mat4& projection, GLuint depth, const glm::vec2& size);
 
     void SetGridSize(float size) { gridSize_ = size; }
     void SetFadeDistance(float dist) { fadeDistance_ = dist; }
@@ -31,6 +33,7 @@ class EditorGrid {
 
    private:
     void CreateGridMesh();
+    void Draw(const glm::mat4& view, const glm::mat4& projection, GLuint depth, const glm::vec2& size);
     void LoadShader();
 
     std::shared_ptr<se::Shader> shader_;

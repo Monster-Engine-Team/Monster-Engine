@@ -25,12 +25,4 @@ Entity Component::GetEntity() const {
     return Entity(handle, scene_);
 }
 
-void Component::InitializeInternal(uint32_t entity_id, Scene* scene) {
-    owner_entity_id_ = entity_id;
-    scene_           = scene;
-    
-    SE_LOG_INFO("Component initialized for entity {}", entity_id);
-    Awake();
-}
-
 }  // namespace se

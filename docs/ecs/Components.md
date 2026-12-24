@@ -18,7 +18,13 @@ Add with `entity.AddComponent<T>(args...)`. Behaviour components (derive `se::Co
 | `ModelComponent` | `model` (from `ModelManager::Load`), `IsVisible`, `CastShadows` | [Resources](../systems/Resources.md) |
 | `SkinnedModelComponent` | `model` (from `SkinnedModelManager::Load`), `CastShadows` | [Animation](../systems/Animation.md) |
 | `DirectionalLightComponent` | `Color`, `Intensity`, `CastShadows`, `Enabled` | Sun. Shines along the entity's -forward. First enabled one wins. |
+| `SkyComponent` | `Enabled`, `Haze`, `Ground` | A clear sky around the scene's sun, and the light it gives. [Sky](../renderer/Sky.md) |
+| `CameraComponent` | `FieldOfView`, `Near`, `Far`, `Active` | Draws the scene when no camera was set in code. |
 | `WorldSpaceUIComponent` | `offset`, `AddElement<WorldSpaceText>()` | [UI](../systems/UI.md) |
+
+## Interface
+
+`UICanvasComponent`, `UIRectComponent`, `UIImageComponent`, `UITextComponent`, `UIButtonComponent`, `UISliderComponent`, `UIToggleComponent`, `UIInputFieldComponent`, `UILayoutComponent`, `UIScrollComponent`: [Game interface](../systems/GameUI.md).
 
 ## Animation
 

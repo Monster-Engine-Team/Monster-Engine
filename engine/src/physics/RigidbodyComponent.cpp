@@ -24,6 +24,11 @@ void RigidbodyComponent::Awake() {
     }
 }
 
+void RigidbodyComponent::OnDestroy() {
+    if (body_ && physics_system_) physics_system_->RemoveRigidBody(body_);
+    body_ = nullptr;
+}
+
 void RigidbodyComponent::AddForce(const btVector3& force, const btVector3& point) {
     if (body_ && physics_system_) {
         std::lock_guard<std::mutex> lock(physics_system_->GetMutex());

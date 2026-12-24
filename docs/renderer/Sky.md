@@ -1,5 +1,14 @@
 # Sky, clouds and air
 
+For a scene, add a `SkyComponent` to an entity: a clear sky with the scene's directional light as its sun, that also lights the scene.
+
+```cpp
+Entity sky = scene->CreateEntity("Sky");
+sky.AddComponent<SkyComponent>().Haze = 0.05f;   // 0.02 very clear, 0.2 hazy
+```
+
+The rest of this page is what it is made of, for a sky set by hand. Do not mix the two: the component sets the renderer every frame.
+
 Three post passes draw the outdoors, in this order: atmosphere, volumetric air, clouds. All off by default.
 
 ## Physical sky

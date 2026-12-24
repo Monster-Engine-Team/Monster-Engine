@@ -18,7 +18,7 @@ cd build\apps\third_person_game
 .\RelWithDebInfo\third_person_game.exe
 ```
 
-Your first app: [Getting started](docs/GettingStarted.md).
+Editor and project hub: [Editor](docs/Editor.md). Your first app in code: [Getting started](docs/GettingStarted.md).
 
 ## Layout
 
@@ -26,7 +26,7 @@ Your first app: [Getting started](docs/GettingStarted.md).
 |--------|-------|
 | `engine/` | The library (`simple_engine`): headers in `include/engine/`, sources in `src/` with the same folders, `third_party/`, `tools/lod_tool`. |
 | `apps/` | Samples: `third_person_game`, `animation_test`, `ssgi_test`, `cluster_samples` (`crowd_sample`, `sponza_sample`). |
-| `tools/` | Editors: `map_editor`, `ui_editor`, `animation_editor`. |
+| `tools/` | `editor` (`monster_editor`, `monster_hub`, `monster_mcp`), and `map_editor`, `ui_editor`, `animation_editor`. |
 | `assets/` | Shaders, fonts, textures and maps shared by every app. |
 | `libs/` | `mmath`. |
 | `docs/` | Wiki source. |

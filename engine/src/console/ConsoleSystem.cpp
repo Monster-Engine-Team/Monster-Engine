@@ -18,6 +18,7 @@
 #include "engine/Log.h"
 #include "engine/console/ConsoleUiBindings.h"
 #include "engine/core/PerformanceProfiler.h"
+#include "engine/core/Project.h"
 #include "engine/core/ServiceLocator.h"
 #include "engine/input/InputManager.h"
 #include "engine/ui/native/NativeUiRenderer.h"
@@ -204,9 +205,17 @@ void ConsoleSystem::Init() {
 
     EnsureDefaultBindings();
 
-    LoadConfig(defaultConsoleConfigPath_);
-    LoadConfig("assets/config/autoexec.cfg");
-    InputManager::Get().LoadBindings(defaultInputBindingsPath_);
+    LoadConfig(ResolveAsset(defaultConsoleConfigPath_));
+    LoadConfig(ResolveAsset("assets/config/autoexec.cfg"));
+    InputManager::Get().LoadBindings(ResolveAsset(defaultInputBindingsPath_));
+    if (Project::IsOpen()) {
+        // Changes are kept on this machine, over the defaults the project or the engine ships.
+        std::error_code ec;
+        defaultConsoleConfigPath_ = Project::SavedDir() / "console.cfg";
+        defaultInputBindingsPath_ = Project::SavedDir() / "input_bindings.json";
+        LoadConfig(defaultConsoleConfigPath_);
+        if (std::filesystem::exists(defaultInputBindingsPath_, ec)) InputManager::Get().LoadBindings(defaultInputBindingsPath_);
+    }
     EnsureDefaultBindings();
     visible_ = false;
     SyncConsoleContextState();

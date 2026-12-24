@@ -1,6 +1,7 @@
 #include "engine/ShaderPreprocessor.h"
 
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 #include "engine/utils/FilesHandler.h"
 
 #include <regex>
@@ -14,7 +15,8 @@ std::string ShaderPreprocessor::Process(const std::string& source,
     return ProcessInternal(source, basePath, includedFiles, 0);
 }
 
-std::string ShaderPreprocessor::ProcessFile(const std::filesystem::path& filePath) {
+std::string ShaderPreprocessor::ProcessFile(const std::filesystem::path& requested) {
+    const std::filesystem::path filePath = ResolveAsset(requested);
     if (!std::filesystem::exists(filePath)) {
         SE_LOG_ERROR("ShaderPreprocessor: File not found: {}", filePath.string());
         return "";
@@ -66,6 +68,11 @@ std::string ShaderPreprocessor::ProcessInternal(const std::string& source,
                 includePath = basePath.parent_path() / "pbr" / includeFile;
             }
             
+            // A project's shader may include one of the engine's
+            if (!std::filesystem::exists(includePath)) {
+                includePath = ResolveAsset((basePath / includeFile).lexically_normal());
+            }
+
             if (!std::filesystem::exists(includePath)) {
                 SE_LOG_ERROR("ShaderPreprocessor: Include file not found: {} (from {})", 
                              includeFile, basePath.string());

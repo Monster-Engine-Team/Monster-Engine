@@ -24,6 +24,7 @@ struct AnimatorComponent {
     // Null: the animator's own.
     std::shared_ptr<const std::vector<glm::mat4>> sharedPose;
     
+    std::string ClipFile;  // the clip to start with, for scene files (ComponentRegistry)
     bool autoPlay = true;
     bool playing = false;
     float speed = 1.0f;

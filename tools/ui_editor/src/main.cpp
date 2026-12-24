@@ -1,5 +1,6 @@
 #include "engine/Application.h"
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 #include "UIEditorLayer.h"
 
 #include <iostream>
@@ -7,6 +8,12 @@
 
 int main(int argc, char** argv) {
     std::cout << "Starting UI Editor..." << std::endl;
+
+    std::string error;
+    if (!se::Project::OpenFromArgs(argc, argv, &error)) {
+        std::cerr << "Cannot open the project: " << error << std::endl;
+        return 1;
+    }
 
     try {
         se::ApplicationSpecification spec;

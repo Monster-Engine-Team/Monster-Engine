@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #include "engine/ecs/Entity.h"
 
@@ -15,10 +16,13 @@ namespace se {
 class Component;
 class ComponentSystem;
 class PhysicsSystem;
+class SceneUI;
 struct ScriptComponent;
 
 struct SceneSettings {
     bool EnablePhysics = true;
+    // Off in an editor: components are held with their fields, and none of their functions is called.
+    bool RunComponents = true;
 };
 
 class Scene {
@@ -35,7 +39,8 @@ class Scene {
     Scene& operator=(Scene&&) = default;
 
     Entity CreateEntity(const std::string& name = "Entity");
-    void   DestroyEntity(Entity entity);
+    // With its children. During OnUpdate it goes at the end of the components' updates.
+    void DestroyEntity(Entity entity);
 
     template <typename... Components>
     auto GetAllEntitiesWith() {
@@ -66,11 +71,12 @@ class Scene {
     void SetActiveCamera(Camera* camera) {
         active_camera_ = camera;
     }
+    // The camera set, else that of the first active CameraComponent (as of the last OnUpdate), else null.
     Camera* GetActiveCamera() {
-        return active_camera_;
+        return active_camera_ ? active_camera_ : entity_camera_on_ ? entity_camera_.get() : nullptr;
     }
     const Camera* GetActiveCamera() const {
-        return active_camera_;
+        return const_cast<Scene*>(this)->GetActiveCamera();
     }
 
     // Physics access - returns nullptr if physics not enabled
@@ -92,6 +98,11 @@ class Scene {
         return component_system_.get();
     }
 
+    // The scene's screens (engine/ui/scene/UIComponents.h).
+    SceneUI& GetUI() {
+        return *ui_;
+    }
+
     entt::registry& GetRegistry() {
         return registry_;
     }
@@ -101,14 +112,23 @@ class Scene {
 
    private:
     void UpdateTransforms();
+    void UpdateEntityCamera();
+    void DestroyNow(Entity entity);
     
     std::string    name_;
     entt::registry registry_;
     Camera*        active_camera_ = nullptr;
 
+    std::unique_ptr<Camera> entity_camera_;  // follows a CameraComponent
+    bool                    entity_camera_on_ = false;
+
+    bool                updating_ = false;
+    std::vector<Entity> pending_destroy_;
+
     // Systems owned by Scene
     std::unique_ptr<PhysicsSystem> physics_system_;
     std::unique_ptr<ComponentSystem> component_system_;
+    std::unique_ptr<SceneUI> ui_;
 
     friend class Entity;
     friend class RenderSystem;

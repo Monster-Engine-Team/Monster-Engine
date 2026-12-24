@@ -19,6 +19,7 @@
 
 #include "engine/Log.h"
 #include "engine/ShaderPreprocessor.h"
+#include "engine/core/Project.h"
 #include "engine/debug/FrameProfiler.h"
 #include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/ClusterRenderer.h"
@@ -2380,6 +2381,10 @@ void SceneRenderer::ClearDirectionalLight() {
     sceneData_.LightSpaceMatrix  = Matrix4(1.0f);
 }
 
+uint32_t SceneRenderer::GetSceneDepthTexture() const {
+    return gbufferDrawn_ && gbuffer_ ? gbuffer_->GetDepthTexture() : 0;
+}
+
 SceneRenderer::DirectionalLightData SceneRenderer::GetDirectionalLight() const {
     return sceneData_.directional_light;
 }
@@ -4439,6 +4444,7 @@ void SceneRenderer::RenderScenePass() {
         shader->setInt("uDfgLut", 11);
         shader->setInt("uShadowCascades", 12);
         shader->setFloat("uReceiveShadows", instanced.receiveShadows ? 1.0f : 0.0f);
+        shader->setVec3("uInstanceEmission", instanced.EmissiveColor * instanced.EmissiveFactor * preExposure_);
         shader->setFloat(
             "uShadowsEnabled",
             sceneData_.ShadowsEnabled && sceneData_.directional_light.Active ? 1.0f : 0.0f);
@@ -4738,9 +4744,8 @@ void SceneRenderer::InitSkybox() {
     if (skyboxInitialized_) return;
     
     namespace fs = std::filesystem;
-    fs::path assetsPath = fs::current_path() / "assets";
-    fs::path vertPath = assetsPath / "shaders" / "environment" / "skybox.vert";
-    fs::path fragPath = assetsPath / "shaders" / "environment" / "skybox.frag";
+    fs::path vertPath = ResolveAsset("assets/shaders/environment/skybox.vert");
+    fs::path fragPath = ResolveAsset("assets/shaders/environment/skybox.frag");
     
     if (!fs::exists(vertPath) || !fs::exists(fragPath)) {
         SE_LOG_WARN("[Skybox] Shaders not found, skybox disabled");

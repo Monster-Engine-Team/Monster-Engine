@@ -1,10 +1,11 @@
 # UI
 
-Three ways to put things on screen:
+Ways to put things on screen:
 
 | Want | Use |
 |------|-----|
-| Game HUD and menus | Native UI: a tree of controls (`se::ui`). |
+| Game HUD and menus | [Game interface](GameUI.md): entities, laid out in the editor. |
+| The same without a scene | Native UI: a tree of controls (`se::ui`). |
 | Labels over things in the world | `WorldSpaceUIComponent`. |
 | Debug and tool panels | Dear ImGui in `OnImGuiRender()`. |
 

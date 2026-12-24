@@ -2,7 +2,9 @@
 
 #include <cstdint>
 #include <entt.hpp>
+#include <memory>
 #include <type_traits>
+#include <vector>
 #include <glm.hpp>
 
 namespace se {
@@ -41,6 +43,11 @@ class Entity {
     template <typename T>
     void RemoveComponent();
 
+    // Adds a lifecycle-managed component made elsewhere, and removes one: what AddComponent and
+    // RemoveComponent do, without the type.
+    void AttachComponent(const std::shared_ptr<Component>& component);
+    void DetachComponent(Component* component);
+
     // Find a lifecycle-managed component by type (returns nullptr if not found)
     template <typename T>
     T* FindComponent();
@@ -60,6 +67,10 @@ class Entity {
     // Get parent entity
     Entity GetParent() const;
     
+    // Its place among its parent's children, from 0. In a user interface the last is drawn on top.
+    size_t GetSiblingIndex() const;
+    void SetSiblingIndex(size_t index);
+
     // Get all children
     std::vector<Entity> GetChildren() const;
     

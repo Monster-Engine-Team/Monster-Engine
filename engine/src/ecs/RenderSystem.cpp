@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <glad/glad.h>
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 #include "engine/core/ServiceLocator.h"
 #include "engine/core/Time.h"
 #include "engine/debug/FrameProfiler.h"
@@ -15,6 +16,7 @@
 #include "engine/ecs/Scene.h"
 #include "engine/ecs/SimpleComponents.h"
 #include "engine/ecs/SkinnedModelComponent.h"
+#include "engine/ecs/SkySystem.h"
 #include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/AutoLod.h"
 #include "engine/renderer/InstancedMesh.h"
@@ -32,6 +34,7 @@
 namespace se {
 
 bool                             RenderSystem::initialized_ = false;
+bool                             RenderSystem::sunFromScene_ = false;
 RenderSystem::InstanceBatchMap   RenderSystem::instanceBatches_;
 RenderSystem::InstancedMeshCache RenderSystem::instancedMeshCache_;
 uint32_t                         RenderSystem::lastBatchCount_       = 0;
@@ -68,15 +71,8 @@ void RenderSystem::EnsureInstancedMaterial() {
 
     namespace fs = std::filesystem;
 
-    // Try to find assets folder relative to current working directory
-    fs::path assetsPath = fs::current_path() / "assets";
-    if (!fs::exists(assetsPath)) {
-        SE_LOG_ERROR("Cannot find assets folder at: {}", assetsPath.string());
-        return;
-    }
-
-    fs::path vertPath = assetsPath / "shaders" / "core" / "instanced.vert";
-    fs::path fragPath = assetsPath / "shaders" / "core" / "instanced.frag";
+    fs::path vertPath = ResolveAsset("assets/shaders/core/instanced.vert");
+    fs::path fragPath = ResolveAsset("assets/shaders/core/instanced.frag");
 
     if (!fs::exists(vertPath) || !fs::exists(fragPath)) {
         SE_LOG_ERROR("Instanced shaders not found at: {}", vertPath.string());
@@ -103,14 +99,8 @@ void RenderSystem::EnsureModelMaterial() {
 
     namespace fs = std::filesystem;
 
-    fs::path assetsPath = fs::current_path() / "assets";
-    if (!fs::exists(assetsPath)) {
-        SE_LOG_ERROR("Cannot find assets folder at: {}", assetsPath.string());
-        return;
-    }
-
-    fs::path vertPath = assetsPath / "shaders" / "core" / "model.vert";
-    fs::path fragPath = assetsPath / "shaders" / "core" / "model.frag";
+    fs::path vertPath = ResolveAsset("assets/shaders/core/model.vert");
+    fs::path fragPath = ResolveAsset("assets/shaders/core/model.frag");
 
     if (!fs::exists(vertPath) || !fs::exists(fragPath)) {
         SE_LOG_ERROR("Model shaders not found at: {}", vertPath.string());
@@ -137,14 +127,8 @@ void RenderSystem::EnsureSkinnedMaterial() {
 
     namespace fs = std::filesystem;
 
-    fs::path assetsPath = fs::current_path() / "assets";
-    if (!fs::exists(assetsPath)) {
-        SE_LOG_ERROR("Cannot find assets folder at: {}", assetsPath.string());
-        return;
-    }
-
-    fs::path vertPath = assetsPath / "shaders" / "core" / "skinned_model.vert";
-    fs::path fragPath = assetsPath / "shaders" / "core" / "skinned_model.frag";
+    fs::path vertPath = ResolveAsset("assets/shaders/core/skinned_model.vert");
+    fs::path fragPath = ResolveAsset("assets/shaders/core/skinned_model.frag");
 
     if (!fs::exists(vertPath) || !fs::exists(fragPath)) {
         SE_LOG_ERROR("Skinned model shaders not found at: {}", vertPath.string());
@@ -179,6 +163,7 @@ void RenderSystem::Shutdown() {
     if (!initialized_) return;
 
     SE_LOG_INFO("Shutting down RenderSystem");
+    SkySystem::Shutdown();
     instanceBatches_.clear();
     instancedMeshCache_.clear();
     instancedMaterial_.reset();
@@ -209,6 +194,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
     SceneRenderer& sceneRenderer = ServiceLocator::Get().GetSceneRenderer();
 
     // Configure lighting from scene entities (only if entities exist)
+    bool lit       = false;
     auto lightView = scene.GetAllEntitiesWith<TransformComponent, DirectionalLightComponent>();
     for (auto entity : lightView) {
         auto& transform = lightView.get<TransformComponent>(entity);
@@ -227,8 +213,13 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         lightData.CastShadows = light.CastShadows;
         lightData.Active      = true;
         sceneRenderer.SetDirectionalLight(lightData);
+        lit = true;
         break;  // Only use first enabled light
     }
+    // The sun of the scene drawn before does not stay; one that code gave the renderer does.
+    if (sunFromScene_ && !lit) sceneRenderer.ClearDirectionalLight();
+    sunFromScene_ = lit;
+    SkySystem::Apply(scene, sceneRenderer);
 
     // Begin frame rendering (binds HDR FBO if post-process is enabled)
     sceneRenderer.BeginFrame();
@@ -237,6 +228,15 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
     glm::mat4 projection = camera.getProjectionMatrix(aspectRatio);
     sceneRenderer.BeginScene(camera, projection);
 
+    // An emission that changes leaves a batch behind for each value it had.
+    std::erase_if(instanceBatches_, [](const auto& batch) {
+        const bool unused = batch.second.empty() && batch.first.emission != glm::vec3(0.0f);
+        if (unused) {
+            instancedMeshCache_.erase(batch.first);
+            lastFrameInstanceCounts_.erase(batch.first);
+        }
+        return unused;
+    });
     for (auto& [key, instances] : instanceBatches_) {
         // Reserve based on last frame's count to minimize reallocations
         auto lastIt = lastFrameInstanceCounts_.find(key);
@@ -308,17 +308,16 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         }
 
         // All MeshRenderComponent entities without custom textures use instanced batching
-        // Color and emissive properties are stored in InstanceData
+        // Color is stored in InstanceData, what else differs makes another batch
         const std::shared_ptr<VertexArray>& drawnArray = lodOf(meshRender, transform.WorldMatrix);
-        InstanceBatchKey key{drawnArray.get(), meshRender.material.get()};
+        InstanceBatchKey key{drawnArray.get(), meshRender.material.get(), meshRender.CastShadows,
+                             meshRender.ReceiveShadows, meshRender.EmissiveColor * meshRender.EmissiveFactor};
 
         // Cache shared_ptrs and properties on first encounter for this batch
         if (batchResources_.find(key) == batchResources_.end()) {
             batchResources_[key] = BatchResources{
                 drawnArray,
-                meshRender.material,
-                meshRender.EmissiveColor,
-                meshRender.EmissiveFactor
+                meshRender.material
             };
         }
 
@@ -623,7 +622,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         // Submit to SceneRenderer for instanced rendering (use instanced material for proper
         // shader)
         if (instancedMaterial_) {
-            sceneRenderer.SubmitInstanced(instancedMesh, instancedMaterial_, true, true);
+            sceneRenderer.SubmitInstanced(instancedMesh, instancedMaterial_, key.castsShadows, key.receivesShadows, key.emission, 1.0f);
         }
     }
 

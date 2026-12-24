@@ -5,13 +5,12 @@
 
 #include "engine/Log.h"
 #include "engine/MeshFactory.h"
-#include "engine/assets/MaterialAssetLoader.h"
 #include "engine/ecs/Scene.h"
 #include "engine/ecs/SimpleComponents.h"
-#include "engine/renderer/MaterialInstance.h"
 #include "engine/renderer/TextureMaterial.h"
 #include "engine/resources/MaterialManager.h"
 #include "engine/resources/MeshManager.h"
+#include "engine/resources/TextureMaterialLoader.h"
 #include "engine/physics/Collider.h"
 #include "engine/physics/RigidbodyComponent.h"
 #include "engine/physics/PhysicsSystem.h"
@@ -218,6 +217,7 @@ void MapLoader::CreateSceneEntity(Scene& scene, const EntityData& data) {
     
     // Add mesh render component
     auto& meshRender = entity.AddComponent<MeshRenderComponent>(mesh, material);
+    meshRender.Mesh = MeshManager::PrimitiveName(meshType);
     meshRender.Color = data.color;
     meshRender.EmissiveColor = data.emissiveColor;
     meshRender.EmissiveFactor = data.emissiveFactor;
@@ -231,31 +231,13 @@ void MapLoader::CreateSceneEntity(Scene& scene, const EntityData& data) {
         if (!data.compiledMaterialPath.empty()) {
             std::filesystem::path materialPath = "assets" / std::filesystem::path(data.compiledMaterialPath);
             
-            auto matInstance = MaterialAssetLoader::Load(materialPath);
-            if (matInstance) {
-                // Convert MaterialInstance to TextureMaterial for legacy render system
-                auto texMat = std::make_shared<TextureMaterial>();
-                
-                // Copy textures from MaterialInstance using shared_ptr for proper ownership
-                texMat->Albedo = matInstance->GetTextureShared(TextureSlot::Albedo);
-                texMat->Normal = matInstance->GetTextureShared(TextureSlot::Normal);
-                texMat->Metallic = matInstance->GetTextureShared(TextureSlot::Metallic);
-                texMat->Roughness = matInstance->GetTextureShared(TextureSlot::Roughness);
-                texMat->AO = matInstance->GetTextureShared(TextureSlot::AO);
-                texMat->Emissive = matInstance->GetTextureShared(TextureSlot::Emissive);
-                
-                // Copy PBR properties
-                const auto& def = matInstance->GetDefinition();
-                texMat->BaseColor = def.baseColor;
-                texMat->MetallicFactor = def.metallic;
-                texMat->RoughnessFactor = def.roughness;
-                texMat->EmissiveColor = def.emissiveColor;
-                
-                meshRender.customTextureMaterial = texMat;
-                meshRender.Metallic = def.metallic;
-                meshRender.Roughness = def.roughness;
-                
-                SE_LOG_INFO("MapLoader: Loaded compiled material '{}' from '{}'", 
+            if (auto texMat = LoadTextureMaterial(materialPath)) {
+                meshRender.MaterialFile          = materialPath.generic_string();
+                meshRender.Metallic              = texMat->MetallicFactor;
+                meshRender.Roughness             = texMat->RoughnessFactor;
+                meshRender.customTextureMaterial = std::move(texMat);
+
+                SE_LOG_INFO("MapLoader: Loaded compiled material '{}' from '{}'",
                             data.materialName, data.compiledMaterialPath);
             } else {
                 SE_LOG_WARN("MapLoader: Failed to load compiled material '{}' from '{}'", 

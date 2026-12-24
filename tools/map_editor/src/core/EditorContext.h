@@ -16,7 +16,7 @@
 #include "MapDocument.h"
 #include "SceneManager.h"
 #include "../commands/CommandSystem.h"
-#include "../editor/EditorCamera.h"
+#include "viewport/EditorCamera.h"
 #include "../editor/GizmoController.h"
 #include "../editor/SelectionManager.h"
 

@@ -1,4 +1,4 @@
-#include "editor/EditorFramebuffer.h"
+#include "viewport/EditorFramebuffer.h"
 
 #include "engine/Log.h"
 

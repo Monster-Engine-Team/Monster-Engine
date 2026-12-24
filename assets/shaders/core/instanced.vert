@@ -15,7 +15,7 @@ uniform mat4 uProj;
 uniform mat4 uLightSpaceMatrix;
 uniform float uSpecularStrength;
 
-out vec3 v_Color;
+flat out vec3 v_Color;
 out vec2 v_TexCoord;
 out vec3 v_ViewPos;
 out vec3 v_Normal;

@@ -4,6 +4,8 @@
 #include <imgui.h>
 
 #include "engine/Log.h"
+#include "engine/core/Project.h"
+#include "engine/ui/ImGuiTheme.h"
 #include "backends/imgui_impl_glfw.h"
 #include "engine/gfx/VkGl.h"
 #include "backends/imgui_impl_opengl3.h"
@@ -33,8 +35,8 @@ void ImGuiLayer::OnAttach() {
     ImGuiIO& io = ImGui::GetIO();
     (void)io;
 
-    // Use per-application ini file (e.g., assets/imgui_map_editor.ini)
-    iniFilePath_ = "assets/imgui_" + appName_ + ".ini";
+    // One layout file per application, in the project when there is one
+    iniFilePath_ = (Project::IsOpen() ? Project::SavedDir() : std::filesystem::path("assets")).string() + "/imgui_" + appName_ + ".ini";
     io.IniFilename = iniFilePath_.c_str();
     SE_LOG_INFO("ImGui ini file: {}", iniFilePath_);
 
@@ -43,15 +45,11 @@ void ImGuiLayer::OnAttach() {
     // Windows outside the main one need a GL context each; the Vulkan backend has a single swapchain.
     if (!vkgl::Active()) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
 
-    // Setup Dear ImGui style
-    ImGui::StyleColorsDark();
-
-    // When viewports are enabled we tweak WindowRounding/WindowBg so platform windows can look
-    // identical to regular ones.
-    ImGuiStyle& style = ImGui::GetStyle();
+    float scale = 1.0f;
+    glfwGetWindowContentScale(window_, &scale, nullptr);
+    theme::Apply(scale);
     if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
-        style.WindowRounding              = 0.0f;
-        style.Colors[ImGuiCol_WindowBg].w = 1.0f;
+        ImGui::GetStyle().WindowRounding = 0.0f;  // (as the windows outside the main one)
     }
 
     // Setup Platform/Renderer backends

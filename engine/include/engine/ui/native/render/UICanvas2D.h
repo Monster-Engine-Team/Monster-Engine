@@ -20,6 +20,7 @@ enum class DrawCommandType : uint8_t {
     TEXT,
     LINE,
     CIRCLE,
+    BOX,
     POLYGON,
     SCISSOR_PUSH,
     SCISSOR_POP
@@ -75,6 +76,18 @@ struct DrawCircle {
     bool filled;
 };
 
+// A rectangle with what a user interface puts on one: round corners, an outline, a picture.
+struct DrawBox {
+    glm::vec4 rect;  // in the current transform's units
+    glm::vec4 color;
+    float radius = 0.0f;
+    float line = 0.0f;        // above 0: only an outline this wide, inside the edge
+    uint32_t textureId = 0;   // multiplied by the color
+    glm::vec4 uvRect{0, 0, 1, 1};
+    glm::vec4 part{0, 0, 1, 1};  // the part of the rectangle that is drawn: x0, y0, x1, y1
+    bool hard = false;           // no soft edge: for pieces that touch
+};
+
 struct DrawScissor {
     glm::vec4 rect;
 };
@@ -92,6 +105,7 @@ struct DrawCommand {
         DrawNinePatch ninePatch;
         DrawLine line;
         DrawCircle circle;
+        DrawBox box;
         DrawScissor scissor;
     };
     
@@ -101,6 +115,7 @@ struct DrawCommand {
     glm::vec4 textColor;
     uint32_t textFontId;
     float textFontSize;
+    float textUnit = 0.0f;  // 0: placed in pixels, whatever the transform
     
     DrawCommand() : type(DrawCommandType::RECT), rectFilled{} {}
     ~DrawCommand() = default;
@@ -116,7 +131,13 @@ struct DrawCommand {
 class UICanvas2D {
 public:
     static UICanvas2D& Get();
-    
+
+    // A canvas of one's own: its commands are apart from those of Get().
+    UICanvas2D();
+    ~UICanvas2D();
+    // Frees what it has on the graphics card, while there is still a context to do it in.
+    void Shutdown() { ShutdownResources(); }
+
     // Frame management
     void BeginFrame();
     void EndFrame();
@@ -145,10 +166,18 @@ public:
     void DrawText(const std::string& text, const glm::vec2& position, const glm::vec4& color, uint32_t fontId = 0, float fontSize = 16.0f);
     void DrawLine(const glm::vec2& from, const glm::vec2& to, const glm::vec4& color, float width = 1.0f);
     void DrawCircle(const glm::vec2& center, float radius, const glm::vec4& color, bool filled = true);
+    // These two follow PushTransform, turns and scales included.
+    void DrawBox(const struct DrawBox& box);
+    // `pixels` is the size the letters are made at; `unit` is how long one of those pixels is in the
+    // current transform.
+    void DrawTextIn(const std::string& text, const glm::vec2& position, const glm::vec4& color, uint32_t fontId, float pixels, float unit);
 
     // An image file as a texture for DrawTexture (RGBA, mipmapped), loaded once per path. Returns 0
     // when the file cannot be read; `size` gets its pixel size.
     uint32_t LoadTexture(const std::string& path, glm::ivec2* size = nullptr);
+
+    // Reads the image files again when they are next asked for.
+    void ForgetTextures();
 
     // An image file as RGBA bytes, top row first, whatever stb's shared flip switch holds. Empty
     // when the file cannot be read.
@@ -167,9 +196,6 @@ public:
     glm::vec2 GetViewportSize() const { return viewportSize_; }
     
 private:
-    UICanvas2D();
-    ~UICanvas2D();
-    
     void InitializeResources();
     void ShutdownResources();
     void FlushBatch();
@@ -198,8 +224,10 @@ private:
         glm::vec2 uv;     // texture coordinates; for a rounded shape, the pixel offset from its centre
         glm::vec4 color;
         glm::vec4 shape;  // half width, half height, corner radius, mode (0 flat, 1 texture, 2 glyph, 3 rounded)
+        glm::vec4 box{0.0f};  // rounded: texture coordinates, outline width, 1 with a texture
     };
     void PushQuad(const glm::vec2 (&corners)[4], const glm::vec2 (&uvs)[4], const glm::vec4& color, const glm::vec4& shape);
+    void PushBox(const struct DrawBox& box, const glm::mat3& transform);
     void UseTexture(uint32_t textureId);
     std::vector<BatchVertex> batchVertices_;
     std::vector<uint32_t> batchIndices_;

@@ -20,6 +20,7 @@ struct UIGlyph {
     int bearingX = 0;  // Offset from origin to left edge
     int bearingY = 0;  // Offset from baseline to top edge
     int advance = 0;   // Horizontal advance to next glyph
+    float exactAdvance = 0.0f;  // the same, not rounded: a text is as wide at every size
     
     // Position in atlas (pixels)
     int atlasX = 0;

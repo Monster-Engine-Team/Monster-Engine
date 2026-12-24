@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -8,6 +9,7 @@
 #include "engine/Layer.h"
 #include "engine/Renderer.h"
 #include "engine/Window.h"
+#include "engine/debug/DebugConfig.h"
 #include "engine/events/EventBus.h"
 #include "engine/events/Events.h"
 #include "engine/renderer/RenderSettingsSystem.h"
@@ -23,7 +25,8 @@ struct ApplicationSpecification {
     std::string           WorkingDirectory;
     bool                  StartMaximized = true;
     bool                  Resizable      = true;
-    bool                  EnableImGui    = true;
+    bool                  EnableImGui    = SE_DEBUG != 0;  // debug windows; a tool sets it for every build
+    bool                  CloseOnEscape  = true;
     std::filesystem::path IconPath;
 };
 
@@ -34,6 +37,12 @@ class Application {
 
     int  Run();
     void Close();
+
+    // Asked when the user closes the window; false keeps it open. For a tool with unsaved work,
+    // which asks first and then calls Close.
+    void SetCloseGuard(std::function<bool()> mayClose) {
+        may_close_ = std::move(mayClose);
+    }
 
     template <typename T>
     void PushLayer() {
@@ -92,6 +101,8 @@ class Application {
 
     std::vector<std::unique_ptr<Layer>> layer_stack_;
     unsigned int                        layer_insert_index_ = 0;
+
+    std::function<bool()> may_close_;
 
     bool running_   = false;
     bool minimized_ = false;
