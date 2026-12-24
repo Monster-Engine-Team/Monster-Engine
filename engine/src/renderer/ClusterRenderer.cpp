@@ -453,11 +453,17 @@ void ClusterRenderer::UploadEnd(uint32_t& buffer, Sent& sent, const void* data, 
     sent.bytes = bytes;
 }
 
+size_t ClusterRenderer::ListRoom(size_t needed, size_t had, size_t limit) {
+    const size_t room = std::min(std::max({needed, had + had / 2, size_t(1024)}), limit);
+    for (const size_t most : {kIndexRoom, kViewRoom})
+        if (needed <= most) return std::min(room, most);
+    return room;
+}
+
 void ClusterRenderer::Grow(List& list, size_t capacity, size_t limit) {
     const size_t buckets = std::max<size_t>(buckets_.size(), 1);
     if (list.visible && list.capacity >= capacity && list.bucketCapacity >= buckets) return;
-    list.capacity       = std::max(capacity, list.capacity + list.capacity / 2);
-    list.capacity       = std::min(std::max<size_t>(list.capacity, 1024), limit);
+    list.capacity       = ListRoom(capacity, list.capacity, limit);
     list.bucketCapacity = std::max(buckets + 256, list.bucketCapacity);  // (a list more each time something new is seen: not all four made again for each)
     Fill(list.visible, nullptr, 16 + 8 * list.capacity, GL_DYNAMIC_COPY);
     Fill(list.buckets, nullptr, 8 * list.bucketCapacity, GL_DYNAMIC_COPY);

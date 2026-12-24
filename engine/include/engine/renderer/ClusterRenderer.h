@@ -130,6 +130,9 @@ class ClusterRenderer {
     // A sphere around this frame's copies in list `b` (each pass leaves out a list none of whose
     // copies it can see).
     glm::vec4 ListSphere(int b) const;
+    // The clusters a list is given room for that has room for `had`: half as much again, so that it is not made anew for
+    // each mesh that comes, but not past what is drawn merged (kIndexRoom, kViewRoom) unless it needs that much.
+    static size_t ListRoom(size_t needed, size_t had, size_t limit);
     // Draws list `bucket` with `shader` (bound, its pass's uniforms set): the shadows' clusters or the camera's.
     void Draw(Shader& shader, int bucket, bool shadow);
     // What one shadow map can hold of the lists `merged` says yes to (one entry a list): culled on the
