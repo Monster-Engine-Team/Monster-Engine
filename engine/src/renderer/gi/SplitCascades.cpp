@@ -375,32 +375,44 @@ void main() {
 // light of all its directions as nine harmonics. A direction whose ray rests this frame has the light from far off
 // alone, and what near things change of that counts twice for those traced: right in the mean, and from frame to frame
 // only the near light's own share moves.
+// With no block of the first cascade on its surface (a railing, a radiator's column) a probe has its own rays alone, and
+// past the third cascade, where one in four goes, the light of wider blocks further off: four times a ray's was a spot.
 const char* kResolve = R"(
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
 layout(rgba16f, binding = 1) uniform writeonly image2D uSH;
-uniform sampler2D uNext, uMovingIn, uProbeScreen;
+uniform sampler2D uNext, uSecond, uThird, uMovingIn, uProbeScreen;  // (the first cascade's light, kept; the others' fours)
 uniform ivec2     uShift;
 uniform int       uTilePixels;
-shared ivec2 sFrom[4];
-shared float sShare[4];
+shared ivec2 sFrom[12];  // four blocks round the probe in each cascade
+shared float sShare[12];
 shared vec3  sPart[64][9];
 shared vec3  sOf[64];  // is changing, is from a lamp switched on or off, was traced
+void blockRound(uint slot, ivec2 probe, vec4 me) {
+    // (one that stands alone, under the grid: as the probe of the grid nearest it would)
+    int   c    = 1 + int(slot) / 4, i = int(slot) & 3, side = 1 << c;
+    vec2  g    = probe.y < uGrid.y ? vec2(probe) : (texelFetch(uProbeScreen, probe, 0).xy - vec2(uShift)) / float(uTilePixels);
+    vec2  in1  = (g - 0.5 * float(side - 1)) / float(side);
+    ivec2 base = ivec2(floor(in1)), o = ivec2(i & 1, i >> 1), q = clamp(base + o, ivec2(0), uGrid / side - 1);
+    vec2  f    = in1 - vec2(base);
+    uint  s    = me.w > 0.0 ? texelFetch(uStands, standAt(c, q), 0).r : kNone;
+    sFrom[slot]  = q * (4 << c);
+    sShare[slot] = 0.0;
+    if (s == kNone) return;
+    vec3 n = texelFetch(uProbeNormal, probe, 0).xyz, stand = texelFetch(uProbePos, ivec2(int(s & 0xFFFFu), int(s >> 16u)), 0).xyz;
+    sShare[slot] = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) * splitSame(me.xyz, n, stand, splitEnds(c - 1, me.w));
+}
 void main() {
     ivec2 probe = ivec2(gl_WorkGroupID.xy), cell = ivec2(gl_LocalInvocationID.xy), at = probe * 8 + cell;
     uint  index = gl_LocalInvocationIndex;
     vec4  me    = texelFetch(uProbePos, probe, 0);
-    float ends  = splitEnds(0, me.w);
-    if (index < 4u) {
-        // (one that stands alone, under the grid: as the probe of the grid nearest it would)
-        vec2  g    = probe.y < uGrid.y ? vec2(probe) : (texelFetch(uProbeScreen, probe, 0).xy - vec2(uShift)) / float(uTilePixels);
-        ivec2 base = ivec2(floor((g - 0.5) * 0.5)), o = ivec2(int(index) & 1, int(index) >> 1), q = clamp(base + o, ivec2(0), uGrid / 2 - 1);
-        vec2  f    = (g - 0.5) * 0.5 - vec2(base);
-        uint  s    = me.w > 0.0 ? texelFetch(uStands, standAt(1, q), 0).r : kNone;
-        sFrom[index]  = q * 8;
-        sShare[index] = s == kNone ? 0.0
-                                   : (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) *
-                                         splitSame(me.xyz, texelFetch(uProbeNormal, probe, 0).xyz, texelFetch(uProbePos, ivec2(int(s & 0xFFFFu), int(s >> 16u)), 0).xyz, ends);
+    if (index < 4u) blockRound(index, probe, me);
+    memoryBarrierShared();
+    barrier();
+    bool alone = sShare[0] + sShare[1] + sShare[2] + sShare[3] <= 1e-3;
+    if (index >= 4u && index < 12u) {
+        sShare[index] = 0.0;
+        if (alone) blockRound(index, probe, me);
     }
     memoryBarrierShared();
     barrier();
@@ -414,11 +426,25 @@ void main() {
             if (l.a > 0.0) far += l.rgb * sShare[i], ws += sShare[i];
         }
         bool have = ws > 1e-3;
+        for (int c = 2; c <= 3 && ws <= 1e-3; ++c) {
+            far = vec3(0.0), ws = 0.0;
+            for (int i = 4 * (c - 1); i < 4 * c; ++i) {
+                if (sShare[i] <= 0.0) continue;
+                for (int j = 0; j < 1 << (2 * (c - 1)); ++j) {
+                    ivec2 t = sFrom[i] + (cell << (c - 1)) + ivec2(j & ((1 << (c - 1)) - 1), j >> (c - 1));
+                    vec4  l = c == 2 ? texelFetch(uSecond, t, 0) : texelFetch(uThird, t, 0);
+                    far += l.rgb * (l.a * sShare[i]), ws += l.a * sShare[i];
+                }
+            }
+        }
         own = texelFetch(uRaysIn, at, 0);
-        far = have ? far / ws : vec3(0.0);
-        if (!have && own.a > splitEnds(2, me.w)) light = splitStopped(own.a) ? vec4(0.0) : vec4(own.rgb * float(uSplitEvery * (probe.y < uGrid.y ? uSplitFar : 1)), own.a);
-        else if (own.a > 0.0 && !(have && own.a > ends)) light = vec4(far + (own.rgb - far) * float(uSplitEvery), own.a);
-        else light = vec4(far, max(own.a, have ? 1e-3 : 0.0));
+        far = ws > 1e-3 ? far / ws : vec3(0.0);
+        if (have) light = own.a > 0.0 && own.a <= splitEnds(0, me.w) ? vec4(far + (own.rgb - far) * float(uSplitEvery), own.a) : vec4(far, max(own.a, 1e-3));
+        else if (own.a > 0.0) {
+            bool past = own.a > splitEnds(2, me.w);
+            if (past && ws <= 1e-3) far = splitStopped(own.a) ? vec3(0.0) : own.rgb * float(probe.y < uGrid.y ? uSplitFar : 1);
+            light = vec4((past ? far : own.rgb) * float(uSplitEvery), own.a);
+        }
     }
     imageStore(uOut, at, light);
     float y[9], m = texelFetch(uMovingIn, at, 0).r;
@@ -620,6 +646,7 @@ bool SplitCascades::Execute(const Frame& in, uint32_t lightOut, uint32_t harmoni
 
     Begin(*resolve_, in);
     Bind2D(*resolve_, "uRaysIn", 2, in.Rays), Bind2D(*resolve_, "uStands", 3, stands_), Bind2D(*resolve_, "uNext", 4, kept_[cur_]);
+    Bind2D(*resolve_, "uSecond", 7, fours_[2]), Bind2D(*resolve_, "uThird", 8, fours_[3]);
     Bind2D(*resolve_, "uMovingIn", 5, in.Moving), Bind2D(*resolve_, "uProbeScreen", 6, in.ProbeScreen);
     glUniform2i(glGetUniformLocation(resolve_->GetID(), "uShift"), in.Jitter.x, in.Jitter.y);
     resolve_->SetInt("uTilePixels", in.Tile);
