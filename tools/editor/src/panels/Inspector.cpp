@@ -48,11 +48,22 @@ bool DrawVector(float* v, int count, float step) {
     return changed;
 }
 
-bool DrawFile(const se::ComponentField& field, std::string& value) {
+bool DrawFile(Editor& editor, const se::ComponentField& field, std::string& value) {
     const float browse = ImGui::GetFrameHeight() * 1.15f;
     ImGui::SetNextItemWidth(-browse - ui::Em(0.3f));
     bool changed = ui::TextField("##file", value, "None");
-    if (!value.empty()) ui::Tip(value.c_str());
+    if (!value.empty() && ImGui::BeginItemTooltip()) {
+        const auto& picture = editor.previews.Get(FromUtf8(value));
+        if (picture.texture) {
+            const float  side = ui::Em(9);
+            const ImVec2 at   = ImGui::GetCursorScreenPos();
+            DrawFitted(ImGui::GetWindowDrawList(), picture.texture, picture.width, picture.height,
+                       at, {at.x + side, at.y + side});
+            ImGui::Dummy({side, side});
+        }
+        ImGui::TextUnformatted(value.c_str());
+        ImGui::EndTooltip();
+    }
     if (ImGui::BeginDragDropTarget()) {
         const auto* payload = ImGui::GetDragDropPayload();
         if (payload && payload->IsDataType(kDragAsset)) {
@@ -145,7 +156,7 @@ bool DrawValue(Editor& editor, const se::ComponentField& f, void* component) {
             return DrawVector(static_cast<float*>(p), 4, f.step);
         case se::FieldType::String: {
             auto& text = *static_cast<std::string*>(p);
-            if (!f.files.empty()) return DrawFile(f, text);
+            if (!f.files.empty()) return DrawFile(editor, f, text);
             if (f.isMultiline) return ui::TextArea("##text", text, 3.5f);
             if (f.options.empty()) return ui::TextField("##text", text);
             bool changed = false;
@@ -465,10 +476,19 @@ void InspectorPanel::Draw(Editor& editor) {
     }
     const se::Entity entity = editor.document.Selected();
     if (!entity.IsValid()) {
-        ImGui::TextDisabled("Select an entity to see its components.");
+        // A file chosen in the Content Browser, until an entity is selected.
+        std::error_code ec;
+        if (!editor.asset.empty() && fs::exists(editor.asset, ec)) {
+            asset_.Draw(editor, editor.asset);
+        } else {
+            asset_.Close();
+            ImGui::TextDisabled("Select an entity to see its components, or a file.");
+        }
         ImGui::End();
         return;
     }
+    editor.asset.clear();
+    asset_.Close();
     ImGui::PushID(static_cast<int>(entt::to_integral(entity.GetHandle())));
 
     auto&        name = const_cast<se::Entity&>(entity).GetComponent<se::NameComponent>().Name;

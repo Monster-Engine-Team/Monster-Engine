@@ -25,6 +25,10 @@ std::filesystem::path              PickSaveFile(const std::string& title, const 
 void ShowInFolder(const std::filesystem::path& path);
 bool MoveToTrash(const std::filesystem::path& path);
 
+// Plays a .wav file in the background, in place of the one that plays.
+bool PlayWav(const std::filesystem::path& file);
+void StopWav();
+
 // A message in a window of its own, for a program that has none yet.
 void ShowError(const std::string& title, const std::string& text);
 

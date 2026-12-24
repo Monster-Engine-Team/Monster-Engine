@@ -13,9 +13,11 @@
 #endif
 #include <windows.h>
 // (After windows.h.)
+#include <mmsystem.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#pragma comment(lib, "winmm.lib")
 #endif
 
 namespace fs = std::filesystem;
@@ -227,6 +229,14 @@ bool MoveToTrash(const fs::path& path) {
     return SHFileOperationW(&what) == 0 && !what.fAnyOperationsAborted;
 }
 
+bool PlayWav(const fs::path& file) {
+    return PlaySoundW(file.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT) != 0;
+}
+
+void StopWav() {
+    PlaySoundW(nullptr, nullptr, 0);
+}
+
 bool StartProgram(const fs::path& program, const std::vector<std::string>& args,
                   std::string* error) {
     std::vector<std::string> all{ToUtf8(program)};
@@ -365,6 +375,12 @@ fs::path PickSaveFile(const std::string&, const FileKind&, const fs::path&, cons
     return {};
 }
 void ShowInFolder(const fs::path&) {}
+bool PlayWav(const fs::path&) {
+    return false;
+}
+
+void StopWav() {}
+
 bool MoveToTrash(const fs::path&) {
     return false;
 }

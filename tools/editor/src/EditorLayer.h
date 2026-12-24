@@ -34,6 +34,8 @@ class EditorLayer : public se::Layer {
     void Questions();
     void Guide();
     void Title();
+    void KeepPicture();  // of the open scene, for the Content Browser
+    void PictureOfScene(float dt);
 
     void IfSaved(std::function<void()> then);  // asks about unsaved changes first
     bool Save();
@@ -56,7 +58,9 @@ class EditorLayer : public se::Layer {
     bool        ask_ = false, about_ = false, resetLayout_ = false, focusViewport_ = false;
     bool        askLayout_ = false, showGuide_ = false;
     bool        askBuild_ = false, showBuild_ = false;  // showBuild_: the folder, once made
-    bool        active_ = true;
+    bool        active_    = true;
+    uint32_t    pictured_  = 0;     // the scene PictureOfScene looks after
+    float       sinceOpen_ = 0.0f;  // seconds; negative once it is done
     std::string title_, layoutName_, buildFolder_;
 };
 

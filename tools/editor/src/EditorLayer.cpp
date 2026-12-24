@@ -108,6 +108,8 @@ void EditorLayer::OnUpdate(float dt) {
         ShowInFolder(editor_->build.Program());
     if (auto next = std::exchange(editor_->next, nullptr)) next();
     remote_->Update();
+    editor_->previews.Update();
+    PictureOfScene(dt);
     Title();
     // The game hears the keys only while its picture has the focus.
     auto&      input      = se::InputManager::Get();
@@ -131,6 +133,27 @@ void EditorLayer::Title() {
     glfwSetWindowTitle(se::Application::Get().GetWindow().GetNativeWindow(), title_.c_str());
 }
 
+void EditorLayer::KeepPicture() {
+    std::vector<uint8_t> rgba;
+    int                  width = 0, height = 0;
+    if (viewport_.Pixels(rgba, width, height))
+        editor_->previews.Keep(editor_->document.Path(), rgba, width, height);
+}
+
+// A scene that was never saved here gets its picture a moment after it is opened.
+void EditorLayer::PictureOfScene(float dt) {
+    const auto& document = editor_->document;
+    if (document.Playing()) return;
+    if (std::exchange(pictured_, document.Number()) != document.Number()) sinceOpen_ = 0.0f;
+    if (sinceOpen_ < 0.0f || (sinceOpen_ += dt) < 2.0f) return;
+    if (!document.Path().empty() && !document.Unsaved()) {
+        const auto& picture = editor_->previews.Get(document.Path());
+        if (!picture.ready) return;
+        if (!picture.texture) KeepPicture();
+    }
+    sinceOpen_ = -1.0f;
+}
+
 // ---- files
 
 void EditorLayer::IfSaved(std::function<void()> then) {
@@ -151,6 +174,7 @@ bool EditorLayer::SaveTo(const fs::path& path, std::string* error) {
     if (se::Project::Info().startScene.empty() && !se::Project::SetStartScene(ToUtf8(path), &why))
         SE_LOG_ERROR("{}", why);
     viewport_.SavePicture(ThumbnailOf(se::Project::Root()));
+    KeepPicture();
     se::Logger()->info("Saved {}", ToUtf8(path));
     return true;
 }

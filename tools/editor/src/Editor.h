@@ -9,9 +9,10 @@
 #include <string>
 
 #include "Document.h"
-#include "GameBuild.h"
 #include "Extensions.h"
+#include "GameBuild.h"
 #include "GameCode.h"
+#include "assets/AssetPreviews.h"
 #include "ui/Widgets.h"
 
 namespace mst {
@@ -36,6 +37,9 @@ struct Editor {
     bool renameSelected = false;  // the hierarchy opens its name for typing
     bool showUI         = false;  // the UI panel comes to the front
     bool filesFocused   = false;  // F2 and Del are for the Content Browser's file
+
+    std::filesystem::path asset;  // what the Inspector shows while no entity is selected
+    AssetPreviews         previews;
 
     se::Vector2 uiScreen{1920.0f, 1080.0f};  // the player's, in the UI panel
 
