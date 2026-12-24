@@ -54,8 +54,7 @@ add_executable(hello src/main.cpp)
 target_link_libraries(hello PUBLIC simple_engine)
 set_property(TARGET hello PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 se_copy_engine_dlls(hello)
-add_custom_command(TARGET hello POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "${CMAKE_CURRENT_BINARY_DIR}/assets")
+se_copy_assets(hello ${CMAKE_SOURCE_DIR}/assets)
 ```
 
 Add `add_subdirectory(apps/hello)` to the root `CMakeLists.txt`.

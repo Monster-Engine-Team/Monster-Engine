@@ -249,6 +249,36 @@ function(se_copy_engine_dlls target)
     add_dependencies(${target} ${copy})
 endfunction()
 
+# se_copy_assets(<target> <folder>...): what the folders hold, in assets/ of the program's binary
+# directory (a later folder's files over an earlier one's). Copies only when one of the files changed.
+function(se_copy_assets target)
+    set(to ${CMAKE_CURRENT_BINARY_DIR}/assets)
+    set(files)
+    set(copies)
+    foreach (from ${ARGN})
+        if (NOT IS_DIRECTORY ${from})
+            message(WARNING "Assets dir not found: ${from}")
+            continue()
+        endif ()
+        file(GLOB_RECURSE found CONFIGURE_DEPENDS ${from}/*)
+        list(APPEND files ${found})
+        list(APPEND copies COMMAND ${CMAKE_COMMAND} -E copy_directory ${from} ${to})
+    endforeach ()
+    # (The names too: a new file may be older than the last copy.)
+    set(names ${CMAKE_CURRENT_BINARY_DIR}/${target}_assets.txt)
+    string(REPLACE ";" "\n" text "${files}")
+    file(GENERATE OUTPUT ${names} CONTENT "${text}\n")
+    # (The mark lies in the copy itself: delete the folder and it is copied again.)
+    add_custom_command(OUTPUT ${to}/.copied
+            ${copies}
+            COMMAND ${CMAKE_COMMAND} -E touch ${to}/.copied
+            DEPENDS ${files} ${names}
+            COMMENT "Copying the assets of ${target}"
+            VERBATIM)
+    add_custom_target(copy_${target}_assets DEPENDS ${to}/.copied)
+    add_dependencies(${target} copy_${target}_assets)
+endfunction()
+
 # Compile definitions every user of the engine needs
 target_compile_definitions(simple_engine PUBLIC
         GLFW_INCLUDE_NONE
