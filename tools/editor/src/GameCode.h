@@ -38,7 +38,9 @@ class GameCode {
         return errors_;
     }
 
-    void LoadAtStart() {  // the DLL of the last build, before a scene is open; without one, builds
+    // The DLL of the last build, before a scene is open. Builds when there is none, or when the
+    // engine is newer.
+    void LoadAtStart() {
         Load(false);
     }
     void Build();

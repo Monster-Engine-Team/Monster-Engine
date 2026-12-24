@@ -16,6 +16,19 @@ fs::path Library() {
     return BuildFolder() / "bin" / MST_CONFIG / (se::Project::Info().name + ".dll");
 }
 
+// The engine beside this program was built after the game's code: what they share may have another
+// layout now, and loading it would crash.
+bool OlderThanEngine(const fs::path& library) {
+    std::error_code ec;
+    const auto      made = fs::last_write_time(library, ec);
+    for (fs::directory_iterator it(ProgramFolder(), ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().extension() == ".dll" &&
+            it->path().filename().string().starts_with("simple_engine") &&
+            it->last_write_time(ec) > made)
+            return true;
+    return false;
+}
+
 }  // namespace
 
 bool GameCode::Supported() {
@@ -50,6 +63,15 @@ void GameCode::Load(bool built) {
             Build();
         }
         return;
+    }
+    if (OlderThanEngine(Library())) {
+        if (!built) {
+            se::Logger()->info("The engine is newer than the game code: building it again");
+            Build();
+            return;
+        }
+        // (The build had nothing to do and left the file as it was: it is right for this engine.)
+        fs::last_write_time(Library(), fs::file_time_type::clock::now(), ec);
     }
     std::string error;
     const bool  loaded =

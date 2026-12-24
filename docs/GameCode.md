@@ -56,6 +56,7 @@ cmake -S . -B saved/build -G "Visual Studio 17 2022" -A x64 -T v143,version=14.4
 
 A new build is loaded with the editor open. The scene is written down, the code swapped, the scene read back: fields keep their values, new ones get their default. If the game is playing, it stops first.
 
+- An engine built after the game's code has it built again when the project opens.
 - Same configuration as the editor (Debug with Debug). Another one is refused.
 - A scene that uses a component whose code is not loaded keeps its values and says so.
 - Statics and singletons of the game start again with each load.
