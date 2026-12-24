@@ -40,8 +40,10 @@ class Project {
                      std::string* error = nullptr);
 
     // Opens a project and locks it: a second program that opens it fails, until this one closes
-    // it or ends.
-    static bool Open(const std::filesystem::path& path, std::string* error = nullptr);
+    // it or ends. `saved` is the folder to use in place of the project's saved/: a built game
+    // may be where its player cannot write.
+    static bool Open(const std::filesystem::path& path, std::string* error = nullptr,
+                     const std::filesystem::path& saved = {});
 
     // Opens the project given as "--project <path>". True if there is none to open.
     static bool OpenFromArgs(int argc, char** argv, std::string* error = nullptr);
@@ -55,7 +57,7 @@ class Project {
     // Empty while no project is open.
     static const ProjectInfo&    Info();
     static std::filesystem::path Root();
-    static std::filesystem::path SavedDir();
+    static std::filesystem::path SavedDir();  // saved/, or the folder given to Open
 };
 
 // The folder that holds the engine's own assets/: the working directory at start, else the

@@ -63,10 +63,10 @@ bool GameModule::Load(const fs::path& dll, const fs::path& copyDir, const std::s
     if (IsLoaded()) return Fail(error, "game code is already loaded");
     std::error_code ec;
     if (!fs::exists(dll, ec)) return Fail(error, "not built yet: " + dll.string());
-    fs::create_directories(copyDir, ec);
     // Another name each time: the copies loaded before stay in use (see Unload).
-    fs::path copy;
-    for (int i = 0; i < 1000; ++i) {
+    fs::path copy = dll;
+    if (!copyDir.empty()) fs::create_directories(copyDir, ec);
+    for (int i = 0; i < 1000 && !copyDir.empty(); ++i) {
         copy = copyDir / (dll.stem().string() + std::to_string(i) + dll.extension().string());
         fs::remove(copy, ec);
         ec.clear();

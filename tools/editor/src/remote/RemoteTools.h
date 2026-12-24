@@ -50,7 +50,8 @@ class RemoteTools {
     Result SceneFile(const Json& a);
     Result Undo(const Json& a);
     Result Play(const Json& a, Later& later);
-    Result Build(Later& later);
+    Result Compile(Later& later);
+    Result Build(const Json& a, Later& later);
     Result ReadConsole(const Json& a);
     Result Command(const Json& a);
     Result Screenshot(const Json& a, Later& later);

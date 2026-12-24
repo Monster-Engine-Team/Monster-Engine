@@ -55,8 +55,9 @@ class EditorLayer : public se::Layer {
     std::function<void()> afterQuestion_;
     bool        ask_ = false, about_ = false, resetLayout_ = false, focusViewport_ = false;
     bool        askLayout_ = false, showGuide_ = false;
+    bool        askBuild_ = false, showBuild_ = false;  // showBuild_: the folder, once made
     bool        active_ = true;
-    std::string title_, layoutName_;
+    std::string title_, layoutName_, buildFolder_;
 };
 
 }  // namespace mst

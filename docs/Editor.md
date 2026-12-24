@@ -22,7 +22,7 @@ In a static build both run, but the editor does not load game code.
 
 ## Hub
 
-- **New project**: pick a template (Empty, Third person, Crowd), a name and a location. The editor opens and builds the game code.
+- **New project**: pick a template (Empty, Third person, Crowd), a name and a location. The editor opens and compiles the game code.
 - **Getting started**: the guide, in English or Portuguese. The editor has it too, in *Help > Getting started* (F1).
 - **Open folder**: a project made elsewhere, such as one just cloned.
 - **Remove from the list** leaves the files alone. **Locate** finds a project whose folder moved.
@@ -39,7 +39,7 @@ The editor alone: `monster_editor --project <folder>`. Two projects can be open 
 | UI | The game's menus and HUD, on a screen of any size: [Game interface](systems/GameUI.md). |
 | Inspector | The selected entity's components. **Game code** marks the project's own. |
 | Content Browser | The project's `assets/`. Double-click a scene to open it. Delete sends files to the recycle bin. |
-| Console | Log, build output, [console commands](core/Console.md). |
+| Console | Log, compiler output, [console commands](core/Console.md). |
 
 Windows, menus and inspectors of your own: [Extend the editor](EditorExtensions.md). Let an MCP client work in it: [MCP server](Mcp.md).
 
@@ -59,7 +59,7 @@ Drag a tab to move a panel. The *Layout* menu puts the panels back, saves where 
 | Ctrl+D | Duplicate |
 | F2, Del | Rename, delete: the selected entity, or the file when the Content Browser has the focus |
 | Ctrl+P, Esc | Play, stop |
-| Ctrl+B | Build the game code |
+| Ctrl+B | Compile the game code |
 | F1 | The getting started guide |
 
 ## Play
@@ -69,6 +69,38 @@ Play runs a copy of the scene: physics, components, the scene's camera. **Stop t
 The game hears the keyboard while the viewport has the focus. `NativeUi` screens cover the whole window, not only the viewport.
 
 Scenes are `.mstscene` ([Scene files](ecs/SceneFiles.md)). `.mstmap` files of the map editor open too. *File > Open this scene at start* sets the project's `startScene`.
+
+## Build the game
+
+*File > Build game* makes a folder with the game, to run on a computer without the engine, the editor or a compiler. It compiles the game code first. `build/<name>/` of the project, unless you choose another folder:
+
+```
+MyGame.exe        opens the start scene
+MyGame.mstproj    name and start scene
+*.dll             the game's code, the engine, the C++ runtime
+assets/           the project's, and the engine's shaders, fonts and config
+```
+
+Without a window, also while the project is open in an editor:
+
+```powershell
+monster_editor --build C:/Builds/MyGame --project C:/Games/MyGame
+```
+
+| Exit code | Means |
+|-----------|-------|
+| 0 | Done |
+| 1 | Wrong arguments, or the project cannot be built there |
+| 2 | The game code did not compile |
+| 3 | The files cannot be written, such as when the game is running |
+
+- An earlier build in the folder is replaced whole. A folder with anything else in it is refused.
+- Scenes go in as they are in their files: save first.
+- The code is compiled as the editor was, RelWithDebInfo or Release. A Debug editor does not build games.
+- Everything in `assets/` goes along. `src/` and `saved/` stay out.
+- The player's cache, logs and settings go to `%LOCALAPPDATA%/<name>/`. A game that does not start says why, and `logs/engine.log` there has the rest.
+- Esc and the ` key do nothing of their own. To let the player leave: `se::Application::Get().Close()`.
+- It needs 64-bit Windows 10 or 11. The licences of the libraries (OpenAL Soft is LGPL) are not put in the folder: add them before you give the game to others.
 
 ## The guide
 
