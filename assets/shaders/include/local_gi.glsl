@@ -9,6 +9,13 @@
 // Needs probeOct (scene_light.glsl). uGiOn is 0 unless the renderer sets it.
 // =============================================================================
 #include "traced_shadow.glsl"
+#ifdef SE_FEW_TEXTURES
+vec4 giFirst(vec3 n, out float mirror, out vec3 later, out bool found) {
+    mirror = 1.0, later = vec3(0.0), found = false;
+    return vec4(0.0, 0.0, 0.0, 1.0);
+}
+void localGi(vec3 worldPos, vec3 n, vec3 r, out vec3 facing, out vec3 mirrored) { facing = mirrored = vec3(0.0); }
+#else
 layout(binding = 32) uniform sampler2DArray uGiCoef;  // layers: red, green, blue; a probe at (x + z * nx, y + level * ny)
 layout(binding = 33) uniform sampler2D uGiReach;      // a tile a probe, laid out the same way: mean distance, mean of its square
 uniform int  uGiOn;
@@ -177,5 +184,6 @@ void localGi(vec3 worldPos, vec3 n, vec3 r, out vec3 facing, out vec3 mirrored) 
         mirrored = mix(vec3(giFacing(cr, r), giFacing(cg, r), giFacing(cb, r)) * coarse, mirrored, fine);
     }
 }
+#endif
 
 #endif

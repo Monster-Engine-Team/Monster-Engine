@@ -1,5 +1,6 @@
 #include <engine/Shader.h>
 
+#include <engine/Log.h>
 #include <engine/ShaderPreprocessor.h>
 #include <engine/core/LoadProfile.h>
 
@@ -43,6 +44,18 @@ static std::string numberedSource(const char* src) {
     return out.str();
 }
 
+static std::string WithDefine(const std::string& src, const std::string& define) {
+    const std::string line = "#define " + define + " 1\n";
+    const size_t      v    = src.find("#version");
+    if (v == std::string::npos) return line + src;
+    const size_t eol = src.find('\n', v);
+    return eol == std::string::npos ? src + "\n" + line : src.substr(0, eol + 1) + line + src.substr(eol + 1);
+}
+
+// The scene's shaders read more textures than the 32 a stage that OpenGL drivers promise. Where one
+// refuses them, they are built again without what they can do without.
+static const char* const kFewTextures = "SE_FEW_TEXTURES";
+
 Shader::Shader(const std::string& vertSrc, const std::string& fragSrc) {
     if (vertSrc.empty()) throw std::invalid_argument("Vertex shader source is null");
     if (fragSrc.empty()) throw std::invalid_argument("Fragment shader source is null");
@@ -81,7 +94,13 @@ Shader::Shader(const std::string& vertSrc, const std::string& fragSrc) {
         // delete program also
         glDeleteProgram(program_);
         program_ = 0;
-        throw;  // rethrow original exception
+        if (fragSrc.find(std::string("#ifdef ") + kFewTextures) == std::string::npos || fragSrc.find(std::string("#define ") + kFewTextures) != std::string::npos)
+            throw;  // rethrow original exception
+        SE_LOG_WARN("A shader did not link, trying it with fewer textures (no local GI, screen reflections or shadows of glass)");
+        Shader fewer(WithDefine(vertSrc, kFewTextures), WithDefine(fragSrc, kFewTextures));
+        std::swap(program_, fewer.program_);
+        vertSrc_ = fewer.vertSrc_, fragSrc_ = fewer.fragSrc_;  // (its variants too)
+        return;
     }
 
     // On success, delete shader objects (they are no longer needed after linking)
@@ -244,16 +263,9 @@ unsigned int Shader::compileStage(unsigned int type, const char* src) {
 std::shared_ptr<Shader> Shader::Variant(const std::string& define) const {
     auto it = variants_.find(define);
     if (it != variants_.end()) return it->second;
-    auto withDefine = [&](const std::string& src) -> std::string {
-        const std::string line = "#define " + define + " 1\n";
-        const size_t      v    = src.find("#version");
-        if (v == std::string::npos) return line + src;
-        const size_t eol = src.find('\n', v);
-        return eol == std::string::npos ? src + "\n" + line : src.substr(0, eol + 1) + line + src.substr(eol + 1);
-    };
     std::shared_ptr<Shader> made;
     try {
-        made = std::make_shared<Shader>(withDefine(vertSrc_), withDefine(fragSrc_));
+        made = std::make_shared<Shader>(WithDefine(vertSrc_, define), WithDefine(fragSrc_, define));
         if (made->getID() == 0) made.reset();
     } catch (const std::exception& e) {
         std::cerr << "Shader variant " << define << ": " << e.what() << '\n';

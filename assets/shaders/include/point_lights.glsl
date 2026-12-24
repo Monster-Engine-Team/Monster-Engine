@@ -40,7 +40,9 @@ layout(std140, binding = 2) uniform PointLightBlock {
     vec4 uPointLightExtra[MAX_POINT_LIGHTS];
 };
 layout(binding = 25) uniform samplerCubeArrayShadow uOmniShadowMap;
+#ifndef SE_FEW_TEXTURES
 layout(binding = 41) uniform sampler2DArray uLampReach;  // lamp_reach.glsl
+#endif
 #define MAX_SPOT_SHADOWS 8
 uniform int  uSpotShadowCount;
 uniform mat4 uSpotShadowMatrix[MAX_SPOT_SHADOWS];
@@ -202,15 +204,19 @@ vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, 
             sum += uPhysical == 1 ? bounced : min(bounced, uPointLightColor[i].rgb * (uPointLightColor[i].w * light.attenuation * 3.0));
             continue;
         }
+#ifndef SE_FEW_TEXTURES
         // Behind a wall: dark by one reading, with no ray.
         if (uPointLightExtra[i].y < -0.5 && lampReachDark(uLampReach, -uPointLightExtra[i].y - 1.0, -toLight)) continue;
+#endif
         bool  sure;
         float visible = uPointLightDirCone[i].w < 0.5 ? omniShadow(i, worldPos, normal, light.NoL, sure) : spotShadow(i, worldPos, normal, light.NoL, sure);
         // Where the map cannot tell: a ray from just off the surface to just short of the lamp
         // (5 cm, where its map begins: a lamp's own fitting does not shadow it). Met, dark; else
         // the map's reading stays (it holds what moves, and a shadow's soft edge).
+#ifndef SE_FEW_TEXTURES
         // In plain view of a lamp with no map: lit by four readings, with no ray.
         if (!sure && uPointLightExtra[i].y < -0.5 && lampReachLit(uLampReach, -uPointLightExtra[i].y - 1.0, -toLight, face)) sure = true;
+#endif
         if (!sure && occludedStatic(worldPos + normal * 0.004, uPointLightPosRange[i].xyz - l * 0.05)) continue;
         if (visible <= 0.0) continue;
         // And past what touches the surface there (a foot, a cup: contact_shadow.glsl), where the

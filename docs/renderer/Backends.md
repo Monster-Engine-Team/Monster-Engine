@@ -28,6 +28,10 @@ Mapping, short:
 
 A GL function vkgl does not implement logs its name once. Add it in `engine/src/gfx/vkgl/VkGlEntry.cpp`.
 
+## Textures on OpenGL
+
+OpenGL promises a shader 32 textures here, and the scene's shaders read up to 42. Some drivers link them anyway. Where one refuses, the shader is built again with `SE_FEW_TEXTURES`: no local GI, no screen reflections and no light through glass. The log has a warning. A new texture in `model.frag` or its includes goes inside `#ifndef SE_FEW_TEXTURES` if the picture can do without it.
+
 ## Build needs
 
 - Vulkan SDK, with `VULKAN_SDK` set.
