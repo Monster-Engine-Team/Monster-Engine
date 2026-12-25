@@ -140,20 +140,29 @@ std::vector<Tap> Taps(int from, int to) {
     return taps;
 }
 
-std::vector<uint8_t> HalfLevel(const std::vector<uint8_t>& above, int w, int h) {
+// Texels in 1/256ths. A level made from rounded ones adds each one's half up: 1/255 too bright by the last.
+constexpr float kFine = 256.0f;
+
+std::vector<uint8_t> Rounded(const std::vector<uint16_t>& fine) {
+    std::vector<uint8_t> out(fine.size());
+    for (size_t i = 0; i < fine.size(); ++i) out[i] = static_cast<uint8_t>((fine[i] + 128) >> 8);
+    return out;
+}
+
+std::vector<uint16_t> HalfLevel(const std::vector<uint16_t>& above, int w, int h) {
     const int              nw = std::max(w / 2, 1), nh = std::max(h / 2, 1);
     const std::vector<Tap> across = Taps(w, nw), down = Taps(h, nh);
-    std::vector<uint8_t>   out(static_cast<size_t>(nw) * nh * 4);
+    std::vector<uint16_t>  out(static_cast<size_t>(nw) * nh * 4);
     for (int y = 0; y < nh; ++y) {
-        const uint8_t* row0 = above.data() + static_cast<size_t>(down[y].first) * w * 4;
-        const uint8_t* row1 = above.data() + static_cast<size_t>(down[y].second) * w * 4;
+        const uint16_t* row0 = above.data() + static_cast<size_t>(down[y].first) * w * 4;
+        const uint16_t* row1 = above.data() + static_cast<size_t>(down[y].second) * w * 4;
         for (int x = 0; x < nw; ++x) {
             const int   a = across[x].first * 4, b = across[x].second * 4;
             const float u = across[x].weight, v = down[y].weight;
             for (int c = 0; c < 4; ++c) {
                 const float top = static_cast<float>(row0[a + c]) * (1.0f - u) + static_cast<float>(row0[b + c]) * u;
                 const float low = static_cast<float>(row1[a + c]) * (1.0f - u) + static_cast<float>(row1[b + c]) * u;
-                out[(static_cast<size_t>(y) * nw + x) * 4 + c] = static_cast<uint8_t>(top * (1.0f - v) + low * v + 0.5f);
+                out[(static_cast<size_t>(y) * nw + x) * 4 + c] = static_cast<uint16_t>(top * (1.0f - v) + low * v + 0.5f);
             }
         }
     }
@@ -191,9 +200,12 @@ bool DecodeBlocks(BlockFormat format, const uint8_t* blocks, int w, int h, std::
 
 std::vector<std::vector<uint8_t>> MipLevels(std::vector<uint8_t> rgba, int w, int h) {
     std::vector<std::vector<uint8_t>> levels;
+    std::vector<uint16_t>             fine(rgba.size());
+    for (size_t i = 0; i < rgba.size(); ++i) fine[i] = static_cast<uint16_t>(rgba[i] * static_cast<int>(kFine));
     levels.push_back(std::move(rgba));
     while (w > 1 || h > 1) {
-        levels.push_back(HalfLevel(levels.back(), w, h));
+        fine = HalfLevel(fine, w, h);
+        levels.push_back(Rounded(fine));
         w = std::max(w / 2, 1), h = std::max(h / 2, 1);
     }
     return levels;

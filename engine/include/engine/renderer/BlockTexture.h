@@ -18,7 +18,7 @@ namespace se {
 enum class BlockFormat : uint32_t { None = 0, Bc4 = 4, Bc5 = 5, Bc7 = 7 };
 
 // Part of every cache key: raised when the same picture would give other blocks.
-constexpr uint32_t kBlockEncoderVersion = 1;
+constexpr uint32_t kBlockEncoderVersion = 2;
 
 // Bytes the format takes for a w x h picture.
 size_t BlockBytes(BlockFormat format, int w, int h);
