@@ -1670,6 +1670,7 @@ void main() {
         // flash's bounce stayed half the next frame and a tenth four frames on.)
         float gone = uCutSwitched == 1 ? clamp((clamp(nowSM.a / uFastFraction, 0.0, 1.0) - 0.2) / 0.8, 0.0, 1.0) : 0.0;
         kept = min(kept, (1.0 - gone) * float(uMaxFrames));
+        kept = min(kept, changedKept(p, float(uMaxFrames)));
         // (from probes that stand in the world the light has been gathered over the frames there)
         float part = uStill == 1 ? (nowM.a < 0.0 ? 0.0 : 1.0) : 1.0 / (1.0 + kept);
         result = mix(had * uHistoryScale, now, part);
@@ -2107,7 +2108,7 @@ bool ScreenProbeGather::Init() {
     movingShare_ = Make(common + kMoving, "moving share");
     project_   = Make(common + kProject, "harmonics");
     integrate_ = Make(common + kIntegrate, "integrate");
-    temporal_  = Make(common + kTemporal, "temporal");
+    temporal_  = Make(common + gi::VoxelLighting::ChangedGlsl() + kTemporal, "temporal");
     shortAo_   = Make(common + kShortAo, "short range AO");
     {
         const std::string rays = common + gi::SplitCascades::RaysGlsl() + kTrace, voxels = std::string(gi::VoxelLighting::TraceGlsl()) + gi::VoxelLighting::NearGlsl();
@@ -2677,6 +2678,8 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     temporal_->SetInt("uCutSwitched", config_.FastUpdate && config_.CutSwitched ? 1 : 0);
     const uint32_t turn = config_.Split && !world ? cascades_->TurnTexture() : 0;
     temporal_->SetInt("uStill", world ? 1 : 0);
+    if (voxels) voxels->BindChanged(*temporal_, true);
+    else temporal_->SetInt("uChangedCount", 0);
     temporal_->SetInt("uTurnOn", turn ? 1 : 0);
     temporal_->SetFloat("uTurnTile", 2.0f * static_cast<float>(tile));
     Bind2D(10, turn ? turn : in.Depth), Bind2D(11, turn ? cascades_->LastPlaces() : in.Depth);

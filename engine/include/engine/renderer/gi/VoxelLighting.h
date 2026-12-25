@@ -73,8 +73,17 @@ struct VoxelLightingConfig {
     // light goes a bounce further an update (in turn each bounce waited 16 updates, and a room took
     // 1.4 s to follow a lamp). The rest of the level waits BounceRest times longer meanwhile. For
     // the first HurryFresh of them nothing of the old bounce is kept. 0: no hurry.
-    int   HurryFor       = 24;
+    int   HurryFor       = 60;
     int   HurryFresh     = 10;
+    int   HurryEvery     = 1;     // updates between two turns of a block in reach
+    int   HurryBudget    = 16384;  // most sides of blocks of 2 voxels an update this way; of blocks of 4 lit an eighth
+    int   HurryBounces   = 4;     // bounces in one update while the change is fresh
+    int   HurryBouncesSteady = 1;  // the same where it goes on changing
+    // The histories after the voxels keep half the frames since a change nearby, and at least so many: none of the old light
+    // is left in the mean, which grows as the light stays. KeepFewest 0: they do not look at the change.
+    int   KeepFewest     = 2;     // of the probes' rays
+    int   KeepFewestLast = 1;     // of the pixels
+    int   UnlitFor       = 16;    // updates nothing is kept after a level was filled with nothing lit before
     float MoverReach     = 10.0f;  // m round a lamp that changed or a door that moves: lit again first
     float BounceMaxRay   = 40.0f;  // pre-exposed (Radiosity.MaxRayIntensity)
 };
@@ -223,6 +232,9 @@ class VoxelLighting {
     // The rays of the bounce Update chose the places of: once a frame, after it. Nothing waits for them here, so
     // that they run beside others' that only read the light (vkgl::Overlap).
     void TraceBounce();
+    // GLSL: changedKept(p, most), the frames of history worth keeping at p, `most` where the light has not changed lately.
+    static const char* ChangedGlsl();
+    void               BindChanged(ComputeShader& shader, bool pixels) const;
     void SetArriving(const std::string& glsl, std::function<void(ComputeShader&)> bind);
     // A lamp or a door moves, and the bounces' rays have been the same for the last updates: what a voxel's light
     // changed by since the last one is the light's own change, with no noise in it.
@@ -288,6 +300,14 @@ class VoxelLighting {
         int  left = 0;
     };
     std::vector<Hurried> hurried_;
+    // Where the light has changed lately, for the histories after the voxels: a ball (w its radius) and the updates since.
+    struct Changed {
+        glm::vec4 Ball{0.0f};
+        int       Age   = 0;
+        bool      Unlit = false;  // a level was filled there with nothing lit before
+    };
+    std::vector<Changed> changed_;
+    bool                bouncesOnly_ = false;  // an extra bounce of the same update: the shadow rays are done
     uint32_t             hurryBuf_ = 0, hurryTurn_ = 0, bounceLevelTurn_[kMaxLevels]{};
     size_t               hurryCapacity_ = 0;
     std::vector<glm::vec4> moversWere_;  // the first three rows of each, the last frame

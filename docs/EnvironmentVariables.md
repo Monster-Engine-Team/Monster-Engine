@@ -67,6 +67,14 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_DIRECT_SHARE` | 32 | the sun's and lamps' shadow rays of a voxel block are sent again in one of this many of its turns (and where something changed); `1`: every turn |
 | `SE_GI_LIGHT_BUDGET`, `SE_GI_BOUNCE_BUDGET` | 256, 2048 | most blocks of voxels lit, and block sides whose bounce is traced, an update |
 | `SE_GI_CARRY` | on | `0`: a level of voxels that goes after the eye is filled and lit anew, all of it at once |
+| `SE_GI_HURRY` | 60 | updates that what a changed lamp, a moved glowing thing or a door reaches comes first; `0`: every block in its turn |
+| `SE_GI_HURRY_EVERY` | 1 | updates between two turns of a block in that reach |
+| `SE_GI_HURRY_BUDGET` | 16384 | most block sides in that reach whose bounce is traced an update; an eighth as many blocks are lit |
+| `SE_GI_HURRY_BOUNCES` | 4 | bounces in one update in the first 10 after such a change |
+| `SE_GI_HURRY_STEADY` | 1 | the same where the change goes on: a lamp or a door that moves |
+| `SE_GI_HURRY_FILL` | on | `0`: a level of voxels filled where nothing was lit before does not count as a change |
+| `SE_GI_SINCE`, `SE_GI_SINCE_LAST` | 2, 1 | fewest frames the probes' and the pixels' histories keep near such a change; they grow to half the frames since. `SE_GI_SINCE=0`: the histories do not look at it |
+| `SE_GI_UNLIT` | 16 | updates no history is kept after a level was lit from nothing |
 | `SE_FOG_GI_CACHE` | off | `1`: the rays of the fog's light go on in a radiance cache of its own |
 | `SE_GI_VOXEL_SKIP_NEAR` | on | `0`: the rays that start on a surface go through empty voxels one by one |
 | `SE_GI_REFERENCE` | off | `1`: each pixel's light from rays of its own, gathered over frames (slow, to compare with) |

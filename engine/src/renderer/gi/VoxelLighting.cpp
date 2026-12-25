@@ -462,7 +462,16 @@ ivec3 voxOfBlock(int k, ivec3 base, int side) {
 // would be over uBudget. Powers of two, and no way back before half the budget is free, so that turns stay even.
 const char* kShareGlsl = R"(
 layout(std430, binding = 7) buffer VoxT { uvec4 tally[]; };  // what a list held, and the share it was of
-uniform int uTally, uTallyWas, uBudget;
+uniform int uTally, uTallyWas, uBudget, uHurryBudget;
+// Of what a change reaches (tally z, w): all of it, or one in as many as the budget asks for.
+int hurryShare(int least) {
+    uvec4 was   = tally[uTallyWas];
+    uint  all1  = was.z * max(was.w, 1u);
+    int   share = least;
+    while (share < 64 && all1 > uint(uHurryBudget) * uint(share)) share *= 2;
+    if (gl_GlobalInvocationID == uvec3(0)) tally[uTally].w = uint(share);
+    return share;
+}
 int shareOf(int least) {
     uvec4 was   = tally[uTallyWas];
     uint  all1  = was.x * max(was.y, 1u);
@@ -496,7 +505,7 @@ const char* kBounceSelect = R"(
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 struct Lamp { vec4 posRange; vec4 color; vec4 dirCone; vec4 extra; };
 layout(std430, binding = 6) readonly buffer VoxH { Lamp hurried[]; };  // the lamps that have just changed
-uniform int uHurried;
+uniform int uHurried, uHurryEvery;
 void main() {
     int   h = uVoxRes / 2;
     ivec3 b = ivec3(gl_GlobalInvocationID);
@@ -511,11 +520,11 @@ void main() {
     }
     // A share of the blocks in turn, spread evenly along any wall or floor; those with no light yet at
     // once (uFresh: the level has been filled since its last turn, there may be some).
-    // Those near a lamp that has just changed, every other time.
+    // Those near a lamp that has just changed every time, within a budget.
     bool turn = (at.x + 3 * at.y + 5 * at.z + int(uTurn)) % shareOf(uShare) == 0;
     bool mine = turn;
     vec3 mid  = uVoxLevel[uLevel].xyz + (vec3(2 * b) + 1.0) * uVoxLevel[uLevel].w;
-    if (((at.x + at.y + at.z + int(uTurn)) & 1) == 0)
+    if (uHurried > 0 && (at.x + 3 * at.y + 5 * at.z + int(uTurn)) % hurryShare(uHurryEvery) == 0)
         for (int i = 0; i < uHurried && !turn; ++i) turn = distance(mid, hurried[i].posRange.xyz) < hurried[i].posRange.w;
     if (!turn && uFresh == 0) return;
     uint any8 = 0u;
@@ -532,6 +541,7 @@ void main() {
         uint n = atomicAdd(count.x, 1u);
         if (n >= uint(jobs.length())) return;  // (no room: at its next turn)
         if (mine) atomicAdd(tally[uTally].x, 1u);
+        else if (turn) atomicAdd(tally[uTally].z, 1u);
         jobs[n] = uint(b.x) | (uint(b.y) << 8u) | (uint(b.z) << 16u) | (uint(side) << 24u);
         atomicMax(args.x, n / 4u + 1u);
     }
@@ -924,7 +934,7 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 struct Lamp { vec4 posRange; vec4 color; vec4 dirCone; vec4 extra; };
 layout(std430, binding = 6) readonly buffer VoxL { Lamp lamps[]; };
 layout(std430, binding = 5) buffer VoxJ { uint groups[4]; uint jobs[]; };  // groups[3]: how many jobs
-uniform int uLevel, uLampCount, uLightShare, uLightTurn, uChangedCount, uDirectShare, uDirectAll;
+uniform int uLevel, uLampCount, uLightShare, uLightTurn, uChangedCount, uRaysCount, uHurriedFrom, uDirectShare, uDirectAll;
 uniform ivec3 uMoved;  // the voxels the level has just gone: those that were not in it have no light yet
 void main() {
     ivec3 wg = ivec3(gl_GlobalInvocationID);
@@ -933,13 +943,18 @@ void main() {
     int  share = uLightShare > 1 ? shareOf(uLightShare) : 1;
     bool mine  = turn % share == 0;
     bool again = uDirectAll == 1 || (mine && (turn / share) % uDirectShare == 0);  // (its shadow rays too)
+    bool late  = false;
     ivec3 lowest = wg * 4 + uMoved;
     if (any(lessThan(lowest, ivec3(0))) || any(greaterThan(lowest, ivec3(uVoxRes - 4)))) again = true;
     if (!again && (!mine || uChangedCount > 0)) {
         vec3  mid = uVoxLevel[uLevel].xyz + (vec3(wg) * 4.0 + 2.0) * uVoxLevel[uLevel].w;
         float out0 = 3.5 * uVoxLevel[uLevel].w;  // (the block's corner)
         bool  hit = false;
-        for (int i = uLampCount; i < uLampCount + uChangedCount && !hit; ++i) {
+        int   by  = 0;
+        // (What a change reaches after its first update, within a budget: the last of them.)
+        int   asked = uChangedCount > uHurriedFrom && turn % hurryShare(1) != 0 ? uHurriedFrom : uChangedCount;
+        for (int i = uLampCount; i < uLampCount + asked && !hit; ++i) {
+            by = i - uLampCount;
             vec3  to  = mid - lamps[i].posRange.xyz;
             float far = length(to);
             hit = far < lamps[i].posRange.w + out0;
@@ -949,7 +964,8 @@ void main() {
             }
         }
         if (!hit && !mine) return;
-        again = hit;
+        again = hit && by < uRaysCount;
+        late  = !mine && by >= uHurriedFrom;
     }
     uint sides[64], count = 0u;
     for (int i = 0; i < 64; ++i) {
@@ -959,6 +975,7 @@ void main() {
     }
     if (count == 0u) return;
     if (mine) atomicAdd(tally[uTally].x, 1u);
+    if (late) atomicAdd(tally[uTally].z, 1u);
     uint at = atomicAdd(groups[3], count), end = min(at + count, uint(jobs.length()));
     atomicMax(groups[0], (end + 63u) / 64u);
     for (int side = 0; side < 6; ++side)
@@ -1566,6 +1583,11 @@ static int HurryAsked() {
     static const int asked = [] { const char* v = std::getenv("SE_GI_HURRY"); return v && v[0] ? std::max(std::atoi(v), 0) : -1; }();
     return asked;
 }
+// A number asked for by a SE_GI_ switch, read once by its owner; fallback where it is not set.
+static int NumberAsked(const char* name, int fallback) {
+    const char* v = std::getenv(name);
+    return v && v[0] ? std::atoi(v) : fallback;
+}
 
 void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps, bool whole, const glm::ivec3* carried) {
     const int r = config_.Resolution, lampCount = static_cast<int>(lamps.size());
@@ -1618,7 +1640,6 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
             const glm::vec4 at = sent[k].PosRange;
             Hurry(glm::vec3(at), std::min(at.w, config_.MoverReach));  // (all round: what it lights sends the light everywhere)
         }
-        for (const Hurried& h : hurried_) sent.push_back(h.lamp);
     }
     for (const glm::vec4& s : stale_[level]) {
         Lamp l{};
@@ -1626,6 +1647,13 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
         sent.push_back(l);
     }
     stale_[level].clear();
+    // (Round these only what comes from all round is new: the lamps' own light was worked out when they changed.
+    // SE_GI_HURRY_RAYS=0: their shadow rays only in the update they changed in, for checks.)
+    static const bool raysAsked = NumberAsked("SE_GI_HURRY_RAYS", 1) != 0;
+    const bool        hurryRays = raysAsked && !bouncesOnly_;
+    const int         withRays  = static_cast<int>(sent.size() - lamps.size());
+    if (HurryAsked() != 0 && config_.HurryFor > 0 && config_.Bounce)
+        for (const Hurried& h : hurried_) sent.push_back(h.lamp);
     const int count = static_cast<int>(sent.size() - lamps.size());
     if (changed > 64) whole = directAll = true;
     if (was.Kept <= 0.0f || exposure_ > 64.0f * was.Kept || was.Kept > 64.0f * exposure_) whole = directAll = true;
@@ -1661,6 +1689,8 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     glUniform3i(glGetUniformLocation(lightSelect_->GetID(), "uMoved"), moved.x, moved.y, moved.z);
     lightSelect_->SetInt("uDirectAll", directAll ? 1 : 0);
     lightSelect_->SetInt("uChangedCount", directAll ? 0 : count);
+    lightSelect_->SetInt("uRaysCount", hurryRays ? count : withRays);
+    lightSelect_->SetInt("uHurriedFrom", withRays);
     lightSelect_->Dispatch((blocks + 3) / 4, (blocks + 3) / 4, (blocks + 3) / 4);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
     if (marks_) marks_->Mark("voxels: light's list");
@@ -1777,15 +1807,53 @@ void VoxelLighting::BindTally(ComputeShader& shader, int slot, int budget) {
     shader.SetInt("uTally", now);
     shader.SetInt("uTallyWas", now ^ 1);
     shader.SetInt("uBudget", budget);
+    // (The bounce's in sides of blocks of 2 voxels, the light's in blocks of 4: about eight times fewer.)
+    static const int hurry = std::max(NumberAsked("SE_GI_HURRY_BUDGET", config_.HurryBudget), 8);
+    shader.SetInt("uHurryBudget", slot < kMaxLevels ? hurry / 8 : hurry);
+}
+
+const char* VoxelLighting::ChangedGlsl() {
+    return R"(
+uniform int   uChangedCount;
+uniform vec4  uChangedAt[8];   // a ball the light has changed in
+uniform float uChangedKept[8];
+float changedKept(vec3 p, float most) {
+    float kept = most;
+    for (int i = 0; i < uChangedCount; ++i) {
+        float far = smoothstep(uChangedAt[i].w, 2.0 * uChangedAt[i].w, distance(p, uChangedAt[i].xyz));
+        kept = min(kept, mix(min(uChangedKept[i], most), most, far));
+    }
+    return kept;
+}
+)";
+}
+
+void VoxelLighting::BindChanged(ComputeShader& shader, bool pixels) const {
+    static const int probes = std::max(NumberAsked("SE_GI_SINCE", config_.KeepFewest), 0);
+    static const int last   = std::max(NumberAsked("SE_GI_SINCE_LAST", config_.KeepFewestLast), 0);
+    const int fewest = pixels ? last : probes;
+    const int count  = probes > 0 ? static_cast<int>(changed_.size()) : 0;
+    shader.SetInt("uChangedCount", count);
+    for (int i = 0; i < count; ++i) {
+        const std::string at = "[" + std::to_string(i) + "]";
+        shader.SetVec4("uChangedAt" + at, changed_[i].Ball);
+        // (What was seen while the voxels were still without light is no light to start from.)
+        static const int unlit = NumberAsked("SE_GI_UNLIT", config_.UnlitFor);
+        const bool       none  = changed_[i].Unlit && changed_[i].Age < unlit;
+        shader.SetFloat("uChangedKept" + at, none ? 0.0f : static_cast<float>(std::max(changed_[i].Age / 2, fewest)));
+    }
 }
 
 void VoxelLighting::Hurry(const glm::vec3& at, float reach) {
+    std::erase_if(changed_, [&](const Changed& c) { return glm::distance(glm::vec3(c.Ball), at) < 0.5f; });
+    if (changed_.size() >= 8) changed_.erase(changed_.begin());
+    changed_.push_back({glm::vec4(at, reach), 0});
     Lamp l{};
     l.PosRange = glm::vec4(at, reach);
     auto same  = std::find_if(hurried_.begin(), hurried_.end(), [&](const Hurried& h) { return glm::distance(glm::vec3(h.lamp.PosRange), at) < 0.5f; });
     if (same != hurried_.end()) hurried_.erase(same);
     else if (hurried_.size() >= 8) hurried_.erase(hurried_.begin());
-    hurried_.push_back({l, config_.HurryFor});
+    hurried_.push_back({l, HurryAsked() > 1 ? HurryAsked() : config_.HurryFor});
 }
 
 void VoxelLighting::BindBounceJobs(ComputeShader& shader, int level, uint32_t turn) const {
@@ -1813,7 +1881,8 @@ void VoxelLighting::RunBounce(int level, int pass, const glm::ivec3& wasFirst) {
     // time: what it holds then moves only as the light does. With new ones each time the light in a room
     // with a hatch opening trembled by an eighth from frame to frame. (SE_GI_BOUNCE_STEADY=0: new ones.)
     static const bool steady   = [] { const char* v = std::getenv("SE_GI_BOUNCE_STEADY"); return !(v && v[0] == '0'); }();
-    const bool        fresh    = !hurried_.empty() && still_ < config_.HurryFresh;
+    static const int  freshAsked = NumberAsked("SE_GI_HURRY_FRESH", 0);
+    const bool        fresh    = !hurried_.empty() && still_ < (freshAsked ? freshAsked : config_.HurryFresh);
     const bool        changing = fresh && steady;
     select_->Bind();
     BindMarch(*select_, 8);
@@ -1833,6 +1902,8 @@ void VoxelLighting::RunBounce(int level, int pass, const glm::ivec3& wasFirst) {
     }
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, hurryBuf_);
     select_->SetInt("uHurried", static_cast<int>(hurried_.size()));
+    static const int every = std::max(NumberAsked("SE_GI_HURRY_EVERY", config_.HurryEvery), 1);
+    select_->SetInt("uHurryEvery", every);
     select_->SetInt("uMips", config_.Mips ? 1 : 0);
     select_->SetInt("uFresh", bounceFresh_[level] > 0 ? 1 : 0);
     if (pass == 0 && bounceFresh_[level] > 0) --bounceFresh_[level];
@@ -1907,6 +1978,9 @@ int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (
         if (known && refills > 0) continue;  // (at its next update)
         const bool keeps = carry && known && !again_[k];
         if (!keeps && !again_[k]) settling_ = config_.SettleFor;
+        // (A level lit from nothing is like a lamp switched on: what is round the eye comes first.)
+        static const bool hurryFill = NumberAsked("SE_GI_HURRY_FILL", 1) != 0;
+        if (hurryFill && !known && k == 0) still_ = 0, Hurry(eye, config_.MoverReach), changed_.back().Unlit = true;
         centre_[k] = at;
         lowest_[k] = (glm::vec3(at) - static_cast<float>(config_.Resolution / 2)) * s;
         filled_[k] = true, again_[k] = false;
@@ -1937,6 +2011,8 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     exposureWas_ = exposureWas_ > 0.0f ? exposure_ : preExposure, exposure_ = preExposure;
     sunDir_ = sunDir, sunLight_ = sunLight;
     ++still_;
+    for (Changed& c : changed_) ++c.Age;
+    std::erase_if(changed_, [](const Changed& c) { return c.Age > 64; });  // (twice the longest history)
     settling_ = std::max(settling_ - 1, 0);
     if (clusters.BucketCount() != matCount_) Materials(clusters);
     lastClusters_ = 0;
@@ -1981,6 +2057,20 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
         Light(level, toSun, sunLight, lamps, false);
         lastLit_       = level;
         lastLitLevels_ = 1 << level;
+        // While a change is fresh, some bounces more in the same update (SE_GI_HURRY_BOUNCES in all).
+        static const int bounces = NumberAsked("SE_GI_HURRY_BOUNCES", config_.HurryBounces);
+        const bool       fresh   = first && config_.Bounce && still_ < config_.HurryFresh;
+        // (What goes on moving has its light nearly right already: SE_GI_HURRY_STEADY bounces.)
+        static const int steady = NumberAsked("SE_GI_HURRY_STEADY", config_.HurryBouncesSteady);
+        const int        rounds = !fresh ? 1 : steadyFor_ < config_.HurryFresh ? bounces : steady;
+        for (int i = 1; i < rounds; ++i) {
+            RunBounce(level, 0, glm::ivec3(0));
+            TraceBounce();
+            bouncesOnly_ = true;
+            Light(level, toSun, sunLight, lamps, false);
+            bouncesOnly_ = false;
+            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+        }
         if (!first) nextLight_ = (nextLight_ + 1) % config_.Levels;
     } else {
         for (int i = 0; i < refills; ++i) Light(refilled[i], toSun, sunLight, lamps, carried[i] == kNotCarried, &carried[i]);

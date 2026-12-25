@@ -346,6 +346,7 @@ void main() {
             }
         }
     }
+    float most = changedKept(me.xyz, float(uKept));
     if (ws > 0.05) {
         float rays = float(max(sTraced, 1u));
         float fast = clamp((clamp(float(sMoving) / rays / uFastFraction, 0.0, 1.0) - 0.2) / 0.8, 0.0, uMaxFast);
@@ -358,6 +359,7 @@ void main() {
         // radiance cache's light from the voxels, not the screen's.)
         float screen = float(sScreen) / rays;
         kept = min(kept / ws, mix(float(uKept), min(float(uKept), 8.0), between) * (1.0 - fast) * (1.0 - screen));
+        kept = min(kept, most);
     } else kept = 0.0;
     // (Rays that all met something before the cascade begins: what they met, not light from further, and
     // nothing to keep. Weighed as little as it is written, it would never take the kept light's place.)
@@ -365,7 +367,7 @@ void main() {
     // (A way with no rays this frame keeps its light four frames at the most: one into the surface, or whose
     // rays all came from probes on other surfaces, has none for good, and held the light of the first frames,
     // before the voxels had the walls.)
-    if (now.a <= 0.0) kept = max(min(kept, float(uKept)) - float(uKept) / 4.0, 0.0);
+    if (now.a <= 0.0) kept = max(min(kept, most) - most / 4.0, 0.0);
     float fresh = now.a * float(uSplitEvery) / 4.0, all1 = kept + fresh;  // (a frame's worth where every ray of the four that are due counts)
     imageStore(uOut, at, all1 > 0.0 ? vec4((had * kept + now.rgb * fresh) / all1, all1) : vec4(0.0));
 }
@@ -489,7 +491,7 @@ bool SplitCascades::Init(const std::string& common) {
     choose_  = Make(head + kChoose, "choose");
     stand_   = Make(head + kStand, "stand");
     join_    = Make(head + kJoin, "join");
-    settle_  = Make(head + kSettle, "settle");
+    settle_  = Make(head + VoxelLighting::ChangedGlsl() + kSettle, "settle");
     resolve_ = Make(head + kResolve, "resolve");
     return again_ && find_ && choose_ && stand_ && join_ && settle_ && resolve_;
 }
@@ -623,6 +625,8 @@ bool SplitCascades::Execute(const Frame& in, uint32_t lightOut, uint32_t harmoni
     settle_->SetInt("uHasHistory", historyValid_ && in.HistoryValid && config_.Kept > 0 ? 1 : 0);
     settle_->SetFloat("uHistoryScale", in.HistoryScale), settle_->SetFloat("uFastFraction", in.FastFraction), settle_->SetFloat("uMaxFast", in.MaxFast);
     settle_->SetInt("uCutSwitched", in.CutSwitched ? 1 : 0);
+    if (in.Voxels) in.Voxels->BindChanged(*settle_, false);
+    else settle_->SetInt("uChangedCount", 0);
     Bind2D(*settle_, "uTurn", 11, turn_), settle_->SetInt("uTurnOn", turned_ ? 1 : 0);
     settle_->Dispatch(in.Across / 2, in.Down / 2, 1);
     glMemoryBarrier(kWrote);
