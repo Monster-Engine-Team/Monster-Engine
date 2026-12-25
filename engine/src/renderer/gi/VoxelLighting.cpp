@@ -1862,6 +1862,12 @@ void VoxelLighting::HurryLamps(const std::vector<Lamp>& sent, size_t come, size_
         return alike(a, b, kMoved) && glm::distance(glm::vec3(a.DirCone), glm::vec3(b.DirCone)) < kTurned &&
                glm::length(light(a) - light(b)) < kBrighter * std::max(glm::length(light(a)), glm::length(light(b)));
     };
+    // (Carried about further off than the second level goes, a torch has the voxels' next turns: seconds late at a distance is not seen.)
+    const float reach = 0.5f * static_cast<float>(config_.Resolution) * VoxelSize(1);
+    const glm::vec3 middle = lowest_[0] + 0.5f * static_cast<float>(config_.Resolution) * VoxelSize(0);
+    const auto carried = [&](const Lamp& a, const Lamp& b) {
+        return glm::distance(glm::vec3(b.PosRange), middle) > reach && glm::length(light(a) - light(b)) < kBrighter * std::max(glm::length(light(a)), glm::length(light(b)));
+    };
     std::vector<uint8_t> paired(sent.size(), 0);
     for (size_t n = come; n < gone; ++n) {
         Lamp now = sent[n];
@@ -1875,7 +1881,7 @@ void VoxelLighting::HurryLamps(const std::vector<Lamp>& sent, size_t come, size_
             if (rushed_.size() >= 64) rushed_.erase(rushed_.begin());
             last = rushed_.insert(rushed_.end(), there ? sent[old] : now);
         }
-        if (swayAsked && there && sways(*last, now)) continue;
+        if (swayAsked && there && (sways(*last, now) || carried(*last, now))) continue;
         *last = now;
         rush(now);
     }
