@@ -1,0 +1,35 @@
+// Which of the points a cell is blended from stand behind something: a thread a cell and point, each with one short march
+// (eight in turn in a thread made the whole pass wait for the longest eight).
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(r8ui, binding = 0) uniform writeonly uimage3D uHidden;
+#include "air_probes.glsl"
+#include "air_cells_of_view.glsl"
+
+// Whether nothing stands within a grid's spacing of p, so that no point round it can be hidden.
+bool allClear(vec3 p, float spacing) {
+    int k = voxLevelAt(p);
+    if (k < 0 || uMoverCount > 0) return false;
+    ivec3 own = ivec3(floor((p - uVoxLevel[k].xyz) / voxSize(k)));
+    return (float(texelFetch(uVoxDist, voxTexel(k, own), 0).r) - 1.0) * voxSize(k) >= 1.5 * spacing;
+}
+
+void main() {
+    ivec3 at   = ivec3(gl_GlobalInvocationID), cell = ivec3(at.xy, at.z / kCorners);
+    int   nth  = at.z % kCorners, i = nth % 8;
+    vec3  p;
+    float next;
+    if (any(greaterThanEqual(cell, uAirCells)) || !airCellPlace(cell, p)) return;
+    int grid = airGridOf(p, next);
+    if (nth >= 8 && next <= 0.0) return;
+    grid += nth / 8;
+    bool hidden = false;
+    if (!allClear(p, airSpacing(grid))) {
+        ivec3 point = ivec3(floor(p / airSpacing(grid) - 0.25)) + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        vec3  way   = airPlace(grid, point) + airUnpackShift(airProbes[airRecord(grid, point)].state.z) * airSpacing(grid) - p;
+        float len   = length(way), t;
+        int   level;
+        ivec3 met;
+        hidden = len > 1e-3 && voxMarchNear(p, way / len, len, 0.0, len, level, met, t);
+    }
+    imageStore(uHidden, at, uvec4(hidden ? 1u : 0u));
+}

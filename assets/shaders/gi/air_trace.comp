@@ -1,0 +1,67 @@
+// The light that comes to a point of the air from all round: a group a point, a thread a ray, their mean and
+// their direction mixed into what the point has gathered.
+layout(local_size_x = 64) in;
+#include "air_probes.glsl"
+#include "air_jobs.glsl"
+#include "air_directions.glsl"
+#include "air_ray.glsl"
+
+uniform float uAirExposed;  // this frame's exposure over the start's
+uniform int   uAirVisits;
+
+const int kRays = 64;
+shared vec3 sLight[kRays];
+shared vec3 sFrom;
+
+// Out of what stands in the point's place: the middle of the nearest empty voxel beside it, a voxel away at most.
+vec3 clearPlace(vec3 p, float most) {
+    int k = voxLevelAt(p);
+    if (k < 0 || voxSize(k) > most) return p;
+    ivec3 own = ivec3(floor((p - uVoxLevel[k].xyz) / voxSize(k)));
+    if (texelFetch(uVoxMask, voxTexel(k, own), 0).r == 0u) return p;
+    float best = 4.0;  // (over the farthest, a corner's 3)
+    vec3  found = p;
+    for (int i = 0; i < 27; ++i) {
+        ivec3 step = ivec3(i % 3, (i / 3) % 3, i / 9) - 1, c = own + step;
+        float far  = float(dot(step, step));
+        if (far >= best || any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(uVoxRes)))) continue;
+        if (texelFetch(uVoxMask, voxTexel(k, c), 0).r == 0u) best = far, found = uVoxLevel[k].xyz + (vec3(c) + 0.5) * voxSize(k);
+    }
+    return found;
+}
+
+// What the rays of the group found, over what the point had gathered.
+void gather(int record, int grid, ivec3 point, int visit, vec4 turn) {
+    vec3 mean = vec3(0.0), lean = vec3(0.0);
+    mat3 way  = mat3(0.0);  // a column a channel: light times direction
+    for (int i = 0; i < kRays; ++i) {
+        vec3 d = airTurned(turn, airSpiral(i, kRays));
+        mean += sLight[i], lean += d;
+        way  += outerProduct(d, sLight[i]);
+    }
+    mean /= float(kRays), lean /= float(kRays), way /= float(kRays);
+    way  -= outerProduct(lean, mean);  // (the spiral leans a little: an even light has no direction)
+    float most  = changedKept(airPlace(grid, point), float(uAirVisits));
+    float share = 1.0 / clamp(float(visit + 1), 1.0, max(most, 1.0));
+    for (int c = 0; c < 3; ++c) {
+        vec4 now = vec4(way[c], mean[c]) / uAirExposed;
+        airProbes[record].light[c] = visit == 0 ? now : mix(airProbes[record].light[c], now, share);
+    }
+    int visits = min(visit + 1, int(max(most, 1.0)));
+    airProbes[record].state.xzw =
+        uvec3(airName(point), airPackShift((sFrom - airPlace(grid, point)) / airSpacing(grid)) | (uint(visits) << 24u), uint(uAirFrame));
+}
+
+void main() {
+    uint  job    = jobs[gl_WorkGroupID.x];
+    int   record = int(job & 0x7FFFFFFFu), side = uAirAcross, grid = record / (side * side * side);
+    ivec3 rest   = ivec3(record, record / side, record / (side * side)) % side, lowest = airLowest(grid);
+    ivec3 point  = lowest + (((rest - lowest) % side) + side) % side;
+    int   visit  = (job >> 31u) != 0u ? 0 : int(airProbes[record].state.z >> 24u);
+    vec4  turn   = airTurn(record, uAirFrame);
+    if (gl_LocalInvocationIndex == 0u) sFrom = clearPlace(airPlace(grid, point), airSpacing(grid));
+    barrier();
+    sLight[gl_LocalInvocationIndex] = airAlong(sFrom, airTurned(turn, airSpiral(int(gl_LocalInvocationIndex), kRays)), uAirSkyLod);
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) gather(record, grid, point, visit, turn);
+}

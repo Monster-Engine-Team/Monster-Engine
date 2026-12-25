@@ -85,6 +85,7 @@ void VolumetricPass::Shutdown() {
     }
     keptValid_ = false;
     shader_.reset();
+    scatterShader_.reset();
     compositeShader_.reset();
     dustShader_.reset();
     resolveShader_.reset();
@@ -119,6 +120,25 @@ void VolumetricPass::EnsureTarget() {
     keptValid_ = false;
     airWidth_  = w;
     airHeight_ = h;
+}
+
+// The pass that works out the air: volumetric.frag, or with gi::AirLight volumetric_scatter.frag, made when first asked for.
+Shader& VolumetricPass::AirShader() {
+    if (!frame_.NewAir) return *shader_;
+    if (!scatterShader_) scatterShader_ = Shader::CreateFromFiles("assets/shaders/postprocess/fullscreen_quad.vert", "assets/shaders/postprocess/volumetric_scatter.frag");
+    return scatterShader_ && scatterShader_->getID() != 0 ? *scatterShader_ : *shader_;
+}
+
+void VolumetricPass::SetScatterUniforms(Shader& shader) const {
+    constexpr int kUnit = 6, kLampSteps = 8;
+    shader.setInt("uAirToEye", kUnit);
+    shader.setInt("uAirLightOn", frame_.Air.ToEye ? 1 : 0);
+    shader.setVec3("uAirSlices", frame_.Air.Slices);
+    shader.setVec3("uAirAxis", -glm::vec3(glm::transpose(frame_.View)[2]));
+    shader.setInt("uLampSteps", kLampSteps);
+    glActiveTexture(GL_TEXTURE0 + kUnit);
+    glBindTexture(GL_TEXTURE_3D, frame_.Air.ToEye);
+    glActiveTexture(GL_TEXTURE0);
 }
 
 // What the air pass and the dust share: the frame's matrices, the sun and its cascades, the lamps.
@@ -199,7 +219,10 @@ void VolumetricPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D_ARRAY, spots > 0 ? frame_.SpotShadowArray : 0);
     if (air) {
-        SetAirUniforms(*shader_, csm, lights, spots);
+        CheckScatter(csm, lights, spots);
+        Shader& shader = AirShader();
+        SetAirUniforms(shader, csm, lights, spots);
+        if (frame_.NewAir) SetScatterUniforms(shader);
         RenderQuad();
     } else {
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);

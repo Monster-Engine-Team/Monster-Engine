@@ -1,0 +1,9 @@
+// The trace's size from the list's, and the counters ready for the next frame.
+layout(local_size_x = 1) in;
+#include "air_jobs.glsl"
+
+void main() {
+    groups[0] = min(listed, uint(2 * uAirBudget)), groups[1] = 1u, groups[2] = 1u;
+    lastAsked = asked, lastFresh = unlit;
+    listed = asked = unlit = 0u;
+}

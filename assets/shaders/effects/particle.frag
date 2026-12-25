@@ -33,7 +33,11 @@
 #include "../include/point_lights.glsl"
 #include "../include/scene_light.glsl"
 #include "../include/sun_shadow.glsl"
+#ifdef SE_AIR_VOLUME
+#include "../include/air_volume_read.glsl"
+#else
 #include "../include/air_volume.glsl"
+#endif
 
 in vec2       vUV;
 in vec4       vColor;

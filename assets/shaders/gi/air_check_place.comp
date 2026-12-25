@@ -1,0 +1,23 @@
+// Places in the air in view to hold the volumes to the truth at (gi::AirLightCheck): spread evenly over the picture and,
+// in each pixel's air, over the volume's slices.
+layout(local_size_x = 64) in;
+layout(std430, binding = 13) buffer Places { vec4 places[]; };  // xyz, w: m along the view
+#include "../include/air_volume_grid.glsl"
+
+uniform sampler2D uDepth;
+uniform vec2      uDepthTerms;  // the projection's [2][2] and [3][2]
+uniform mat4      uInvViewProj;
+uniform vec3      uEye, uAxis;
+
+const float kInside = 0.84;  // share of the volume's reach: before the readers begin to fade it
+
+void main() {
+    int  i  = int(gl_GlobalInvocationID.x);
+    vec3 u  = fract(0.5 + float(i + 1) * vec3(0.8191725134, 0.6710436067, 0.5497004779));
+    float d = textureLod(uDepth, u.xy, 0.0).r;
+    float seen  = d >= 1.0 ? uAirSlices.z : uDepthTerms.y / (d * 2.0 - 1.0 + uDepthTerms.x);
+    float depth = airDepthOf(u.z * airSliceOf(min(0.98 * seen, kInside * uAirSlices.z)));
+    vec4  far   = uInvViewProj * vec4(u.xy * 2.0 - 1.0, 1.0, 1.0);
+    vec3  way   = far.xyz / far.w - uEye;
+    places[i]   = vec4(uEye + way * (depth / dot(way, uAxis)), depth);
+}

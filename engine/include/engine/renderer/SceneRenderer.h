@@ -35,6 +35,8 @@
 namespace se {
 namespace gi {
 class FogGiVolume;
+class AirLight;
+class AirLightCheck;
 }
 
 // Forward declaration
@@ -868,6 +870,13 @@ class SceneRenderer {
     std::vector<LampPose> lampPoses_;
     int                   voxelLitSinceSwitch_ = 0;
     std::unique_ptr<gi::FogGiVolume>    fogGi_;
+    // The same by gi::AirLight, with SE_AIR_LIGHT=1; both, held to the truth, with SE_AIR_CHECK.
+    std::unique_ptr<gi::AirLight>       airLight_;
+    std::unique_ptr<gi::AirLightCheck>  airCheck_;
+    bool                                airLightReady_ = false;
+    void                                BeginAirLight(bool on, uint32_t sky, const glm::vec3& skyMipsScaleHistory);
+    void                                FinishAirLight(bool on);
+    void                                BindAirLight(const Shader& shader) const;
     bool                                fogGiOn_ = true, fogGiReady_ = false;
     std::unique_ptr<class TemporalResolve> temporalResolve_, taaResolve_, viewResolve_;
     bool                                taaOn_    = false;

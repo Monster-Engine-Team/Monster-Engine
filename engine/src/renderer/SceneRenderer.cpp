@@ -1,6 +1,8 @@
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/TemporalResolve.h"
 #include "engine/renderer/gi/FogGiVolume.h"
+#include "engine/renderer/gi/AirLight.h"
+#include "engine/renderer/gi/AirLightCheck.h"
 #include "engine/renderer/gi/SplitCascades.h"
 #include "engine/renderer/gi/WorldCascades.h"
 #include "engine/renderer/PreExposure.h"
@@ -648,11 +650,12 @@ void SceneRenderer::BeginFrame() {
 void SceneRenderer::TakeUnlit() {
     if (unlit_ == unlitAsked_) return;
     unlit_        = unlitAsked_;
-    historyValid_ = gbufferDrawn_ = bounceReady_ = ssgiReady_ = screenProbeReady_ = fogGiReady_ = clusterReady_ = false;
+    historyValid_ = gbufferDrawn_ = bounceReady_ = ssgiReady_ = screenProbeReady_ = fogGiReady_ = airLightReady_ = clusterReady_ = false;
     ssaoTexture_  = 0;
     for (TemporalResolve* resolve : {temporalResolve_.get(), taaResolve_.get(), viewResolve_.get()})
         if (resolve) resolve->Reset();
     if (fogGi_) fogGi_->Reset();
+    if (airLight_) airLight_->Reset();
     for (SunTurn& turn : sunTurns_) turn = SunTurn{};
     ForgetKeptShadows(false, Vector3(0.0f), 0.0f);
     ResetGi();
@@ -1213,7 +1216,8 @@ void SceneRenderer::RenderLightPasses() {
             // reads it where the air has haze or fog (VolumetricPass::Execute), and the particles where some hang
             // in it that show the light of what is round them.
             const bool airDrawn = (volumetricDensity_ > 0.0f || fogDensity_ > 0.0f || ParticlesTakeLight()) && Lit();
-            const bool fogGi    = fogGiOn_ && voxels && airDrawn;
+            const bool airWanted = fogGiOn_ && voxels && airDrawn, checked = gi::AirLightCheck::Asked();
+            const bool airLight = airWanted && (gi::AirLight::Asked() || checked), fogGi = airWanted && (!gi::AirLight::Asked() || checked);
             if (fogGi) {
                 if (!fogGi_) fogGi_ = std::make_unique<gi::FogGiVolume>();
                 fogGi_->Marks = &giMarks_;
@@ -1224,17 +1228,20 @@ void SceneRenderer::RenderLightPasses() {
             } else if (fogGi_) {
                 fogGi_->Reset();
             }
+            BeginAirLight(airLight, in.Sky, glm::vec3(in.SkyMips, in.SkyScale, in.HistoryScale));
             // The long rays of all three at the same time: few enough each that alone they leave most of the GPU idle.
             bool besideSent = false;
             in.Beside       = [&] {
                 besideSent = true;
                 if (voxels) voxelLighting_->TraceBounce();
                 if (fogGi) fogGi_->TraceCache(*voxelLighting_);
+                if (airLight) airLight_->Trace(*voxelLighting_);
             };
             screenProbeReady_ = screenProbes_->Execute(screenWidth_, screenHeight_, in, voxels ? voxelLighting_.get() : nullptr);
             if (!besideSent) in.Beside();
             fogGiReady_ = fogGi && fogGi_->Finish(*voxelLighting_);
             if (fogGi) giMarks_.Mark("fog's light");
+            FinishAirLight(airLight);
             // Their light steadied from frame to frame before the surfaces' colours are on it (on the
             // finished picture the same resolve took a third of its detail while the eye moved).
             probeGiTexture_     = screenProbeReady_ ? screenProbes_->GetTexture() : 0;
@@ -1291,6 +1298,7 @@ void SceneRenderer::RenderLightPasses() {
             if (screenProbes_) screenProbes_->ResetHistory();
             if (temporalResolve_) temporalResolve_->Reset();
             if (fogGi_) fogGi_->Reset();
+            if (airLight_) airLight_->Reset();
         }
     }
 
@@ -1720,11 +1728,58 @@ void SceneRenderer::RenderGlassPass() {
     glCullFace(cullMode);
 }
 
+// gi::AirLight's part of the frame (its switch: SE_AIR_LIGHT): what the air in view needs, before the long rays.
+void SceneRenderer::BeginAirLight(bool on, uint32_t sky, const glm::vec3& skyMipsScaleHistory) {
+    if (!on) {
+        if (airLight_) airLight_->Reset();
+        return;
+    }
+    if (!airLight_) airLight_ = std::make_unique<gi::AirLight>();
+    airLight_->Marks = &giMarks_;
+    auto*                  air = postProcessPipeline_ ? postProcessPipeline_->GetPass<VolumetricPass>() : nullptr;
+    gi::AirLight::Frame    frame;
+    frame.Width        = static_cast<int>(screenWidth_);
+    frame.Height       = static_cast<int>(screenHeight_);
+    frame.Depth        = gbuffer_->GetDepthTexture();
+    frame.View         = sceneData_.ViewMatrix;
+    frame.Projection   = sceneData_.ProjectionMatrix;
+    frame.Sky          = sky;
+    frame.SkyMips      = skyMipsScaleHistory.x;
+    frame.SkyScale     = skyMipsScaleHistory.y;
+    frame.HistoryScale = skyMipsScaleHistory.z;
+    frame.Forward      = air ? air->Anisotropy() : 0.0f;
+    airLight_->Begin(frame, *voxelLighting_);
+}
+
+void SceneRenderer::FinishAirLight(bool on) {
+    airLightReady_ = on && airLight_->Finish(*voxelLighting_);
+    if (!airLightReady_ || !fogGiReady_ || !gi::AirLightCheck::Asked()) return;
+    if (!airCheck_) airCheck_ = std::make_unique<gi::AirLightCheck>();
+    airCheck_->Frame(airLight_->Last(), airLight_->Get(), {fogGi_->GetAmbientTexture(), fogGi_->GetDirectionalTexture(), fogGi_->ViewProj(), fogGi_->Range()}, *voxelLighting_);
+}
+
+// The volume for include/air_volume_read.glsl.
+void SceneRenderer::BindAirLight(const Shader& shader) const {
+    constexpr int kFirstUnit = 43;
+    const bool    on         = airLightReady_ && airLight_ && screenProbeGi_;
+    shader.setInt("uAirLightOn", on ? 1 : 0);
+    if (!on) return;
+    const gi::AirLight::Volume& volume = airLight_->Get();
+    shader.setMat4("uAirLightViewProj", volume.ViewProj);
+    shader.setVec3("uAirSlices", volume.Slices);
+    const uint32_t channels[] = {volume.Red, volume.Green, volume.Blue};
+    for (int i = 0; i < 3; ++i) {
+        glActiveTexture(GL_TEXTURE0 + kFirstUnit + i);
+        glBindTexture(GL_TEXTURE_3D, channels[i]);
+    }
+    glActiveTexture(GL_TEXTURE0);
+}
+
 // Whether some particle in view, near enough for the air's light volume, is lit by its surroundings (smoke,
 // trails, chips, drops, glass) and not only by itself.
 bool SceneRenderer::ParticlesTakeLight() const {
     const glm::mat4 viewProj = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
-    const float     reach    = fogGi_ ? fogGi_->Range().y : gi::FogGiConfig{}.Far;
+    const float     reach    = airLight_ ? airLight_->Far() : fogGi_ ? fogGi_->Range().y : gi::FogGiConfig{}.Far;
     for (const ParticleData& p : particles_) {
         const int kind = static_cast<int>(p.Kind + 0.5f);
         if (kind == kParticleFire || kind == kParticleSpark || kind == kParticleFlash || kind == kParticleTracer || p.Color.a < 0.004f) continue;
@@ -1778,7 +1833,8 @@ void SceneRenderer::RenderParticlePass() {
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
 
-    const Shader& sh = *particleShader_;
+    const std::shared_ptr<Shader> newAir = gi::AirLight::Asked() ? particleShader_->Variant("SE_AIR_VOLUME") : nullptr;
+    const Shader& sh = newAir ? *newAir : *particleShader_;
     sh.bind();
     sh.setMat4("uView", sceneData_.ViewMatrix);
     sh.setMat4("uProj", sceneData_.ProjectionMatrix);
@@ -1804,7 +1860,9 @@ void SceneRenderer::RenderParticlePass() {
     sh.setInt("uHasSceneDepth", gbuffer_ && gbuffer_->IsInitialized() && Lit() ? 1 : 0);
     const bool airLight = fogGiReady_ && fogGi_ && screenProbeGi_;
     sh.setInt("uAirLightOn", airLight ? 1 : 0);
-    if (airLight) {
+    if (newAir) {
+        BindAirLight(sh);
+    } else if (airLight) {
         sh.setMat4("uAirLightViewProj", fogGi_->ViewProj());
         sh.setVec2("uAirLightRange", fogGi_->Range());
         glActiveTexture(GL_TEXTURE0 + 43);
@@ -1960,6 +2018,8 @@ void SceneRenderer::FinishFrame() {
                 f.FogGi            = fogGiReady_ && fogGi_ && screenProbeGi_ ? fogGi_->GetAmbientTexture() : 0;
                 f.FogGiDirectional = f.FogGi ? fogGi_->GetDirectionalTexture() : 0;
                 if (f.FogGi) f.FogGiViewProj = fogGi_->ViewProj(), f.FogGiRange = fogGi_->Range();
+                f.NewAir           = gi::AirLight::Asked();
+                f.Air              = airLightReady_ && airLight_ && screenProbeGi_ ? airLight_->Get() : gi::AirLight::Volume{};
                 air->Density()     = volumetricDensity_;
                 air->Ambient()     = volumetricAmbient_;
                 air->FogDensity()  = fogDensity_;

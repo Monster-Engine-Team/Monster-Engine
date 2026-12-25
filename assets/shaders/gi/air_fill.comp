@@ -1,0 +1,57 @@
+// Each cell's light, from the points of the air round it that nothing hides from it (air_hide.comp).
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(rgba16f, binding = 0) uniform writeonly image3D uRed;
+layout(rgba16f, binding = 1) uniform writeonly image3D uGreen;
+layout(rgba16f, binding = 2) uniform writeonly image3D uBlue;
+layout(rgba16f, binding = 3) uniform writeonly image3D uToEye;  // rgb what the air there sends to the eye of it, a: 1 known
+#include "air_probes.glsl"
+#include "air_cells_of_view.glsl"
+#include "../include/air_light_split.glsl"
+
+uniform usampler3D uHidden;
+uniform float      uAirExposed;
+uniform float      uAirForward;  // Henyey and Greenstein's g
+
+const float kLeast = 1e-3;  // of a point's weight, so that one seen counts however far to the side
+
+// The light of the points round p, and the weight it has in all: 0 where every one is hidden. traced: one at least has light.
+float add(ivec3 cell, int grid, int nth, vec3 p, inout mat3x4 light, inout bool traced) {
+    vec3  at   = p / airSpacing(grid) - 0.25;
+    ivec3 base = ivec3(floor(at));
+    vec3  f    = at - vec3(base);
+    float all1 = 0.0;
+    light      = mat3x4(0.0);
+    for (int i = 0; i < 8; ++i) {
+        ivec3 corner = ivec3(i & 1, (i >> 1) & 1, i >> 2), point = base + corner;
+        int   record = airRecord(grid, point);
+        if (airProbes[record].state.x != airName(point)) continue;
+        traced = true;
+        if (texelFetch(uHidden, ivec3(cell.xy, cell.z * kCorners + nth + i), 0).r != 0u) continue;
+        vec3  near = mix(1.0 - f, f, vec3(corner));
+        float w    = max(near.x * near.y * near.z, kLeast);
+        for (int c = 0; c < 3; ++c) light[c] += w * airProbes[record].light[c];
+        all1 += w;
+    }
+    if (all1 > 0.0) light *= 1.0 / all1;
+    return all1;
+}
+
+void main() {
+    ivec3 cell = ivec3(gl_GlobalInvocationID);
+    vec3  p;
+    if (any(greaterThanEqual(cell, uAirCells)) || !airCellPlace(cell, p)) return;
+    float  next;
+    bool   traced = false;
+    int    grid   = airGridOf(p, next);
+    mat3x4 light, wider;
+    float  known  = add(cell, grid, 0, p, light, traced);
+    if (next > 0.0 && add(cell, grid + 1, 8, p, wider, traced) > 0.0) light += (wider - light) * (known > 0.0 ? next : 1.0);
+    light *= uAirExposed;
+    vec3 way   = normalize(p - uAirEye);
+    vec3 toEye = vec3(airSent(light[0], way, uAirForward), airSent(light[1], way, uAirForward), airSent(light[2], way, uAirForward));
+    imageStore(uRed, cell, light[0]);
+    imageStore(uGreen, cell, light[1]);
+    imageStore(uBlue, cell, light[2]);
+    // (Where all of them are hidden the air is in a nook of something: dark, not the sky's.)
+    imageStore(uToEye, cell, vec4(toEye, traced ? 1.0 : 0.0));
+}
