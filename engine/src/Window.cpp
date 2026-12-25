@@ -247,6 +247,7 @@ void Window::Init() {
     }
     glfwWindowHint(GLFW_DECORATED, spec_.Decorated);
     glfwWindowHint(GLFW_RESIZABLE, spec_.Resizable);
+    glfwWindowHint(GLFW_VISIBLE, spec_.Visible);
 
 #ifdef __APPLE__
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);

@@ -1,10 +1,11 @@
 #include "engine/renderer/TonemappingPass.h"
-#include "engine/Log.h"
 
 #include <imgui.h>
 
-#include <chrono>
 #include <cmath>
+
+#include "engine/Log.h"
+#include "engine/core/Time.h"
 
 namespace se {
 
@@ -91,9 +92,14 @@ void TonemappingPass::Init(uint32_t width, uint32_t height) {
 // Measures the picture and eases the adapted luminance towards it (the viewport is put back).
 void TonemappingPass::Adapt(GLuint inputTexture) {
     if (!luminanceShader_ || !adaptShader_ || luminanceFBO_ == 0) return;
-    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    const float  dt  = lastTime_ < 0.0 ? 1.0f / 60.0f : static_cast<float>(std::fmin(std::fmax(now - lastTime_, 0.0), 0.25));
-    lastTime_        = now;
+    // By the game's frames, not the clock: a test with frames of a fixed length then gives the same
+    // picture.
+    const uint64_t frame = Time::FrameCount();
+    const float    dt =
+        lastFrame_ == 0
+               ? 1.0f / 60.0f
+               : std::fmin(static_cast<float>(frame - lastFrame_) * Time::UnscaledDeltaTime(), 0.25f);
+    lastFrame_ = frame;
     GLint viewport[4];
     glGetIntegerv(GL_VIEWPORT, viewport);
     glDisable(GL_DEPTH_TEST);

@@ -69,9 +69,12 @@ float dt   = se::Time::DeltaTime();        // scaled
 float now  = se::Time::GetTime();          // seconds since start, scaled
 se::Time::SetTimeScale(0.5f);              // slow motion; 0 = paused
 uint64_t f = se::Time::FrameCount();
+float real = se::Time::UnscaledDeltaTime();   // as the clock
 ```
 
-`Time::FixedDeltaTime()` is 1/60 s (physics step).
+`Time::FixedDeltaTime()` is 1/60 s (physics step). The time scale is that of the scene: physics, animation and `Component::Update` follow it, the game interface does not, so a pause menu still moves.
+
+For a test, `spec.FixedTimestep = 1.0f / 60.0f` makes every frame that long, whatever the clock says, and `spec.Visible = false` hides the window.
 
 ## Threads
 

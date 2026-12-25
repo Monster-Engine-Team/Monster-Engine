@@ -23,6 +23,7 @@ struct WindowSpec {
     bool                  VSync      = true;
     EventBus*             event_bus   = nullptr;
     bool                  Resizable  = true;
+    bool                  Visible     = true;
     std::filesystem::path IconPath;
 };
 

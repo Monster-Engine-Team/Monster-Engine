@@ -6,6 +6,7 @@
 #include "engine/Camera.h"
 #include "engine/Log.h"
 #include "engine/ecs/AnimationSystem.h"
+#include "engine/core/Time.h"
 #include "engine/ecs/ComponentSystem.h"
 #include "engine/ecs/RenderSystem.h"
 #include "engine/ecs/SimpleComponents.h"
@@ -176,11 +177,13 @@ void Scene::OnUpdate(float deltaTime) {
 
     // Component Update and LateUpdate (variable rate logic)
     if (component_system_) {
-        ui_->Update(*this, deltaTime);
+        ui_->Update(*this, realTime);  // (a pause menu answers while the game stands still)
         component_system_->Update(deltaTime);
         component_system_->LateUpdate(deltaTime);
     }
     
+    const float realTime = deltaTime;
+    deltaTime *= Time::TimeScale();
     updating_ = false;
     // (Destroying may ask for more.)
     for (size_t i = 0; i < pending_destroy_.size(); ++i) DestroyNow(pending_destroy_[i]);

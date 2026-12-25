@@ -59,6 +59,8 @@ class Scene {
     // Render with explicit camera
     void OnRender(const Camera& camera, float aspectRatio);
     
+    // `deltaTime` is the frame's real time. The game goes on by that times Time::TimeScale(), and
+    // the interface by all of it.
     // Render using the active camera (if set)
     void OnRender();
 

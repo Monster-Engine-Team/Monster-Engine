@@ -3,14 +3,13 @@
 #include <GLFW/glfw3.h>
 
 #include <cstdlib>
-
 #include <glm.hpp>
 
 #include "Engine.h"
 #include "engine/Log.h"
 #include "engine/console/ConsoleSystem.h"
-#include "engine/core/Build.h"
 #include "engine/console/DeveloperConsoleLayer.h"
+#include "engine/core/Build.h"
 #include "engine/core/ServiceLocator.h"
 #include "engine/core/Time.h"
 #include "engine/debug/DebugConfig.h"
@@ -20,8 +19,8 @@
 #include "engine/perf/PerfOverlay.h"
 #include "engine/ui/native/NativeUiLayer.h"
 #include "engine/ui/native/NativeUiRenderer.h"
-#include "engine/ui/scene/SceneUI.h"
 #include "engine/ui/native/retained/RetainedUi.h"
+#include "engine/ui/scene/SceneUI.h"
 
 namespace se {
 Application* Application::s_Instance = nullptr;
@@ -49,6 +48,7 @@ Application::Application(const ApplicationSpecification& specification) : specif
     windowSpec.Fullscreen = specification.Fullscreen;
     windowSpec.VSync      = specification.VSync;
     windowSpec.Resizable  = specification.Resizable;
+    windowSpec.Visible     = specification.Visible;
     windowSpec.IconPath   = specification.IconPath;
     windowSpec.event_bus   = event_bus_.get();
 
@@ -168,8 +168,8 @@ Application::~Application() {
 }
 
 int Application::Run() {
-    running_       = true;
-    float lastTime = GetTime();
+    running_        = true;
+    double lastTime = glfwGetTime();
 
     SE_LOG_INFO("Application main loop started");
 
@@ -180,9 +180,12 @@ int Application::Run() {
         }
 
         // Calculate timestep
-        float currentTime = GetTime();
-        float timestep    = glm::clamp(currentTime - lastTime, 0.001f, 0.1f);
-        lastTime          = currentTime;
+        const double currentTime = glfwGetTime();
+        const float  frameTime   = static_cast<float>(currentTime - lastTime);
+        const float  timestep    = specification_.FixedTimestep > 0.0f
+                                       ? specification_.FixedTimestep
+                                       : glm::clamp(frameTime, 0.0f, 0.1f);
+        lastTime                 = currentTime;
 
         // Update global time
         Time::Update(timestep);
@@ -263,7 +266,7 @@ int Application::Run() {
         }
         
         // Update and render performance overlay (works in both Debug and Release)
-        perf::PerfOverlay::Update(timestep);
+        perf::PerfOverlay::Update(frameTime);
         perf::PerfOverlay::Render();
 
         {

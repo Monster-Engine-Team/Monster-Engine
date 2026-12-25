@@ -28,6 +28,9 @@ struct ApplicationSpecification {
     bool                  EnableImGui    = SE_DEBUG != 0;  // debug windows; a tool sets it for every build
     bool                  CloseOnEscape  = true;
     bool                  DeveloperConsole = true;  // the ` key opens the console
+    bool                  Visible          = true;  // false: no window on the screen, for tests
+    float                 FixedTimestep =
+        0.0f;  // seconds that each frame counts as, however long it took; 0: real time
     std::filesystem::path IconPath;
 };
 
