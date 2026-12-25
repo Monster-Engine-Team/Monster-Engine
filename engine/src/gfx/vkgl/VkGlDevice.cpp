@@ -263,6 +263,7 @@ bool CreateDevice() {
     on.shaderClipDistance                      = has.shaderClipDistance;
     on.shaderImageGatherExtended               = has.shaderImageGatherExtended;
     on.textureCompressionBC                    = has.textureCompressionBC;
+    g->blockTextures                           = has.textureCompressionBC == VK_TRUE;
     on.depthBiasClamp                          = has.depthBiasClamp;
     on.shaderInt64                             = has.shaderInt64;
     on.shaderFloat64                           = has.shaderFloat64;

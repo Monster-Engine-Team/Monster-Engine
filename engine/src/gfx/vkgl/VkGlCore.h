@@ -310,6 +310,7 @@ struct Ctx {
     VkPhysicalDeviceProperties props{};
     float            maxAniso = 1.0f;
     bool             customBorder = false;
+    bool             blockTextures = false;  // the device reads BC1 to BC7 (textureCompressionBC)
     // window
     struct GLFWwindow* window = nullptr;
     VkSurfaceKHR     surface   = VK_NULL_HANDLE;
@@ -430,11 +431,16 @@ void        TexStorage(Texture& t, GLenum target, GLsizei levels, GLenum interna
 void        TexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h,
                         GLsizei d, GLenum format, GLenum type, const void* data);
 void        GenerateMips(Texture& t);
-// Compressed pictures (BC1 to BC5, BC7): the blocks as they are, `size` bytes, one level.
+// Compressed pictures (BC1 to BC5, BC7): the blocks as they are, `size` bytes, one level. Several
+// layers of an array: each one's blocks after the last one's.
+struct BlockRegion {
+    uint32_t level = 0, layer = 0, layers = 1;
+    int32_t  x = 0, y = 0;
+    uint32_t w = 0, h = 0;
+};
 void        CompressedTexImage(Texture& t, GLenum target, GLint level, GLenum internalFormat, GLsizei w, GLsizei h,
                                GLsizei size, const void* data);
-void        CompressedTexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h,
-                                  GLsizei size, const void* data);
+void        CompressedTexSubImage(Texture& t, GLenum target, const BlockRegion& at, GLsizei size, const void* data);
 void        DestroyTexture(GLuint name);
 VkImageView View(Texture& t, VkImageViewType type, uint32_t baseLevel, uint32_t levelCount, uint32_t baseLayer,
                  uint32_t layerCount, VkFormat format = VK_FORMAT_UNDEFINED, VkImageAspectFlags aspect = 0);
