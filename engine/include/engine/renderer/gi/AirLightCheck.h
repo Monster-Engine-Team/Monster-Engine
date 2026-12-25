@@ -2,7 +2,8 @@
 // Holds the light in the air to the truth, for checks alone (SE_AIR_CHECK=<file>): at places spread over the air in view,
 // thousands of rays through the same voxels against what gi::AirLight and gi::FogGiVolume give their readers there,
 // both worked out in the same frame. scripts/air_check.py reads the file: for each frame and place its x, y, z and depth, then the
-// truth, the present volume and the new one, seven colours each (facing +x -x +y -y +z -z, and sent to the eye; -1: none).
+// truth, the present volume and the new one, sixteen colours each (facing +x -x +y -y +z -z, sent to
+// the eye, the mean, and that of light times x, y, z, xx, yy, xy, xz, yz, a third off the squares; -1: none).
 //   SE_AIR_CHECK_AT      frames of light before the first one written (600)
 //   SE_AIR_CHECK_FRAMES  frames written (16)
 //   SE_AIR_CHECK_RAYS    of the truth, a place and frame (4096)

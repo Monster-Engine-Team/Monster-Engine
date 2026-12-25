@@ -3,8 +3,8 @@
 //
 // It is worked out at points fixed in the world, in nested grids round the eye (an irradiance volume, Greger et al.
 // 1998, kept in clipmaps, Losasso and Hoppe 2004): only at those that some air in view is blended from, a budget of
-// them a frame, each with rays through the lit voxels all round it. A point keeps the mean of its light and of light
-// times direction, and gathers them over its visits: it does not move with the eye, so nothing is reprojected.
+// them a frame, each with rays through the lit voxels all round it. A point keeps the first three
+// bands of its light, and gathers them over its visits: it does not move with the eye, so nothing is reprojected.
 // Then each cell of a volume laid out before the eye takes the points round it, less those behind a wall.
 #include <cstdint>
 #include <memory>
@@ -45,7 +45,8 @@ class AirLight {
     };
     // The volume, for its readers (include/air_volume_read.glsl).
     struct Volume {
-        uint32_t  Red = 0, Green = 0, Blue = 0, ToEye = 0;
+        uint32_t  Red = 0, Green = 0, Blue = 0, Second = 0, SecondYz = 0;  // in the order of the readers' units, from 43 on
+        uint32_t  ToEye = 0;
         glm::mat4 ViewProj{1.0f};
         glm::vec3 Slices{1.0f};
     };

@@ -1,5 +1,5 @@
 // The light that comes to a point of the air from all round: a group a point, a thread a ray, their mean and
-// their direction mixed into what the point has gathered.
+// their first bands mixed into what the point has gathered.
 layout(local_size_x = 64) in;
 #include "air_probes.glsl"
 #include "air_jobs.glsl"
@@ -30,23 +30,35 @@ vec3 clearPlace(vec3 p, float most) {
     return found;
 }
 
+// (No mix where nothing of the old counts: it may be no number at all.)
+vec4 blended(vec4 was, vec4 now, float share) { return share >= 1.0 ? now / uAirExposed : mix(was, now / uAirExposed, share); }
+
 // What the rays of the group found, over what the point had gathered.
 void gather(int record, int grid, ivec3 point, int visit, vec4 turn) {
     vec3 mean = vec3(0.0), lean = vec3(0.0);
     mat3 way  = mat3(0.0);  // a column a channel: light times direction
+    mat3x4 twice = mat3x4(0.0);  // and light times the second band's xx, yy, xy, xz
+    vec4 leanTwice = vec4(0.0);
+    vec3 twiceYz   = vec3(0.0);
     for (int i = 0; i < kRays; ++i) {
         vec3 d = airTurned(turn, airSpiral(i, kRays));
         mean += sLight[i], lean += d;
         way  += outerProduct(d, sLight[i]);
+        vec4 q = vec4(d.xy * d.xy - 1.0 / 3.0, d.x * d.yz);
+        leanTwice += q, twice += outerProduct(q, sLight[i]), twiceYz += d.y * d.z * sLight[i];
     }
     mean /= float(kRays), lean /= float(kRays), way /= float(kRays);
     way  -= outerProduct(lean, mean);  // (the spiral leans a little: an even light has no direction)
+    twice = twice / float(kRays) - outerProduct(leanTwice / float(kRays), mean);
+    twiceYz /= float(kRays);
     float most  = changedKept(airPlace(grid, point), float(uAirVisits));
     float share = 1.0 / clamp(float(visit + 1), 1.0, max(most, 1.0));
+    if (visit == 0) share = 1.0;  // (what the record held is another point's)
     for (int c = 0; c < 3; ++c) {
-        vec4 now = vec4(way[c], mean[c]) / uAirExposed;
-        airProbes[record].light[c] = visit == 0 ? now : mix(airProbes[record].light[c], now, share);
+        airProbes[record].light[c]  = blended(airProbes[record].light[c], vec4(way[c], mean[c]), share);
+        airProbes[record].second[c] = blended(airProbes[record].second[c], twice[c], share);
     }
+    airProbes[record].secondYz = blended(airProbes[record].secondYz, vec4(twiceYz, 0.0), share);
     int visits = min(visit + 1, int(max(most, 1.0)));
     airProbes[record].state.xzw =
         uvec3(airName(point), airPackShift((sFrom - airPlace(grid, point)) / airSpacing(grid)) | (uint(visits) << 24u), uint(uAirFrame));

@@ -3,6 +3,8 @@
 // width, so that what stays in the grid as the eye moves stays where it is in the buffer.
 struct AirProbe {
     vec4  light[3];  // red, green, blue: xyz the mean of light times where it comes from, w the mean (exposure of the start)
+    vec4  second[3]; // of each, the mean of light times xx, yy (a third off each), xy, xz of where from
+    vec4  secondYz;  // and yz: red, green, blue
     uvec4 state;     // which point it is, the frame it was last asked for, its shift (24 bits) and visits (8), the frame it was last traced
 };
 layout(std430, binding = 13) buffer AirProbes { AirProbe airProbes[]; };

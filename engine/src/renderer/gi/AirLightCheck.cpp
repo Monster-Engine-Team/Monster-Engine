@@ -15,7 +15,7 @@ namespace se::gi {
 
 namespace {
 
-constexpr int kPlaces = 512, kGroup = 64, kColours = 7;
+constexpr int kPlaces = 512, kGroup = 64, kColours = 16;
 constexpr int kDepthUnit = 1, kSkyUnit = 2, kEyeUnit = 3, kVoxelUnit = 4, kNormalUnit = 6, kReadUnit = 43;
 
 int Number(const char* name, int otherwise) {
@@ -117,8 +117,8 @@ void AirLightCheck::ReadNew(const AirLight::Volume& volume) {
     new_->SetVec3("uAirSlices", volume.Slices);
     new_->SetInt("uAirToEye", kEyeUnit);
     BindTexture(kEyeUnit, GL_TEXTURE_3D, volume.ToEye);
-    const uint32_t channels[] = {volume.Red, volume.Green, volume.Blue};
-    for (int i = 0; i < 3; ++i) BindTexture(kReadUnit + i, GL_TEXTURE_3D, channels[i]);
+    const uint32_t channels[] = {volume.Red, volume.Green, volume.Blue, volume.Second, volume.SecondYz};
+    for (int i = 0; i < 5; ++i) BindTexture(kReadUnit + i, GL_TEXTURE_3D, channels[i]);
     new_->Dispatch(kPlaces, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     Write(1);

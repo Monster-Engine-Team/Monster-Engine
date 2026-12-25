@@ -1,5 +1,5 @@
 // What a volume gives its readers at the places of gi::AirLightCheck, in the order of air_check_truth.comp.
-layout(local_size_x = 7) in;
+layout(local_size_x = 16) in;  // kColours
 layout(std430, binding = 13) buffer Places { vec4 places[]; };
 layout(std430, binding = 14) buffer Sums { vec4 sums[]; };
 #ifdef SE_AIR_VOLUME
@@ -9,7 +9,8 @@ uniform sampler3D uAirToEye;
 #include "../include/air_volume.glsl"
 #endif
 
-const vec3 kNone = vec3(-1.0);
+const int  kColours = 16;
+const vec3 kNone    = vec3(-1.0);
 
 void main() {
     int  place = int(gl_WorkGroupID.x), i = int(gl_LocalInvocationIndex);
@@ -17,7 +18,12 @@ void main() {
     if (i < 6) found = airLight(p, vec3(i / 2 == 0, i / 2 == 1, i / 2 == 2) * (i % 2 == 0 ? 1.0 : -1.0), kNone);
 #ifdef SE_AIR_VOLUME
     vec4 clip = uAirLightViewProj * vec4(p, 1.0);
-    if (i == 6) found = textureLod(uAirToEye, vec3(clip.xy / clip.w * 0.5 + 0.5, airSliceOf(clip.w)), 0.0).rgb;
+    vec3 at   = vec3(clip.xy / clip.w * 0.5 + 0.5, airSliceOf(clip.w));
+    if (i == 6) found = textureLod(uAirToEye, at, 0.0).rgb;
+    if (i >= 7 && i < 11) {
+        int band = i == 7 ? 3 : i - 8;
+        found    = vec3(textureLod(uAirRed, at, 0.0)[band], textureLod(uAirGreen, at, 0.0)[band], textureLod(uAirBlue, at, 0.0)[band]);
+    }
 #endif
-    sums[place * 7 + i] = vec4(found, 1.0);
+    sums[place * kColours + i] = vec4(found, 1.0);
 }

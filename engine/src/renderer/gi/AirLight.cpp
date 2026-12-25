@@ -19,7 +19,7 @@ namespace se::gi {
 namespace {
 
 constexpr int    kPointsSlot = 13, kJobsSlot = 14;    // the buffers' binding points (air_probes.glsl, air_jobs.glsl)
-constexpr size_t kPointBytes = 64, kJobsHead = 32;    // AirProbe; AirJobs before its list
+constexpr size_t kPointBytes = 128, kJobsHead = 32;    // AirProbe; AirJobs before its list
 constexpr int    kVoxelUnit = 4, kNormalUnit = 6, kDepthUnit = 1, kSkyUnit = 2;
 constexpr int    kHiddenUnit = 3, kCorners = 16;      // air_cells_of_view.glsl's kCorners
 constexpr int    kCellGroup = 4, kTileGroup = 8, kChooseGroup = 64;  // the shaders' group sizes
@@ -125,7 +125,8 @@ bool AirLight::MakeShaders() {
 void AirLight::MakeStorage() {
     points_ = MakeBuffer(static_cast<size_t>(PointCount(config_)) * kPointBytes);
     jobs_   = MakeBuffer(kJobsHead + 2 * static_cast<size_t>(config_.Budget) * sizeof(uint32_t));
-    for (uint32_t* texture : {&volume_.Red, &volume_.Green, &volume_.Blue, &volume_.ToEye}) *texture = MakeVolume(config_, GL_RGBA16F, config_.Slices, GL_LINEAR);
+    for (uint32_t* texture : {&volume_.Red, &volume_.Green, &volume_.Blue, &volume_.ToEye, &volume_.Second}) *texture = MakeVolume(config_, GL_RGBA16F, config_.Slices, GL_LINEAR);
+    volume_.SecondYz = MakeVolume(config_, GL_R16F, config_.Slices, GL_LINEAR);
     hidden_ = MakeVolume(config_, GL_R8UI, config_.Slices * kCorners, GL_NEAREST);
     deep_   = MakeTiles(config_, GL_RGBA32F);
     wide_   = MakeTiles(config_, GL_RGBA32F);
@@ -263,10 +264,11 @@ bool AirLight::Finish(const VoxelLighting& voxels) {
     SetPoints(*fill_), SetCells(*fill_);
     BindTexture(*fill_, "uHidden", kHiddenUnit, GL_TEXTURE_3D, hidden_);
     fill_->SetFloat("uAirForward", frame_.Forward);
-    const uint32_t to[] = {volume_.Red, volume_.Green, volume_.Blue, volume_.ToEye};
-    for (uint32_t i = 0; i < 4; ++i) {
+    const uint32_t to[] = {volume_.Red, volume_.Green, volume_.Blue, volume_.ToEye, volume_.Second};
+    for (uint32_t i = 0; i < 5; ++i) {
         glBindImageTexture(i, to[i], 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA16F);
     }
+    glBindImageTexture(5, volume_.SecondYz, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R16F);
     fill_->Dispatch(GroupsOf(config_.Columns, kCellGroup), GroupsOf(config_.Rows, kCellGroup), GroupsOf(config_.Slices, kCellGroup));
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
     Mark("air: cells");
@@ -283,7 +285,7 @@ void AirLight::Shutdown() {
         if (*buffer) glDeleteBuffers(1, buffer);
         *buffer = 0;
     }
-    for (uint32_t* texture : {&volume_.Red, &volume_.Green, &volume_.Blue, &volume_.ToEye, &deep_, &wide_, &hidden_}) {
+    for (uint32_t* texture : {&volume_.Red, &volume_.Green, &volume_.Blue, &volume_.Second, &volume_.SecondYz, &volume_.ToEye, &deep_, &wide_, &hidden_}) {
         if (*texture) glDeleteTextures(1, texture);
         *texture = 0;
     }

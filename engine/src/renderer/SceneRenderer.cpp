@@ -1767,8 +1767,8 @@ void SceneRenderer::BindAirLight(const Shader& shader) const {
     const gi::AirLight::Volume& volume = airLight_->Get();
     shader.setMat4("uAirLightViewProj", volume.ViewProj);
     shader.setVec3("uAirSlices", volume.Slices);
-    const uint32_t channels[] = {volume.Red, volume.Green, volume.Blue};
-    for (int i = 0; i < 3; ++i) {
+    const uint32_t channels[] = {volume.Red, volume.Green, volume.Blue, volume.Second, volume.SecondYz};
+    for (int i = 0; i < 5; ++i) {
         glActiveTexture(GL_TEXTURE0 + kFirstUnit + i);
         glBindTexture(GL_TEXTURE_3D, channels[i]);
     }
