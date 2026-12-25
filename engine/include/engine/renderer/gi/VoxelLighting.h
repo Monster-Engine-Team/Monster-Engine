@@ -57,7 +57,7 @@ struct VoxelLightingConfig {
     // The sun's and the lamps' light on a side is kept, and its shadow rays are sent again only where a lamp or a door has
     // changed, or in one of the block's turns in DirectShare; the other turns only add what comes from all round, which moves
     // with every bounce. 1: the rays every turn.
-    int   DirectShare    = 8;
+    int   DirectShare    = 32;
     // The most of them an update: past it the share grows, up to 64, so that a forest costs what a street does (Lumen has a
     // budget of texels a frame too). What a lamp that changed reaches comes on top.
     int   LightBudget    = 256;   // blocks of 4 voxels with a surface
