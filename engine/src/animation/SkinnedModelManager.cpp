@@ -14,17 +14,12 @@
 
 namespace se {
 
-struct SkinnedUses {
-    TextureUse maps, normals;
-};
-
-// A figure is looked at from closer than anything else: its textures stay exact unless SE_TEXTURE_BC_SKINNED asks.
-static SkinnedUses ReadSkinnedUses() {
-    const char*       v     = std::getenv("SE_TEXTURE_BC_SKINNED");
-    const std::string asked = v ? v : "";
-    if (asked == "1") return {TextureUse::Fine, TextureUse::NormalXY};
-    if (asked == "maps") return {TextureUse::Fine, TextureUse::Exact};
-    return {TextureUse::Exact, TextureUse::Exact};
+// A figure is looked at from closer than anything else: the encoder's best effort.
+SkinnedTextureUses SkinnedTextureUsesFor(const char* asked) {
+    const std::string wish = asked ? asked : "";
+    if (wish == "0") return {TextureUse::Exact, TextureUse::Exact};
+    if (wish == "maps") return {TextureUse::Fine, TextureUse::Exact};
+    return {TextureUse::Fine, TextureUse::NormalXY};
 }
 
 std::unordered_map<std::string, std::shared_ptr<SkinnedModel>> SkinnedModelManager::cache_;
@@ -115,8 +110,8 @@ std::shared_ptr<SkinnedModel> SkinnedModelManager::CreateFromData(std::shared_pt
         if (matIndex >= 0 && matIndex < static_cast<int>(data->Materials.size())) {
             const MaterialData& matData = data->Materials[matIndex];
             auto material = std::make_shared<TextureMaterial>();
-            static const SkinnedUses uses = ReadSkinnedUses();
-            const TextureUse         use  = uses.maps;
+            static const SkinnedTextureUses uses = SkinnedTextureUsesFor(std::getenv("SE_TEXTURE_BC_SKINNED"));
+            const TextureUse                use  = uses.maps;
             
             if (!matData.DiffuseTexturePath.empty()) {
                 material->Albedo = TextureManager::Load(matData.DiffuseTexturePath, use);
