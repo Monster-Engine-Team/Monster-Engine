@@ -23,7 +23,7 @@ struct BlockPicture {
         const uint8_t* data = nullptr;  // into `blob` or `made`
         size_t         size = 0;
     };
-    BlockFormat        format = BlockFormat::None;
+    BlockFormat        format = BlockFormat::None;  // None: RGBA8, kept as it was (see BlockWish::floor)
     int                w = 0, h = 0, channels = 0;
     glm::vec4          note{0.0f};  // what its maker wants to know without the texels (a cut-out's coverage, a mean)
     std::vector<Level> levels;
@@ -51,8 +51,18 @@ bool BlockPictureKey(std::initializer_list<std::string> files, const std::string
 // From the cache; false when it is not there, damaged or of another shape.
 bool ReadBlockPicture(uint64_t key, BlockPicture& out);
 
+// Under this the blocks are too far from the picture (dB): 35 is 4.5 of 255 off, about 2 degrees of a normal.
+// The best effort of the encoder adds 0.1 dB to such pictures: noise as fine as a texel fits no block.
+constexpr double kBlockPsnrFloor = 35.0;
+
+struct BlockWish {
+    BlockFormat format   = BlockFormat::Bc7;  // None: kept as they are, for the cache alone
+    int         channels = 4;
+    glm::vec4   note{0.0f};
+    double      floor = 0.0;  // dB: a finest level that comes out under it leaves the picture uncompressed; 0: never
+};
+
 // Compresses the levels (RGBA8, bottom row first, finest first) and keeps them in the cache.
-BlockPicture MakeBlockPicture(uint64_t key, BlockFormat format, const std::vector<std::vector<uint8_t>>& levels, int w, int h, int channels,
-                              const glm::vec4& note);
+BlockPicture MakeBlockPicture(uint64_t key, const std::vector<std::vector<uint8_t>>& levels, int w, int h, const BlockWish& wish);
 
 }  // namespace se

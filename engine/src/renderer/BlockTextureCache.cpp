@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 
 #include "engine/core/LoadProfile.h"
@@ -45,11 +46,30 @@ int LevelCount(int w, int h) {
     return levels;
 }
 
+// A level's bytes: as blocks, or as RGBA8 where the picture was kept as it is (BlockFormat::None).
+size_t LevelBytes(BlockFormat format, int w, int h) { return format == BlockFormat::None ? static_cast<size_t>(w) * h * 4 : BlockBytes(format, w, h); }
+
+// What the blocks give back against the texels, in dB over the picture's channels that the format has.
+double BlockPsnr(const BlockWish& wish, const std::vector<uint8_t>& blocks, const std::vector<uint8_t>& rgba, int w, int h) {
+    const int            channels = wish.format == BlockFormat::Bc4 ? 1 : wish.format == BlockFormat::Bc5 ? 2 : std::clamp(wish.channels, 1, 4);
+    std::vector<uint8_t> back;
+    DecodeBlocks(wish.format, blocks.data(), w, h, back);
+    uint64_t sum = 0;
+    for (size_t i = 0; i < rgba.size(); i += 4)
+        for (int c = 0; c < channels; ++c) {
+            const int off = static_cast<int>(rgba[i + c]) - back[i + c];
+            sum += static_cast<uint64_t>(off * off);
+        }
+    if (sum == 0) return 99.0;
+    const double mean = static_cast<double>(sum) / (static_cast<double>(rgba.size() / 4) * channels);
+    return 10.0 * std::log10(255.0 * 255.0 / mean);
+}
+
 // The levels as they lie one after another from `at`; false if `size` is not theirs to the byte.
 bool PlaceLevels(BlockPicture& picture, int levels, const uint8_t* at, size_t size) {
     picture.levels.clear();
     for (int l = 0; l < levels; ++l) {
-        const size_t bytes = BlockBytes(picture.format, LevelSide(picture.w, l), LevelSide(picture.h, l));
+        const size_t bytes = LevelBytes(picture.format, LevelSide(picture.w, l), LevelSide(picture.h, l));
         if (bytes > size) return false;
         picture.levels.push_back({at, bytes});
         at += bytes, size -= bytes;
@@ -102,7 +122,7 @@ bool ReadBlockPicture(uint64_t key, BlockPicture& out) {
     if (!blob) return false;
     BlobReader  in(blob.Data(), blob.Size());
     EntryHeader e;
-    if (!in.Pod(e) || !GlBlockFormat(e.format) || e.w < 1 || e.h < 1 || e.levels != LevelCount(e.w, e.h)) return false;
+    if (!in.Pod(e) || e.format > BlockFormat::Bc7 || e.w < 1 || e.h < 1 || e.levels != LevelCount(e.w, e.h)) return false;
     BlockPicture picture;
     picture.format = e.format, picture.w = e.w, picture.h = e.h, picture.channels = e.channels, picture.note = e.note;
     if (!PlaceLevels(picture, e.levels, blob.Data() + sizeof e, blob.Size() - sizeof e)) return false;
@@ -112,21 +132,22 @@ bool ReadBlockPicture(uint64_t key, BlockPicture& out) {
     return true;
 }
 
-BlockPicture MakeBlockPicture(uint64_t key, BlockFormat format, const std::vector<std::vector<uint8_t>>& levels, int w, int h, int channels,
-                              const glm::vec4& note) {
+BlockPicture MakeBlockPicture(uint64_t key, const std::vector<std::vector<uint8_t>>& levels, int w, int h, const BlockWish& wish) {
     SE_LOAD_SCOPE("texture: compress (first time)");
+    std::vector<std::vector<uint8_t>> blocks;
+    if (wish.format != BlockFormat::None) blocks.push_back(EncodeBlocks(wish.format, levels[0].data(), w, h));
+    const bool  exact = blocks.empty() || (wish.floor > 0.0 && BlockPsnr(wish, blocks[0], levels[0], w, h) < wish.floor);
     EntryHeader e;
-    e.format = format, e.w = w, e.h = h, e.channels = channels, e.levels = static_cast<int32_t>(levels.size()), e.note = note;
+    e.format = exact ? BlockFormat::None : wish.format;
+    e.w = w, e.h = h, e.channels = wish.channels, e.levels = static_cast<int32_t>(levels.size()), e.note = wish.note;
+    for (int l = 1; l < e.levels && !exact; ++l) blocks.push_back(EncodeBlocks(wish.format, levels[l].data(), LevelSide(w, l), LevelSide(h, l)));
     BlobWriter entry;
     entry.Pod(e);
-    for (size_t l = 0; l < levels.size(); ++l) {
-        const std::vector<uint8_t> blocks = EncodeBlocks(format, levels[l].data(), LevelSide(w, static_cast<int>(l)), LevelSide(h, static_cast<int>(l)));
-        entry.Bytes(blocks.data(), blocks.size());
-    }
+    for (const std::vector<uint8_t>& level : exact ? levels : blocks) entry.Bytes(level.data(), level.size());
     DiskCache::Tally(entry.bytes.data(), entry.bytes.size());
     DiskCache::Write(kKind, kVersion, key, entry.bytes.data(), entry.bytes.size());
     BlockPicture picture;
-    picture.format = format, picture.w = w, picture.h = h, picture.channels = channels, picture.note = note;
+    picture.format = e.format, picture.w = w, picture.h = h, picture.channels = wish.channels, picture.note = wish.note;
     picture.made = std::move(entry.bytes);
     PlaceLevels(picture, e.levels, picture.made.data() + sizeof e, picture.made.size() - sizeof e);
     return picture;

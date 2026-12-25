@@ -166,8 +166,14 @@ std::vector<std::vector<uint8_t>> CutoutLevels(std::vector<uint8_t> level, int w
     return levels;
 }
 
+std::vector<BlockPicture::Level> InPlace(const std::vector<std::vector<uint8_t>>& levels) {
+    std::vector<BlockPicture::Level> views;
+    for (const std::vector<uint8_t>& l : levels) views.push_back({l.data(), l.size()});
+    return views;
+}
+
 // The levels of a cut-out into a new GL texture (bound to the current unit, then unbound).
-uint32_t UploadLevels(const std::vector<std::vector<uint8_t>>& levels, int w, int h, bool repeat) {
+uint32_t UploadLevels(const std::vector<BlockPicture::Level>& levels, int w, int h, bool repeat) {
     SE_LOAD_SCOPE("texture: gpu upload");
     uint32_t id = 0;
     glGenTextures(1, &id);
@@ -175,7 +181,7 @@ uint32_t UploadLevels(const std::vector<std::vector<uint8_t>>& levels, int w, in
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     int lw = w, lh = h;
     for (size_t mip = 0; mip < levels.size(); ++mip) {
-        glTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(mip), GL_RGBA8, lw, lh, 0, GL_RGBA, GL_UNSIGNED_BYTE, levels[mip].data());
+        glTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(mip), GL_RGBA8, lw, lh, 0, GL_RGBA, GL_UNSIGNED_BYTE, levels[mip].data);
         lw = std::max(lw / 2, 1), lh = std::max(lh / 2, 1);
     }
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -477,7 +483,7 @@ struct Texture::Pending {
             if (!ok) return;
             const auto rgba = MipLevels(ToRgba(raw.get(), w, h, channels), w, h);
             raw.reset();
-            blocks = MakeBlockPicture(key, FormatOf(use, channels), rgba, w, h, channels, glm::vec4(0.0f));
+            blocks = MakeBlockPicture(key, rgba, w, h, {.format = FormatOf(use, channels), .channels = channels, .floor = kBlockPsnrFloor});
         }
         w = blocks.w, h = blocks.h, channels = blocks.channels;
     }
@@ -493,7 +499,7 @@ struct Texture::Pending {
         std::vector<std::vector<uint8_t>> rgba;
         ok = DecodeBc7Dds(d, file, rgba);
         if (!ok) SE_LOG_ERROR("Texture: '{}': a BC7 block that is not valid", path);
-        else if (asBlocks) blocks = MakeBlockPicture(key, BlockFormat::Bc7, rgba, w, h, channels, glm::vec4(0.0f));
+        else if (asBlocks) blocks = MakeBlockPicture(key, rgba, w, h, {.channels = channels});
         else levels = std::move(rgba);
     }
 
@@ -517,7 +523,7 @@ struct Texture::Pending {
         if (!ok) {
             DecodeCutout(colourPath, alphaPath, cutoff, onWorker);
             if (!ok) return;
-            blocks = MakeBlockPicture(key, BlockFormat::Bc7, levels, w, h, channels, glm::vec4(coverage, 0.0f, 0.0f, 0.0f));
+            blocks = MakeBlockPicture(key, levels, w, h, {.channels = channels, .note = glm::vec4(coverage, 0.0f, 0.0f, 0.0f), .floor = kBlockPsnrFloor});
             levels.clear();
         }
         w = blocks.w, h = blocks.h, channels = blocks.channels, coverage = blocks.note.x;
@@ -706,13 +712,15 @@ void Texture::Complete() const {
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
     size_t compressedBytes = 0;
     if (p->compressed || p->blocks.format != BlockFormat::None) {
-        std::vector<BlockPicture::Level> levels = p->blocks.levels;
-        for (const std::vector<uint8_t>& l : p->levels) levels.push_back({l.data(), l.size()});
+        const std::vector<BlockPicture::Level> levels = p->compressed ? InPlace(p->levels) : p->blocks.levels;
         for (const BlockPicture::Level& l : levels) compressedBytes += l.size;
         id_ = UploadCompressed(levels, p->w, p->h, p->compressed ? p->compressed : GlBlockFormat(p->blocks.format));
         SE_LOG_INFO("Texture: Loaded '{}' ({}x{}, {} channels, compressed, {} levels)", path_, p->w, p->h, p->channels, levels.size());
+    } else if (!p->blocks.levels.empty()) {
+        id_ = UploadLevels(p->blocks.levels, p->w, p->h, true);
+        SE_LOG_INFO("Texture: Loaded '{}' ({}x{}, {} channels, kept exact: blocks too far from it)", path_, p->w, p->h, p->channels);
     } else if (!p->levels.empty()) {
-        id_ = UploadLevels(p->levels, p->w, p->h, true);
+        id_ = UploadLevels(InPlace(p->levels), p->w, p->h, true);
         SE_LOG_INFO("Texture: cut-out '{}' ({}x{}, {:.0f}% kept, {} levels)", path_, p->w, p->h, p->coverage * 100.0f, p->levels.size());
     } else {
         id_ = UploadPlain(p->raw.get(), p->w, p->h, p->channels);
@@ -832,7 +840,7 @@ std::shared_ptr<Texture> Texture::CreateCutoutFromPixels(std::vector<uint8_t> le
     texture->width_    = w;
     texture->height_   = h;
     texture->channels_ = 4;
-    texture->id_       = UploadLevels(levels, w, h, repeat);
+    texture->id_       = UploadLevels(InPlace(levels), w, h, repeat);
     SE_LOG_INFO("Texture: cut-out '{}' ({}x{}, {:.0f}% kept, {} levels)", name, w, h, coverage * 100.0f, levels.size());
     return texture;
 }
