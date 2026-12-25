@@ -698,7 +698,7 @@ void DeveloperConsoleLayer::HandleKeyboardAndTextInput(bool toggledThisFrame) {
         return;
     }
 
-    if (IsControlPressed(input) && inputFocused_ && input.IsKeyJustPressed(Key::V)) {
+    if (IsControlPressed(input) && inputFocused_ && input.IsKeyPressedOrRepeated(Key::V)) {
         if (PasteFromClipboard()) {
             statusHint_.clear();
             caretBlinkSeconds_ = 0.0f;
@@ -733,7 +733,7 @@ void DeveloperConsoleLayer::HandleKeyboardAndTextInput(bool toggledThisFrame) {
         InvalidateVisual();
     }
 
-    if (input.IsKeyJustPressed(Key::Backspace) && caretIndex_ > 0 && !inputBuffer_.empty()) {
+    if (input.IsKeyPressedOrRepeated(Key::Backspace) && caretIndex_ > 0 && !inputBuffer_.empty()) {
         inputBuffer_.erase(caretIndex_ - 1, 1);
         --caretIndex_;
         historyIndex_ = -1;
@@ -742,7 +742,7 @@ void DeveloperConsoleLayer::HandleKeyboardAndTextInput(bool toggledThisFrame) {
         InvalidateVisual();
     }
 
-    if (input.IsKeyJustPressed(Key::Delete) && caretIndex_ < inputBuffer_.size()) {
+    if (input.IsKeyPressedOrRepeated(Key::Delete) && caretIndex_ < inputBuffer_.size()) {
         inputBuffer_.erase(caretIndex_, 1);
         historyIndex_ = -1;
         caretBlinkSeconds_ = 0.0f;
@@ -750,14 +750,14 @@ void DeveloperConsoleLayer::HandleKeyboardAndTextInput(bool toggledThisFrame) {
         InvalidateVisual();
     }
 
-    if (input.IsKeyJustPressed(Key::Left) && caretIndex_ > 0) {
+    if (input.IsKeyPressedOrRepeated(Key::Left) && caretIndex_ > 0) {
         --caretIndex_;
         caretBlinkSeconds_ = 0.0f;
         caretVisible_      = true;
         InvalidateVisual();
     }
 
-    if (input.IsKeyJustPressed(Key::Right) && caretIndex_ < inputBuffer_.size()) {
+    if (input.IsKeyPressedOrRepeated(Key::Right) && caretIndex_ < inputBuffer_.size()) {
         ++caretIndex_;
         caretBlinkSeconds_ = 0.0f;
         caretVisible_      = true;
@@ -778,12 +778,8 @@ void DeveloperConsoleLayer::HandleKeyboardAndTextInput(bool toggledThisFrame) {
         InvalidateVisual();
     }
 
-    if (input.IsKeyJustPressed(Key::Up)) {
-        HandleHistoryUp();
-    }
-    if (input.IsKeyJustPressed(Key::Down)) {
-        HandleHistoryDown();
-    }
+    if (input.IsKeyPressedOrRepeated(Key::Up)) { HandleHistoryUp(); }
+    if (input.IsKeyPressedOrRepeated(Key::Down)) { HandleHistoryDown(); }
     if (input.IsKeyJustPressed(Key::Tab)) {
         HandleAutoComplete();
     }

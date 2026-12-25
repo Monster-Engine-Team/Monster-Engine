@@ -141,7 +141,9 @@ class InputManager {
 
     // Raw Keyboard/Mouse Input
     bool    IsKeyDown(KeyCode key) const;
-    bool    IsKeyJustPressed(KeyCode key) const;
+    bool    IsKeyJustPressed(KeyCode key) const;  // once for each press, however long it is held
+    // Also again and again while it is held, as often as the keyboard repeats: for text and lists.
+    bool    IsKeyPressedOrRepeated(KeyCode key) const;
     bool    IsKeyJustReleased(KeyCode key) const;
     bool    IsMouseButtonDown(MouseButton button) const;
     bool    IsMouseButtonJustPressed(MouseButton button) const;
@@ -193,6 +195,7 @@ class InputManager {
         bool isDown       = false;
         bool justPressed  = false;
         bool justReleased = false;
+        bool repeated     = false;
     };
 
     InputActionDefinition*       EnsureAction(const std::string& mapName,

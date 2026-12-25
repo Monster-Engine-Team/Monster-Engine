@@ -555,6 +555,12 @@ bool InputManager::IsKeyJustPressed(KeyCode key) const {
     return it != keyStates_.end() && it->second.justPressed;
 }
 
+bool InputManager::IsKeyPressedOrRepeated(KeyCode key) const {
+    if (inputSuppressed_) return false;
+    auto it = keyStates_.find(key);
+    return it != keyStates_.end() && (it->second.justPressed || it->second.repeated);
+}
+
 bool InputManager::IsKeyJustReleased(KeyCode key) const {
     if (inputSuppressed_) return false;
     auto it = keyStates_.find(key);
@@ -920,9 +926,7 @@ void InputManager::OnKeyPressed(KeyCode key, bool isRepeat) {
         state.isDown      = true;
         state.justPressed = true;
     } else if (isRepeat) {
-        // Re-fire justPressed on key-repeat so that consumers like the console
-        // can detect held backspace / arrow keys every frame.
-        state.justPressed = true;
+        state.repeated = true;
     }
 }
 
@@ -1442,6 +1446,7 @@ void InputManager::ResetPerFrameTransitions() {
     for (auto& [key, state] : keyStates_) {
         state.justPressed  = false;
         state.justReleased = false;
+        state.repeated     = false;
     }
 
     for (auto& [button, state] : mouseButtonStates_) {
@@ -1455,6 +1460,7 @@ void InputManager::ResetAllInputStates() {
         state.isDown       = false;
         state.justPressed  = false;
         state.justReleased = false;
+        state.repeated     = false;
     }
 
     for (auto& [button, state] : mouseButtonStates_) {

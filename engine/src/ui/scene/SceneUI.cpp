@@ -78,9 +78,7 @@ class Builder {
             if (!inner && canvas.Visible) canvases.push_back({canvas.Order, entity});
         }
         std::sort(canvases.begin(), canvases.end(), [](const auto& a, const auto& b) {
-            return a.first != b.first ? a.first < b.first
-                                      : entt::to_entity(a.second.GetHandle()) <
-                                            entt::to_entity(b.second.GetHandle());
+            return a.first != b.first ? a.first < b.first : Scene::ComesBefore(a.second, b.second);
         });
         for (const auto& [order, entity] : canvases) {
             const auto& canvas = *Find<UICanvasComponent>(entity);
@@ -675,16 +673,16 @@ void SceneUI::State::Type(Scene& scene, UIInputFieldComponent& field, float dt) 
         insert(one);
     }
     const size_t caretWas = caret;
-    if (input.IsKeyJustPressed(Key::Backspace) && caret > 0) {
+    if (input.IsKeyPressedOrRepeated(Key::Backspace) && caret > 0) {
         const size_t from = before(caret);
         text.erase(from, caret - from), caret = from;
     }
-    if (input.IsKeyJustPressed(Key::Delete)) text.erase(caret, after(caret) - caret);
-    if (input.IsKeyJustPressed(Key::Left)) caret = before(caret);
-    if (input.IsKeyJustPressed(Key::Right)) caret = after(caret);
+    if (input.IsKeyPressedOrRepeated(Key::Delete)) text.erase(caret, after(caret) - caret);
+    if (input.IsKeyPressedOrRepeated(Key::Left)) caret = before(caret);
+    if (input.IsKeyPressedOrRepeated(Key::Right)) caret = after(caret);
     if (input.IsKeyJustPressed(Key::Home)) caret = 0;
     if (input.IsKeyJustPressed(Key::End)) caret = text.size();
-    if (input.IsKeyDown(Key::LeftControl) && input.IsKeyJustPressed(Key::V)) {
+    if (input.IsKeyDown(Key::LeftControl) && input.IsKeyPressedOrRepeated(Key::V)) {
         if (const char* clip =
                 glfwGetClipboardString(Application::Get().GetWindow().GetNativeWindow()))
             insert(clip);
@@ -704,14 +702,14 @@ void SceneUI::State::Type(Scene& scene, UIInputFieldComponent& field, float dt) 
 void SceneUI::State::Walk(Scene& scene, const std::vector<UINode>& nodes) {
     auto&      input = InputManager::Get();
     const auto way   = [&](KeyCode key, GamepadButton button) {
-        return input.IsKeyJustPressed(key) || input.IsGamepadButtonPressed(button);
+        return input.IsKeyPressedOrRepeated(key) || input.IsGamepadButtonPressed(button);
     };
     vec2 to(0.0f);
     if (way(Key::Left, Gamepad::DPadLeft)) to = {-1, 0};
     if (way(Key::Right, Gamepad::DPadRight)) to = {1, 0};
     if (way(Key::Up, Gamepad::DPadUp)) to = {0, -1};
     if (way(Key::Down, Gamepad::DPadDown)) to = {0, 1};
-    bool use = way(Key::Enter, Gamepad::A);
+    bool use = input.IsKeyJustPressed(Key::Enter) || input.IsGamepadButtonPressed(Gamepad::A);
     if (Find<UIInputFieldComponent>(focused)) use = false, to.x = 0.0f;  // (it has those keys)
     if (to == vec2(0.0f) && !use) return;
 
