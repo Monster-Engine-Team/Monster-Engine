@@ -62,7 +62,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_WORLD_BOUNCE` | on | `0`: no second grid where the rays land; the voxels keep their own light of the further bounces |
 | `SE_GI_WORLD_SECOND` | 2 | how many times a cell is doubled in that second grid |
 | `SE_GI_WORLD_MIRROR` | on | `0`: no ray a pixel for what smooth surfaces mirror; they show the whole sky |
-| `SE_GI_SHAPES` | on | `0`: the grid's rays meet what stands still as the voxels have it, not its exact shapes (`SceneRenderer::SetStaticOccluders`) |
+| `SE_GI_SHAPES` | on | `0`: the grid's rays meet what stands still as the voxels have it, not its exact shapes (`SceneRenderer::SetStaticOccluders`). `2`: the voxels' bounce meets those shapes without the grid too |
 | `SE_GI_REFERENCE` | off | `1`: each pixel's light from rays of its own, gathered over frames (slow, to compare with) |
 
 ## Sky

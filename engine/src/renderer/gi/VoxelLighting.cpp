@@ -366,6 +366,30 @@ bool onShape(vec3 a, vec3 b, vec3 c) {
 }
 )";
 
+const char* kHeldGlsl = R"(
+// The light the voxels hold for the surface at p that faces n: at it, or half a voxel in or out. False: none of them has it.
+bool voxHeldAt(vec3 p, vec3 n, out vec3 light) {
+    vec3 a    = abs(n);
+    int  axis = a.x >= a.y && a.x >= a.z ? 0 : (a.y >= a.z ? 1 : 2), side = 2 * axis + (n[axis] > 0.0 ? 1 : 0), k = voxLevelAt(p);
+    light = vec3(0.0);
+    if (k < 0) return false;
+    for (int i = 0; i < 3; ++i) {
+        float off = i == 0 ? 0.0 : (i == 1 ? -0.5 : 0.5);
+        ivec3 c   = ivec3(floor((p + n * (off * uVoxLevel[k].w) - uVoxLevel[k].xyz) / uVoxLevel[k].w));
+        if ((voxSides(k, c) & (1u << uint(side))) == 0u) continue;
+        light = voxSide(k, c, side);
+        return true;
+    }
+    return false;
+}
+)";
+
+const std::string& ShapesSource() {
+    static const std::string s = TreeSource() + kKnownGlsl + MarchThat("bool voxMarchElse(vec3 o, vec3 d, float tMin,", ", 0).r >= 1u << 30u && voxFront(k, c, o, d)) {") +
+                                 kHeldGlsl;
+    return s;
+}
+
 // Where in a voxel one of its sides is (in voxels of the level, from its lowest corner): on the side's
 // plane, the middle of the voxel but for the other surfaces that cross it there. A wall that stands on
 // it (the voxel in front has that wall too): before the wall. An edge where it ends: on this side of
@@ -489,6 +513,20 @@ const char* kBounceSource = R"(
 layout(local_size_x = 64) in;  // four sides, 16 rays each
 shared vec3 sLight[64];
 shared uint sBack[64];  // the ray came out through a surface's back
+// What comes along d to p: from what stands still where it is, from the rest where the voxels have it.
+vec3 byShapes(vec3 p, vec3 d) {
+    int   lv, shape;
+    ivec3 cell;
+    float th;
+    bool  other = voxMarchElse(p, d, 0.0, uMaxDistance, lv, cell, th);
+    float t     = closestStaticShape(p, d, uMaxDistance, shape);
+    if (other && th < t) return voxRadiance(lv, cell, d);
+    if (shape < 0) return uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
+    vec3 at = p + d * t, n = occNormal(uOccShapes[shape], at), l = vec3(0.0);
+    voxBack = dot(n, d) > 0.0;
+    if (!voxBack) voxHeldAt(at, n, l);
+    return l;
+}
 void main() {
     uint n0 = gl_WorkGroupID.x * 4u + gl_LocalInvocationID.x / 16u;
     int  i  = int(gl_LocalInvocationID.x % 16u);
@@ -542,7 +580,8 @@ void main() {
         vec3  l;
         // (the voxel's own light, not the mean over the ray's cone: in a coarse voxel the top of a lamp is
         // averaged with the floor under it, and the floor then gives off the lamp's light over all its width)
-        if (voxMarchNear(p, d, 1.0e6, 0.0, uMaxDistance, lv, hc, th)) l = voxRadiance(lv, hc, d);
+        if (uOccluderCount > 0) l = byShapes(p, d);
+        else if (voxMarchNear(p, d, 1.0e6, 0.0, uMaxDistance, lv, hc, th)) l = voxRadiance(lv, hc, d);
         else l = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
         // Do not accumulate escaped light even if the other rays keep this block alive.
         if (uBuried == 1 && voxBack) l = vec3(0.0);
@@ -1153,10 +1192,7 @@ const char* VoxelLighting::TraceGlsl() { return TraceSource().c_str(); }
 const char* VoxelLighting::MarchGlsl() { return kMarchGlsl; }
 const char* VoxelLighting::NearGlsl() { return NearSource().c_str(); }
 
-const std::string& VoxelLighting::ShapesGlsl() {
-    static const std::string s = TreeSource() + kKnownGlsl + MarchThat("bool voxMarchElse(vec3 o, vec3 d, float tMin,", ", 0).r >= 1u << 30u && voxFront(k, c, o, d)) {");
-    return s;
-}
+const std::string& VoxelLighting::ShapesGlsl() { return ShapesSource(); }
 
 void VoxelLighting::SetShapes(const Shapes& shapes) {
     const bool same = shapes.Stamp == shapes_.Stamp && shapes.Count == shapes_.Count;
@@ -1165,12 +1201,12 @@ void VoxelLighting::SetShapes(const Shapes& shapes) {
         for (bool& f : filled_) f = false;
 }
 
-void VoxelLighting::BindShapes(ComputeShader& shader) const {
-    shader.SetInt("uOccluderCount", shapes_.Count);
+void VoxelLighting::BindTree(ComputeShader& shader, const Shapes& shapes) {
+    shader.SetInt("uOccluderCount", shapes.Count);
     shader.SetInt("uOccGlowing", 1);
-    if (shapes_.Count <= 0) return;
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, shapes_.Nodes);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, shapes_.Items);
+    if (shapes.Count <= 0) return;
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, shapes.Nodes);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, shapes.Items);
 }
 
 VoxelLighting::VoxelLighting() = default;
@@ -1187,7 +1223,7 @@ bool VoxelLighting::Init(const VoxelLightingConfig& config) {
     shade_    = MakeShade();
     lightSelect_ = Make(std::string(kMarchGlsl) + kShadeSelect, "light's list");
     select_   = Make(kMarchGlsl + std::string(kBounceHead) + kBounceSelect, "bounced light's list");
-    bounce_   = Make(TraceSource() + NearSource() + kAnchorGlsl + kBounceHead + kBounceSource, "bounced light");
+    bounce_   = Make(TraceSource() + NearSource() + ShapesSource() + kAnchorGlsl + kBounceHead + kBounceSource, "bounced light");
     down_     = Make(std::string(kMarchGlsl) + kDownSource, "light mips");
     mean_     = Make(kMeanSource, "material");
     distance_ = Make(kDistanceSource, "empty distance");
@@ -1659,6 +1695,7 @@ void VoxelLighting::RunBounce(int level, int pass, const glm::ivec3& wasFirst) {
     bounce_->Bind();
     Bind(*bounce_, 8);
     BindNear(*bounce_, 10);
+    BindShapes(*bounce_);
     common(*bounce_);
     glActiveTexture(GL_TEXTURE11);
     glBindTexture(GL_TEXTURE_CUBE_MAP, sky_);

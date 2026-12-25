@@ -1085,10 +1085,13 @@ void SceneRenderer::RenderLightPasses() {
                 voxelLighting_->SetSky(iblData_.PrefilteredCubemap, 0.35f * static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0)), iblData_.Intensity);
                 if (screenProbes_) {
                     screenProbes_->GiveVoxels(*voxelLighting_);
-                    // SE_GI_SHAPES=0: the grid's rays meet what stands still as the voxels have it, not its exact shapes.
-                    static const bool exact = [] { const char* v = std::getenv("SE_GI_SHAPES"); return !v || std::atof(v) > 0.0; }();
-                    const bool given = exact && screenProbes_->Config().World && occluderCount_ > 0;
-                    voxelLighting_->SetShapes(given ? gi::VoxelLighting::Shapes{occluderNodes_, occluderShapes_, occluderCount_, occluderStamp_} : gi::VoxelLighting::Shapes{});
+                    // SE_GI_SHAPES=0: the grid's rays meet what stands still as the voxels have it, not its exact shapes. 2: the
+                    // voxels' bounce meets the shapes without the grid too.
+                    static const double exact = [] { const char* v = std::getenv("SE_GI_SHAPES"); return v && v[0] ? std::atof(v) : 1.0; }();
+                    const bool given = (exact > 1.0 || (exact > 0.0 && screenProbes_->Config().World)) && occluderCount_ > 0;
+                    const gi::VoxelLighting::Shapes shapes{occluderNodes_, occluderShapes_, occluderCount_, occluderStamp_};
+                    voxelLighting_->SetTrueShapes(shapes);
+                    voxelLighting_->SetShapes(given ? shapes : gi::VoxelLighting::Shapes{});
                 }
                 voxelLighting_->Update(Clusters(), glm::vec3(glm::inverse(sceneData_.ViewMatrix)[3]), -sun.Direction, sun.Color * sun.Intensity, lamps, preExposure_);
                 voxelLitSinceSwitch_ = (lampsSwitched ? 0 : voxelLitSinceSwitch_) | voxelLighting_->LastLitLevels();

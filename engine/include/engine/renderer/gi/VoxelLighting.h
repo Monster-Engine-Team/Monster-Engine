@@ -153,7 +153,11 @@ class VoxelLighting {
     // GLSL, after NearGlsl(): traced_shadow.glsl, and voxMarchElse, voxMarchNear for what the shapes do not have. Its
     // buffers are 11 and 12.
     static const std::string& ShapesGlsl();
-    void BindShapes(ComputeShader& shader) const;
+    void BindShapes(ComputeShader& shader) const { BindTree(shader, shapes_); }
+    // The same shapes for the debug views alone (ReferenceViews): nothing the voxels hold comes from these.
+    void SetTrueShapes(const Shapes& shapes) { trueShapes_ = shapes; }
+    bool HasTrueShapes() const { return trueShapes_.Count > 0; }
+    void BindTrueShapes(ComputeShader& shader) const { BindTree(shader, trueShapes_); }
     // The last update's: towards the sun, its light, and what glows is multiplied by.
     const glm::vec3& SunDir() const { return sunDir_; }
     const glm::vec3& SunLight() const { return sunLight_; }
@@ -222,7 +226,8 @@ class VoxelLighting {
     // (Lumen's global distance field, from the voxels): after each fill of a level.
     void BuildDistance(int level);
     std::shared_ptr<ComputeShader> MakeShade() const;
-    Shapes shapes_;
+    static void BindTree(ComputeShader& shader, const Shapes& shapes);
+    Shapes shapes_, trueShapes_;
     std::vector<Glowing> glows_, movingGlows_;
     glm::vec3 sunDir_{0.0f, 1.0f, 0.0f}, sunLight_{0.0f};
     // Marks the voxels and blocks that hold more than one surface, from this level up (kMixedSource):

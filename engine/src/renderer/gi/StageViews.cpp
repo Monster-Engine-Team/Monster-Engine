@@ -62,10 +62,30 @@ vec3 unevenness(int k, ivec3 own, int side) {
     float by = clamp(log2(max(spLum(voxBlock(k, own, side).rgb), 1e-7) / max(sum / some, 1e-7)), -1.0, 1.0);
     return by > 0.0 ? vec3(by, 0.0, 0.0) : vec3(0.0, -0.4 * by, -by);
 }
+void asRaysSee(ivec2 px) {
+    vec2 at   = (vec2(px) + 0.5) / vec2(uScreen) * 2.0 - 1.0;
+    vec4 from = uInvViewProj * vec4(at, -1.0, 1.0), to = uInvViewProj * vec4(at, 0.9, 1.0);
+    vec3 o    = from.xyz / from.w, d = normalize(to.xyz / to.w - o);
+    int   k;
+    ivec3 c;
+    float t;
+    voxBack    = false;
+    bool met   = voxMarchNear(o, d, 1.0e6, 0.0, 200.0, k, c, t) && k >= 0;
+    vec3 shown = texelFetch(uPicture, px, 0).rgb;
+    if (uView == 32 && met) shown = voxRadiance(k, c, d);
+    if (uView == 33) {
+        shown = vec3(0.0);
+        if (met && voxMet >= 0) shown[voxMet / 2] = ((c.x ^ c.y ^ c.z) & 1) == 1 ? 1.0 : 0.6;
+        if (voxBack) shown = vec3(1.0, 0.0, 1.0);
+    }
+    imageStore(uOut, px, vec4(shown, 1.0));
+}
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     vec3  p, n;
-    if (any(greaterThanEqual(px, uScreen)) || !surfaceAt(px, p, n)) return;
+    if (any(greaterThanEqual(px, uScreen))) return;
+    if (uView >= 32) { asRaysSee(px); return; }
+    if (!surfaceAt(px, p, n)) return;
     int   k, side;
     ivec3 c;
     if (!voxelOf(p, n, k, c, side)) { imageStore(uOut, px, vec4(0.05, 0.0, 0.05, 1.0)); return; }
@@ -99,7 +119,8 @@ vec3 blockLight(ivec2 b, int c, vec3 n, out float share, out float kept) {
         if (w <= 0.0) continue;
         vec4 l = texelFetch(uBlocks, b * across + t, 0);
         all1 += w;
-        if (l.a > 0.0) sum += l.rgb * w, some += w, frames += l.a * w;
+        // (a cascade's direction all of whose rays met something before it began holds their light, marked 0.004: not its own)
+        if (l.a > (uView <= 28 ? 0.01 : 0.0)) sum += l.rgb * w, some += w, frames += l.a * w;
     }
     share = some / max(all1, 1e-6), kept = frames / max(some, 1e-6);
     return sum / max(some, 1e-6);
@@ -173,7 +194,7 @@ int CascadeOf(int view) {
 }  // namespace
 
 bool StageViews::Draw(int view, const Inputs& in, const std::string& common, const VoxelLighting* voxels, const SplitCascades* cascades) {
-    const bool ofVoxels = view <= kBlockUneven;
+    const bool ofVoxels = OfVoxels(view);
     if (ofVoxels ? !voxels || !voxels->Ready() : !cascades || !cascades->Blocks(1)) return false;
     auto& made = ofVoxels ? voxelView_ : cascadeView_;
     if (!made)

@@ -103,6 +103,7 @@ class SplitCascades {
     uint32_t           Kept() const { return kept_[cur_]; }
     static std::string BlocksGlsl();
     void               BindBlocks(ComputeShader& shader, int unit) const;
+    void               BindLast(ComputeShader& shader) const { Bind(shader, last_); }  // RaysGlsl's own, as the last frame had them
 
     SplitCascadesConfig&       Config() { return config_; }
     const SplitCascadesConfig& Config() const { return config_; }

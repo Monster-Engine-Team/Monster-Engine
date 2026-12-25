@@ -2608,6 +2608,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     if (width <= 0 || height <= 0 || !in.Depth || !in.Normal || !in.Moved) return false;
     if (!ready_ && !Init()) return false;
     Resize(width, height);
+    skyWas_ = in.Sky, skyLodWas_ = in.SkyLod, skyScaleWas_ = in.SkyScale;
     ++frame_;
     const uint32_t jitterFrame = config_.Jitter ? frame_ : 0u;
     if (!statsBuffer_) {
@@ -2829,6 +2830,15 @@ uint32_t ScreenProbeGather::DrawView(const Inputs& in, uint32_t picture, uint32_
     if (gi::StageViews::Has(view)) {
         const gi::StageViews::Inputs stage{in.Depth, in.Normal, picture, viewOut_, glm::inverse(in.Projection * in.View), width_, height_};
         return stages_.Draw(view, stage, CommonGlsl(), voxels, config_.Split ? cascades_.get() : nullptr) ? viewOut_ : 0;
+    }
+    if (gi::ReferenceViews::Has(view)) {
+        gi::ReferenceViews::Inputs reference;
+        reference.Depth = in.Depth, reference.Normal = in.Normal, reference.Out = viewOut_, reference.Width = width_, reference.Height = height_;
+        reference.Sky = skyWas_, reference.SkyLod = skyLodWas_, reference.SkyScale = skyScaleWas_;
+        reference.MaxDistance = config_.MaxDistance, reference.MaxRay = config_.MaxRayIntensity;
+        reference.PixelScale  = 2.0f / (std::max(in.Projection[1][1], 1e-6f) * static_cast<float>(height_));
+        reference.InvViewProj = glm::inverse(in.Projection * in.View);
+        return references_.Draw(view, reference, CommonGlsl(), voxels, config_.Split ? cascades_.get() : nullptr) ? viewOut_ : 0;
     }
     if (const int of = view == kViewGrid ? 2 : view; voxels && voxels->Ready() && surface_ && (of == 2 || of == 3 || of == 6)) {
         DrawVoxels(in, *voxels, of, false);
