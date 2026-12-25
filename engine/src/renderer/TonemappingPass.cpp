@@ -187,6 +187,12 @@ void TonemappingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     tonemapShader_->setFloat("uGamma", gamma_);
     tonemapShader_->setInt("uOutputCurve", outputSrgb_ ? 1 : 0);
     tonemapShader_->setInt("uTonemapOperator", static_cast<int>(tonemapOp_));
+    if (tonemapOp_ == TonemapOperator::ToeShoulder) {
+        const ToeShoulderCurve::Solved curve = filmShape_.Solve();
+        tonemapShader_->setVec4("uCurveToe", curve.toe);
+        tonemapShader_->setVec4("uCurveShoulder", curve.shoulder);
+        tonemapShader_->setVec4("uCurveEnds", curve.ends);
+    }
     tonemapShader_->setInt("uAdaptedLuminance", 1);
     tonemapShader_->setFloat("uAutoExposure", adapts ? 1.0f : 0.0f);
     tonemapShader_->setFloat("uKey", key_);
@@ -220,10 +226,18 @@ void TonemappingPass::RenderUI() {
     ImGui::SliderFloat2("Local exposure (highlights, shadows)##tonemap", &localContrast_.x, 0.2f, 1.0f);
     ImGui::Checkbox("sRGB output", &outputSrgb_);
 
-    const char* operators[] = { "ACES", "Reinhard", "Uncharted2", "Neutral", "AgX", "Uchimura (GT)", "PBR Neutral" };
+    const char* operators[] = { "ACES", "Reinhard", "Uncharted2", "Neutral", "AgX", "Uchimura (GT)", "PBR Neutral",
+                                "Film", "ACES (Hill)", "Toe and shoulder", "Gran Turismo 7", "Retina" };
     int currentOp = static_cast<int>(tonemapOp_);
     if (ImGui::Combo("Operator", &currentOp, operators, IM_ARRAYSIZE(operators))) {
         tonemapOp_ = static_cast<TonemapOperator>(currentOp);
+    }
+    if (tonemapOp_ == TonemapOperator::ToeShoulder) {
+        ImGui::SliderFloat("Toe strength##tonemap", &filmShape_.toeStrength, 0.0f, 0.98f);
+        ImGui::SliderFloat("Toe length##tonemap", &filmShape_.toeLength, 0.02f, 1.0f);
+        ImGui::SliderFloat("Shoulder strength (stops)##tonemap", &filmShape_.shoulderStrength, 0.0f, 8.0f);
+        ImGui::SliderFloat("Shoulder length##tonemap", &filmShape_.shoulderLength, 0.02f, 0.98f);
+        ImGui::SliderFloat("Shoulder angle##tonemap", &filmShape_.shoulderAngle, 0.01f, 1.0f);
     }
 }
 

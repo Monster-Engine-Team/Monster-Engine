@@ -1,4 +1,5 @@
 #version 430 core
+#include "../include/display_curves.glsl"
 
 out vec4 FragColor;
 in vec2 vTexCoord;
@@ -245,6 +246,10 @@ void main() {
         case 5: ldr = Uchimura(hdr); break;
         case 6: ldr = PbrNeutral(hdr); break;
         case 7: ldr = Film(hdr); break;
+        case 8: ldr = AcesPublic(hdr); break;
+        case 9: ldr = ToeShoulderDisplay(hdr); break;
+        case 10: ldr = Gt7Display(hdr); break;
+        case 11: ldr = RetinaDisplay(hdr); break;
         default: ldr = ACESFilm(hdr); break;
     }
     
