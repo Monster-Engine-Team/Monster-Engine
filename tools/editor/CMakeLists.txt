@@ -48,7 +48,6 @@ add_executable(monster_player WIN32 ${PLAYER_SOURCES} ${SHARED_DIR}/Platform.cpp
 target_include_directories(monster_player PRIVATE ${SHARED_DIR})
 target_link_libraries(monster_player PRIVATE simple_engine)
 if (MSVC)
-    target_sources(monster_player PRIVATE player/player.manifest)
     target_link_options(monster_player PRIVATE /ENTRY:mainCRTStartup)
     # The C++ runtime, for a computer without it. In a folder apart: the editor uses the system's.
     set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
@@ -64,6 +63,13 @@ if (MSVC)
     endif ()
 endif ()
 add_dependencies(monster_editor monster_player)
+
+# Text is UTF-8 in the system's calls: without it a folder with an accent in its name is not found.
+if (MSVC)
+    foreach (target monster_editor monster_hub monster_mcp monster_player)
+        target_sources(${target} PRIVATE utf8.manifest)
+    endforeach ()
+endif ()
 
 foreach (target monster_editor monster_hub monster_player)
     target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/engine/third_party/glfw/deps)  # stb_image_write.h
