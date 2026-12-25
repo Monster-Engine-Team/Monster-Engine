@@ -103,25 +103,25 @@ std::shared_ptr<SkinnedModel> SkinnedModelManager::CreateFromData(std::shared_pt
             auto material = std::make_shared<TextureMaterial>();
             
             if (!matData.DiffuseTexturePath.empty()) {
-                material->Albedo = TextureManager::Load(matData.DiffuseTexturePath);
+                material->Albedo = TextureManager::Load(matData.DiffuseTexturePath, TextureUse::Exact);
             }
             if (!matData.NormalTexturePath.empty()) {
-                material->Normal = TextureManager::Load(matData.NormalTexturePath);
+                material->Normal = TextureManager::Load(matData.NormalTexturePath, TextureUse::Exact);
             }
             if (!matData.SpecularTexturePath.empty()) {
-                material->Specular = TextureManager::Load(matData.SpecularTexturePath);
+                material->Specular = TextureManager::Load(matData.SpecularTexturePath, TextureUse::Exact);
             }
             if (!matData.AOTexturePath.empty()) {
-                material->AO = TextureManager::Load(matData.AOTexturePath);
+                material->AO = TextureManager::Load(matData.AOTexturePath, TextureUse::Exact);
             }
             if (!matData.RoughnessTexturePath.empty()) {
-                material->Roughness = TextureManager::Load(matData.RoughnessTexturePath);
+                material->Roughness = TextureManager::Load(matData.RoughnessTexturePath, TextureUse::Exact);
             }
             if (!matData.MetallicTexturePath.empty()) {
-                material->Metallic = TextureManager::Load(matData.MetallicTexturePath);
+                material->Metallic = TextureManager::Load(matData.MetallicTexturePath, TextureUse::Exact);
             }
             if (!matData.EmissiveTexturePath.empty()) {
-                material->Emissive = TextureManager::Load(matData.EmissiveTexturePath);
+                material->Emissive = TextureManager::Load(matData.EmissiveTexturePath, TextureUse::Exact);
             }
             
             material->BaseColor = matData.DiffuseColor;

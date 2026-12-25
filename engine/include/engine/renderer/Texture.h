@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "engine/renderer/BlockTexture.h"
+
 namespace se {
 
 enum class TextureType {
@@ -18,17 +20,34 @@ enum class TextureType {
     Unknown
 };
 
+// How a picture read from a file is used, which says how it may be compressed.
+enum class TextureUse {
+    Colour,    // by its channels: BC4 for one, BC5 for two, BC7 for more
+    NormalXY,  // a normal map whose shader reads x and y alone and works z out: BC5
+    Exact,     // never compressed
+};
+
+// What the textures read from files take on the graphics card now, and what they would uncompressed.
+struct TextureMemory {
+    uint64_t bytes = 0, uncompressedBytes = 0;
+    int      textures = 0, compressed = 0;
+};
+
 // Textures read from files are decoded on the engine's worker threads (LoadJobs): Create returns
 // at once (the file's header read: its size known, a file that is not a picture refused), and the
 // picture goes to the GPU the first time the texture is used (Bind, GetId) or at FinishLoads,
 // whichever comes first. A loader calls FinishLoads at the end of its step so that nothing is left
 // for the first frame. SE_TEXTURE_ASYNC=0: each file read and sent when it is created, as before.
 // A .dds file (BC1 to BC5) goes to the GPU still compressed, with the levels it holds; its rows are
-// turned bottom first in the blocks themselves, as stb_image turns a PNG's.
+// turned bottom first in the blocks themselves, as stb_image turns a PNG's. A BC7 one is decoded for
+// it and compressed again.
+// Any other picture is compressed the first time it is read and kept in the disk cache
+// (BlockTextureCache), unless its use is Exact or its size does not suit blocks. SE_TEXTURE_BC=0:
+// none is.
 class Texture {
    public:
     Texture() = default;
-    explicit Texture(const std::string& path);
+    explicit Texture(const std::string& path, TextureUse use = TextureUse::Colour);
     ~Texture();
 
     Texture(const Texture&) = delete;
@@ -36,7 +55,7 @@ class Texture {
     Texture(Texture&& other) noexcept;
     Texture& operator=(Texture&& other) noexcept;
 
-    static std::shared_ptr<Texture> Create(const std::string& path);
+    static std::shared_ptr<Texture> Create(const std::string& path, TextureUse use = TextureUse::Colour);
     
     static std::shared_ptr<Texture> CreateFromMemory(
         const uint8_t* data,
@@ -77,15 +96,26 @@ class Texture {
     // How many are still waiting to be sent.
     static int PendingLoads();
 
+    static TextureMemory Memory();
+    // The blocks it was compressed into when it was read; None for one that was not (or came as blocks).
+    BlockFormat Compression() const;
+
    public:
     void SetFromGLHandle(uint32_t glHandle, int width, int height, int channels, const std::string& debugName);
     
    private:
     struct Pending;
-    bool LoadFromFile(const std::string& path);
+    bool LoadFromFile(const std::string& path, TextureUse use);
     bool LoadFromMemory(const uint8_t* data, uint32_t width, uint32_t height, uint8_t channels);
     void Release();
     void Complete() const;  // the pending picture to the GPU
+
+    // What this one takes, counted in Memory().
+    struct Held {
+        uint64_t    bytes = 0, uncompressedBytes = 0;
+        BlockFormat format = BlockFormat::None;
+    };
+    void CountMemory(const Held& now) const;
 
     mutable std::shared_ptr<Pending> pending_;
     mutable uint32_t id_ = 0;
@@ -93,6 +123,7 @@ class Texture {
     int width_ = 0;
     int height_ = 0;
     int channels_ = 0;
+    mutable Held memory_;
 };
 
 }  // namespace se
