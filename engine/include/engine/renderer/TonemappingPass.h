@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/renderer/LocalExposure.h"
 #include "engine/renderer/PostProcessPass.h"
 #include "engine/renderer/ToeShoulderCurve.h"
 #include "engine/Shader.h"
@@ -95,6 +96,7 @@ private:
     bool  outputSrgb_ = false;
     TonemapOperator tonemapOp_ = TonemapOperator::ACES;
     ToeShoulderCurve filmShape_;
+    LocalExposure regions_;  // SE_LOCAL_EXPOSURE=1
 
     bool  autoExposure_ = false;
     float key_ = 0.18f, minExposure_ = 0.5f, maxExposure_ = 3.0f;

@@ -1,5 +1,6 @@
 #version 430 core
 #include "../include/display_curves.glsl"
+#include "../include/local_exposure.glsl"
 
 out vec4 FragColor;
 in vec2 vTexCoord;
@@ -28,6 +29,7 @@ uniform int uGridBins;
 uniform float uGridRange;
 uniform vec2 uLocalContrast;
 uniform float uBlurredShare;
+uniform vec2 uRegionAmounts;  // SE_LOCAL_EXPOSURE: as uLocalContrast, by regions (local_exposure.glsl)
 
 // ACES Filmic Tone Mapping
 vec3 ACESFilm(vec3 x) {
@@ -235,6 +237,7 @@ void main() {
         exposure *= exp2(centred * ((centred > 0.0 ? uLocalContrast.x : uLocalContrast.y) - 1.0));
     }
     hdr *= exposure;
+    hdr *= RegionExposure(hdr, exposure, uRegionAmounts, vTexCoord);
     
     vec3 ldr;
     switch (uTonemapOperator) {

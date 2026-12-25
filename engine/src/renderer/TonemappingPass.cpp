@@ -174,7 +174,18 @@ void TonemappingPass::Resize(uint32_t width, uint32_t height) {
 
 void TonemappingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     const bool adapts = autoExposure_ && fixedExposure_ <= 0.0f;
+    // (By regions, the older way of local exposure is left at no change.)
+    const glm::vec2 amounts   = autoExposure_ ? localContrast_ : glm::vec2(1.0f);
+    const bool      byRegions = LocalExposure::Wanted() && amounts != glm::vec2(1.0f);
+    const glm::vec2 kept      = localContrast_;
+    if (byRegions) localContrast_ = glm::vec2(1.0f);
     if (adapts) Adapt(inputTexture);
+    if (byRegions) {
+        GLint view[4];
+        glGetIntegerv(GL_VIEWPORT, view);
+        regions_.Execute(inputTexture, width_, height_);
+        glViewport(view[0], view[1], view[2], view[3]);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, outputFBO);
     // NOTE: Viewport is NOT set here - caller is responsible for setting correct viewport
     // This allows external framebuffers with different sizes to work correctly
@@ -198,7 +209,10 @@ void TonemappingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     tonemapShader_->setFloat("uKey", key_);
     tonemapShader_->setFloat("uMinExposure", minExposure_);
     tonemapShader_->setFloat("uMaxExposure", maxExposure_);
-    tonemapShader_->setVec2("uLocalContrast", autoExposure_ ? localContrast_ : glm::vec2(1.0f));
+    tonemapShader_->setVec2("uLocalContrast", byRegions ? glm::vec2(1.0f) : amounts);
+    localContrast_ = kept;
+    tonemapShader_->setVec2("uRegionAmounts", amounts);
+    regions_.Bind(*tonemapShader_, 4, byRegions);
     tonemapShader_->setInt("uLogLuminance", 2);
     tonemapShader_->setInt("uLumGrid", 3);
     tonemapShader_->setInt("uGridCells", kGridCells);
