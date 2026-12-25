@@ -152,7 +152,7 @@ monster_editor --build C:/Builds/MyGame --project C:/Games/MyGame
 
 ### Test the built game
 
-With `--frames` the game plays that many frames of 1/60 s without a window and without sound, as fast as it can, and ends. The same command gives the same game every time:
+With `--frames` the game plays that many frames of 1/60 s without a window and without sound, as fast as it can, and ends. The same command gives the same game every time, if the game's random numbers start from a fixed seed:
 
 ```powershell
 build/MyGame/MyGame.exe --frames 300 --key W@30-90 --click 640,400@120 --shot 120:menu.png --shot end.png | Out-Host
