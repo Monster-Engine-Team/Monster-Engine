@@ -22,7 +22,7 @@ O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctr
 | Content Browser | Os arquivos do projeto, cada um com sua imagem: `assets/` e o código em `src/`. |
 | Console | Mensagens, erros e comandos. |
 
-Arraste a aba de um painel para movê-lo, inclusive para fora da janela (um segundo monitor, por exemplo). *Layout > Default* põe os painéis de volta no lugar.
+Arraste a aba de um painel para movê-lo, inclusive para fora da janela (um segundo monitor, por exemplo). *Layout > Default* põe os painéis de volta no lugar, e *Save this layout...* guarda a sua arrumação com um nome.
 
 # Editar uma cena
 
@@ -82,24 +82,62 @@ Para ir ao código de um componente, dê um duplo clique no nome dele no **Inspe
 
 # Animar um personagem
 
-Um grafo de animação diz qual animação toca, e quando ela dá lugar a outra.
+Um grafo de animação diz qual animação toca, e quando ela dá lugar a outra. O jogo só muda os parâmetros dele: uma velocidade, um pulo.
+
+## Parar e andar
 
 1. No **Content Browser**, clique com o botão direito em uma pasta de `assets/`, *New animation graph*. Dê um nome e um duplo clique nele.
 2. No painel **Animation**, escolha o seu personagem em *Shown on*.
 3. *Node > State machine*. O primeiro nó já vai para o *Output*; os outros, arraste do lado direito deles. Dê um duplo clique nele.
 4. Solte ali uma animação para cada estado, como Idle e Walk. Em um arquivo com várias, escolha em *Which*.
-5. Arraste do lado direito de Idle até Walk. Em *When*, escolha *New switch*. Faça o mesmo na volta, e escolha *Off* em *Is*.
-6. Ligue e desligue o valor em *Parameters*: a figura anda e para. Salve com Ctrl+S.
-7. Selecione o personagem na cena. No **Animator** dele, escolha o arquivo em *Graph*.
+5. Arraste do lado direito de Idle até Walk. Em *When*, escolha *New switch*. Faça o mesmo na volta, com o mesmo parâmetro, e escolha *Off* em *Is*.
+6. Ligue e desligue o parâmetro em *Parameters*: a figura anda e para. O *...* ao lado muda o nome dele.
+7. Salve com Ctrl+S. Selecione o personagem na cena e, no **Animator** dele, escolha o arquivo em *Graph*.
 
-O jogo muda os valores pelo nome:
+Um grafo salvo com o jogo rodando já passa a valer.
+
+## Atacar, pular: uma vez, e voltar
+
+1. Solte a animação entre os estados e desligue *Repeats*.
+2. Arraste de *Any state* até ela. Em *When*, escolha *New trigger*.
+3. Arraste dela de volta para Idle e deixe como está: ela volta no fim da animação.
+4. Clique em *Set* ao lado do parâmetro para testar.
+
+## De andar a correr, pela velocidade
+
+1. *Node > Blend space 1D*, e arraste do lado direito dele até o *Output*. Em *By*, escolha *New number*.
+2. Em *Ends*, escreva a menor e a maior velocidade, como 0 e 6.
+3. Solte as animações na linha, cada uma na sua velocidade: parado em 0, andar em 2, correr em 6. Arraste uma para mudá-la de lugar.
+4. Clique ao longo da linha para ver a mistura.
+
+O *Blend space 2D* faz o mesmo com dois números, para passos em todas as direções.
+
+## Duas animações ao mesmo tempo
+
+Um *Layer* põe uma segunda pose sobre a primeira, de um osso para baixo: pernas que correm, braços que acenam. Ligue as duas e escolha o osso em *From the bone*, como o da coluna.
+
+## No código do jogo
+
+O código muda os parâmetros pelo nome. Este componente vai no modelo, a entidade com o **Animator**. O **Character** fica no pai dela, como no modelo de projeto **Third person**:
 
 ```
-auto& animator = GetEntity().GetComponent<se::AnimatorComponent>();
-animator.SetBool("Switch", true);
+#include "engine/ecs/AnimatorComponent.h"
+#include "engine/ecs/Component.h"
+#include "engine/gameplay/Character.h"
+#include "engine/input/InputManager.h"
+
+class HeroAnimation : public se::Component {
+   public:
+    void Update(float) override {
+        auto& animator = GetEntity().GetComponent<se::AnimatorComponent>();
+        if (auto* character = GetEntity().GetParent().FindComponent<se::Character>())
+            animator.SetFloat("speed", glm::length(character->GetVelocity()));
+        if (se::InputManager::Get().IsKeyJustPressed(se::Key::F)) animator.SetTrigger("attack");
+    }
+};
 ```
 
-Para ir de andar a correr pela velocidade, use um *Blend space 1D* no lugar da máquina de estados.
+Registre em `SE_GAME_MODULE` e compile com Ctrl+B. Para um parâmetro liga/desliga: `animator.SetBool("moving", true)`.
 
 # Interface do jogo
 
@@ -190,6 +228,16 @@ O editor não precisa estar aberto: o cliente pode abrir um projeto ou criar um 
 - Só programas do seu próprio usuário, neste computador.
 - Ele lê e escreve arquivos só dentro do projeto.
 - *Tools > MCP server* desliga, para todos os projetos.
+
+# O que há de novo
+
+| Grafos de animação | Animações que seguem os valores do jogo, feitas no painel **Animation**. Página *Animar um personagem*. |
+| Imagens dos arquivos | Modelos, texturas, materiais e sons aparecem no **Content Browser**, e tocam no **Inspector**. Página *Editar uma cena*. |
+| Câmera do jogo | Posicione pela **Viewport** e veja por ela. Página *Editar uma cena*. |
+| VS Code | Abre o código do jogo pronto para trabalhar, pelo menu ou por um componente. Página *Código do jogo*. |
+| Build do jogo | Uma pasta com o jogo, para um computador sem a engine. Página *Gerar a build do jogo*. |
+| Painéis para fora | Um painel vai para o segundo monitor, e as arrumações têm nome. Página *Seu primeiro projeto*. |
+| Servidor MCP | Um cliente MCP trabalha no editor, também nos grafos de animação. Página *Servidor MCP*. |
 
 # Saiba mais
 

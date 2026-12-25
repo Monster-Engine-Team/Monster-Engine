@@ -22,7 +22,7 @@ The editor opens and compiles the game code. Press *Play* at the top, or Ctrl+P,
 | Content Browser | The project's files, each with its picture: `assets/` and the code in `src/`. |
 | Console | Messages, errors and commands. |
 
-Drag a panel's tab to move it, out of the window too (a second monitor, for example). *Layout > Default* puts the panels back in place.
+Drag a panel's tab to move it, out of the window too (a second monitor, for example). *Layout > Default* puts the panels back in place, and *Save this layout...* keeps yours under a name.
 
 # Edit a scene
 
@@ -82,24 +82,62 @@ To go to the code of a component, double-click its name in the **Inspector**. An
 
 # Animate a character
 
-An animation graph says which animation plays, and when it gives way to another.
+An animation graph says which animation plays, and when it gives way to another. The game only sets its parameters: a speed, a jump.
+
+## Stand and walk
 
 1. In the **Content Browser**, right-click in a folder of `assets/`, *New animation graph*. Give it a name and double-click it.
 2. In the **Animation** panel, choose your character in *Shown on*.
 3. *Node > State machine*. The first node goes to the *Output* by itself; for another, drag from its right side. Double-click it.
 4. Drop an animation there for each state, such as Idle and Walk. In a file with several, choose *Which*.
-5. Drag from the right side of Idle to Walk. In *When*, choose *New switch*. Do the same back, and choose *Off* in *Is*.
-6. Turn the switch on and off under *Parameters*: the figure walks and stops. Save with Ctrl+S.
-7. Select the character in the scene. In its **Animator**, choose the file in *Graph*.
+5. Drag from the right side of Idle to Walk. In *When*, choose *New switch*. Do the same back, with the same switch, and choose *Off* in *Is*.
+6. Turn the switch on and off under *Parameters*: the figure walks and stops. The *...* beside it changes its name.
+7. Save with Ctrl+S. Select the character in the scene and, in its **Animator**, choose the file in *Graph*.
 
-The game sets the values by their names:
+A graph that you save while the game plays is used at once.
+
+## Attack, jump: once, and back
+
+1. Drop the animation among the states and turn *Repeats* off.
+2. Drag from *Any state* to it. In *When*, choose *New trigger*.
+3. Drag from it back to Idle and leave it as it is: it goes back at the end of the animation.
+4. Press *Set* beside the trigger to try it.
+
+## From walk to run, by speed
+
+1. *Node > Blend space 1D*, and drag from its right side to the *Output*. In *By*, choose *New number*.
+2. In *Ends*, write the lowest and the highest speed, such as 0 and 6.
+3. Drop the animations on the line, each at its speed: idle at 0, walk at 2, run at 6. Drag one to move it.
+4. Click along the line to see the mix.
+
+*Blend space 2D* does the same with two numbers, for steps to every side.
+
+## Two animations at once
+
+A *Layer* puts a second pose over the first, from a bone down: legs that run, arms that wave. Connect both, and choose the bone in *From the bone*, such as the spine.
+
+## In the game's code
+
+The code sets the parameters by their names. This component goes on the model, the entity with the **Animator**. The **Character** is on its parent, as in the **Third person** template:
 
 ```
-auto& animator = GetEntity().GetComponent<se::AnimatorComponent>();
-animator.SetBool("Switch", true);
+#include "engine/ecs/AnimatorComponent.h"
+#include "engine/ecs/Component.h"
+#include "engine/gameplay/Character.h"
+#include "engine/input/InputManager.h"
+
+class HeroAnimation : public se::Component {
+   public:
+    void Update(float) override {
+        auto& animator = GetEntity().GetComponent<se::AnimatorComponent>();
+        if (auto* character = GetEntity().GetParent().FindComponent<se::Character>())
+            animator.SetFloat("speed", glm::length(character->GetVelocity()));
+        if (se::InputManager::Get().IsKeyJustPressed(se::Key::F)) animator.SetTrigger("attack");
+    }
+};
 ```
 
-To go from walk to run by speed, use a *Blend space 1D* in place of the state machine.
+Register it in `SE_GAME_MODULE` and compile with Ctrl+B. For a switch: `animator.SetBool("moving", true)`.
 
 # Game interface
 
@@ -190,6 +228,16 @@ The editor does not have to be open: the client can open a project, or make a ne
 - Only programs of your own user, on this computer.
 - It reads and writes files only inside the project.
 - *Tools > MCP server* turns it off, for every project.
+
+# What is new
+
+| Animation graphs | Animations that follow the game's values, made in the **Animation** panel. Page *Animate a character*. |
+| Pictures of the files | Models, textures, materials and sounds show in the **Content Browser**, and play in the **Inspector**. Page *Edit a scene*. |
+| The game's camera | Place it from the **Viewport**, and look through it. Page *Edit a scene*. |
+| VS Code | Opens the game's code ready to work, from the menu or from a component. Page *Game code*. |
+| Build the game | A folder with the game, for a computer without the engine. Page *Build the game*. |
+| Panels outside | A panel goes to a second monitor, and layouts have names. Page *Your first project*. |
+| MCP server | An MCP client works in the editor, on animation graphs too. Page *MCP server*. |
 
 # Learn more
 

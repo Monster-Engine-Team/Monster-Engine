@@ -120,6 +120,12 @@ In a state machine, drag from the right side of a state to another to make a tra
 
 A transition takes a switch, a number above or below a value, or a trigger. A trigger is off again once a transition followed it.
 
+Three common ones:
+
+- **Walk to run by speed**: a *Blend space 1D* by a number, with *Ends* 0 and the top speed. Drop each clip on its line, at the speed it is made for. A click on the line plays that value.
+- **An attack, once**: a state with *Repeats* off, a transition to it from *Any state* on a trigger, and one back as it comes, at the end of the clip.
+- **Wave while walking**: a *Layer* with the walk first and the wave second, *From the bone* the spine.
+
 In code:
 
 ```cpp
