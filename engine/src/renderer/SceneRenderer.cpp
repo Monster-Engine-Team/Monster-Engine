@@ -2083,6 +2083,11 @@ void SceneRenderer::RunPost(int giView, uint32_t framebuffer, int width, int hei
     if (auto* tone = postProcessPipeline_->GetPass<TonemappingPass>()) tone->SetFixedExposure(colours ? 1.0f : 0.0f);
     if (bloomPass && (debugMode_ > 0 || colours)) bloomPass->SetEnabled(false);
     postProcessPipeline_->Marks = giMarks_.On ? &giMarks_ : nullptr;
+    if (LensFlare::Wanted() && gbuffer_) {
+        const DirectionalLightData& sun = sceneData_.directional_light;
+        const Vector3 light = sun.Active ? sun.Color * sun.Intensity : Vector3(0.0f);
+        postProcessPipeline_->SetFlareSun(LensFlare::Sun::Of(-glm::normalize(sun.Direction), light, sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, gbuffer_->GetDepthTexture()));
+    }
     postProcessPipeline_->Execute(hdrColorTexture_, 0, framebuffer, width, height);
     if (bloomPass) bloomPass->SetEnabled(bloomWasEnabled);
 }
