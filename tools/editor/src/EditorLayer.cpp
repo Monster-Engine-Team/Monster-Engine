@@ -5,6 +5,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iterator>
 
@@ -54,6 +55,29 @@ void CodeEditorMenu() {
     ImGui::EndMenu();
 }
 
+// The size of screen last chosen in this project, by this user.
+fs::path ScreenFile() {
+    return se::Project::Root() / "saved" / "screen.txt";
+}
+
+se::Vector2 KeptScreen() {
+    float         width = 0.0f, height = 0.0f;
+    std::ifstream in(ScreenFile());
+    const bool    good = in >> width >> height && width >= 64.0f && height >= 64.0f &&
+                      width <= 8192.0f && height <= 8192.0f;
+    return good ? se::Vector2(std::floor(width), std::floor(height)) : se::Vector2(0.0f);
+}
+
+void KeepScreen(const se::Vector2& size) {
+    std::error_code ec;
+    if (size.x <= 0.0f) {
+        fs::remove(ScreenFile(), ec);
+        return;
+    }
+    fs::create_directories(ScreenFile().parent_path(), ec);
+    std::ofstream(ScreenFile()) << size.x << ' ' << size.y << '\n';
+}
+
 }  // namespace
 
 void EditorLayer::OnAttach() {
@@ -77,6 +101,7 @@ void EditorLayer::OnAttach() {
         return SaveTo(path, error);
     };
 
+    editor_->screen         = KeptScreen();
     const std::string start = se::Project::Info().startScene;
     std::error_code   ec;
     std::string       error;
@@ -394,7 +419,7 @@ void EditorLayer::Toolbar() {
         if (ui::TextButton(playing ? "Stop###play" : "Play###play",
                            playing ? ui::Icon::Stop : ui::Icon::Play, playing))
             e.next = [this] { Play(); };
-        ui::Tip(playing ? "Stop (Esc)" : "Run the scene (Ctrl+P)");
+        ui::Tip(playing ? "Stop (Ctrl+P)" : "Run the scene (Ctrl+P)");
         ui::Space(0.3f);
         if (ui::IconButton("##pause", ui::Icon::Pause, "Pause", document.Paused(), playing))
             document.SetPaused(!document.Paused());
@@ -402,9 +427,13 @@ void EditorLayer::Toolbar() {
         if (ui::IconButton("##step", ui::Icon::Step, "One frame", false, document.Paused()))
             document.StepOnce();
 
+        char screen[48] = "Free aspect###screen";
+        if (e.screen.x > 0.0f)
+            std::snprintf(screen, sizeof(screen), "%.0f x %.0f###screen", e.screen.x, e.screen.y);
         const bool  code = e.game.HasSource();
         const float right =
             (code ? ui::ButtonWidth("Compile game code", ui::Icon::Build) + ui::Em(0.4f) : 0) +
+            ui::ButtonWidth(screen, ui::Icon::Gamepad) + ui::Em(0.4f) +
             ui::ButtonWidth("Layout", ui::Icon::Layout) + ui::Em(0.5f);
         ImGui::SameLine(std::max((ImGui::GetWindowWidth() + middle) * 0.5f + side * 3,
                                  ImGui::GetWindowWidth() - right));
@@ -418,6 +447,13 @@ void EditorLayer::Toolbar() {
                                           : "This editor was built without SE_ENGINE_SHARED");
             ui::Space(0.4f);
         }
+        if (ui::TextButton(screen, ui::Icon::Gamepad)) ImGui::OpenPopup("screens");
+        ui::Tip("The size of the player's screen, in the Viewport");
+        if (ImGui::BeginPopup("screens")) {
+            if (ScreenMenu(e.screen, true)) KeepScreen(e.screen);
+            ImGui::EndPopup();
+        }
+        ui::Space(0.4f);
         if (ui::TextButton("Layout", ui::Icon::Layout)) ImGui::OpenPopup("layouts");
         ui::Tip("Where the panels are");
         if (ImGui::BeginPopup("layouts")) {
@@ -510,8 +546,9 @@ void EditorLayer::Shortcuts() {
     auto&          document = e.document;
     const ImGuiIO& io       = ImGui::GetIO();
     if (document.Playing()) {
-        // The rest of the keyboard is the game's.
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) e.next = [&document] { document.Stop(); };
+        // The rest of the keyboard is the game's, Esc too: many games pause with it.
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P, false))
+            e.next = [&document] { document.Stop(); };
         if (!viewport_.Focused() && !io.WantTextInput) animation_.Shortcuts(e);
         return;
     }

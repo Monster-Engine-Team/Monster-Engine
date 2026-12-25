@@ -27,6 +27,9 @@ namespace mst {
 bool FileField(Editor& editor, const std::string& extensions, std::string& value);
 bool HasExtension(const std::string& list, const std::filesystem::path& file);
 
+// The sizes of screen to choose from, in a menu: true when `size` changed. `free`: also none, 0 x 0.
+bool ScreenMenu(se::Vector2& size, bool free);
+
 class HierarchyPanel {
    public:
     void Draw(Editor& editor);
@@ -108,7 +111,8 @@ class ViewportPanel {
     EditorCamera                       camera_;
     Camera                             lens_;  // while looking through a camera of the scene
     glm::mat4                          view_{1.0f}, projection_{1.0f};
-    ImVec2                             at_{0, 0}, size_{1280, 720};
+    ImVec2                             at_{0, 0}, size_{1280, 720};     // the picture
+    ImVec2                             roomAt_{0, 0}, room_{1280, 720};  // the panel
     bool                               focused_ = false, hovered_ = false;
     bool                               looking_ = false, panning_ = false;  // a drag, begun here
     bool                               showGrid_ = true, showColliders_ = true, showIcons_ = true;

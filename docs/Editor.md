@@ -86,7 +86,7 @@ The pictures are kept in the project's `saved/cache/preview/`, and made again wh
 | Ctrl+D | Duplicate |
 | F2, Del | Rename, delete: the selected entity, or the file when the Content Browser has the focus |
 | Arrows, Enter, Backspace | In the Content Browser: choose, open, go up a folder. The mouse's side buttons go back and forward |
-| Ctrl+P, Esc | Play, stop |
+| Ctrl+P | Play, stop |
 | Ctrl+B | Compile the game code |
 | F1 | The getting started guide |
 
@@ -113,7 +113,11 @@ A `PlayerController` moves that camera behind its pawn, with the lens it has. *N
 
 Play runs a copy of the scene: physics, components, the scene's camera. **Stop throws the copy away**, so changes made while playing are lost. Pause holds it, the button beside it goes one frame on.
 
-The game hears the keyboard while the viewport has the focus. `NativeUi` screens cover the whole window, not only the viewport.
+Ctrl+P stops it. The game hears the rest of the keyboard, Esc too, while the viewport has the focus. `NativeUi` screens cover the whole window, not only the viewport.
+
+### The size of the screen
+
+*Free aspect*, on the right of the toolbar, draws the scene as large as the panel. Choose a screen there, such as *Full HD* or *4K*, or type a size: the viewport draws at that many pixels and shows the whole picture in the panel, playing or not. A larger screen costs the graphics card more, as it will for the player. The choice is kept in the project's `saved/screen.txt`.
 
 Scenes are `.mstscene` ([Scene files](ecs/SceneFiles.md)). `.mstmap` files of the map editor open too. *File > Open this scene at start* sets the project's `startScene`.
 

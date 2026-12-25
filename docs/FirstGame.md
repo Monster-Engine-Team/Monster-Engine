@@ -19,7 +19,7 @@ The editor opens and compiles the game code. The first time takes a little longe
 - **Inspector**, at the right: the values of what is selected. Change *Run speed* of the *Player*.
 - **Content Browser**, below: the project's files.
 
-Press *Play*, or Ctrl+P. W A S D walks, Shift runs, Space jumps. Tab frees the mouse, and Esc stops the game.
+Press *Play*, or Ctrl+P. W A S D walks, Shift runs, Space jumps. Tab frees the mouse, and Ctrl+P stops the game.
 
 ![The game playing in the Viewport](images/editor-play.jpg)
 

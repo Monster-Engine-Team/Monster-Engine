@@ -41,6 +41,28 @@ glm::vec2 SizeOf(const std::string& file) {
 
 }  // namespace
 
+bool ScreenMenu(se::Vector2& size, bool free) {
+    static int typed[2];  // (taken when the field is left: half a number is no size)
+    if (ImGui::IsWindowAppearing())
+        typed[0] = size.x > 0.0f ? static_cast<int>(size.x) : 1920,
+        typed[1] = size.y > 0.0f ? static_cast<int>(size.y) : 1080;
+    bool changed = false;
+    if (free && ImGui::MenuItem("Free aspect", nullptr, size.x <= 0.0f))
+        size = {0.0f, 0.0f}, changed = true;
+    for (const auto& s : kScreens)
+        if (ImGui::MenuItem(s.name, nullptr, size.x == s.width && size.y == s.height))
+            size = {s.width, s.height}, changed = true;
+    ImGui::Separator();
+    ImGui::SetNextItemWidth(ui::Em(11));
+    ImGui::InputInt2("##size", typed);
+    if (ImGui::IsItemDeactivatedAfterEdit() && typed[0] > 0 && typed[1] > 0) {
+        for (int& side : typed) side = std::clamp(side, 64, 8192);
+        size = {static_cast<float>(typed[0]), static_cast<float>(typed[1])}, changed = true;
+    }
+    ui::Tip("Another size: width and height, in pixels");
+    return changed;
+}
+
 void InterfacePanel::Render(Editor& editor) {
     if (!shown_ || room_.x < 16 || room_.y < 16) return;
     const auto width = static_cast<uint32_t>(room_.x), height = static_cast<uint32_t>(room_.y);
@@ -85,18 +107,7 @@ void InterfacePanel::Controls(Editor& editor) {
     if (ui::TextButton(text, ui::Icon::Layout)) ImGui::OpenPopup("screens");
     ui::Tip("The size of the player's screen");
     if (ImGui::BeginPopup("screens")) {
-        for (const auto& s : kScreens) {
-            const bool on = editor.uiScreen.x == s.width && editor.uiScreen.y == s.height;
-            if (ImGui::MenuItem(s.name, nullptr, on))
-                editor.uiScreen = {s.width, s.height}, fit_ = true;
-        }
-        ImGui::Separator();
-        int size[2] = {static_cast<int>(editor.uiScreen.x), static_cast<int>(editor.uiScreen.y)};
-        ImGui::SetNextItemWidth(ui::Em(11));
-        if (ImGui::InputInt2("##size", size))
-            editor.uiScreen = {static_cast<float>(std::clamp(size[0], 64, 16384)),
-                               static_cast<float>(std::clamp(size[1], 64, 16384))},
-            fit_            = true;
+        if (ScreenMenu(editor.uiScreen, false)) fit_ = true;
         ImGui::EndPopup();
     }
     ui::Space(0.35f);

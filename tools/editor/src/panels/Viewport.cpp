@@ -124,8 +124,9 @@ bool MakesOwnCamera(se::Scene& scene) {
 }  // namespace
 
 void ViewportPanel::Render(Editor& editor) {
-    const auto width  = static_cast<uint32_t>(std::max(16.0f, size_.x)),
-               height = static_cast<uint32_t>(std::max(16.0f, size_.y));
+    const bool  fixed = editor.screen.x > 0.0f;
+    const auto  width = static_cast<uint32_t>(std::max(16.0f, fixed ? editor.screen.x : room_.x)),
+               height = static_cast<uint32_t>(std::max(16.0f, fixed ? editor.screen.y : room_.y));
     if (!target_) {
         target_ = std::make_unique<EditorFramebuffer>(width, height);
         grid_   = std::make_unique<EditorGrid>();
@@ -484,7 +485,7 @@ void ViewportPanel::CameraMenu(Editor& editor) {
 }
 
 void ViewportPanel::Controls(Editor& editor) {
-    const ImVec2 corner{at_.x + ui::Em(0.6f), at_.y + ui::Em(0.6f)};
+    const ImVec2 corner{roomAt_.x + ui::Em(0.6f), roomAt_.y + ui::Em(0.6f)};
     ImGui::SetCursorScreenPos(corner);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ui::Em(0.5f), ui::Em(0.2f)));
     if (!editor.document.Playing()) {
@@ -519,7 +520,7 @@ void ViewportPanel::Controls(Editor& editor) {
                       editor.snapAngle);
         const float more = ImGui::GetFrameHeight() * 1.15f;
         ImGui::SetCursorScreenPos(
-            {at_.x + size_.x - ui::ButtonWidth(text, ui::Icon::Magnet) - more - ui::Em(0.8f),
+            {roomAt_.x + room_.x - ui::ButtonWidth(text, ui::Icon::Magnet) - more - ui::Em(0.8f),
              corner.y});
         if (ui::TextButton(text, ui::Icon::Magnet, editor.snap)) editor.snap = !editor.snap;
         ui::Tip("Move, rotate and scale by steps. Hold Ctrl for the other way.");
@@ -569,11 +570,22 @@ void ViewportPanel::Draw(Editor& editor) {
         ImGui::End();
         return;
     }
-    at_ = ImGui::GetCursorScreenPos(), size_ = room;
+    roomAt_ = ImGui::GetCursorScreenPos(), room_ = room;
+    at_ = roomAt_, size_ = room;
+    const ImVec2 own(static_cast<float>(target_->GetWidth()),
+                     static_cast<float>(target_->GetHeight()));
+    if (editor.screen.x > 0.0f) {
+        // All of a screen of a chosen size, in the middle of the panel.
+        const float fit = std::min(room.x / own.x, room.y / own.y);
+        size_           = {std::max(1.0f, std::round(own.x * fit)),
+                           std::max(1.0f, std::round(own.y * fit))};
+        at_ = {roomAt_.x + std::floor((room.x - size_.x) * 0.5f),
+               roomAt_.y + std::floor((room.y - size_.y) * 0.5f)};
+    }
     // Where the game's mouse is, for its interface.
     const ImVec2 window = ImGui::GetMainViewport()->Pos;
     editor.document.Scene().GetUI().SetScreen({at_.x - window.x, at_.y - window.y},
-                                              {room.x, room.y});
+                                              {size_.x, size_.y}, {own.x, own.y});
     // The buttons come first, though drawn on top: what is under the mouse is then known.
     ImDrawList* list = ImGui::GetWindowDrawList();
     list->ChannelsSplit(2);
@@ -581,13 +593,13 @@ void ViewportPanel::Draw(Editor& editor) {
     Controls(editor);
     list->ChannelsSetCurrent(0);
     ImGui::SetCursorScreenPos(at_);
-    ImGui::Image(static_cast<ImTextureID>(target_->GetColorAttachment()), room, {0, 1}, {1, 0});
+    ImGui::Image(static_cast<ImTextureID>(target_->GetColorAttachment()), size_, {0, 1}, {1, 0});
     hovered_ = ImGui::IsItemHovered() && !ImGui::IsAnyItemHovered();
     DropTarget(editor);
     if (hovered_ && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) ImGui::SetWindowFocus();
 
     const bool playing = editor.document.Playing();
-    list->PushClipRect(at_, {at_.x + room.x, at_.y + room.y}, true);
+    list->PushClipRect(at_, {at_.x + size_.x, at_.y + size_.y}, true);
     if (!playing) {
         editor.view         = glm::inverse(view_);
         const auto selected = editor.document.Selected();
@@ -599,17 +611,17 @@ void ViewportPanel::Draw(Editor& editor) {
         Shapes(editor);
         Gizmo(editor);
         Pick(editor);
-        editor.newEntityAt = GroundUnder({at_.x + room.x * 0.5f, at_.y + room.y * 0.6f});
+        editor.newEntityAt = GroundUnder({at_.x + size_.x * 0.5f, at_.y + size_.y * 0.6f});
     } else {
         const float line = ui::Em(0.2f);
         list->AddRect({at_.x + line * 0.5f, at_.y + line * 0.5f},
-                      {at_.x + room.x - line * 0.5f, at_.y + room.y - line * 0.5f},
+                      {at_.x + size_.x - line * 0.5f, at_.y + size_.y - line * 0.5f},
                       ImGui::GetColorU32(se::theme::Accent), 0, 0, line);
         const char*  text = noCamera_ ? "The scene has no active camera: this is the editor's view."
                             : editor.document.Paused() ? "Paused. Changes are discarded on Stop."
                                                        : "Playing. Changes are discarded on Stop.";
         const ImVec2 wide = ImGui::CalcTextSize(text);
-        const ImVec2 from{at_.x + (room.x - wide.x) * 0.5f, at_.y + ui::Em(0.8f)};
+        const ImVec2 from{at_.x + (size_.x - wide.x) * 0.5f, at_.y + ui::Em(0.8f)};
         list->AddRectFilled({from.x - ui::Em(0.7f), from.y - ui::Em(0.3f)},
                             {from.x + wide.x + ui::Em(0.7f), from.y + wide.y + ui::Em(0.3f)},
                             ImGui::GetColorU32(se::theme::Fade(se::theme::Bar, 0.85f)),

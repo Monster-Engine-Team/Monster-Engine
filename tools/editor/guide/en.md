@@ -10,7 +10,7 @@ next: Next:
 2. Pick a template. **Empty** has a light and a ground, **Third person** has a character that walks, **Crowd** has hundreds of them.
 3. Give it a name and a folder, and press *Create and open*.
 
-The editor opens and compiles the game code. Press *Play* at the top, or Ctrl+P, to run the scene. Esc stops it.
+The editor opens and compiles the game code. Press *Play* at the top, or Ctrl+P, to run the scene. Ctrl+P again stops it: Esc is the game's. *Free aspect*, on the right, chooses the size of the screen: HD, Full HD, 4K...
 
 ## What is where
 
@@ -48,7 +48,7 @@ The entity tagged *Game camera* in the **Hierarchy** is what the player sees. To
 | Q W E R | Select, move, rotate, scale |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+D, Del | Duplicate, delete |
-| Ctrl+P, Esc | Play, stop |
+| Ctrl+P | Play, stop |
 | Ctrl+B | Compile the game code |
 | F1 | This guide |
 
