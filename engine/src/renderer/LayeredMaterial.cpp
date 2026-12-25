@@ -4,13 +4,18 @@
 #include <stb_image.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <future>
+#include <utility>
 
 #include "engine/Log.h"
 #include "engine/Shader.h"
+#include "engine/core/DiskCache.h"
+#include "engine/core/Jobs.h"
 #include "engine/core/LoadProfile.h"
+#include "engine/renderer/BlockTextureCache.h"
 
 namespace se {
 
@@ -19,9 +24,11 @@ namespace {
 // One picture brought to size x size, RGBA8, rows from the bottom (as GL reads them).
 struct Picture {
     std::vector<uint8_t> rgba;
-    bool                 found = false;
-    std::string          why;
+    bool                 found  = false;
+    bool                 broken = false;  // there, but not an image that can be read
 };
+
+bool IsThere(const std::string& path) { return !path.empty() && std::filesystem::exists(path); }
 
 // Area-average resampling (each texel the mean of the source texels it covers); nearest when
 // growing. Enough for bringing 2k and 4k maps down to the array's size.
@@ -45,26 +52,25 @@ std::vector<uint8_t> Resample(const uint8_t* src, int w, int h, int size) {
 
 Picture Read(const std::string& path, int size) {
     Picture p;
-    if (path.empty()) return p;
-    if (!std::filesystem::exists(path)) {
-        p.why = "not there: " + path;
-        return p;
-    }
+    if (!IsThere(path)) return p;
     SE_LOAD_SCOPE("layered material: one image (threads)");
+    stbi_set_flip_vertically_on_load_thread(1);
     int      w = 0, h = 0, n = 0;
     uint8_t* data = stbi_load(path.c_str(), &w, &h, &n, 4);
     if (!data) {
-        p.why = "could not be read: " + path;
+        p.broken = true;
         return p;
     }
-    p.rgba  =(w == size && h == size) ? std::vector<uint8_t>(data, data + static_cast<size_t>(size) * size * 4u) : Resample(data, w, h, size);
+    p.rgba  = (w == size && h == size) ? std::vector<uint8_t>(data, data + static_cast<size_t>(size) * size * 4u) : Resample(data, w, h, size);
     p.found = true;
     stbi_image_free(data);
     return p;
 }
 
-void Fill(std::vector<uint8_t>& px, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    for (size_t i = 0; i + 3 < px.size(); i += 4) px[i] = r, px[i + 1] = g, px[i + 2] = b, px[i + 3] = a;
+std::vector<uint8_t> Flat(int size, const std::array<uint8_t, 4>& texel) {
+    std::vector<uint8_t> px(static_cast<size_t>(size) * size * 4u);
+    for (size_t i = 0; i < px.size(); i += 4) std::copy(texel.begin(), texel.end(), px.begin() + static_cast<std::ptrdiff_t>(i));
+    return px;
 }
 
 // A height map stretched over its own range (the 1st to the 99th hundredth of its values) so that
@@ -87,7 +93,8 @@ void Stretch(std::vector<uint8_t>& h) {
 // The noise the rules read, as a picture (one read instead of a dozen hashes a pixel): size x size,
 // repeating every kNoiseCells cells of its slowest noise. R, G, B: three unrelated sums of three
 // octaves of value noise (as open_world.glsl's owFbm); A: one octave alone.
-constexpr int kNoiseCells = 32;
+constexpr int kNoiseCells   = 32;
+constexpr int kNoiseVersion = 1;  // raised when NoisePicture gives other texels: part of its cache key
 
 float Hash(int x, int y, int seed) {
     uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(y) * 668265263u + static_cast<uint32_t>(seed) * 2246822519u;
@@ -126,6 +133,197 @@ std::vector<uint8_t> NoisePicture(int size) {
     return px;
 }
 
+enum class SliceKind { Colour, Normal, Arm, Noise, Paint };
+
+// Raised when the same files would give a layer's slices other texels: part of their cache keys.
+constexpr int kLayerSliceVersion = 1;
+
+// What one slice of the array is made from.
+struct SliceSource {
+    SliceKind                   kind = SliceKind::Colour;
+    std::string                 file;             // the layer's colour, normal or ARM
+    std::string                 height;           // Colour: the relief that goes in its alpha
+    const std::vector<uint8_t>* paint = nullptr;  // Paint: size x size texels
+};
+
+// A slice's note: xyz the mean of its colour (0..1, Colour only), w which of its files are broken.
+constexpr int kFileBroken = 1, kHeightBroken = 2;
+
+struct SliceTexels {
+    std::vector<uint8_t> rgba;
+    glm::vec4            note{0.0f};
+};
+
+glm::vec3 MeanColour(const std::vector<uint8_t>& rgba) {
+    const size_t texels = rgba.size() / 4u;
+    double       sum[3] = {0.0, 0.0, 0.0};
+    for (size_t i = 0; i < texels; ++i)
+        for (int c = 0; c < 3; ++c) sum[c] += rgba[i * 4u + c];
+    glm::vec3 mean(static_cast<float>(sum[0] / texels), static_cast<float>(sum[1] / texels), static_cast<float>(sum[2] / texels));
+    mean /= 255.0f;
+    return mean;
+}
+
+SliceTexels ColourSlice(const SliceSource& source, int size) {
+    Picture     colour = Read(source.file, size);
+    Picture     height = Read(source.height, size);
+    SliceTexels slice;
+    slice.rgba       = colour.found ? std::move(colour.rgba) : Flat(size, {128, 128, 128, 255});
+    const int broken = (colour.broken ? kFileBroken : 0) + (height.broken ? kHeightBroken : 0);
+    slice.note       = glm::vec4(MeanColour(slice.rgba), static_cast<float>(broken));
+    if (height.found) Stretch(height.rgba);
+    for (size_t i = 0; i < slice.rgba.size(); i += 4) slice.rgba[i + 3] = height.found ? height.rgba[i] : 128;
+    return slice;
+}
+
+SliceTexels FileSlice(const SliceSource& source, int size, const std::array<uint8_t, 4>& without) {
+    Picture     picture = Read(source.file, size);
+    SliceTexels slice;
+    slice.rgba   = picture.found ? std::move(picture.rgba) : Flat(size, without);
+    slice.note.w = static_cast<float>(picture.broken ? kFileBroken : 0);
+    return slice;
+}
+
+SliceTexels MakeSlice(const SliceSource& source, int size) {
+    switch (source.kind) {
+        case SliceKind::Colour: return ColourSlice(source, size);
+        case SliceKind::Normal: return FileSlice(source, size, {128, 128, 255, 255});
+        case SliceKind::Arm: return FileSlice(source, size, {255, 230, 0, 255});
+        case SliceKind::Noise: return {NoisePicture(size)};
+        case SliceKind::Paint: return {*source.paint};
+    }
+    return {};
+}
+
+// The key of a layer's slice: the files that are there, and which ones those are.
+bool LayerSliceKey(const SliceSource& source, int size, uint64_t& key) {
+    const char* use  = source.kind == SliceKind::Colour ? "layered colour" : source.kind == SliceKind::Normal ? "layered normal" : "layered arm";
+    const bool  file = IsThere(source.file), height = IsThere(source.height);
+    const std::initializer_list<float> options = {static_cast<float>(size), static_cast<float>(kLayerSliceVersion), file ? 1.0f : 0.0f,
+                                                  height ? 1.0f : 0.0f};
+    if (file && height) return BlockPictureKey({source.file, source.height}, use, options, key);
+    if (file || height) return BlockPictureKey({file ? source.file : source.height}, use, options, key);
+    return BlockPictureKey({}, use, options, key);
+}
+
+bool SliceKey(const SliceSource& source, int size, uint64_t& key) {
+    if (source.kind == SliceKind::Noise)
+        return BlockPictureKey({}, "layered noise", {static_cast<float>(size), static_cast<float>(kNoiseVersion)}, key);
+    if (source.kind != SliceKind::Paint) return LayerSliceKey(source, size, key);
+    // Painted at run time, from no file: known by its texels.
+    key = Hasher().Str("layered paint").Pod(kBlockEncoderVersion).Pod(size).Vec(*source.paint).Value();
+    return true;
+}
+
+int LevelCount(int size) {
+    int levels = 1;
+    while ((size >> levels) > 0) ++levels;
+    return levels;
+}
+
+bool FitsArray(const BlockPicture& p, int size) {
+    return p.format == BlockFormat::Bc7 && p.w == size && p.h == size && p.levels.size() == static_cast<size_t>(LevelCount(size));
+}
+
+BlockPicture MakeBlockSlice(const SliceSource& source, int size) {
+    uint64_t key = 0;
+    if (!SliceKey(source, size, key)) {  // a file that is there but cannot be opened: as with none
+        BlockPicture without = MakeBlockSlice({source.kind}, size);
+        without.note.w       = static_cast<float>(kFileBroken + kHeightBroken);
+        return without;
+    }
+    BlockPicture cached;
+    if (ReadBlockPicture(key, cached) && FitsArray(cached, size)) return cached;
+    SliceTexels     slice = MakeSlice(source, size);
+    const glm::vec4 note  = slice.note;
+    return MakeBlockPicture(key, BlockFormat::Bc7, MipLevels(std::move(slice.rgba), size, size), size, size, 4, note);
+}
+
+// In the array's order: three a layer, the noise, the paint.
+std::vector<SliceSource> SliceSources(const LayeredMaterialDesc& desc, bool painted, bool painted2) {
+    std::vector<SliceSource> sources;
+    for (const MaterialLayerDesc& l : desc.layers) {
+        sources.push_back({SliceKind::Colour, l.colour, l.height});
+        sources.push_back({SliceKind::Normal, l.normal});
+        sources.push_back({SliceKind::Arm, l.arm});
+    }
+    sources.push_back({SliceKind::Noise});
+    if (painted) sources.push_back({SliceKind::Paint, {}, {}, &desc.paint});
+    if (painted2) sources.push_back({SliceKind::Paint, {}, {}, &desc.paint2});
+    return sources;
+}
+
+// One job a slice, its images read (and its blocks made) in it: the pictures being worked on are
+// never more than the loading threads.
+template <class Slice>
+std::vector<std::future<Slice>> StartSlices(Slice (*make)(const SliceSource&, int), const std::vector<SliceSource>& sources, int size) {
+    std::vector<std::future<Slice>> jobs;
+    for (const SliceSource& source : sources) jobs.push_back(LoadJobs().Submit(make, source, size));
+    return jobs;
+}
+
+template <class Slice>
+Slice Await(std::future<Slice>& job) {
+    SE_LOAD_SCOPE("layered material: wait for images");
+    return job.get();
+}
+
+// Both fill the bound array, all its levels, and give each slice's note.
+std::vector<glm::vec4> FillWithBlocks(const std::vector<SliceSource>& sources, int size) {
+    const GLenum           format = GlBlockFormat(BlockFormat::Bc7);
+    auto                   jobs   = StartSlices(&MakeBlockSlice, sources, size);
+    std::vector<glm::vec4> notes;
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, LevelCount(size), format, size, size, static_cast<GLsizei>(sources.size()));
+    for (size_t s = 0; s < jobs.size(); ++s) {
+        const BlockPicture slice = Await(jobs[s]);
+        notes.push_back(slice.note);
+        SE_LOAD_SCOPE("layered material: gpu upload and mips");
+        for (int l = 0; l < static_cast<int>(slice.levels.size()); ++l) {
+            const int side = std::max(size >> l, 1);
+            glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, static_cast<GLint>(s), side, side, 1, format,
+                                      static_cast<GLsizei>(slice.levels[l].size), slice.levels[l].data);
+        }
+    }
+    return notes;
+}
+
+std::vector<glm::vec4> FillWithTexels(const std::vector<SliceSource>& sources, int size) {
+    auto                   jobs = StartSlices(&MakeSlice, sources, size);
+    std::vector<glm::vec4> notes;
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, LevelCount(size), GL_RGBA8, size, size, static_cast<GLsizei>(sources.size()));
+    for (size_t s = 0; s < jobs.size(); ++s) {
+        const SliceTexels slice = Await(jobs[s]);
+        notes.push_back(slice.note);
+        SE_LOAD_SCOPE("layered material: gpu upload and mips");
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, static_cast<GLint>(s), size, size, 1, GL_RGBA, GL_UNSIGNED_BYTE, slice.rgba.data());
+    }
+    SE_LOAD_SCOPE("layered material: gpu upload and mips");
+    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+    return notes;
+}
+
+void SetSampling() {
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    float maxAniso = 0.0f;
+    glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &maxAniso);
+    if (maxAniso > 1.0f) glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, std::min(maxAniso, 8.0f));
+}
+
+void WarnOfFile(const std::string& path, bool broken, const std::string& layer, std::vector<std::string>& warnings) {
+    if (path.empty()) return;
+    if (!std::filesystem::exists(path)) warnings.push_back(layer + ": not there: " + path);
+    else if (broken) warnings.push_back(layer + ": could not be read: " + path);
+}
+
+// The colour's mean brought to the albedo asked for: the tint scaled by target over mean.
+void MatchAlbedo(MaterialLayerDesc& layer, const glm::vec3& mean) {
+    const glm::vec3 want = layer.albedo;
+    if (want.r >= 0.0f && want.g >= 0.0f && want.b >= 0.0f) layer.tint *= want / glm::max(mean, glm::vec3(0.02f));
+}
+
 }  // namespace
 
 std::shared_ptr<LayeredMaterial> LayeredMaterial::Create(const LayeredMaterialDesc& desc, std::string* error) {
@@ -138,89 +336,31 @@ std::shared_ptr<LayeredMaterial> LayeredMaterial::Create(const LayeredMaterialDe
     m->desc_       = desc;
     const int size = std::clamp(desc.size, 16, 4096);
     m->desc_.size  = size;
-    const int L    = static_cast<int>(desc.layers.size());
 
-    // Every file read at once, on as many threads as there are files; bottom row first, as the
-    // engine's other loaders read them (so a normal map's green points up the texture's v).
-    stbi_set_flip_vertically_on_load(true);
-    std::vector<std::future<Picture>> jobs;
-    for (const MaterialLayerDesc& l : desc.layers)
-        for (const std::string* f : {&l.colour, &l.height, &l.normal, &l.arm}) jobs.push_back(std::async(std::launch::async, Read, *f, size));
-    auto noise = std::async(std::launch::async, NoisePicture, size);
-    std::vector<Picture> pics;
-    {
-        SE_LOAD_SCOPE("layered material: wait for images");
-        for (auto& j : jobs) pics.push_back(j.get());
-    }
+    // The paint only when given, and of the right size.
+    const size_t bytes = static_cast<size_t>(size) * size * 4u;
+    m->painted_        = desc.paint.size() == bytes && desc.paintRect.z > 0.0f && desc.paintRect.w > 0.0f;
+    m->painted2_       = m->painted_ && desc.paint2.size() == bytes;
 
-    const size_t texels = static_cast<size_t>(size) * size;
-    // 3 slices a layer, and the rules' noise last.
-    std::vector<std::vector<uint8_t>> slices(static_cast<size_t>(L) * 3u, std::vector<uint8_t>(texels * 4u));
-    for (int k = 0; k < L; ++k) {
-        Picture* colour = &pics[k * 4 + 0];
-        Picture* height = &pics[k * 4 + 1];
-        Picture* normal = &pics[k * 4 + 2];
-        Picture* arm    = &pics[k * 4 + 3];
-        for (Picture* p : {colour, height, normal, arm})
-            if (!p->why.empty()) m->warnings_.push_back(desc.layers[k].name + ": " + p->why);
-        std::vector<uint8_t>& c = slices[k * 3 + 0];
-        std::vector<uint8_t>& n = slices[k * 3 + 1];
-        std::vector<uint8_t>& a = slices[k * 3 + 2];
-        if (colour->found) c = std::move(colour->rgba);
-        else Fill(c, 128, 128, 128, 255);
-        // Its mean brought to the albedo asked for: the tint scaled by target over mean.
-        const glm::vec3 want = desc.layers[k].albedo;
-        if (want.r >= 0.0f && want.g >= 0.0f && want.b >= 0.0f) {
-            double sum[3] = {0.0, 0.0, 0.0};
-            for (size_t i = 0; i < texels; ++i)
-                for (int ch = 0; ch < 3; ++ch) sum[ch] += c[i * 4u + ch];
-            glm::vec3 mean(static_cast<float>(sum[0] / texels), static_cast<float>(sum[1] / texels), static_cast<float>(sum[2] / texels));
-            mean /= 255.0f;
-            m->desc_.layers[k].tint *= want / glm::max(mean, glm::vec3(0.02f));
-        }
-        // The relief in the colour's alpha: stretched over its range; flat (a half) with none.
-        if (height->found) {
-            Stretch(height->rgba);
-            for (size_t i = 0; i < texels; ++i) c[i * 4u + 3u] = height->rgba[i * 4u];
-        } else {
-            for (size_t i = 0; i < texels; ++i) c[i * 4u + 3u] = 128;
-        }
-        if (normal->found) n = std::move(normal->rgba);
-        else Fill(n, 128, 128, 255, 255);
-        if (arm->found) a = std::move(arm->rgba);
-        else Fill(a, 255, 230, 0, 255);
-    }
-
-    slices.push_back(noise.get());
-    // The paint, after the noise (only when given, and of the right size).
-    const bool painted = desc.paint.size() == texels * 4u && desc.paintRect.z > 0.0f && desc.paintRect.w > 0.0f;
-    if (!desc.paint.empty() && !painted) m->warnings_.push_back("paint: not size x size RGBA, or no rectangle: left out");
-    if (painted) slices.push_back(desc.paint);
-    m->painted_ = painted;
-    const bool painted2 = painted && desc.paint2.size() == texels * 4u;
-    if (!desc.paint2.empty() && !painted2) m->warnings_.push_back("paint2: not size x size RGBA, or no paint: left out");
-    if (painted2) slices.push_back(desc.paint2);
-    m->painted2_ = painted2;
-
-    SE_LOAD_SCOPE("layered material: gpu upload and mips");
-    int levels = 1;
-    while ((size >> levels) > 0) ++levels;
+    const std::vector<SliceSource> sources = SliceSources(m->desc_, m->painted_, m->painted2_);
+    const bool                     blocks  = BlockTexturesOn() && BlockSized(size, size);
     glGenTextures(1, &m->array_);
     glBindTexture(GL_TEXTURE_2D_ARRAY, m->array_);
-    glTexStorage3D(GL_TEXTURE_2D_ARRAY, levels, GL_RGBA8, size, size, static_cast<GLsizei>(slices.size()));
-    for (int s = 0; s < static_cast<int>(slices.size()); ++s) glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, s, size, size, 1, GL_RGBA, GL_UNSIGNED_BYTE, slices[s].data());
-    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    float maxAniso = 0.0f;
-    glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &maxAniso);
-    if (maxAniso > 1.0f) glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, std::min(maxAniso, 8.0f));
+    const std::vector<glm::vec4> notes = blocks ? FillWithBlocks(sources, size) : FillWithTexels(sources, size);
+    SetSampling();
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 
+    for (size_t s = 0; s < m->desc_.layers.size() * 3u; ++s) {
+        MaterialLayerDesc& layer  = m->desc_.layers[s / 3u];
+        const int          broken = static_cast<int>(notes[s].w);
+        WarnOfFile(sources[s].file, (broken & kFileBroken) != 0, layer.name, m->warnings_);
+        WarnOfFile(sources[s].height, (broken & kHeightBroken) != 0, layer.name, m->warnings_);
+        if (sources[s].kind == SliceKind::Colour) MatchAlbedo(layer, glm::vec3(notes[s]));
+    }
+    if (!desc.paint.empty() && !m->painted_) m->warnings_.push_back("paint: not size x size RGBA, or no rectangle: left out");
+    if (!desc.paint2.empty() && !m->painted2_) m->warnings_.push_back("paint2: not size x size RGBA, or no paint: left out");
     for (const std::string& w : m->warnings_) SE_LOG_WARN("LayeredMaterial: {}", w);
-    SE_LOG_INFO("LayeredMaterial: {} layers, {} px, {} slices", L, size, slices.size());
+    SE_LOG_INFO("LayeredMaterial: {} layers, {} px, {} slices, {}", m->Count(), size, sources.size(), blocks ? "BC7" : "RGBA8");
     return m;
 }
 

@@ -21,7 +21,9 @@
  * No texture is seen to repeat: each is read twice, at two scales and turned, mixed by noise; a
  * layer can be projected three ways on steep faces (no stretching down a cliff). All layers live
  * in one texture array (three slices each, and a last one of the noise the rules read), so a
- * surface with any number of them (up to kMax) binds one texture. `Debug` shows each layer's share in its own flat colour, to see the rules.
+ * surface with any number of them (up to kMax) binds one texture. It is compressed (BC7, kept in the
+ * BlockTextureCache) where the device reads that. `Debug` shows each layer's share in its own flat
+ * colour, to see the rules.
  */
 #include <cstdint>
 #include <glm.hpp>
