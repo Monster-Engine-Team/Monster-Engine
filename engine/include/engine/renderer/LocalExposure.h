@@ -22,11 +22,18 @@ public:
 private:
     void MakeTargets(uint32_t width, uint32_t height);
     void Release();
-    void Draw(uint32_t source, int target);
+    struct Small {  // a small picture and a second one to work in
+        uint32_t textures[2] = {}, frames[2] = {};
+        uint32_t width = 0, height = 0;
+    };
+    static Small MakeSmall(uint32_t width, uint32_t height);
+    static void  Draw(uint32_t source, const Small& small, int target);
+    void         Step(int step, uint32_t source, const Small& small, int target, float share);
+
 
     std::shared_ptr<Shader> shader_;
     uint32_t                vao_ = 0;
-    uint32_t                textures_[2] = {}, frames_[2] = {};
+    Small                   texture_, region_;  // of the detail in a surface, and of the regions
     uint32_t                width_ = 0, height_ = 0;
 };
 

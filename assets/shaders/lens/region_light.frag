@@ -1,21 +1,21 @@
 #version 430 core
-// The picture's light by regions: a guided filter of its luminance in stops by itself (He, Sun and Tang 2010), at a
-// thirty-second of the size (He and Sun 2015, "Fast guided filter"). Steps in uStep, one draw each.
+// The picture's light by regions: two guided filters of its luminance in stops (He, Sun and Tang 2010), at a
+// thirty-second of the size (He and Sun 2015, "Fast guided filter"): one of a surface's texture, over it one of the regions.
 #include "../include/local_exposure.glsl"
 
 out vec2 Out;
 in vec2  vTexCoord;
 
 uniform sampler2D uSource;
-uniform int       uStep;   // 0: down, light and its square; 1: a blur, then the line's slope and offset; 2: a blur of those
+uniform int       uStep;   // 0: down, light and its square; 1: a blur, then the regions' lines, slope and offset; 2: a blur of
+                           // those; 3: the texture's lines, unblurred, and the regions' of them
+uniform sampler2D uRegions;   // step 3: the regions' lines
+uniform float     uOwnSpread; // the variance, in stops squared, at which half of a contrast is taken for texture
 uniform vec2      uTexel;  // of the source
 uniform float     uSigma;  // in texels of the small picture
 
-// The variance, in stops squared, at which half of a region's contrast is taken for its own texture (0.7 stops either side).
-const float kOwnSpread = 0.5;
-
-// Eight places of a cell of 32 x 32 pixels, one to each of its rows and columns of four. Reading them
-// all was most of this pass's time, and a region is over a hundred cells.
+// Eight places of a cell of 32 x 32 pixels, one to each of its rows and columns of four. Reading them all was most of
+// this pass's time.
 vec2 Down() {
     vec2 sum = vec2(0.0);
     for (int i = 0; i < 8; ++i) {
@@ -26,16 +26,26 @@ vec2 Down() {
     return sum / 8.0;
 }
 
+// A bell of deviation uSigma, two texels a read: the filter between them weighs the pair. x: where, y: how much.
+vec2 Pair(int i, int reach) {
+    float near = float(2 * i - reach), far = near + 1.0;
+    vec2  w    = exp(-0.5 * vec2(near * near, far * far) / (uSigma * uSigma)) * vec2(1.0, float(2 * i + 1 <= 2 * reach));
+    return vec2(near + w.y / (w.x + w.y), w.x + w.y);
+}
+
 vec2 Blur() {
-    int   reach   = int(ceil(2.5 * uSigma));
+    int   reach   = min(int(ceil(2.0 * uSigma)), 7);
+    vec2  pairs[8];
+    for (int i = 0; i <= reach; ++i) pairs[i] = Pair(i, reach);
     vec2  sum     = vec2(0.0);
     float weights = 0.0;
-    for (int y = -reach; y <= reach; ++y)
-        for (int x = -reach; x <= reach; ++x) {
-            float w = exp(-0.5 * float(x * x + y * y) / (uSigma * uSigma));
-            sum += w * textureLod(uSource, vTexCoord + vec2(x, y) * uTexel, 0.0).rg;
+    for (int y = 0; y <= reach; ++y) {
+        for (int x = 0; x <= reach; ++x) {
+            float w = pairs[x].y * pairs[y].y;
+            sum += w * textureLod(uSource, vTexCoord + vec2(pairs[x].x, pairs[y].x) * uTexel, 0.0).rg;
             weights += w;
         }
+    }
     return sum / weights;
 }
 
@@ -44,6 +54,7 @@ void main() {
     vec2 mean = Blur();
     if (uStep == 2) { Out = mean; return; }
     float spread = max(mean.y - mean.x * mean.x, 0.0);
-    float slope  = spread / (spread + kOwnSpread);
-    Out = vec2(slope, mean.x * (1.0 - slope));
+    float slope  = spread / (spread + uOwnSpread);
+    vec2  region = uStep == 3 ? textureLod(uRegions, vTexCoord, 0.0).rg : vec2(1.0, 0.0);
+    Out = vec2(region.x * slope, region.x * mean.x * (1.0 - slope) + region.y);
 }
