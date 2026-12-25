@@ -119,16 +119,22 @@ endif ()
 set(meshoptimizer_DIR ${third_party_dir}/meshoptimizer)
 file(GLOB MESHOPTIMIZER_SRCS "${CMAKE_CURRENT_SOURCE_DIR}/${meshoptimizer_DIR}/*.cpp")
 
+# bc7enc_rdo's BC7 encoder and decoder (MIT or public domain, third_party/bc7enc/LICENSE): textures
+# compressed as they are loaded (renderer/BlockTexture.h).
+set(bc7enc_DIR ${third_party_dir}/bc7enc)
+
 add_library(simple_engine STATIC
         ${PROJECT_SRCS}
         ${MESHOPTIMIZER_SRCS}
+        ${bc7enc_DIR}/bc7enc.cpp
+        ${bc7enc_DIR}/bc7decomp.cpp
 )
 
 # METIS 5.2.1 and the GKlib it runs on (both Apache 2.0, third_party/metis/LICENSE.txt): graph
 # partitioning for the cluster geometry's clusters and groups (renderer/ClusterMesh.h). Prebuilt
 # release libraries (/MD).
 set(metis_DIR ${CMAKE_CURRENT_SOURCE_DIR}/${third_party_dir}/metis)
-target_include_directories(simple_engine PRIVATE ${metis_DIR}/include)
+target_include_directories(simple_engine PRIVATE ${metis_DIR}/include ${bc7enc_DIR})
 target_link_libraries(simple_engine PUBLIC ${metis_DIR}/lib/metis.lib ${metis_DIR}/lib/GKlib.lib)
 
 target_include_directories(simple_engine PUBLIC

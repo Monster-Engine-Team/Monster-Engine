@@ -1,0 +1,6 @@
+bc7enc.cpp, bc7enc.h, bc7decomp.cpp, bc7decomp.h and LICENSE, unchanged, from
+https://github.com/richgel999/bc7enc_rdo
+commit b9438627eef73a1157e84201b6fa6eb2ffd6d9f0
+
+Used by src/renderer/Bc7Codec.cpp alone. The encoder writes modes 1 and 6 for opaque blocks and
+5, 6 and 7 for those with alpha; the decoder reads every mode.
