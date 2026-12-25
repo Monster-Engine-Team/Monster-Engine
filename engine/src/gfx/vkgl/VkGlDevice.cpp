@@ -28,6 +28,8 @@ bool Requested() { return false; }
 void SetWindowHints() {}
 bool Install(GLFWwindow*) { return false; }
 bool Active() { return false; }
+void BeginOverlap() {}
+void EndOverlap() {}
 void Present() {}
 void SetSwapInterval(int) {}
 void Shutdown() {}
@@ -539,7 +541,8 @@ VkCommandBuffer Cmd() {
 
 void MarkWritten() { g->pendingBarrier = true; }
 
-void Barrier() {
+void Barrier(bool dispatch) {
+    if (g->overlapWritten && !dispatch) g->pendingBarrier = true;  // (a copy or a draw waits for them)
     if (!g->pendingBarrier) return;
     VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     mb.srcStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -550,7 +553,7 @@ void Barrier() {
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers    = &mb;
     vkCmdPipelineBarrier2(Cmd(), &di);
-    g->pendingBarrier = false;
+    g->pendingBarrier = g->overlapWritten = false;
 }
 
 namespace {
