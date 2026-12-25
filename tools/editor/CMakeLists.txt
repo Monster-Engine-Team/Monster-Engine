@@ -44,7 +44,7 @@ add_dependencies(monster_editor monster_mcp)
 
 # What a built game runs on: the editor copies it under the game's name (src/GameBuild.h).
 file(GLOB PLAYER_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/player/*.cpp)
-add_executable(monster_player WIN32 ${PLAYER_SOURCES} ${SHARED_DIR}/Platform.cpp ${SHARED_DIR}/BuiltGame.cpp)
+add_executable(monster_player WIN32 ${PLAYER_SOURCES} ${SHARED_DIR}/Platform.cpp ${SHARED_DIR}/BuiltGame.cpp ${SHARED_DIR}/Picture.cpp)
 target_include_directories(monster_player PRIVATE ${SHARED_DIR})
 target_link_libraries(monster_player PRIVATE simple_engine)
 if (MSVC)

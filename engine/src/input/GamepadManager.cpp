@@ -1,11 +1,13 @@
 #include "engine/input/GamepadManager.h"
 
 #include <GLFW/glfw3.h>
+
 #include <cmath>
+#include <utility>
 
 #include "engine/Log.h"
-#include "engine/events/Events.h"
 #include "engine/events/EventBus.h"
+#include "engine/events/Events.h"
 
 namespace se {
 
@@ -54,6 +56,7 @@ void GamepadManager::Update() {
     for (GamepadId id = 0; id < MaxGamepads; ++id) {
         auto& data = gamepads_[id];
         data.previous = data.current;
+        if (id == 0 && simulated_) continue;
 
         // Check if gamepad is present and valid
         bool isPresent = glfwJoystickPresent(id) && glfwJoystickIsGamepad(id);
@@ -69,6 +72,15 @@ void GamepadManager::Update() {
             OnGamepadDisconnected(id);
         }
     }
+}
+
+void GamepadManager::Simulate(const GamepadState& state) {
+    auto& current     = gamepads_[0].current;
+    current           = state;
+    current.connected = true;
+    current.name      = "Simulated";
+    if (!std::exchange(simulated_, true) && eventBus_)
+        eventBus_->Invoke<GamepadConnectedEvent>(0, current.name);
 }
 
 void GamepadManager::PollGamepad(GamepadId id) {
@@ -110,7 +122,7 @@ void GamepadManager::OnGamepadConnected(GamepadId id) {
 }
 
 void GamepadManager::OnGamepadDisconnected(GamepadId id) {
-    if (id < 0 || id >= MaxGamepads) return;
+    if (id < 0 || id >= MaxGamepads || (id == 0 && simulated_)) return;
 
     auto& data = gamepads_[id];
     const char* name = data.current.name;

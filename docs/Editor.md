@@ -147,7 +147,41 @@ monster_editor --build C:/Builds/MyGame --project C:/Games/MyGame
 - Everything in `assets/` goes along. `src/` and `saved/` stay out.
 - The player's cache, logs and settings go to `%LOCALAPPDATA%/<name>/`. A game that does not start says why, and `logs/engine.log` there has the rest.
 - Esc and the ` key do nothing of their own. To let the player leave: `se::Application::Get().Close()`.
+- The line with the frame rate is off. `se::perf::PerfOverlay::SetVisible(true)` shows it.
 - It needs 64-bit Windows 10 or 11. The licences of the libraries (OpenAL Soft is LGPL) are not put in the folder: add them before you give the game to others.
+
+### Test the built game
+
+With `--frames` the game plays that many frames of 1/60 s without a window and without sound, as fast as it can, and ends. The same command gives the same game every time:
+
+```powershell
+build/MyGame/MyGame.exe --frames 300 --key W@30-90 --click 640,400@120 --shot 120:menu.png --shot end.png | Out-Host
+```
+
+| Option | Does |
+|--------|------|
+| `--frames <n>` | Plays n frames and ends |
+| `--scene <file>` | Opens this scene, such as `assets/scenes/menu.mstscene`, and not the first one |
+| `--size <W>x<H>` | Size of the picture: 1280x720 without it. It may be larger than the screen. |
+| `--shot [<frame>:]<file>` | Writes a PNG of that frame, or of the last one |
+| `--key <key>@<from>[-<to>]` | Holds a key or a mouse button: `W`, `Space`, `MouseLeft` |
+| `--click <x>,<y>@<frame>` | Clicks there |
+| `--pad <name>[=<value>]@<from>[-<to>]` | Holds a button of a gamepad (`A`, `Start`) or an axis (`LeftX=-1`) |
+| `--save <folder>` | Keeps the settings and saved games there |
+| `--window`, `--real-time` | Shows the window; runs at the speed of the clock |
+| `-- <anything>` | For the game's own code |
+
+| Exit code | Means |
+|-----------|-------|
+| 0 | Played, with no error in the log |
+| 1 | Wrong arguments, or the game cannot start |
+| 2 | Played, with errors in the log |
+
+- `--shot`, `--key`, `--click` and `--pad` may be repeated. Frames count from 1.
+- Several tests may run at a time. Each has a folder of its own in `%LOCALAPPDATA%/<name>/tests/`, away from the player's.
+- PowerShell does not wait for a program with windows: `| Out-Host` makes it wait and shows the text.
+- The overlays that some programs, such as sound managers, put into every game stay out of a test.
+- A slow computer changes nothing but the time it takes. The last line tells how long the frames took.
 
 ## The guide
 
