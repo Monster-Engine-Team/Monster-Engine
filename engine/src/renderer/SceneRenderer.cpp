@@ -6,6 +6,7 @@
 #include "engine/renderer/PreExposure.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -959,7 +960,20 @@ void SceneRenderer::RenderLightPasses() {
                 constexpr int kStill = 30;
                 static thread_local std::unordered_map<uint64_t, Stood> was, is;
                 static thread_local std::unordered_map<const void*, uint64_t> times;
-                is.clear(), times.clear();
+                // For how long something has stood at each place, whichever of its levels of detail is drawn, and what of it
+                // is counted: a tree at the edge of two levels fell out of the voxels, and back in, as the eye swayed.
+                // SE_GI_BY_PLACE=0: each level of detail a thing of its own, as before, for checks.
+                static const bool byPlace = [] { const char* v = std::getenv("SE_GI_BY_PLACE"); return !(v && v[0] == '0'); }();
+                static thread_local std::unordered_map<uint64_t, int> stoodWas, stoodIs;
+                static thread_local std::unordered_set<uint64_t> counted;
+                is.clear(), times.clear(), stoodIs.clear(), counted.clear();
+                static thread_local bool wasEmpty = true;
+                const bool opened = wasEmpty && !stoodWas.empty();  // (the second frame of a scene: what has not moved since the first)
+                wasEmpty          = stoodWas.empty();
+                const auto mix = [](uint64_t h, const float* of, int count) {
+                    for (int i = 0; i < count; ++i) h = (h ^ std::bit_cast<uint32_t>(of[i])) * 1099511628211ull;
+                    return h;
+                };
                 auto yields = [&](const glm::mat4& box) { return std::find(moverYields_.begin(), moverYields_.end(), box) != moverYields_.end(); };
                 auto add = [&](const std::shared_ptr<VertexArray>& va, const glm::mat4& world, const glm::vec3& albedo, const glm::vec3& glow, const glm::vec4& sphere) {
                     if (!va || va->GetVertexBuffers().empty() || !va->GetIndexBuffer()) return;
@@ -968,7 +982,12 @@ void SceneRenderer::RenderLightPasses() {
                     if (vb->IsDynamic() || elements.size() < 2 || elements[0].Type != ShaderDataType::Float3 || vb->GetLayout().GetStride() % 4 != 0) return;
                     const uint64_t key = reinterpret_cast<uint64_t>(va.get()) * 0x9E3779B97F4A7C15ull + times[va.get()]++;
                     const auto before  = was.find(key);
-                    const bool known   = before != was.end(), moved = known && before->second.world != world;
+                    const uint64_t place = mix(1469598103934665603ull, &world[0][0], 16);
+                    const auto     stood = stoodWas.find(place);
+                    // (In a scene just opened what has not moved in a frame stands: lit for half a second without its trees, a wood kept the sky's light half a minute.)
+                    const int      since = !byPlace || stood == stoodWas.end() ? 0 : opened ? kStill : std::min(stood->second + 1, kStill);
+                    // (Another copy's place, where that one stood already: the batch's order has changed, nothing moved.)
+                    const bool known = before != was.end() && (before->second.world == world || since < kStill), moved = known && before->second.world != world;
                     const int  frames  = !known || moved ? 0 : std::min(before->second.frames + 1, kMoverStill);
                     bool       moves   = moved || (known && before->second.moves && frames < kMoverStill);
                     if (((known && before->second.moves) || moves) && moversOn && va->HasLocalBounds()) {
@@ -986,7 +1005,9 @@ void SceneRenderer::RenderLightPasses() {
                         }
                     }
                     is[key] = {world, frames, moves};
-                    if (frames < kStill) return;
+                    const int still = std::max(frames, since);
+                    stoodIs[place]  = std::max(stoodIs[place], std::min(still, kStill));
+                    if (still < kStill) return;
                     gi::VoxelLighting::PlainMesh m;
                     m.Vertices   = vb->GetId();
                     m.Indices    = va->GetIndexBuffer()->GetId();
@@ -1003,21 +1024,9 @@ void SceneRenderer::RenderLightPasses() {
                     m.Glow   = glow;
                     m.Sphere = sphere;
                     plain.push_back(m);
-                    uint64_t h = 1469598103934665603ull;
-                    for (int c = 0; c < 4; ++c)
-                        for (int r = 0; r < 4; ++r) {
-                            uint32_t bits;
-                            std::memcpy(&bits, &world[c][r], sizeof bits);
-                            h = (h ^ bits) * 1099511628211ull;
-                        }
                     // (and its colour and glow: changed in place, the voxels kept sending the old light)
-                    for (const glm::vec3& of : {m.Albedo, m.Glow})
-                        for (int c = 0; c < 3; ++c) {
-                            uint32_t bits;
-                            std::memcpy(&bits, &of[c], sizeof bits);
-                            h = (h ^ bits) * 1099511628211ull;
-                        }
-                    plainSignature += h;
+                    const uint64_t h = mix(mix(place, &m.Albedo[0], 3), &m.Glow[0], 3);
+                    if (!byPlace || counted.insert(h).second) plainSignature += h;
                 };
                 const glm::vec4 unknown(0.0f, 0.0f, 0.0f, -1.0f);
                 for (const Submission& s : sceneData_.Submissions) {
@@ -1044,7 +1053,7 @@ void SceneRenderer::RenderLightPasses() {
                     for (const InstanceData& copy : batch.instancedMesh->Instances())
                         add(batch.instancedMesh->GetVertexArray(), copy.Transform, glm::vec3(copy.Color), batch.EmissiveColor * batch.EmissiveFactor, unknown);
                 }
-                was.swap(is);
+                was.swap(is), stoodWas.swap(stoodIs);
                 std::stable_sort(movers.begin(), movers.end(), [&](const auto& a, const auto& b) { return a.Rests != b.Rests ? b.Rests : glm::distance(glm::vec3(a.Box[3]), eyeAt) < glm::distance(glm::vec3(b.Box[3]), eyeAt); });
                 // (two places are kept free for what begins to move: the furthest of those at rest yield)
                 moverYields_.clear();

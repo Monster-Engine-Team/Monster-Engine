@@ -1638,17 +1638,13 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
         }
         if (!known) sent.push_back(l), kept.push_back(bare(l));
     }
+    const size_t gone = sent.size();
     for (size_t k = 0; k < was.Lamps.size(); ++k)
         if (!found[k]) sent.push_back(was.Lamps[k]);
     was.Lamps.swap(kept);
     const int changed = static_cast<int>(sent.size() - lamps.size());
     if (changed > 0) still_ = 0;
-    if (HurryAsked() != 0 && config_.HurryFor > 0 && config_.Bounce) {
-        for (size_t k = lamps.size(); k < lamps.size() + static_cast<size_t>(changed); ++k) {
-            const glm::vec4 at = sent[k].PosRange;
-            Hurry(glm::vec3(at), std::min(at.w, config_.MoverReach));  // (all round: what it lights sends the light everywhere)
-        }
-    }
+    if (HurryAsked() != 0 && config_.HurryFor > 0 && config_.Bounce) HurryLamps(sent, lamps.size(), gone);
     for (const glm::vec4& s : stale_[level]) {
         Lamp l{};
         l.PosRange = s;
@@ -1852,7 +1848,43 @@ void VoxelLighting::BindChanged(ComputeShader& shader, bool pixels) const {
     }
 }
 
+void VoxelLighting::HurryLamps(const std::vector<Lamp>& sent, size_t come, size_t gone) {
+    // (SE_GI_SWAY=0: every lamp that changed at all, as before, for checks.)
+    static const bool swayAsked = NumberAsked("SE_GI_SWAY", 1) != 0;
+    constexpr float   kSameLamp = 1.0f, kMoved = 0.25f, kTurned = 0.174f, kBrighter = 0.1f;  // m, m, radians (10 degrees), a share
+    // (All round it: what a lamp lights sends the light everywhere.)
+    const auto rush = [&](const Lamp& l) { Hurry(glm::vec3(l.PosRange), std::min(l.PosRange.w, config_.MoverReach)); };
+    const auto alike = [](const Lamp& a, const Lamp& b, float reach) {
+        return a.PosRange.w == b.PosRange.w && a.DirCone.w == b.DirCone.w && glm::distance(glm::vec3(a.PosRange), glm::vec3(b.PosRange)) < reach;
+    };
+    const auto light = [](const Lamp& l) { return glm::vec3(l.ColorIntensity) * l.ColorIntensity.w; };
+    const auto sways = [&](const Lamp& a, const Lamp& b) {
+        return alike(a, b, kMoved) && glm::distance(glm::vec3(a.DirCone), glm::vec3(b.DirCone)) < kTurned &&
+               glm::length(light(a) - light(b)) < kBrighter * std::max(glm::length(light(a)), glm::length(light(b)));
+    };
+    std::vector<uint8_t> paired(sent.size(), 0);
+    for (size_t n = come; n < gone; ++n) {
+        Lamp now = sent[n];
+        now.ColorIntensity.w /= exposure_;  // (those gone are kept so)
+        size_t old = gone;
+        while (old < sent.size() && (paired[old] || !alike(sent[old], now, kSameLamp))) ++old;
+        const bool there = old < sent.size();
+        if (there) paired[old] = 1;
+        auto last = std::find_if(rushed_.begin(), rushed_.end(), [&](const Lamp& l) { return alike(l, now, kSameLamp); });
+        if (last == rushed_.end()) {
+            if (rushed_.size() >= 64) rushed_.erase(rushed_.begin());
+            last = rushed_.insert(rushed_.end(), there ? sent[old] : now);
+        }
+        if (swayAsked && there && sways(*last, now)) continue;
+        *last = now;
+        rush(now);
+    }
+    for (size_t k = gone; k < sent.size(); ++k)
+        if (!paired[k]) rush(sent[k]);
+}
+
 void VoxelLighting::Hurry(const glm::vec3& at, float reach) {
+    ++rushes_;
     std::erase_if(changed_, [&](const Changed& c) { return glm::distance(glm::vec3(c.Ball), at) < 0.5f; });
     if (changed_.size() >= 8) changed_.erase(changed_.begin());
     changed_.push_back({glm::vec4(at, reach), 0});
@@ -1890,7 +1922,7 @@ void VoxelLighting::RunBounce(int level, int pass, const glm::ivec3& wasFirst) {
     // with a hatch opening trembled by an eighth from frame to frame. (SE_GI_BOUNCE_STEADY=0: new ones.)
     static const bool steady   = [] { const char* v = std::getenv("SE_GI_BOUNCE_STEADY"); return !(v && v[0] == '0'); }();
     static const int  freshAsked = NumberAsked("SE_GI_HURRY_FRESH", 0);
-    const bool        fresh    = !hurried_.empty() && still_ < (freshAsked ? freshAsked : config_.HurryFresh);
+    const bool        fresh    = !hurried_.empty() && still_ < (freshAsked ? freshAsked : freshFor_ > config_.HurryFresh ? config_.FillForget : config_.HurryFresh);
     const bool        changing = fresh && steady;
     select_->Bind();
     BindMarch(*select_, 8);
@@ -1988,7 +2020,7 @@ int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (
         if (!keeps && !again_[k]) settling_ = config_.SettleFor;
         // (A level lit from nothing is like a lamp switched on: what is round the eye comes first.)
         static const bool hurryFill = NumberAsked("SE_GI_HURRY_FILL", 1) != 0;
-        if (hurryFill && !known && k == 0) still_ = 0, Hurry(eye, config_.MoverReach), changed_.back().Unlit = true;
+        if (hurryFill && !known && k == 0) still_ = 0, freshFor_ = config_.FillFresh, Hurry(eye, config_.MoverReach), changed_.back().Unlit = true;
         centre_[k] = at;
         lowest_[k] = (glm::vec3(at) - static_cast<float>(config_.Resolution / 2)) * s;
         filled_[k] = true, again_[k] = false;
@@ -2018,7 +2050,7 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     if (!ready_) return;
     exposureWas_ = exposureWas_ > 0.0f ? exposure_ : preExposure, exposure_ = preExposure;
     sunDir_ = sunDir, sunLight_ = sunLight;
-    ++still_;
+    if (++still_ >= freshFor_) freshFor_ = config_.HurryFresh;
     for (Changed& c : changed_) ++c.Age;
     std::erase_if(changed_, [](const Changed& c) { return c.Age > 64; });  // (twice the longest history)
     settling_ = std::max(settling_ - 1, 0);
@@ -2067,10 +2099,10 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
         lastLitLevels_ = 1 << level;
         // While a change is fresh, some bounces more in the same update (SE_GI_HURRY_BOUNCES in all).
         static const int bounces = NumberAsked("SE_GI_HURRY_BOUNCES", config_.HurryBounces);
-        const bool       fresh   = first && config_.Bounce && still_ < config_.HurryFresh;
+        const bool       fresh   = first && config_.Bounce && still_ < freshFor_;
         // (What goes on moving has its light nearly right already: SE_GI_HURRY_STEADY bounces.)
         static const int steady = NumberAsked("SE_GI_HURRY_STEADY", config_.HurryBouncesSteady);
-        const int        rounds = !fresh ? 1 : steadyFor_ < config_.HurryFresh ? bounces : steady;
+        const int        rounds = !fresh ? 1 : steadyFor_ < freshFor_ ? bounces : steady;
         for (int i = 1; i < rounds; ++i) {
             RunBounce(level, 0, glm::ivec3(0));
             TraceBounce();
@@ -2106,7 +2138,7 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     if (marks_) marks_->Mark("voxels: coarser");
     if (config_.Bounce) {
         const int level = first ? urgent : nextBounce_;
-        steadyFor_      = !hurried_.empty() && still_ < config_.HurryFresh ? steadyFor_ + 1 : 0;
+        steadyFor_      = !hurried_.empty() && still_ < freshFor_ ? steadyFor_ + 1 : 0;
         RunBounce(level, 0, glm::ivec3(0));
         if (!first) nextBounce_ = (nextBounce_ + 1) % config_.Levels;
     }

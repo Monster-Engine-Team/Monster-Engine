@@ -75,6 +75,8 @@ struct VoxelLightingConfig {
     // the first HurryFresh of them nothing of the old bounce is kept. 0: no hurry.
     int   HurryFor       = 60;
     int   HurryFresh     = 10;
+    int   FillFresh      = 20;    // ... of a level lit from nothing, there being no light yet to begin from: HurryBounces go on for so many
+    int   FillForget     = 5;     // and for so many nothing of the last bounce is kept
     int   HurryEvery     = 1;     // updates between two turns of a block in reach
     int   HurryBudget    = 16384;  // most sides of blocks of 2 voxels an update this way; of blocks of 4 lit an eighth
     int   HurryBounces   = 4;     // bounces in one update while the change is fresh
@@ -210,6 +212,7 @@ class VoxelLighting {
     const VoxelLightingConfig& Config() const { return config_; }
     uint32_t                   AlbedoTexture() const { return albedo_; }  // RGBA8, side by side as the light
     int                        Fills() const { return fills_; }  // levels filled since Init
+    int                        Rushes() const { return rushes_; }  // times the light was hurried round a place since Init
     // The last update's triangles' clusters (filled levels only) and lamps lit by.
     size_t LastClusters() const { return lastClusters_; }
     // Frozen: once every level is filled, nothing is filled or lit again (the voxels and their light
@@ -292,6 +295,7 @@ class VoxelLighting {
     std::vector<uint8_t> lampFound_;
     uint32_t lightTurn_[kMaxLevels]{};
     bool     lastShared_ = false;
+    int      freshFor_ = 0;  // updates the last change is fresh for: HurryFresh, or FillFresh
     int      settling_ = 0;  // updates left of SettleFor
     int      still_ = 0;  // updates since a lamp or the sun changed
     // The lamps that changed in the last HurryFor updates, each with the updates left to it.
@@ -300,6 +304,7 @@ class VoxelLighting {
         int  left = 0;
     };
     std::vector<Hurried> hurried_;
+    std::vector<Lamp>    rushed_;  // the lamps rushed for, as they were then (their light before the exposure)
     // Where the light has changed lately, for the histories after the voxels: a ball (w its radius) and the updates since.
     struct Changed {
         glm::vec4 Ball{0.0f};
@@ -312,6 +317,9 @@ class VoxelLighting {
     size_t               hurryCapacity_ = 0;
     std::vector<glm::vec4> moversWere_;  // the first three rows of each, the last frame
     std::vector<glm::vec4> movers_;  // each three rows, the world to its box, then its colour and its glow
+    // A rush round each lamp that was switched, or that has gone, turned or changed its light by more than a sway since the
+    // last: the torch of one who stands still kept the rush on for good. sent: the lamps as they are from `come` on, as they were from `gone`.
+    void                 HurryLamps(const std::vector<Lamp>& sent, size_t come, size_t gone);
     void                 Hurry(const glm::vec3& at, float reach);  // what is in reach of `at` first, for HurryFor updates
     int                  HurryLevel() const;  // the finest level the last of them is in, -1: none
     // pass 0: the rays of a level's blocks; 1: those that were not in it when its lowest voxel was wasFirst begin anew
@@ -325,6 +333,7 @@ class VoxelLighting {
 
     VoxelLightingConfig config_;
     bool                ready_ = false, glowOn_ = true, frozen_ = false;
+    int                 rushes_ = 0;
     int                 lastRefilled_ = 0, lastLit_ = -1, relight_ = 0, lastLitLevels_ = 0, steadyFor_ = 0;
     uint32_t            mask_ = 0, albedo_ = 0, normal_ = 0, light_ = 0, direct_ = 0, glow_ = 0;  // 3D textures
     uint32_t            dist_ = 0, distWork_[2] = {0, 0};
