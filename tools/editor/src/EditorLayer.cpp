@@ -419,7 +419,8 @@ void EditorLayer::Toolbar() {
         if (ui::TextButton(playing ? "Stop###play" : "Play###play",
                            playing ? ui::Icon::Stop : ui::Icon::Play, playing))
             e.next = [this] { Play(); };
-        ui::Tip(playing ? "Stop (Ctrl+P)" : "Run the scene (Ctrl+P)");
+        ui::Tip(playing ? "Stop (Ctrl+P). What was changed while playing is lost"
+                        : "Run the scene (Ctrl+P)");
         ui::Space(0.3f);
         if (ui::IconButton("##pause", ui::Icon::Pause, "Pause", document.Paused(), playing))
             document.SetPaused(!document.Paused());

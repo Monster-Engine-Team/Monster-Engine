@@ -617,16 +617,17 @@ void ViewportPanel::Draw(Editor& editor) {
         list->AddRect({at_.x + line * 0.5f, at_.y + line * 0.5f},
                       {at_.x + size_.x - line * 0.5f, at_.y + size_.y - line * 0.5f},
                       ImGui::GetColorU32(se::theme::Accent), 0, 0, line);
-        const char*  text = noCamera_ ? "The scene has no active camera: this is the editor's view."
-                            : editor.document.Paused() ? "Paused. Changes are discarded on Stop."
-                                                       : "Playing. Changes are discarded on Stop.";
-        const ImVec2 wide = ImGui::CalcTextSize(text);
-        const ImVec2 from{at_.x + (size_.x - wide.x) * 0.5f, at_.y + ui::Em(0.8f)};
-        list->AddRectFilled({from.x - ui::Em(0.7f), from.y - ui::Em(0.3f)},
-                            {from.x + wide.x + ui::Em(0.7f), from.y + wide.y + ui::Em(0.3f)},
-                            ImGui::GetColorU32(se::theme::Fade(se::theme::Bar, 0.85f)),
-                            ui::Em(0.4f));
-        list->AddText(from, ImGui::GetColorU32(se::theme::Accent), text);
+        // (Nothing else over the picture: the game has its own things there.)
+        if (noCamera_) {
+            const char*  text = "The scene has no active camera: this is the editor's view.";
+            const ImVec2 wide = ImGui::CalcTextSize(text);
+            const ImVec2 from{at_.x + (size_.x - wide.x) * 0.5f, at_.y + ui::Em(0.8f)};
+            list->AddRectFilled({from.x - ui::Em(0.7f), from.y - ui::Em(0.3f)},
+                                {from.x + wide.x + ui::Em(0.7f), from.y + wide.y + ui::Em(0.3f)},
+                                ImGui::GetColorU32(se::theme::Fade(se::theme::Bar, 0.85f)),
+                                ui::Em(0.4f));
+            list->AddText(from, ImGui::GetColorU32(se::theme::Accent), text);
+        }
     }
     list->PopClipRect();
     list->ChannelsMerge();
