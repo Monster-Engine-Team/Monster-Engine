@@ -8,7 +8,8 @@
 #ifndef LAYERED_GLSL
 #define LAYERED_GLSL
 
-layout(binding = 14) uniform sampler2DArray uLayers;  // 3 slices a layer: colour + relief, normal, ARM; then the noise
+layout(binding = 14) uniform sampler2DArray uLayers;  // 2 slices a layer: colour + relief, ARM; then the noise, the paint
+layout(binding = 23) uniform sampler2DArray uLayerNormals;  // a slice a layer
 uniform int  uHasLayers;
 uniform int  uLayerCount;
 uniform vec4 uLayerWhere[8];  // height from, to, soft; base share
@@ -30,7 +31,7 @@ struct LayerRead {
 // The rules' noise, read from the array's last slice (LayeredMaterial.cpp, NoisePicture): at q
 // cells of its slowest noise, rgb three unrelated sums of three octaves (as owFbm), a one octave
 // alone (as owNoise). One read in place of a dozen hashes.
-vec4 lyNoise(vec2 q) { return textureLod(uLayers, vec3(q * (1.0 / 32.0), float(uLayerCount * 3)), 0.0); }
+vec4 lyNoise(vec2 q) { return textureLod(uLayers, vec3(q * (1.0 / 32.0), float(uLayerCount * 2)), 0.0); }
 
 // A texture's normal (OpenGL convention) laid on a plane whose axes are t (u) and b (v), the
 // surface's normal n: whiteout blend, so the map's relief adds to the surface's own slope.
@@ -58,7 +59,7 @@ float lyHash8(ivec2 c, int seed) {
 // off (far off, where it would be finer than a pixel). Then the layer's colour wandering by ±8 %
 // over some 20 m, each layer its own way (world: p.xz).
 void lyFetch(int k, vec2 uv, vec2 gx, vec2 gy, vec2 world, bool normals, out vec4 colour, out vec3 tn, out vec3 arm) {
-    float base = float(k * 3);
+    float base = float(k * 2);
     vec2  st   = uv * kLyHex;
     vec2  sk   = vec2(st.x - 0.57735027 * st.y, 1.15470054 * st.y);
     vec2  b    = floor(sk), f = sk - b;
@@ -85,10 +86,10 @@ void lyFetch(int k, vec2 uv, vec2 gx, vec2 gy, vec2 world, bool normals, out vec
     arm    = vec3(0.0);
     for (int i = 0; i < 3; ++i) {
         if (W[i] < 0.001) continue;
-        arm += W[i] * textureGrad(uLayers, vec3(at[i], base + 2.0), turn[i] * gx, turn[i] * gy).rgb;
+        arm += W[i] * textureGrad(uLayers, vec3(at[i], base + 1.0), turn[i] * gx, turn[i] * gy).rgb;
         vec3 ni = vec3(0.0, 0.0, 1.0);
         if (normals) {
-            ni    = textureGrad(uLayers, vec3(at[i], base + 1.0), turn[i] * gx, turn[i] * gy).rgb * 2.0 - 1.0;
+            ni    = textureGrad(uLayerNormals, vec3(at[i], float(k)), turn[i] * gx, turn[i] * gy).rgb * 2.0 - 1.0;
             ni.xy = transpose(turn[i]) * ni.xy;  // (read turned: its slopes turned back)
         }
         n += W[i] * ni;
@@ -178,8 +179,8 @@ void layeredSurface(vec3 p, vec3 n, out vec3 normal, out vec3 base, out float ro
     {
         vec2 uv = (p.xz - uLayersPaint.xy) * uLayersPaint.zw;
         if (uLayersPaint.z > 0.0 && uv.x >= 0.0 && uv.y >= 0.0 && uv.x <= 1.0 && uv.y <= 1.0) {
-            paint = textureLod(uLayers, vec3(uv, float(uLayerCount * 3 + 1)), 0.0);
-            if (uLayersAll.z > 0.5) paint2 = textureLod(uLayers, vec3(uv, float(uLayerCount * 3 + 2)), 0.0);
+            paint = textureLod(uLayers, vec3(uv, float(uLayerCount * 2 + 1)), 0.0);
+            if (uLayersAll.z > 0.5) paint2 = textureLod(uLayers, vec3(uv, float(uLayerCount * 2 + 2)), 0.0);
         }
     }
     // The topmost layer that is all there: nothing under it is seen. (The shares worked out on

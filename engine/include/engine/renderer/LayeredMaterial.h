@@ -20,9 +20,9 @@
  *
  * No texture is seen to repeat: each is read twice, at two scales and turned, mixed by noise; a
  * layer can be projected three ways on steep faces (no stretching down a cliff). All layers live
- * in one texture array (three slices each, and a last one of the noise the rules read), so a
- * surface with any number of them (up to kMax) binds one texture. It is compressed (BC7, kept in the
- * BlockTextureCache) where the device reads that. `Debug` shows each layer's share in its own flat
+ * in two texture arrays: one of colours and ARM (two slices each, and a last one of the noise the
+ * rules read), compressed (BC7, kept in the BlockTextureCache) where the device reads that; and one
+ * of normals, kept exact. So a surface with any number of them (up to kMax) binds two. `Debug` shows each layer's share in its own flat
  * colour, to see the rules.
  */
 #include <cstdint>
@@ -95,7 +95,10 @@ class LayeredMaterial {
    public:
     static constexpr int kMax = 8;
 
-    // Loads every layer's textures into one array (3 slices a layer: colour + height, normal, ARM).
+    // Texture units, as layered.glsl binds them.
+    static constexpr int kUnit = 14, kNormalUnit = 23;
+
+    // Loads every layer's textures into two arrays (2 slices a layer: colour + height, ARM; the normals).
     // Null, with `error`, when nothing could be made (no layers, more than kMax).
     static std::shared_ptr<LayeredMaterial> Create(const LayeredMaterialDesc& desc, std::string* error = nullptr);
     ~LayeredMaterial();
@@ -104,12 +107,13 @@ class LayeredMaterial {
 
     const LayeredMaterialDesc& Desc() const { return desc_; }
     uint32_t                   Array() const { return array_; }
+    uint32_t                   Normals() const { return normals_; }
     int                        Count() const { return static_cast<int>(desc_.layers.size()); }
     // The rules can be changed after it is made (the textures cannot): they are sent each draw.
     LayeredMaterialDesc& Rules() { return desc_; }
 
-    // Binds the array to `unit` and sends the rules (SceneRenderer does, for a layered submission).
-    void Apply(Shader& shader, int unit, int debug) const;
+    // Binds the arrays and sends the rules (SceneRenderer does, for a layered submission).
+    void Apply(Shader& shader, int debug) const;
 
     // What the loading found missing or wrong (files not there), one line each.
     const std::vector<std::string>& Warnings() const { return warnings_; }
@@ -117,7 +121,7 @@ class LayeredMaterial {
    private:
     LayeredMaterial() = default;
     LayeredMaterialDesc      desc_;
-    uint32_t                 array_ = 0;
+    uint32_t                 array_ = 0, normals_ = 0;
     std::vector<std::string> warnings_;
     bool                     painted_ = false;   // the paint is the slice after the noise
     bool                     painted2_ = false;  // and paint2 the one after it

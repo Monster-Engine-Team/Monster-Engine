@@ -4094,10 +4094,10 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
             glActiveTexture(GL_TEXTURE22);
             glBindTexture(GL_TEXTURE_2D, detail);
         }
-        // A layered material's textures, all in one array (unit 14), and its rules.
+        // A layered material's textures, in two arrays, and its rules.
         const bool layered = layeredShader != nullptr;
         shader->setInt("uHasLayers", layered ? 1 : 0);
-        if (layered) submission.textureMaterial->Layers->Apply(*shader, 14, submission.textureMaterial->LayersDebug);
+        if (layered) submission.textureMaterial->Layers->Apply(*shader, submission.textureMaterial->LayersDebug);
         if (map != 0 || detail != 0 || layered) glActiveTexture(GL_TEXTURE0);
     }
 

@@ -221,8 +221,11 @@ int LevelCount(int size) {
     return levels;
 }
 
-bool FitsArray(const BlockPicture& p, int size) {
-    return p.format == BlockFormat::Bc7 && p.w == size && p.h == size && p.levels.size() == static_cast<size_t>(LevelCount(size));
+// Normals are kept as they are: ground's are too fine-grained for blocks, 3 to 7 degrees off in BC7.
+BlockFormat FormatOf(SliceKind kind) { return kind == SliceKind::Normal ? BlockFormat::None : BlockFormat::Bc7; }
+
+bool FitsArray(const BlockPicture& p, BlockFormat format, int size) {
+    return p.format == format && p.w == size && p.h == size && p.levels.size() == static_cast<size_t>(LevelCount(size));
 }
 
 BlockPicture MakeBlockSlice(const SliceSource& source, int size) {
@@ -233,23 +236,28 @@ BlockPicture MakeBlockSlice(const SliceSource& source, int size) {
         return without;
     }
     BlockPicture cached;
-    if (ReadBlockPicture(key, cached) && FitsArray(cached, size)) return cached;
+    if (ReadBlockPicture(key, cached) && FitsArray(cached, FormatOf(source.kind), size)) return cached;
     SliceTexels     slice = MakeSlice(source, size);
     const glm::vec4 note  = slice.note;
-    return MakeBlockPicture(key, BlockFormat::Bc7, MipLevels(std::move(slice.rgba), size, size), size, size, 4, note);
+    return MakeBlockPicture(key, MipLevels(std::move(slice.rgba), size, size), size, size, {.format = FormatOf(source.kind), .note = note});
 }
 
-// In the array's order: three a layer, the noise, the paint.
+// In the array's order: two a layer, the noise, the paint.
 std::vector<SliceSource> SliceSources(const LayeredMaterialDesc& desc, bool painted, bool painted2) {
     std::vector<SliceSource> sources;
     for (const MaterialLayerDesc& l : desc.layers) {
         sources.push_back({SliceKind::Colour, l.colour, l.height});
-        sources.push_back({SliceKind::Normal, l.normal});
         sources.push_back({SliceKind::Arm, l.arm});
     }
     sources.push_back({SliceKind::Noise});
     if (painted) sources.push_back({SliceKind::Paint, {}, {}, &desc.paint});
     if (painted2) sources.push_back({SliceKind::Paint, {}, {}, &desc.paint2});
+    return sources;
+}
+
+std::vector<SliceSource> NormalSources(const LayeredMaterialDesc& desc) {
+    std::vector<SliceSource> sources;
+    for (const MaterialLayerDesc& l : desc.layers) sources.push_back({SliceKind::Normal, l.normal});
     return sources;
 }
 
@@ -269,28 +277,28 @@ Slice Await(std::future<Slice>& job) {
 }
 
 // Both fill the bound array, all its levels, and give each slice's note.
-std::vector<glm::vec4> FillWithBlocks(const std::vector<SliceSource>& sources, int size) {
-    const GLenum           format = GlBlockFormat(BlockFormat::Bc7);
-    auto                   jobs   = StartSlices(&MakeBlockSlice, sources, size);
+std::vector<glm::vec4> Fill(std::vector<std::future<BlockPicture>>& jobs, BlockFormat blocks, int size) {
+    const bool             exact  = blocks == BlockFormat::None;
+    const GLenum           format = exact ? GL_RGBA8 : GlBlockFormat(blocks);
     std::vector<glm::vec4> notes;
-    glTexStorage3D(GL_TEXTURE_2D_ARRAY, LevelCount(size), format, size, size, static_cast<GLsizei>(sources.size()));
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, LevelCount(size), format, size, size, static_cast<GLsizei>(jobs.size()));
     for (size_t s = 0; s < jobs.size(); ++s) {
         const BlockPicture slice = Await(jobs[s]);
         notes.push_back(slice.note);
         SE_LOAD_SCOPE("layered material: gpu upload and mips");
         for (int l = 0; l < static_cast<int>(slice.levels.size()); ++l) {
             const int side = std::max(size >> l, 1);
-            glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, static_cast<GLint>(s), side, side, 1, format,
-                                      static_cast<GLsizei>(slice.levels[l].size), slice.levels[l].data);
+            if (exact) glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, static_cast<GLint>(s), side, side, 1, GL_RGBA, GL_UNSIGNED_BYTE, slice.levels[l].data);
+            else glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, static_cast<GLint>(s), side, side, 1, format,
+                                           static_cast<GLsizei>(slice.levels[l].size), slice.levels[l].data);
         }
     }
     return notes;
 }
 
-std::vector<glm::vec4> FillWithTexels(const std::vector<SliceSource>& sources, int size) {
-    auto                   jobs = StartSlices(&MakeSlice, sources, size);
+std::vector<glm::vec4> Fill(std::vector<std::future<SliceTexels>>& jobs, BlockFormat, int size) {
     std::vector<glm::vec4> notes;
-    glTexStorage3D(GL_TEXTURE_2D_ARRAY, LevelCount(size), GL_RGBA8, size, size, static_cast<GLsizei>(sources.size()));
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, LevelCount(size), GL_RGBA8, size, size, static_cast<GLsizei>(jobs.size()));
     for (size_t s = 0; s < jobs.size(); ++s) {
         const SliceTexels slice = Await(jobs[s]);
         notes.push_back(slice.note);
@@ -310,6 +318,32 @@ void SetSampling() {
     float maxAniso = 0.0f;
     glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &maxAniso);
     if (maxAniso > 1.0f) glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, std::min(maxAniso, 8.0f));
+}
+
+uint32_t NewArray() {
+    uint32_t id = 0;
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, id);
+    return id;
+}
+
+struct FilledArray {
+    uint32_t               id = 0;
+    std::vector<glm::vec4> notes;  // a slice each
+};
+
+// Both arrays, the images of both read at the same time.
+template <class Slice>
+std::array<FilledArray, 2> MakeArrays(Slice (*make)(const SliceSource&, int), const std::array<std::vector<SliceSource>, 2>& sources, int size) {
+    std::array<std::vector<std::future<Slice>>, 2> jobs = {StartSlices(make, sources[0], size), StartSlices(make, sources[1], size)};
+    std::array<FilledArray, 2>                     arrays;
+    for (size_t a = 0; a < 2; ++a) {
+        arrays[a].id    = NewArray();
+        arrays[a].notes = Fill(jobs[a], FormatOf(sources[a].front().kind), size);
+        SetSampling();
+    }
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    return arrays;
 }
 
 void WarnOfFile(const std::string& path, bool broken, const std::string& layer, std::vector<std::string>& warnings) {
@@ -342,34 +376,38 @@ std::shared_ptr<LayeredMaterial> LayeredMaterial::Create(const LayeredMaterialDe
     m->painted_        = desc.paint.size() == bytes && desc.paintRect.z > 0.0f && desc.paintRect.w > 0.0f;
     m->painted2_       = m->painted_ && desc.paint2.size() == bytes;
 
-    const std::vector<SliceSource> sources = SliceSources(m->desc_, m->painted_, m->painted2_);
-    const bool                     blocks  = BlockTexturesOn() && BlockSized(size, size);
-    glGenTextures(1, &m->array_);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, m->array_);
-    const std::vector<glm::vec4> notes = blocks ? FillWithBlocks(sources, size) : FillWithTexels(sources, size);
-    SetSampling();
-    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    const std::array<std::vector<SliceSource>, 2> sources = {SliceSources(m->desc_, m->painted_, m->painted2_), NormalSources(m->desc_)};
+    const bool                                    blocks  = BlockTexturesOn() && BlockSized(size, size);
+    const std::array<FilledArray, 2>              arrays  = blocks ? MakeArrays(&MakeBlockSlice, sources, size) : MakeArrays(&MakeSlice, sources, size);
+    m->array_   = arrays[0].id;
+    m->normals_ = arrays[1].id;
 
-    for (size_t s = 0; s < m->desc_.layers.size() * 3u; ++s) {
-        MaterialLayerDesc& layer  = m->desc_.layers[s / 3u];
-        const int          broken = static_cast<int>(notes[s].w);
-        WarnOfFile(sources[s].file, (broken & kFileBroken) != 0, layer.name, m->warnings_);
-        WarnOfFile(sources[s].height, (broken & kHeightBroken) != 0, layer.name, m->warnings_);
-        if (sources[s].kind == SliceKind::Colour) MatchAlbedo(layer, glm::vec3(notes[s]));
+    for (size_t k = 0; k < m->desc_.layers.size(); ++k) {
+        MaterialLayerDesc& layer = m->desc_.layers[k];
+        for (const auto& [a, s] : {std::pair<size_t, size_t>{0, k * 2}, {0, k * 2 + 1}, {1, k}}) {
+            const SliceSource& source = sources[a][s];
+            const int          broken = static_cast<int>(arrays[a].notes[s].w);
+            WarnOfFile(source.file, (broken & kFileBroken) != 0, layer.name, m->warnings_);
+            WarnOfFile(source.height, (broken & kHeightBroken) != 0, layer.name, m->warnings_);
+            if (source.kind == SliceKind::Colour) MatchAlbedo(layer, glm::vec3(arrays[a].notes[s]));
+        }
     }
     if (!desc.paint.empty() && !m->painted_) m->warnings_.push_back("paint: not size x size RGBA, or no rectangle: left out");
     if (!desc.paint2.empty() && !m->painted2_) m->warnings_.push_back("paint2: not size x size RGBA, or no paint: left out");
     for (const std::string& w : m->warnings_) SE_LOG_WARN("LayeredMaterial: {}", w);
-    SE_LOG_INFO("LayeredMaterial: {} layers, {} px, {} slices, {}", m->Count(), size, sources.size(), blocks ? "BC7" : "RGBA8");
+    SE_LOG_INFO("LayeredMaterial: {} layers, {} px, {} slices, {}", m->Count(), size, sources[0].size() + sources[1].size(), blocks ? "BC7" : "RGBA8");
     return m;
 }
 
 LayeredMaterial::~LayeredMaterial() {
     if (array_) glDeleteTextures(1, &array_);
+    if (normals_) glDeleteTextures(1, &normals_);
 }
 
-void LayeredMaterial::Apply(Shader& shader, int unit, int debug) const {
-    glActiveTexture(GL_TEXTURE0 + unit);
+void LayeredMaterial::Apply(Shader& shader, int debug) const {
+    glActiveTexture(GL_TEXTURE0 + kNormalUnit);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, normals_);
+    glActiveTexture(GL_TEXTURE0 + kUnit);
     glBindTexture(GL_TEXTURE_2D_ARRAY, array_);
     glm::vec4 where[kMax], slope[kMax], look[kMax], tint[kMax], paint[kMax];
     const int L = std::min(Count(), kMax);
