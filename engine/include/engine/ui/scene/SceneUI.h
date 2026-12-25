@@ -81,8 +81,8 @@ class SceneUI {
     ~SceneUI();
 
     // Where the game's picture is in the window, in pixels: an editor shows it in a panel. The
-    // whole window unless set.
-    void SetScreen(const Vector2& at, const Vector2& size);
+    // whole window unless set. `resolution`: the picture's own size, if it is shown at another.
+    void SetScreen(const Vector2& at, const Vector2& size, const Vector2& resolution = Vector2(0.0f));
 
     std::vector<UINode> Layout(Scene& scene, const Vector2& screen) const;
 

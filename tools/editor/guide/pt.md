@@ -10,7 +10,7 @@ next: Próximo:
 2. Escolha um modelo. **Empty** tem uma luz e um chão, **Third person** tem um personagem que anda, **Crowd** tem centenas deles.
 3. Dê um nome, escolha a pasta e clique em *Create and open*.
 
-O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctrl+P para rodar a cena. Esc para.
+O editor abre e compila o código do jogo. Clique em *Play*, no topo, ou use Ctrl+P para rodar a cena. Ctrl+P de novo para: o Esc é do jogo. *Free aspect*, à direita, escolhe o tamanho da tela: HD, Full HD, 4K...
 
 ## O que fica onde
 
@@ -48,7 +48,7 @@ A entidade marcada *Game camera* na **Hierarchy** é o que o jogador vê. Para p
 | Q W E R | Selecionar, mover, girar, escalar |
 | Ctrl+Z, Ctrl+Y | Desfazer, refazer |
 | Ctrl+D, Del | Duplicar, apagar |
-| Ctrl+P, Esc | Rodar, parar |
+| Ctrl+P | Rodar, parar |
 | Ctrl+B | Compilar o código do jogo |
 | F1 | Este guia |
 

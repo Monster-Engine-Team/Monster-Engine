@@ -45,6 +45,7 @@ struct Editor {
     std::filesystem::path graph;  // the animation graph in the Animation panel
 
     se::Vector2 uiScreen{1920.0f, 1080.0f};  // the player's, in the UI panel
+    se::Vector2 screen{0.0f, 0.0f};          // the viewport's; 0: as large as the panel
 
     // Opens a scene, asking about unsaved changes first.
     std::function<void(const std::filesystem::path&)> openScene;

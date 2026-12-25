@@ -512,6 +512,7 @@ bool UINode::Contains(const glm::vec2& pixel) const {
 
 struct SceneUI::State {
     vec2   at{0.0f}, size{0.0f};  // no size: the whole window
+    vec2   shown{0.0f};           // the size it has in the window
     bool   over = false;
     Entity hovered, pressed, focused;
 
@@ -587,8 +588,10 @@ struct SceneUI::State {
 SceneUI::SceneUI() : state_(std::make_unique<State>()) {}
 SceneUI::~SceneUI() = default;
 
-void SceneUI::SetScreen(const Vector2& at, const Vector2& size) {
-    state_->at = at, state_->size = size;
+void SceneUI::SetScreen(const Vector2& at, const Vector2& size, const Vector2& resolution) {
+    const vec2 own(resolution);
+    state_->at = at, state_->size = own.x > 0.0f && own.y > 0.0f ? own : vec2(size);
+    state_->shown = size;
 }
 
 std::vector<UINode> SceneUI::Layout(Scene& scene, const Vector2& screen) const {
@@ -781,7 +784,8 @@ void SceneUI::Update(Scene& scene, float dt) {
     if (s.focused.IsValid() && !find(s.focused)) s.focused = {};
 
     const bool free  = !input.IsInputSuppressed() && input.GetCursorMode() == CursorMode::Normal;
-    const vec2 mouse = vec2(input.GetMousePosition()) - s.at;
+    const vec2 zoom  = s.size.x > 0.0f ? s.size / glm::max(s.shown, vec2(1.0f)) : vec2(1.0f);
+    const vec2 mouse = (vec2(input.GetMousePosition()) - s.at) * zoom;
     int        hit   = -1;
     for (int i = static_cast<int>(nodes.size()) - 1; free && hit < 0 && i >= 0; --i) {
         const auto& node  = nodes[static_cast<size_t>(i)];
