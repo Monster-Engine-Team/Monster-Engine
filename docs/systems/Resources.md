@@ -27,6 +27,8 @@ auto albedo = se::TextureManager::Load("assets/textures/brick_albedo.png");
 
 Decoded on worker threads: `Load` returns at once, the picture reaches the GPU on first use. `SE_TEXTURE_ASYNC=0` loads in place.
 
+Compressed to BC7 the first time a file is read, then taken from the disk cache (a quarter of the memory). BC4 for one channel, BC5 for two. Textures under 64 texels a side, or with a side that is not a multiple of 4, stay as they are. `SE_TEXTURE_BC=0` turns it off; `TextureUse::Exact` keeps one texture as it is, `TextureUse::NormalXY` packs a normal map in BC5 for a shader that works out z.
+
 ## Primitives and default material
 
 ```cpp
