@@ -1,6 +1,8 @@
 # Editor and hub
 
-`monster_hub` lists your projects and makes new ones. `monster_editor` opens one.
+`monster_hub` lists your projects and makes new ones. `monster_editor` opens one. Step by step: [Your first game](FirstGame.md).
+
+![The editor with the player selected](images/editor.jpg)
 
 ## Start
 
@@ -21,6 +23,8 @@ powershell -ExecutionPolicy Bypass -File scripts\create_shortcut.ps1 -Build
 In a static build both run, but the editor does not load game code.
 
 ## Hub
+
+![The hub's New project page](images/hub-new-project.png)
 
 - **New project**: pick a template (Empty, Third person, Crowd), a name and a location. The editor opens and compiles the game code.
 - **Getting started**: the guide, in English or Portuguese. The editor has it too, in *Help > Getting started* (F1).
@@ -49,6 +53,8 @@ Drag a tab to move a panel, out of the window too: it gets a window of its own, 
 ## Assets
 
 The Content Browser shows what is in a file, and a folder shows the first files in it. Click a file to see more in the Inspector:
+
+![A model in the Content Browser, and its preview in the Inspector](images/content-browser.jpg)
 
 | File | Picture | In the Inspector |
 |------|---------|------------------|
@@ -102,6 +108,8 @@ An entity with a `Camera` component: the first active one, tagged *Game camera* 
 A `PlayerController` moves that camera behind its pawn, with the lens it has. *No camera* above the viewport means that the game has nothing to look through; click it to add one.
 
 ## Play
+
+![The game playing in the Viewport](images/editor-play.jpg)
 
 Play runs a copy of the scene: physics, components, the scene's camera. **Stop throws the copy away**, so changes made while playing are lost. Pause holds it, the button beside it goes one frame on.
 

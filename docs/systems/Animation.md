@@ -102,6 +102,8 @@ Updated every frame after animation.
 
 A graph (`.animgraph`) says which clips play, how they mix, and when one gives way to another. The game only sets its parameters. It is made in the [editor](../Editor.md):
 
+![An animation graph: a blend space and a state machine meet in a layer](../images/animation-graph.png)
+
 1. In the Content Browser, right-click in a folder of `assets/` and choose *New animation graph*. Double-click it.
 2. Choose the model in *Shown on*, or drop a clip on the graph.
 3. Add nodes with the right button. Drag from the right side of a node to where its pose goes. What reaches the *Output* is what the figure does.
@@ -116,15 +118,19 @@ A graph (`.animgraph`) says which clips play, how they mix, and when one gives w
 | State machine | One clip at a time. Double-click it to see the states |
 | Layer | A pose over another, from a bone down: wave while walking |
 
+![A state machine: Idle, Walk, and Attack from any state](../images/animation-states.png)
+
 In a state machine, drag from the right side of a state to another to make a transition. Click its arrow to say when it is followed: a parameter, and *After the clip*. *Any state* starts the ones that may happen at any moment, such as a hit.
 
 A transition takes a switch, a number above or below a value, or a trigger. A trigger is off again once a transition followed it.
 
 Three common ones:
 
-- **Walk to run by speed**: a *Blend space 1D* by a number, with *Ends* 0 and the top speed. Drop each clip on its line, at the speed it is made for. A click on the line plays that value.
+- **Walk to run by speed**: a *Blend space 1D* by a number, with *Ends* 0 and the top speed. Drop each clip on its line, at the speed it is made for. A click on the line plays that value (picture below).
 - **An attack, once**: a state with *Repeats* off, a transition to it from *Any state* on a trigger, and one back as it comes, at the end of the clip.
 - **Wave while walking**: a *Layer* with the walk first and the wave second, *From the bone* the spine.
+
+![A blend space with idle, walk and sprint on its line](../images/animation-blend-space.png)
 
 In code:
 

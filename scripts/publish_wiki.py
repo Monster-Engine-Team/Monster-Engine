@@ -7,6 +7,7 @@ docs/ stays the source; the wiki is rebuilt from it on every run:
     name is used twice (ecs/Overview.md -> ECS-Overview): the wiki has one flat namespace;
   - links between pages are rewritten to page names, links to other repository files
     point at the file on GitHub;
+  - pictures inside docs/ that a page shows are copied to the wiki;
   - _Sidebar.md lists the pages by folder, _Footer.md says where to edit.
 docs/planning/ (plans, todo lists), docs/notes/ (studies, reports) and docs/adr/ are left out.
 
@@ -19,6 +20,7 @@ import argparse
 import os
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
 
@@ -32,7 +34,7 @@ FOLDER_TITLES = {
     "systems": "Systems",
 }
 # Top-level pages listed first in the sidebar, in this order; the rest follow by name.
-FIRST = ["GettingStarted.md", "Architecture.md"]
+FIRST = ["GettingStarted.md", "FirstGame.md", "Editor.md", "Architecture.md"]
 # Inline links [text](target) and images ![alt](target); the target has no spaces or brackets.
 LINK = re.compile(r"(!?\[[^\]]*\]\()([^)\s]+)(\))")
 FENCE = re.compile(r"^\s*(```|~~~)")
@@ -78,7 +80,7 @@ def page_names(pages):
     return names
 
 
-def rewrite(text, page, names, repo_root, docs_rel, broken):
+def rewrite(text, page, names, repo_root, docs_rel, broken, pictures):
     out, in_fence = [], False
     for line in text.split("\n"):
         if FENCE.match(line):
@@ -91,12 +93,12 @@ def rewrite(text, page, names, repo_root, docs_rel, broken):
         # Leave inline code alone: split on backticks, rewrite the even parts only.
         parts = line.split("`")
         for i in range(0, len(parts), 2):
-            parts[i] = LINK.sub(lambda m: fix(m, page, names, repo_root, docs_rel, broken), parts[i])
+            parts[i] = LINK.sub(lambda m: fix(m, page, names, repo_root, docs_rel, broken, pictures), parts[i])
         out.append("`".join(parts))
     return "\n".join(out)
 
 
-def fix(m, page, names, repo_root, docs_rel, broken):
+def fix(m, page, names, repo_root, docs_rel, broken, pictures):
     head, target, tail = m.groups()
     if re.match(r"^[a-z]+:", target) or target.startswith("#"):
         return m.group(0)
@@ -107,6 +109,10 @@ def fix(m, page, names, repo_root, docs_rel, broken):
         return f"{head}{names[resolved]}{anchor}{tail}"
     in_repo = posixpath.normpath(posixpath.join(docs_rel, resolved))
     if not in_repo.startswith("..") and os.path.exists(os.path.join(repo_root, in_repo)):
+        if head.startswith("!") and not resolved.startswith(".."):
+            # A whole address: the one of Home has no folder for a relative link to start from.
+            pictures.add(resolved)
+            return f"{head}{REPO_URL}/wiki/{resolved}{tail}"
         kind = "raw" if head.startswith("!") else "blob"
         url = f"{REPO_URL}/{kind}/{BRANCH}/{in_repo}"
         return f"{head}{url}{anchor}{tail}"
@@ -163,8 +169,9 @@ def main():
     for f in os.listdir(out):
         if f.endswith(".md"):
             os.remove(os.path.join(out, f))
+    shutil.rmtree(os.path.join(out, "images"), ignore_errors=True)
 
-    broken, titles = [], {}
+    broken, titles, pictures = [], {}, set()
     for p in pages:
         with open(os.path.join(docs, p), encoding="utf-8") as fh:
             text = fh.read()
@@ -172,16 +179,20 @@ def main():
         # GitHub shows the page name as the title: drop a first heading that only repeats it.
         if titles[p] and same_title(titles[p], names[p]):
             text = text.split("\n", 1)[1].lstrip("\r\n") if "\n" in text else ""
-        text = rewrite(text, p, names, repo_root, "docs", broken)
+        text = rewrite(text, p, names, repo_root, "docs", broken, pictures)
         with open(os.path.join(out, names[p] + ".md"), "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
+    for picture in pictures:
+        target = os.path.join(out, picture)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(os.path.join(docs, picture), target)
     with open(os.path.join(out, "_Sidebar.md"), "w", encoding="utf-8", newline="") as fh:
         fh.write(sidebar(pages, names, titles))
     with open(os.path.join(out, "_Footer.md"), "w", encoding="utf-8", newline="") as fh:
         fh.write(f"Generated from [`docs/`]({REPO_URL}/tree/{BRANCH}/docs) at {commit}. "
                  f"Edit the files there; changes made here are overwritten.\n")
 
-    print(f"{len(pages)} pages written to {out}")
+    print(f"{len(pages)} pages and {len(pictures)} pictures written to {out}")
     for page, target in broken:
         print(f"  broken link in {page}: {target}")
 

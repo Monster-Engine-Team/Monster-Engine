@@ -1,6 +1,6 @@
 # Getting Started
 
-This page builds the engine. To make a game in the editor, open *Getting started* in the hub, or press F1 in the [editor](Editor.md).
+This page builds the engine. To make a game in the editor, open *Getting started* in the hub, or press F1 in the [editor](Editor.md). With pictures: [Your first game](FirstGame.md).
 
 ## Need
 

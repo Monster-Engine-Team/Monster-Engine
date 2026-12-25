@@ -45,6 +45,8 @@ SE_GAME_EDITOR(editor) {
 }
 ```
 
+![The window Row of boxes in the editor, and the boxes it made](images/editor-extension.jpg)
+
 One `SE_GAME_EDITOR` in the whole project.
 
 ## Menu entries

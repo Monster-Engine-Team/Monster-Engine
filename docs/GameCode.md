@@ -46,6 +46,10 @@ monster_game(MyGame ${SOURCES})
 
 The name is the project's. In the editor: *Compile game code* (Ctrl+B). Errors go to the Console, and the code that was loaded stays.
 
+In the Inspector, *Game code* marks what comes from it:
+
+![A component of the game in the Inspector](images/inspector-game-code.png)
+
 ## Write it in VS Code
 
 Double-click a *Game code* component in the Inspector: its class opens. *Tools > Open the code project* opens the whole project, a double-click in the Content Browser one file.

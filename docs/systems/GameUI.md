@@ -4,6 +4,8 @@ Menus and HUDs made of entities, saved in the scene. Build them with the mouse i
 
 ## In the editor
 
+![A menu with a title and two buttons in the UI panel](../images/ui-panel.png)
+
 1. Open the **UI** tab, beside the Viewport. *Add > Button*: a canvas is made with it.
 2. Drag it. The handles resize, the knob turns. The size of the player's screen is in the corner.
 3. *Anchors*, in the Inspector, hold it to a side or a corner of its parent, or stretch it.
