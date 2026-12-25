@@ -1,5 +1,6 @@
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/TemporalResolve.h"
+#include "engine/renderer/LampShadowFade.h"
 #include "engine/renderer/gi/FogGiVolume.h"
 #include "engine/renderer/gi/SplitCascades.h"
 #include "engine/renderer/gi/WorldCascades.h"
@@ -340,6 +341,9 @@ int SceneRenderer::ChooseLampShadows(const std::vector<PointLightData>& lights, 
     const Vector3 eye = Vector3(glm::inverse(view)[3]);
     // Pixels per metre at a metre off (Unreal's ScreenScale: half the picture over the projection's scale).
     const float screenScale = std::max(0.5f * static_cast<float>(width) * std::abs(projection[0][0]), 0.5f * static_cast<float>(height) * std::abs(projection[1][1]));
+    // SE_SHADOW_FADE=1: LampShadowFade.h's size and fade in place of the ones here.
+    const bool        ownFade = LampShadowFade::Wanted();
+    constexpr float   kFinestAsked = 1.0e6f;  // texels: over any map there is, so that near lamps still sort by size
     std::vector<LampShadowPick> all;
     for (size_t i = 0; i < lights.size() && i < static_cast<size_t>(kMaxPointLights); ++i) {
         const PointLightData& l    = lights[i];
@@ -360,6 +364,11 @@ int SceneRenderer::ChooseLampShadows(const std::vector<PointLightData>& lights, 
         p.light      = static_cast<int>(i);
         p.resolution = screenScale * radius / std::max(glm::length(middle - eye), 1.0f) * (spot ? kShadowTexelsPerPixelSpot : kShadowTexelsPerPixelPoint);
         p.fade       = ShadowFadeAlpha(p.resolution);
+        if (ownFade) {
+            p.resolution = LampShadowTexels({.eye = eye, .lamp = l.Position, .reach = l.Range, .focalPixels = 0.5f * static_cast<float>(height) * std::abs(projection[1][1]),
+                                             .most = kFinestAsked, .axis = dir, .cosHalfAngle = spot ? l.ConeCos : -1.0f});
+            p.fade       = LampShadowFade::Share(p.resolution);
+        }
         if (p.fade > 0.0f) all.push_back(p);
     }
     std::stable_sort(all.begin(), all.end(), [](const LampShadowPick& a, const LampShadowPick& b) { return a.resolution > b.resolution; });
