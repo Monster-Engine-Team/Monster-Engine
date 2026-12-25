@@ -2,6 +2,7 @@
 
 #include <glad/glad.h>
 
+#include <algorithm>
 #include <cstring>
 
 namespace se {
@@ -16,21 +17,18 @@ void GpuMarks::Frame() {
         GLint ready = 0;
         glGetQueryObjectiv(queries_[slot][n], GL_QUERY_RESULT_AVAILABLE, &ready);
         if (ready) {
-            ++read_;
             GLuint64 at[kMax + 1] = {};
             for (int i = 0; i <= n; ++i) glGetQueryObjectui64v(queries_[slot][i], GL_QUERY_RESULT, &at[i]);
             // (Each name once a frame: its stretches added up.)
-            std::vector<int> seen;
+            for (Kept& k : kept_) k.Ms[read_ % kFramesKept] = 0.0f;
             for (int i = 0; i < n; ++i) {
                 const double ms = at[i + 1] > at[i] ? static_cast<double>(at[i + 1] - at[i]) * 1e-6 : 0.0;
                 size_t       k  = 0;
-                while (k < means_.size() && means_[k].Name != names_[slot][i]) ++k;
-                if (k == means_.size()) means_.push_back({names_[slot][i], 0.0, 0});
-                means_[k].Ms += ms;
-                bool first = true;
-                for (int s : seen) first = first && s != static_cast<int>(k);
-                if (first) ++means_[k].Frames, seen.push_back(static_cast<int>(k));
+                while (k < kept_.size() && kept_[k].Name != names_[slot][i]) ++k;
+                if (k == kept_.size()) kept_.push_back({names_[slot][i], std::vector<float>(kFramesKept, 0.0f)});
+                kept_[k].Ms[read_ % kFramesKept] += static_cast<float>(ms);
             }
+            ++read_;
         }
     }
     count_[slot] = 0;
@@ -47,12 +45,17 @@ void GpuMarks::Mark(const char* name) {
 }
 
 std::vector<GpuMarks::Mean> GpuMarks::Means() const {
-    std::vector<Mean> out = means_;
-    for (Mean& m : out) m.Ms = read_ > 0 ? m.Ms / read_ : 0.0;
+    std::vector<Mean> out;
+    const int         frames = std::min(read_, kFramesKept);
+    for (const Kept& k : kept_) {
+        Mean m{k.Name, 0.0, 0};
+        for (int i = 0; i < frames; ++i) m.Ms += k.Ms[i] / frames, m.Frames += k.Ms[i] > 0.0f ? 1 : 0;
+        out.push_back(m);
+    }
     return out;
 }
 
-void GpuMarks::Reset() { means_.clear(), read_ = 0; }
+void GpuMarks::Reset() { kept_.clear(), read_ = 0; }
 
 void GpuMarks::Release() {
     if (queries_[0][0]) glDeleteQueries(kLate * (kMax + 1), &queries_[0][0]);
