@@ -79,6 +79,7 @@ struct VoxelLightingConfig {
     int   FillForget     = 5;     // and for so many nothing of the last bounce is kept
     int   HurryEvery     = 1;     // updates between two turns of a block in reach
     int   HurryBudget    = 16384;  // most sides of blocks of 2 voxels an update this way; of blocks of 4 lit an eighth
+    int   HurryBudgetCarried = 4096;  // the same where all that changes is lamps carried about: their trail is no longer for it, a door's is
     int   HurryBounces   = 4;     // bounces in one update while the change is fresh
     int   HurryBouncesSteady = 1;  // the same where it goes on changing
     // The histories after the voxels keep half the frames since a change nearby, and at least so many: none of the old light
@@ -112,6 +113,7 @@ class VoxelLighting {
         glm::mat4 World{1.0f};
         glm::vec3 Albedo{0.5f}, Glow{0.0f};
         glm::vec4 Sphere{0.0f, 0.0f, 0.0f, -1.0f};
+        uint64_t  Id = 0;  // the same for as long as its place, colour and glow are
     };
     // What moves and is as big as a door, or glows, where it is now: rays meet it as a box (Box: from a cube
     // of -1 to 1 to the world), for it is not in the voxels. Moved: it has since the last frame. For
@@ -249,7 +251,8 @@ class VoxelLighting {
     struct Box {
         glm::vec3 lo, hi;
     };
-    void Fill(ClusterRenderer& clusters, int level, const Box* part = nullptr);  // part: only what is in it
+    void FillPart(ClusterRenderer& clusters, int level, const Box& part);
+    bool RefreshPlain();
     // The voxels from `from` to before `to` (dark: other places than before, whose light goes too).
     void FillVoxels(ClusterRenderer& clusters, int level, const glm::ivec3& from, const glm::ivec3& to, bool dark);
     void FillPlain(int level, const Box& of, const glm::ivec3& from, const glm::ivec3& to);
@@ -301,7 +304,8 @@ class VoxelLighting {
     // The lamps that changed in the last HurryFor updates, each with the updates left to it.
     struct Hurried {
         Lamp lamp;
-        int  left = 0;
+        int  left    = 0;
+        bool carried = false;  // a lamp that moves, neither switched nor gone
     };
     std::vector<Hurried> hurried_;
     std::vector<Lamp>    rushed_;  // the lamps rushed for, as they were then (their light before the exposure)
@@ -320,7 +324,7 @@ class VoxelLighting {
     // A rush round each lamp that was switched, or that has gone, turned or changed its light by more than a sway since the
     // last: the torch of one who stands still kept the rush on for good. sent: the lamps as they are from `come` on, as they were from `gone`.
     void                 HurryLamps(const std::vector<Lamp>& sent, size_t come, size_t gone);
-    void                 Hurry(const glm::vec3& at, float reach);  // what is in reach of `at` first, for HurryFor updates
+    void                 Hurry(const glm::vec3& at, float reach, bool carried = false);  // what is in reach of `at` first, for HurryFor updates
     int                  HurryLevel() const;  // the finest level the last of them is in, -1: none
     // pass 0: the rays of a level's blocks; 1: those that were not in it when its lowest voxel was wasFirst begin anew
     void RunBounce(int level, int pass, const glm::ivec3& wasFirst);
@@ -360,6 +364,7 @@ class VoxelLighting {
     std::shared_ptr<ComputeShader> clear_, voxelize_, voxelizePlain_, shade_, lightSelect_, down_, mean_, select_, bounce_, distance_, mixed_;
     const std::vector<PlainMesh>*  plain_ = nullptr;
     uint64_t                       plainWanted_ = 0, plainSignature_ = 0;
+    std::unordered_map<uint64_t, glm::vec4> plainIn_;  // the plain meshes in the voxels: their Id, the sphere round each
     int                            plainAge_ = 1000;  // updates since the levels were filled again for the plain meshes
     size_t                         lastPlain_ = 0;
     uint32_t                       meanBuf_ = 0;
