@@ -1,5 +1,6 @@
 #include "engine/animation/SkinnedModelManager.h"
 
+#include <cstdlib>
 #include <filesystem>
 
 #include "engine/animation/SkinnedMesh.h"
@@ -12,6 +13,19 @@
 #include "engine/resources/TextureManager.h"
 
 namespace se {
+
+struct SkinnedUses {
+    TextureUse maps, normals;
+};
+
+// A figure is looked at from closer than anything else: its textures stay exact unless SE_TEXTURE_BC_SKINNED asks.
+static SkinnedUses ReadSkinnedUses() {
+    const char*       v     = std::getenv("SE_TEXTURE_BC_SKINNED");
+    const std::string asked = v ? v : "";
+    if (asked == "1") return {TextureUse::Fine, TextureUse::NormalXY};
+    if (asked == "maps") return {TextureUse::Fine, TextureUse::Exact};
+    return {TextureUse::Exact, TextureUse::Exact};
+}
 
 std::unordered_map<std::string, std::shared_ptr<SkinnedModel>> SkinnedModelManager::cache_;
 bool SkinnedModelManager::initialized_ = false;
@@ -101,27 +115,30 @@ std::shared_ptr<SkinnedModel> SkinnedModelManager::CreateFromData(std::shared_pt
         if (matIndex >= 0 && matIndex < static_cast<int>(data->Materials.size())) {
             const MaterialData& matData = data->Materials[matIndex];
             auto material = std::make_shared<TextureMaterial>();
+            static const SkinnedUses uses = ReadSkinnedUses();
+            const TextureUse         use  = uses.maps;
             
             if (!matData.DiffuseTexturePath.empty()) {
-                material->Albedo = TextureManager::Load(matData.DiffuseTexturePath, TextureUse::Exact);
+                material->Albedo = TextureManager::Load(matData.DiffuseTexturePath, use);
             }
             if (!matData.NormalTexturePath.empty()) {
-                material->Normal = TextureManager::Load(matData.NormalTexturePath, TextureUse::Exact);
+                material->Normal = TextureManager::Load(matData.NormalTexturePath, uses.normals);
+                if (material->Normal && material->Normal->HoldsXYOnly()) material->NormalFormat = 1;
             }
             if (!matData.SpecularTexturePath.empty()) {
-                material->Specular = TextureManager::Load(matData.SpecularTexturePath, TextureUse::Exact);
+                material->Specular = TextureManager::Load(matData.SpecularTexturePath, use);
             }
             if (!matData.AOTexturePath.empty()) {
-                material->AO = TextureManager::Load(matData.AOTexturePath, TextureUse::Exact);
+                material->AO = TextureManager::Load(matData.AOTexturePath, use);
             }
             if (!matData.RoughnessTexturePath.empty()) {
-                material->Roughness = TextureManager::Load(matData.RoughnessTexturePath, TextureUse::Exact);
+                material->Roughness = TextureManager::Load(matData.RoughnessTexturePath, use);
             }
             if (!matData.MetallicTexturePath.empty()) {
-                material->Metallic = TextureManager::Load(matData.MetallicTexturePath, TextureUse::Exact);
+                material->Metallic = TextureManager::Load(matData.MetallicTexturePath, use);
             }
             if (!matData.EmissiveTexturePath.empty()) {
-                material->Emissive = TextureManager::Load(matData.EmissiveTexturePath, TextureUse::Exact);
+                material->Emissive = TextureManager::Load(matData.EmissiveTexturePath, use);
             }
             
             material->BaseColor = matData.DiffuseColor;

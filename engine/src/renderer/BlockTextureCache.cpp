@@ -135,12 +135,12 @@ bool ReadBlockPicture(uint64_t key, BlockPicture& out) {
 BlockPicture MakeBlockPicture(uint64_t key, const std::vector<std::vector<uint8_t>>& levels, int w, int h, const BlockWish& wish) {
     SE_LOAD_SCOPE("texture: compress (first time)");
     std::vector<std::vector<uint8_t>> blocks;
-    if (wish.format != BlockFormat::None) blocks.push_back(EncodeBlocks(wish.format, levels[0].data(), w, h));
+    if (wish.format != BlockFormat::None) blocks.push_back(EncodeBlocks(wish.format, levels[0].data(), w, h, wish.effort));
     const bool  exact = blocks.empty() || (wish.floor > 0.0 && BlockPsnr(wish, blocks[0], levels[0], w, h) < wish.floor);
     EntryHeader e;
     e.format = exact ? BlockFormat::None : wish.format;
     e.w = w, e.h = h, e.channels = wish.channels, e.levels = static_cast<int32_t>(levels.size()), e.note = wish.note;
-    for (int l = 1; l < e.levels && !exact; ++l) blocks.push_back(EncodeBlocks(wish.format, levels[l].data(), LevelSide(w, l), LevelSide(h, l)));
+    for (int l = 1; l < e.levels && !exact; ++l) blocks.push_back(EncodeBlocks(wish.format, levels[l].data(), LevelSide(w, l), LevelSide(h, l), wish.effort));
     BlobWriter entry;
     entry.Pod(e);
     for (const std::vector<uint8_t>& level : exact ? levels : blocks) entry.Bytes(level.data(), level.size());

@@ -33,6 +33,7 @@ in float f_SpecularStrenght;
 // PBR Texture Uniforms
 uniform sampler2D uAlbedoMap;
 uniform sampler2D uNormalMap;
+uniform int uNormalFormat;  // 1: the map holds x and y alone, z is worked out
 uniform sampler2D uMetallicMap;
 uniform sampler2D uRoughnessMap;
 uniform sampler2D uAOMap;
@@ -165,6 +166,7 @@ void main() {
         mat3 TBN = mat3(tangent, bitangent, normal);
         
         vec3 normalMapValue = texture(uNormalMap, v_TexCoord).rgb * 2.0 - 1.0;
+        if ((uNormalFormat & 1) != 0) normalMapValue.z = sqrt(max(1.0 - dot(normalMapValue.xy, normalMapValue.xy), 0.0));
         normalMapValue.xy *= uNormalScale > 0.0 ? uNormalScale : 1.0;
         normal = normalize(TBN * normalMapValue);
     }

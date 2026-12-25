@@ -24,6 +24,7 @@ enum class TextureType {
 enum class TextureUse {
     Colour,    // by its channels: BC4 for one, BC5 for two, BC7 for more
     NormalXY,  // a normal map whose shader reads x and y alone and works z out: BC5
+    Fine,      // as Colour, with the encoder's best effort: what is looked at from close by
     Exact,     // never compressed
 };
 
@@ -87,6 +88,8 @@ class Texture {
     int GetWidth() const { return width_; }
     int GetHeight() const { return height_; }
     int GetChannels() const { return channels_; }
+    // A normal map kept as x and y alone: the shader works z out (uNormalFormat 1).
+    bool HoldsXYOnly() const { return xyOnly_; }
     bool IsValid() const { return id_ != 0 || pending_; }
     bool IsPending() const { return pending_ != nullptr; }
 
@@ -123,6 +126,7 @@ class Texture {
     int width_ = 0;
     int height_ = 0;
     int channels_ = 0;
+    bool xyOnly_ = false;
     mutable Held memory_;
 };
 

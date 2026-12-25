@@ -885,7 +885,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
                 // Set texture presence flags
                 shader->setInt("uHasAlbedo", hasAlbedo);
                 shader->setInt("uHasNormal", hasNormal);
-                shader->setInt("uNormalFormat", 0);
+                shader->setInt("uNormalFormat", hasNormal ? texMat->NormalFormat : 0);
                 shader->setInt("uHasSpecular", hasSpecular);
                 shader->setInt("uHasAO", hasAO);
                 shader->setInt("uHasRoughness", hasRoughness);

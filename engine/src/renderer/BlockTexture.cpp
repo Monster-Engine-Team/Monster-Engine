@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstring>
 
+#include <glm.hpp>
+
 #include "Bc7Codec.h"
 
 namespace se {
@@ -102,11 +104,11 @@ void DecodeBc4(const uint8_t* in, uint8_t* texels) {
 
 size_t BytesABlock(BlockFormat format) { return format == BlockFormat::Bc4 ? 8 : 16; }
 
-void EncodeBlock(BlockFormat format, const Block& b, uint8_t* out) {
+void EncodeBlock(BlockFormat format, const Block& b, uint8_t* out, BlockEffort effort) {
     switch (format) {
         case BlockFormat::Bc4: EncodeBc4(b.rgba, out); break;
         case BlockFormat::Bc5: EncodeBc4(b.rgba, out), EncodeBc4(b.rgba + 1, out + 8); break;
-        case BlockFormat::Bc7: EncodeBc7(b.rgba, out); break;
+        case BlockFormat::Bc7: EncodeBc7(b.rgba, out, effort == BlockEffort::Best); break;
         case BlockFormat::None: break;
     }
 }
@@ -176,12 +178,12 @@ size_t BlockBytes(BlockFormat format, int w, int h) {
     return static_cast<size_t>((w + 3) / 4) * static_cast<size_t>((h + 3) / 4) * BytesABlock(format);
 }
 
-std::vector<uint8_t> EncodeBlocks(BlockFormat format, const uint8_t* rgba, int w, int h) {
+std::vector<uint8_t> EncodeBlocks(BlockFormat format, const uint8_t* rgba, int w, int h, BlockEffort effort) {
     std::vector<uint8_t> out(BlockBytes(format, w, h));
     uint8_t*             to = out.data();
     if (out.empty()) return out;
     for (int by = 0; by < (h + 3) / 4; ++by)
-        for (int bx = 0; bx < (w + 3) / 4; ++bx, to += BytesABlock(format)) EncodeBlock(format, ReadBlock(rgba, w, h, bx, by), to);
+        for (int bx = 0; bx < (w + 3) / 4; ++bx, to += BytesABlock(format)) EncodeBlock(format, ReadBlock(rgba, w, h, bx, by), to, effort);
     return out;
 }
 
@@ -209,6 +211,18 @@ std::vector<std::vector<uint8_t>> MipLevels(std::vector<uint8_t> rgba, int w, in
         w = std::max(w / 2, 1), h = std::max(h / 2, 1);
     }
     return levels;
+}
+
+void MakeNormalsUnit(std::vector<std::vector<uint8_t>>& levels) {
+    for (size_t l = 1; l < levels.size(); ++l) {
+        for (size_t i = 0; i < levels[l].size(); i += 4) {
+            uint8_t*        texel  = &levels[l][i];
+            const glm::vec3 normal = glm::vec3(texel[0], texel[1], texel[2]) / 127.5f - 1.0f;
+            const float     length = glm::length(normal);
+            if (length < 1e-3f) continue;
+            for (int c = 0; c < 3; ++c) texel[c] = static_cast<uint8_t>(std::lround((normal[c] / length + 1.0f) * 127.5f));
+        }
+    }
 }
 
 }  // namespace se

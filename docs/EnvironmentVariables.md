@@ -80,4 +80,5 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_CACHE` | on | `0`/`off`: no disk cache. `refresh`: rebuild all |
 | `SE_CACHE_DIR` | `cache/derived` | folder |
 | `SE_TEXTURE_BC` | on | `0`: PNG, JPG and TGA textures stay uncompressed |
+| `SE_TEXTURE_BC_SKINNED` | off | skinned models' textures compressed too, with the encoder's best effort. `1`: normal maps as BC5, z worked out in the shader; `maps`: normal maps left exact |
 | `SE_CONSOLE_OPEN` | off | `1`: console open at start |

@@ -60,6 +60,7 @@ struct BlockWish {
     int         channels = 4;
     glm::vec4   note{0.0f};
     double      floor = 0.0;  // dB: a finest level that comes out under it leaves the picture uncompressed; 0: never
+    BlockEffort effort = BlockEffort::Quick;
 };
 
 // Compresses the levels (RGBA8, bottom row first, finest first) and keeps them in the cache.

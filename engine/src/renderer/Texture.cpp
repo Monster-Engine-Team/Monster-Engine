@@ -476,14 +476,16 @@ struct Texture::Pending {
     // The picture as blocks: from the cache, else decoded, its mip levels made and compressed.
     void ReadAsBlocks(const std::string& path, TextureUse use, bool onWorker) {
         uint64_t key = 0;
-        if (!BlockPictureKey({path}, use == TextureUse::NormalXY ? "normal xy" : "plain", {}, key)) return;
+        if (!BlockPictureKey({path}, use == TextureUse::NormalXY ? "normal xy unit" : use == TextureUse::Fine ? "fine" : "plain", {}, key)) return;
         ok = ReadBlockPicture(key, blocks);
         if (!ok) {
             DecodePlain(path, onWorker);
             if (!ok) return;
-            const auto rgba = MipLevels(ToRgba(raw.get(), w, h, channels), w, h);
+            auto rgba = MipLevels(ToRgba(raw.get(), w, h, channels), w, h);
             raw.reset();
-            blocks = MakeBlockPicture(key, rgba, w, h, {.format = FormatOf(use, channels), .channels = channels, .floor = kBlockPsnrFloor});
+            if (use == TextureUse::NormalXY) MakeNormalsUnit(rgba);
+            const BlockEffort effort = use == TextureUse::Fine ? BlockEffort::Best : BlockEffort::Quick;
+            blocks = MakeBlockPicture(key, rgba, w, h, {.format = FormatOf(use, channels), .channels = channels, .floor = kBlockPsnrFloor, .effort = effort});
         }
         w = blocks.w, h = blocks.h, channels = blocks.channels;
     }
@@ -575,6 +577,7 @@ Texture::Texture(Texture&& other) noexcept
       width_(other.width_),
       height_(other.height_),
       channels_(other.channels_),
+      xyOnly_(other.xyOnly_),
       memory_(std::exchange(other.memory_, {})) {
     if (pending_) Unregister(&other), Register(this);
     other.id_ = 0;
@@ -593,6 +596,7 @@ Texture& Texture::operator=(Texture&& other) noexcept {
         width_ = other.width_;
         height_ = other.height_;
         channels_ = other.channels_;
+        xyOnly_ = other.xyOnly_;
         memory_ = std::exchange(other.memory_, {});
         other.id_ = 0;
         other.width_ = 0;
@@ -664,6 +668,7 @@ bool Texture::LoadFromFile(const std::string& path, TextureUse use) {
         }
     }
     const bool asBlocks = use != TextureUse::Exact && BlockTexturesOn() && BlockSized(width_, height_);
+    xyOnly_ = asBlocks && use == TextureUse::NormalXY;
     const auto read     = [p, path, use, asBlocks](bool onWorker) {
         if (asBlocks) p->ReadAsBlocks(path, use, onWorker);
         else p->DecodePlain(path, onWorker);
