@@ -10,6 +10,7 @@
 #include <iterator>
 
 #include "CodeEditor.h"
+#include "EngineFolder.h"
 #include "McpSetup.h"
 #include "ProjectList.h"
 #include "engine/Application.h"
@@ -123,7 +124,7 @@ void EditorLayer::OnAttach() {
     if (Remote::Wanted()) remote_->Start();
     guide_.actions["mcp"]  = [] { return McpSetup(se::Project::Root()); };
     guide_.actions["docs"] = [] {
-        ShowInFolder(fs::path(MST_ENGINE_SOURCE) / "docs" / "Wiki.md");
+        ShowInFolder(EngineFolder() / "docs" / "Wiki.md");
         return std::string();
     };
 }

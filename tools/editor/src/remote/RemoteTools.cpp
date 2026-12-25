@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "../InterfaceTools.h"
+#include "EngineFolder.h"
 #include "Picture.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
@@ -1112,10 +1113,10 @@ Result RemoteTools::Extensions(const Json& a) {
 Result RemoteTools::EngineDocs(const Json& a) {
     Only(a, {"read", "search", "from_line", "lines"});
     // Pages are named docs/..., headers as a game includes them: engine/...
-    const fs::path  root = FromUtf8(MST_ENGINE_SOURCE);
+    const fs::path  root = EngineFolder();
     std::error_code ec;
     if (!fs::is_directory(root / "docs", ec))
-        throw Wrong("the engine's folder is not at " MST_ENGINE_SOURCE " any more");
+        throw Wrong("the engine's folder is not at " + ToUtf8(root) + " any more");
     std::map<std::string, fs::path> files;
     for (const auto& [folder, base] :
          {std::pair(root / "docs", root),

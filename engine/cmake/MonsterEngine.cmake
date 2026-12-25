@@ -11,6 +11,12 @@ file(GLOB _monster_configs ${MONSTER_SDK_DIR}/MonsterEngine-*.cmake)
 foreach (_file ${_monster_configs})
     include(${_file})
 endforeach ()
+# (An installed engine names its files from here: scripts/make_installer.ps1.)
+foreach (_config ${MONSTER_CONFIGS})
+    foreach (_list INCLUDES LIBRARIES)
+        string(REPLACE "@SDK@" "${MONSTER_SDK_DIR}" MONSTER_${_list}_${_config} "${MONSTER_${_list}_${_config}}")
+    endforeach ()
+endforeach ()
 
 # monster_game(<name> <sources>...): the game code as a DLL, in bin/<config>/<name>.dll of the build folder.
 function(monster_game name)

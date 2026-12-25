@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Platform.h"
+#include "Toolchain.h"
 #include "engine/Log.h"
 #include "engine/core/Project.h"
 
@@ -75,16 +76,20 @@ std::string Quoted(const std::string& text) {
 }
 
 // A list that the engine's build wrote for its games, sdk/MonsterEngine-<config>.cmake.
-std::vector<std::string> SdkList(const std::string& sdk, const std::string& name) {
+std::vector<std::string> SdkList(const std::string& sdk, const fs::path& folder,
+                                 const std::string& name) {
     const std::string start = "set(MONSTER_" + name + "_" MST_CONFIG " [==[";
     const size_t      from  = sdk.find(start);
     if (from == std::string::npos) return {};
     const size_t             at = from + start.size();
     std::stringstream        items(sdk.substr(at, sdk.find("]==]", at) - at));
     std::vector<std::string> out;
-    for (std::string item; std::getline(items, item, ';');)
+    for (std::string item; std::getline(items, item, ';');) {
+        // (As MonsterEngine.cmake does: an installed engine's lists start at its own folder.)
+        if (item.starts_with("@SDK@")) item = ToUtf8(folder) + item.substr(5);
         if (!item.empty() && std::find(out.begin(), out.end(), item) == out.end())
             out.push_back(item);
+    }
     return out;
 }
 
@@ -103,10 +108,18 @@ void WriteOurs(const fs::path& path, const std::string& text) {
 
 // What the C++ extension needs to know of the engine, and the CMake one to build as we do.
 void SetUpVSCode() {
-    const std::string sdk      = ReadText(FromUtf8(MST_SDK "/MonsterEngine-" MST_CONFIG ".cmake"));
-    const auto        includes = SdkList(sdk, "INCLUDES");
+    Toolchain   tools;
+    std::string error;
+    if (!FindToolchain(tools, &error)) {
+        SE_LOG_WARN("{}", error);
+        return;
+    }
+    const fs::path    engine   = tools.sdk.generic_wstring();
+    const std::string sdk      = ReadText(engine / "MonsterEngine-" MST_CONFIG ".cmake");
+    const auto        includes = SdkList(sdk, engine, "INCLUDES");
     if (includes.empty()) {
-        SE_LOG_WARN("The engine's headers are not known to VS Code: {} is missing", MST_SDK);
+        SE_LOG_WARN("The engine's headers are not known to VS Code: {} is missing",
+                    ToUtf8(engine));
         return;
     }
     const auto list = [](const std::vector<std::string>& items) {
@@ -117,7 +130,7 @@ void SetUpVSCode() {
     };
     std::vector<std::string> folders{"${workspaceFolder}/src"};
     folders.insert(folders.end(), includes.begin(), includes.end());
-    auto defines = SdkList(sdk, "DEFINITIONS");
+    auto defines = SdkList(sdk, engine, "DEFINITIONS");
     defines.insert(defines.end(), {"_DLL", "_MT", "_WINDLL"});
     const bool debug = std::string(MST_CONFIG) == "Debug";
     defines.push_back(debug ? "_DEBUG" : "NDEBUG");
@@ -127,7 +140,8 @@ void SetUpVSCode() {
         if (header.empty() && fs::exists(FromUtf8(folder) / "se_pch.h", ec))
             header = folder + "/se_pch.h";
 
-    const fs::path folder = se::Project::Root() / ".vscode";
+    const fs::path    folder = se::Project::Root() / ".vscode";
+    const std::string studio = ToUtf8(fs::path(tools.visualStudio.generic_wstring()));
     WriteOurs(folder / "c_cpp_properties.json",
               "{\n  \"version\": 4,\n  \"configurations\": [\n    {\n"
               "      \"name\": \"Monster Engine\",\n"
@@ -154,9 +168,13 @@ void SetUpVSCode() {
                   ",\n"
                   "  \"cmake.toolset\": " +
                   Quoted(MST_TOOLSET) +
-                  ",\n"
+                  ",\n" +
+                  (studio.empty() ? ""
+                                  : "  \"cmake.cmakePath\": " + Quoted(ToUtf8(tools.cmake)) +
+                                        ",\n") +
                   "  \"cmake.configureSettings\": { \"MONSTER_ENGINE\": " +
-                  Quoted(MST_SDK) +
+                  Quoted(ToUtf8(engine)) +
+                  (studio.empty() ? "" : ", \"CMAKE_GENERATOR_INSTANCE\": " + Quoted(studio)) +
                   " },\n"
                   "  \"search.exclude\": { \"saved/**\": true }\n}\n");
     WriteOurs(folder / "extensions.json",

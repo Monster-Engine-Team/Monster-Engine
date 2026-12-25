@@ -1,6 +1,7 @@
 #include "GameCode.h"
 
 #include "Document.h"
+#include "Toolchain.h"
 #include "engine/Log.h"
 #include "engine/core/Project.h"
 
@@ -16,6 +17,7 @@ fs::path Library() {
 // The engine beside this program was built after the game's code: what they share may have another
 // layout now, and loading it would crash.
 bool OlderThanEngine(const fs::path& library) {
+    if (StaleBuild(se::Project::Root())) return true;
     std::error_code ec;
     const auto      made = fs::last_write_time(library, ec);
     for (fs::directory_iterator it(ProgramFolder(), ec), end; !ec && it != end; it.increment(ec))
