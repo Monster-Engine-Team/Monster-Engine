@@ -1,6 +1,6 @@
 #pragma once
 // The GPU's time between marks set through a frame: what each named stretch of work took, as a mean
-// over the frames since Reset. Read three frames late (two in flight, and the GL calls'
+// over the last kFramesKept frames. Read three frames late (two in flight, and the GL calls'
 // own thread a frame behind), so nothing waits for the GPU. Off: Mark and Frame do nothing.
 #include <cstdint>
 #include <string>
@@ -18,11 +18,14 @@ public:
     struct Mean {
         std::string Name;
         double      Ms     = 0.0;
-        int         Frames = 0;  // that had it
+        int         Frames = 0;    // that had it
+        double      Most   = 0.0;  // in one frame
     };
-    // Each name's time a frame, over every frame read (one that ran in a few frames alone, as the
-    // occlusion before the probes are ready, weighs what it cost, not what it costs when it runs).
+    // Each name's time a frame, over every frame kept (one that ran in a few of them alone weighs what it cost, not
+    // what it costs when it runs). Not since the start: a level's first fill took 400 ms, and that spread over the run.
     std::vector<Mean> Means() const;
+    // What each name took in one frame: the one slower than this share of those kept (0.99: a frame in a hundred is worse).
+    std::vector<Mean> FrameAt(double share) const;
     void              Reset();
     void              Release();
     bool              On = false;
@@ -35,7 +38,12 @@ private:
     uint32_t             frame_                = 0;
     int                  slot_                 = -1;
     int                  read_                 = 0;  // frames read since Reset
-    std::vector<Mean>    means_;
+    static constexpr int kFramesKept = 256;
+    struct Kept {
+        std::string        Name;
+        std::vector<float> Ms;  // a frame each, in a ring
+    };
+    std::vector<Kept> kept_;
 };
 
 }  // namespace se

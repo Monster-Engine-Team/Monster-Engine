@@ -11,8 +11,9 @@
 // the lamps on it at the surface's own place, each shadowed by a ray through the voxels, sent on by
 // a matt surface (colour / pi), plus what the voxel gives off itself.
 //
-// A level is filled again when the eye has gone RefillMoved of its voxels from where it was last
-// filled, and lit again in the same frame; otherwise the levels are lit again one a frame, in turn.
+// A level goes after the eye when it has gone more than RefillMoved of its voxels from the middle: what stays in the
+// level stays where it is in the textures, and only the voxels that come into it are filled and lit, in the same frame
+// (as Lumen scrolls its clipmaps). Otherwise the levels are lit again one a frame, in turn.
 // Skinned meshes are left out (they move): the screen's rays see them.
 //
 // Meshes that are not cluster geometry go in as well (SetPlain): each from its own vertex and index
@@ -38,7 +39,7 @@ struct VoxelLightingConfig {
     int   Resolution  = 128;   // voxels along a level's side
     int   Levels      = 4;     // at most kMaxLevels
     float FinestVoxel = 0.25f; // m, the first level's voxel; each next level's is twice
-    int   RefillMoved = 4;     // voxels the eye goes before a level is filled again around it
+    int   RefillMoved = 4;     // voxels the eye goes along an axis before a level goes after it
     bool  Mips        = true;  // each level's voxels inside the finer one hold its mean light
     // The light that surfaces send one another (Lumen's radiosity, r.LumenScene.Radiosity): without it
     // a voxel has only the sun's and the lamps' light on it, and a wall lit by what glows, by the sky
@@ -54,15 +55,35 @@ struct VoxelLightingConfig {
     // light. What a lamp that changed reaches is lit whole at the level's next turn, all of it when
     // the sun or the exposure has changed, or the level was filled again. 1: the whole level.
     int   LightShare     = 4;
+    // The sun's and the lamps' light on a side is kept, and its shadow rays are sent again only where a lamp or a door has
+    // changed, or in one of the block's turns in DirectShare; the other turns only add what comes from all round, which moves
+    // with every bounce. 1: the rays every turn.
+    int   DirectShare    = 32;
+    // The most of them an update: past it the share grows, up to 64, so that a forest costs what a street does (Lumen has a
+    // budget of texels a frame too). What a lamp that changed reaches comes on top.
+    int   LightBudget    = 256;   // blocks of 4 voxels with a surface
+    int   BounceBudget   = 2048;  // sides of blocks of 2 voxels, 16 rays each
+    int   SettleFor      = 600;   // updates after a level is lit from nothing (a scene opened, the eye set down elsewhere) with four times both
     int   BounceRest     = 4;      // ... and the bounce's share this many times smaller once no lamp has changed for RestAfter updates
-    int   RestAfter      = 240;
+    // (A block has a turn in Levels * BounceShare updates, 16, and light goes one bounce further a turn: in a white room with
+    // a small window it took 45 turns to settle. With 240 it rested after 15, and settled 40 s later.)
+    int   RestAfter      = 960;
     // For HurryFor updates after a lamp has changed, what it reaches comes first: the level it is in
     // three updates in four, every block in its reach lit and its bounce traced each time, so that the
     // light goes a bounce further an update (in turn each bounce waited 16 updates, and a room took
     // 1.4 s to follow a lamp). The rest of the level waits BounceRest times longer meanwhile. For
     // the first HurryFresh of them nothing of the old bounce is kept. 0: no hurry.
-    int   HurryFor       = 24;
+    int   HurryFor       = 60;
     int   HurryFresh     = 10;
+    int   HurryEvery     = 1;     // updates between two turns of a block in reach
+    int   HurryBudget    = 16384;  // most sides of blocks of 2 voxels an update this way; of blocks of 4 lit an eighth
+    int   HurryBounces   = 4;     // bounces in one update while the change is fresh
+    int   HurryBouncesSteady = 1;  // the same where it goes on changing
+    // The histories after the voxels keep half the frames since a change nearby, and at least so many: none of the old light
+    // is left in the mean, which grows as the light stays. KeepFewest 0: they do not look at the change.
+    int   KeepFewest     = 2;     // of the probes' rays
+    int   KeepFewestLast = 1;     // of the pixels
+    int   UnlitFor       = 16;    // updates nothing is kept after a level was filled with nothing lit before
     float MoverReach     = 10.0f;  // m round a lamp that changed or a door that moves: lit again first
     float BounceMaxRay   = 40.0f;  // pre-exposed (Radiosity.MaxRayIntensity)
 };
@@ -153,12 +174,19 @@ class VoxelLighting {
     // GLSL, after NearGlsl(): traced_shadow.glsl, and voxMarchElse, voxMarchNear for what the shapes do not have. Its
     // buffers are 11 and 12.
     static const std::string& ShapesGlsl();
-    void BindShapes(ComputeShader& shader) const;
+    void BindShapes(ComputeShader& shader) const { BindTree(shader, shapes_); }
+    // The same shapes for the debug views alone (ReferenceViews): nothing the voxels hold comes from these.
+    void SetTrueShapes(const Shapes& shapes) { trueShapes_ = shapes; }
+    bool HasTrueShapes() const { return trueShapes_.Count > 0; }
+    void BindTrueShapes(ComputeShader& shader) const { BindTree(shader, trueShapes_); }
     // The last update's: towards the sun, its light, and what glows is multiplied by.
     const glm::vec3& SunDir() const { return sunDir_; }
     const glm::vec3& SunLight() const { return sunLight_; }
     float            GlowScale() const { return glowOn_ ? exposure_ : 0.0f; }
     void BindNear(ComputeShader& shader, int unit) const;
+    // The light the surfaces send one another as the blocks of voxels hold it (voxBlock, voxBounce), after NearGlsl().
+    static std::string BounceGlsl();
+    void BindBounce(ComputeShader& shader, int unit) const;
     // What a ray that meets nothing sees, for the next Update: a cubemap (0: black), its level, its scale.
     void SetSky(uint32_t cube, float lod, float scale) { sky_ = cube, skyLod_ = lod, skyScale_ = scale; }
     // Only voxMarch, voxLevelAt and voxSize (the mask, unit firstUnit): for a pass that writes the light.
@@ -201,6 +229,12 @@ class VoxelLighting {
     // Light that comes to a surface by way of others, known better than by the voxels' own bounce: GLSL with
     // vec4 voxArriving(vec3 p, vec3 n), over pi, in the exposure of the last update; a: how sure (0: not known, and
     // the voxels' own stands). bind: its uniforms, each time. Empty: none.
+    // The rays of the bounce Update chose the places of: once a frame, after it. Nothing waits for them here, so
+    // that they run beside others' that only read the light (vkgl::Overlap).
+    void TraceBounce();
+    // GLSL: changedKept(p, most), the frames of history worth keeping at p, `most` where the light has not changed lately.
+    static const char* ChangedGlsl();
+    void               BindChanged(ComputeShader& shader, bool pixels) const;
     void SetArriving(const std::string& glsl, std::function<void(ComputeShader&)> bind);
     // A lamp or a door moves, and the bounces' rays have been the same for the last updates: what a voxel's light
     // changed by since the last one is the light's own change, with no noise in it.
@@ -213,13 +247,21 @@ class VoxelLighting {
         glm::vec3 lo, hi;
     };
     void Fill(ClusterRenderer& clusters, int level, const Box* part = nullptr);  // part: only what is in it
-    void FillPlain(int level, const Box* part);
+    // The voxels from `from` to before `to` (dark: other places than before, whose light goes too).
+    void FillVoxels(ClusterRenderer& clusters, int level, const glm::ivec3& from, const glm::ivec3& to, bool dark);
+    void FillPlain(int level, const Box& of, const glm::ivec3& from, const glm::ivec3& to);
+    void FillFrom(ComputeShader& shader, const glm::ivec3& from, const glm::ivec3& to) const;
+    glm::ivec3 NewFrom(const glm::ivec3& moved, int axis) const;
+    glm::ivec3 NewTo(const glm::ivec3& moved, int axis) const;
+    void BindTexels(ComputeShader& shader) const;  // where each level's voxels are in the textures (voxTexel)
     std::vector<Box> refresh_;
     // The empty voxels' distance to the nearest that is not, for the march to go past empty space
-    // (Lumen's global distance field, from the voxels): after each fill of a level.
-    void BuildDistance(int level);
+    // (Lumen's global distance field, from the voxels): after each fill of a level,
+    // round the voxels filled.
+    void BuildDistance(int level, const glm::ivec3& from, const glm::ivec3& to);
     std::shared_ptr<ComputeShader> MakeShade() const;
-    Shapes shapes_;
+    static void BindTree(ComputeShader& shader, const Shapes& shapes);
+    Shapes shapes_, trueShapes_;
     std::vector<Glowing> glows_, movingGlows_;
     glm::vec3 sunDir_{0.0f, 1.0f, 0.0f}, sunLight_{0.0f};
     // Marks the voxels and blocks that hold more than one surface, from this level up (kMixedSource):
@@ -227,18 +269,30 @@ class VoxelLighting {
     void MarkMixed(int finest);
     static constexpr int kDistanceCap  = 10;  // voxels
     static constexpr int kDistanceUnit = 30;  // its texture unit in every shader that marches
-    void Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps, bool whole);
+    // carried: its voxels moved by this many since its last turn and kept their light; null: it has not moved.
+    void Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps, bool whole, const glm::ivec3* carried = nullptr);
+    // The levels round the eye, taken after it where it has gone (at most one an update, but for those without any light yet).
+    // Which ones, in `refilled`; by how many voxels each moved, in `carried` (kNotCarried: it is lit anew).
+    int Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (&refilled)[kMaxLevels], glm::ivec3 (&carried)[kMaxLevels]);
     // What each level was last lit by, to tell what has changed since.
-    struct LitBy {
+    struct LitBy {  // (the lights without the exposure, which drifts)
         std::vector<Lamp> Lamps;
         glm::vec3         SunDir{0.0f}, SunLight{-1.0f};
         float             Exposure = 0.0f;
+        float             Kept = 0.0f;  // the pre-exposure its kept direct light is in
     };
     LitBy    litBy_[kMaxLevels];
+    // Places whose shadows are to be sent again at each level's next turn: where voxels were written anew or something moves.
+    std::vector<glm::vec4> stale_[kMaxLevels];
+    void                   Stale(const glm::vec3& at, float reach);
+    // What each level's list held at its last turn and the share it was of, for the next one's share (kShareGlsl).
+    uint32_t tallyBuf_ = 0, tallyTurn_[2 * kMaxLevels]{};
+    void     BindTally(ComputeShader& shader, int slot, int budget);
     GpuMarks*            marks_ = nullptr;
     std::vector<uint8_t> lampFound_;
     uint32_t lightTurn_[kMaxLevels]{};
     bool     lastShared_ = false;
+    int      settling_ = 0;  // updates left of SettleFor
     int      still_ = 0;  // updates since a lamp or the sun changed
     // The lamps that changed in the last HurryFor updates, each with the updates left to it.
     struct Hurried {
@@ -246,6 +300,14 @@ class VoxelLighting {
         int  left = 0;
     };
     std::vector<Hurried> hurried_;
+    // Where the light has changed lately, for the histories after the voxels: a ball (w its radius) and the updates since.
+    struct Changed {
+        glm::vec4 Ball{0.0f};
+        int       Age   = 0;
+        bool      Unlit = false;  // a level was filled there with nothing lit before
+    };
+    std::vector<Changed> changed_;
+    bool                bouncesOnly_ = false;  // an extra bounce of the same update: the shadow rays are done
     uint32_t             hurryBuf_ = 0, hurryTurn_ = 0, bounceLevelTurn_[kMaxLevels]{};
     size_t               hurryCapacity_ = 0;
     std::vector<glm::vec4> moversWere_;  // the first three rows of each, the last frame
@@ -254,18 +316,24 @@ class VoxelLighting {
     int                  HurryLevel() const;  // the finest level the last of them is in, -1: none
     // pass 0: the rays of a level's blocks; 1: those that were not in it when its lowest voxel was wasFirst begin anew
     void RunBounce(int level, int pass, const glm::ivec3& wasFirst);
+    void BindBounceJobs(ComputeShader& shader, int level, uint32_t turn) const;
+    struct {
+        int  Level    = -1;  // none due
+        bool Changing = false, Fresh = false;
+    } bounceDue_;
     void Materials(ClusterRenderer& clusters);
 
     VoxelLightingConfig config_;
     bool                ready_ = false, glowOn_ = true, frozen_ = false;
     int                 lastRefilled_ = 0, lastLit_ = -1, relight_ = 0, lastLitLevels_ = 0, steadyFor_ = 0;
-    uint32_t            mask_ = 0, albedo_ = 0, normal_ = 0, light_ = 0, glow_ = 0;  // 3D textures
+    uint32_t            mask_ = 0, albedo_ = 0, normal_ = 0, light_ = 0, direct_ = 0, glow_ = 0;  // 3D textures
     uint32_t            dist_ = 0, distWork_[2] = {0, 0};
     uint32_t            workBuf_ = 0, matBuf_ = 0, lampBuf_ = 0;
     size_t              workCapacity_ = 0, matCount_ = 0, lampCapacity_ = 0;
     glm::ivec3          centre_[kMaxLevels]{};  // the voxel each level was filled around
     glm::vec3           lowest_[kMaxLevels]{};  // each level's lowest corner
     bool                filled_[kMaxLevels]{};
+    bool                again_[kMaxLevels]{};  // what stands in it is not what it was filled with
     int                 nextLight_ = 0, fills_ = 0;
     uint32_t            bounceTex_ = 0, jobBuf_ = 0, lightJobBuf_ = 0, sky_ = 0, bounceTurn_ = 0;
     uint32_t            sunGlassColour_ = 0, sunGlassDepth_ = 0;

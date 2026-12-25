@@ -328,6 +328,7 @@ struct Ctx {
     VkCommandBuffer  cmd = VK_NULL_HANDLE;  // being recorded
     VkFence          flushFence = VK_NULL_HANDLE;
     bool             pendingBarrier = false;
+    bool             overlap = false, overlapWritten = false;  // between BeginOverlap and EndOverlap; a dispatch in there has written
     Scope            scope;
     // GL objects
     std::unordered_map<GLuint, std::unique_ptr<Texture>>     textures;
@@ -402,7 +403,7 @@ extern Ctx* g;
 
 // --- VkGlDevice.cpp ---------------------------------------------------------------------------
 VkCommandBuffer Cmd();                     // the command buffer being recorded (begun if needed)
-void            Barrier();                 // full memory barrier if anything wrote since the last one
+void            Barrier(bool dispatch = false);  // full memory barrier if anything wrote since the last one (a dispatch between BeginOverlap and EndOverlap does not wait for those before it in there)
 void            MarkWritten();             // the next Barrier() is needed
 void            Flush(bool wait);          // submit what is recorded; wait for the GPU when asked
 Slice           RingAlloc(VkDeviceSize size, VkDeviceSize align);

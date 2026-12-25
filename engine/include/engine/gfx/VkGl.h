@@ -23,4 +23,16 @@ void Present();
 void SetSwapInterval(int interval);
 void Shutdown();
 
+// The dispatches between the two run at the same time on the GPU: none may read or write what another of
+// them writes. Outside, each waits for all before it. A change to a buffer in between makes the
+// next one wait. Does nothing on OpenGL. SE_VK_OVERLAP=0: they wait as the others do.
+void BeginOverlap();
+void EndOverlap();
+struct Overlap {
+    Overlap() { BeginOverlap(); }
+    ~Overlap() { EndOverlap(); }
+    Overlap(const Overlap&)            = delete;
+    Overlap& operator=(const Overlap&) = delete;
+};
+
 }  // namespace se::vkgl

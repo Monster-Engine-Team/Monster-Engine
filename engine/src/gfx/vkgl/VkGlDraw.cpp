@@ -878,7 +878,7 @@ void Dispatch(GLuint x, GLuint y, GLuint z, Buffer* cmd, GLintptr offset) {
     Prepare(p);
     if (cmd) UseBuffer(*cmd);
     EndScope();
-    Barrier();
+    Barrier(true);
     if (g->tracing) {
         TraceFlush();
         TraceProgram(g->st.program, p);
@@ -900,7 +900,8 @@ void Dispatch(GLuint x, GLuint y, GLuint z, Buffer* cmd, GLintptr offset) {
     if (!BindDescriptors(p, VK_PIPELINE_BIND_POINT_COMPUTE)) return;
     if (cmd) vkCmdDispatchIndirect(c, cmd->cur.buf, cmd->cur.offset + static_cast<VkDeviceSize>(offset));
     else vkCmdDispatch(c, x, y, z);
-    MarkWritten();
+    if (g->overlap) g->overlapWritten = true;
+    else MarkWritten();
 }
 
 void Clear(GLbitfield mask) {

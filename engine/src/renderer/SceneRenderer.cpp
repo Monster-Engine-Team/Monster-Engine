@@ -649,7 +649,7 @@ void SceneRenderer::TakeUnlit() {
     unlit_        = unlitAsked_;
     historyValid_ = gbufferDrawn_ = bounceReady_ = ssgiReady_ = screenProbeReady_ = fogGiReady_ = clusterReady_ = false;
     ssaoTexture_  = 0;
-    for (TemporalResolve* resolve : {temporalResolve_.get(), temporalResolveSpec_.get(), taaResolve_.get(), viewResolve_.get()})
+    for (TemporalResolve* resolve : {temporalResolve_.get(), taaResolve_.get(), viewResolve_.get()})
         if (resolve) resolve->Reset();
     if (fogGi_) fogGi_->Reset();
     for (SunTurn& turn : sunTurns_) turn = SunTurn{};
@@ -915,6 +915,7 @@ void SceneRenderer::RenderLightPasses() {
                 // (SE_GI_VOXEL=<m>: the finest voxel; SE_GI_VOXEL_RES=<n>: voxels along a level's
                 // side: for checks of what the voxels' size does. SetGiVoxels over both.)
                 gi::VoxelLightingConfig voxelConfig;
+                if (giVoxelScene_ > 0.0f) voxelConfig.FinestVoxel = giVoxelScene_;
                 if (const char* v = std::getenv("SE_GI_VOXEL")) voxelConfig.FinestVoxel = std::max(0.02f, static_cast<float>(std::atof(v)));
                 if (const char* v = std::getenv("SE_GI_BOUNCE")) voxelConfig.Bounce = v[0] != '0';  // (0: no light from surface to surface)
                 if (const char* v = std::getenv("SE_GI_VOXEL_RES")) voxelConfig.Resolution = std::clamp(std::atoi(v), 16, 256);
@@ -1085,13 +1086,18 @@ void SceneRenderer::RenderLightPasses() {
                                                 glassShadowsOn_);
                 }
                 voxelLighting_->SetPlain(&plain, plainSignature);
-                voxelLighting_->SetSky(iblData_.PrefilteredCubemap, 0.35f * static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0)), iblData_.Intensity);
+                // (The sky as it is, as many rays meet it. Smeared, as a surface of roughness 0.35 has it, what a window showed of it was
+                // the dark under the horizon too: a room lit by one window had 15 % less light.)
+                voxelLighting_->SetSky(iblData_.PrefilteredCubemap, 0.0f, iblData_.Intensity);
                 if (screenProbes_) {
                     screenProbes_->GiveVoxels(*voxelLighting_);
-                    // SE_GI_SHAPES=0: the grid's rays meet what stands still as the voxels have it, not its exact shapes.
+                    // SE_GI_SHAPES=0: the rays of the voxels' bounce and of the grid meet what stands still as the voxels have it,
+                    // not its exact shapes.
                     static const bool exact = [] { const char* v = std::getenv("SE_GI_SHAPES"); return !v || std::atof(v) > 0.0; }();
-                    const bool given = exact && screenProbes_->Config().World && occluderCount_ > 0;
-                    voxelLighting_->SetShapes(given ? gi::VoxelLighting::Shapes{occluderNodes_, occluderShapes_, occluderCount_, occluderStamp_} : gi::VoxelLighting::Shapes{});
+                    const bool given = exact && occluderCount_ > 0;
+                    const gi::VoxelLighting::Shapes shapes{occluderNodes_, occluderShapes_, occluderCount_, occluderStamp_};
+                    voxelLighting_->SetTrueShapes(shapes);
+                    voxelLighting_->SetShapes(given ? shapes : gi::VoxelLighting::Shapes{});
                 }
                 voxelLighting_->Update(Clusters(), glm::vec3(glm::inverse(sceneData_.ViewMatrix)[3]), -sun.Direction, sun.Color * sun.Intensity, lamps, preExposure_);
                 voxelLitSinceSwitch_ = (lampsSwitched ? 0 : voxelLitSinceSwitch_) | voxelLighting_->LastLitLevels();
@@ -1105,7 +1111,7 @@ void SceneRenderer::RenderLightPasses() {
             in.HistoryScale = preExposure_ / std::max(historyPreExposure_, 1e-12f);
             in.Sky          = iblData_.PrefilteredCubemap;
             in.SkyMips      = static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0));
-            in.SkyLod       = screenProbes_ && screenProbes_->Config().World ? 0.0f : 0.35f * in.SkyMips;  // (the grid's rays are many: the sky as it is. Smeared, what a hole in a roof shows of it was the horizon's light too)
+            in.SkyLod       = 0.0f;  // (as the voxels' bounce has it, above)
             in.SkyScale     = iblData_.Intensity;
             in.View         = sceneData_.ViewMatrix;
             in.Projection   = sceneData_.ProjectionMatrix;
@@ -1193,39 +1199,45 @@ void SceneRenderer::RenderLightPasses() {
             (void)asked;
             screenProbes_->Config().StochasticInterpolation = temporalResolveOn_;
             screenProbes_->Marks = &giMarks_;
-            screenProbeReady_ = screenProbes_->Execute(screenWidth_, screenHeight_, in, voxels ? voxelLighting_.get() : nullptr);
-            // The same voxels' light where the air is, for the fog.
-            fogGiReady_ = false;
-            // Only for air that is drawn: the volumetric pass reads it where the air has haze or fog
-            // (VolumetricPass::Execute), and the particles where some hang in it that show the light of
-            // what is round them. (It ran in every view, about 1 ms of the GPU's frame, for nothing
-            // where the air was clear.)
+            // The same voxels' light where the air is, for the fog: only for air that is drawn. The volumetric pass
+            // reads it where the air has haze or fog (VolumetricPass::Execute), and the particles where some hang
+            // in it that show the light of what is round them.
             const bool airDrawn = (volumetricDensity_ > 0.0f || fogDensity_ > 0.0f || ParticlesTakeLight()) && Lit();
-            if (fogGiOn_ && voxels && airDrawn) {
+            const bool fogGi    = fogGiOn_ && voxels && airDrawn;
+            if (fogGi) {
                 if (!fogGi_) fogGi_ = std::make_unique<gi::FogGiVolume>();
                 fogGi_->Marks = &giMarks_;
-                fogGiReady_ = fogGi_->Update(screenWidth_, screenHeight_, gbuffer_->GetDepthTexture(), sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, *voxelLighting_, in.Sky, in.SkyLod,
-                                             in.SkyScale, in.HistoryScale);
-                giMarks_.Mark("fog's light");
+                fogGi_->Begin({screenWidth_, screenHeight_, gbuffer_->GetDepthTexture(), sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, in.Sky,
+                               0.35f * in.SkyMips,  // (nine rays all round: a smeared sky)
+                               in.SkyScale, in.HistoryScale},
+                              *voxelLighting_);
             } else if (fogGi_) {
                 fogGi_->Reset();
             }
+            // The long rays of all three at the same time: few enough each that alone they leave most of the GPU idle.
+            bool besideSent = false;
+            in.Beside       = [&] {
+                besideSent = true;
+                if (voxels) voxelLighting_->TraceBounce();
+                if (fogGi) fogGi_->TraceCache(*voxelLighting_);
+            };
+            screenProbeReady_ = screenProbes_->Execute(screenWidth_, screenHeight_, in, voxels ? voxelLighting_.get() : nullptr);
+            if (!besideSent) in.Beside();
+            fogGiReady_ = fogGi && fogGi_->Finish(*voxelLighting_);
+            if (fogGi) giMarks_.Mark("fog's light");
             // Their light steadied from frame to frame before the surfaces' colours are on it (on the
             // finished picture the same resolve took a third of its detail while the eye moved).
             probeGiTexture_     = screenProbeReady_ ? screenProbes_->GetTexture() : 0;
             probeGiSpecTexture_ = screenProbeReady_ ? screenProbes_->GetSpecularTexture() : 0;
             if (temporalResolveOn_ && screenProbeReady_) {
                 if (!temporalResolve_) temporalResolve_ = std::make_unique<TemporalResolve>();
-                if (!temporalResolveSpec_) temporalResolveSpec_ = std::make_unique<TemporalResolve>();
-                temporalResolve_->Surfaces() = temporalResolveSpec_->Surfaces() = true;
+                temporalResolve_->Surfaces() = true;
                 const glm::mat4 viewProj = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
-                if (temporalResolve_->Execute(screenWidth_, screenHeight_, probeGiTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), viewProj, preExposure_)) probeGiTexture_ = temporalResolve_->GetTexture();
-                if (temporalResolveSpec_->Execute(screenWidth_, screenHeight_, probeGiSpecTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), viewProj, preExposure_))
-                    probeGiSpecTexture_ = temporalResolveSpec_->GetTexture();
+                if (temporalResolve_->Execute(screenWidth_, screenHeight_, probeGiTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), viewProj, preExposure_, probeGiSpecTexture_))
+                    probeGiTexture_ = temporalResolve_->GetTexture(), probeGiSpecTexture_ = temporalResolve_->GetSecond();
                 giMarks_.Mark("temporal resolve");
             } else {
                 if (temporalResolve_) temporalResolve_->Reset();
-                if (temporalResolveSpec_) temporalResolveSpec_->Reset();
             }
         }
         
@@ -1268,7 +1280,6 @@ void SceneRenderer::RenderLightPasses() {
         if (!screenProbeReady_) {
             if (screenProbes_) screenProbes_->ResetHistory();
             if (temporalResolve_) temporalResolve_->Reset();
-            if (temporalResolveSpec_) temporalResolveSpec_->Reset();
             if (fogGi_) fogGi_->Reset();
         }
     }
@@ -2007,7 +2018,7 @@ void SceneRenderer::FinishFrame() {
             ScreenProbeGather::Inputs in;
             in.Depth = gbuffer_->GetDepthTexture(), in.Normal = gbuffer_->GetNormalTexture(), in.Moved = gbuffer_->GetMovedTexture();
             in.View = sceneData_.ViewMatrix, in.Projection = sceneData_.ProjectionMatrix;
-            if (uint32_t view = screenProbes_->DrawView(in, hdrColorTexture_, probeGiTexture_, temporalResolveOn_ && temporalResolve_ ? temporalResolve_->GetMemory() : 0)) {
+            if (uint32_t view = screenProbes_->DrawView(in, hdrColorTexture_, probeGiTexture_, temporalResolveOn_ && temporalResolve_ ? temporalResolve_->GetMemory() : 0, 0, voxelLighting_.get())) {
                 const int kind = screenProbes_->Config().DebugView;
                 if (taaOn_ && (kind == 1 || kind == 4 || kind == 5)) {
                     if (!viewResolve_) viewResolve_ = std::make_unique<TemporalResolve>();

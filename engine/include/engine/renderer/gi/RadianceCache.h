@@ -45,7 +45,10 @@ class RadianceCache {
     // probeNormal: the normals of the surfaces they lie on (0: they stand in the air).
     // voxels ready; sky a cube (0: none). Marks, keeps and traces the probes this frame needs.
     bool Update(uint32_t probePos, uint32_t probeNormal, int probesX, int probesY, const glm::vec3& eye, const VoxelLighting& voxels, uint32_t sky, float skyLod,
-                float skyScale, float preExposure);
+                float skyScale);
+    // The same in two halves: which probes this frame needs, and their rays (nothing waits for those here: vkgl::Overlap).
+    bool Choose(uint32_t probePos, uint32_t probeNormal, int probesX, int probesY, const glm::vec3& eye, const VoxelLighting& voxels);
+    void Trace(const VoxelLighting& voxels, uint32_t sky, float skyLod, float skyScale);
     void Shutdown();
     void Reset() { reset_ = true; }
 
@@ -73,6 +76,7 @@ class RadianceCache {
     int      Round() const { return config_.TraceBudget > 0 && capacity_ > config_.TraceBudget ? capacity_ / config_.TraceBudget : 1; }
 
    private:
+    void BindAll(ComputeShader& s) const;
     bool Init();
     void Destroy();
 

@@ -12,6 +12,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_VK_TRACE` | off | `<frame>`: print that frame's commands. `read`: frame after the first screen read-back |
 | `SE_VK_SKIP` | none | `<program id>`: skip draws with that shader |
 | `SE_VK_NO_D24` | off | `1`: draw as on a GPU without 24-bit depth (AMD) |
+| `SE_VK_OVERLAP` | on | `0`: compute passes that may run at the same time (`vkgl::Overlap`) wait for each other |
 | `SE_TEXTURE_ASYNC` | on | `0`: decode textures in place |
 
 ## Level of detail and clusters
@@ -40,7 +41,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_BOUNCE` | on | `0`: no light from surface to surface in the voxels |
 | `SE_GI_BOUNCE_STEADY` | on | `0`: the bounce's rays change each time while the light changes too |
 | `SE_GI_SUN_WHOLE` | off | `1`: whole voxels stop the sun, one ray a side |
-| `SE_GI_VOXEL` | 0.25 m | finest voxel's size |
+| `SE_GI_VOXEL` | 0.25 m, or what the scene asks for (`SetSceneGiVoxel`) | finest voxel's size |
 | `SE_GI_VOXEL_RES` | 128 | voxels along a level's side, 16 to 256 |
 | `SE_GI_VOXEL_SURFACE` | on | `0`: light voxels at their centre, not at the surface |
 | `SE_GI_SPLIT` | on | `0`: screen probes without the split radiance cascades |
@@ -63,7 +64,22 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_WORLD_BOUNCE` | on | `0`: no second grid where the rays land; the voxels keep their own light of the further bounces |
 | `SE_GI_WORLD_SECOND` | 2 | how many times a cell is doubled in that second grid |
 | `SE_GI_WORLD_MIRROR` | on | `0`: no ray a pixel for what smooth surfaces mirror; they show the whole sky |
-| `SE_GI_SHAPES` | on | `0`: the grid's rays meet what stands still as the voxels have it, not its exact shapes (`SceneRenderer::SetStaticOccluders`) |
+| `SE_GI_SHAPES` | on | `0`: the rays of the voxels' bounce and of the grid meet what stands still as the voxels have it, not its exact shapes (`SceneRenderer::SetStaticOccluders`) |
+| `SE_GI_DIRECT_SHARE` | 32 | the sun's and lamps' shadow rays of a voxel block are sent again in one of this many of its turns (and where something changed); `1`: every turn |
+| `SE_GI_LIGHT_BUDGET`, `SE_GI_BOUNCE_BUDGET` | 256, 2048 | most blocks of voxels lit, and block sides whose bounce is traced, an update |
+| `SE_GI_CARRY` | on | `0`: a level of voxels that goes after the eye is filled and lit anew, all of it at once |
+| `SE_GI_HURRY` | 60 | updates that what a changed lamp, a moved glowing thing or a door reaches comes first; `0`: every block in its turn |
+| `SE_GI_HURRY_EVERY` | 1 | updates between two turns of a block in that reach |
+| `SE_GI_HURRY_BUDGET` | 16384 | most block sides in that reach whose bounce is traced an update; an eighth as many blocks are lit |
+| `SE_GI_HURRY_BOUNCES` | 4 | bounces in one update in the first 10 after such a change |
+| `SE_GI_HURRY_STEADY` | 1 | the same where the change goes on: a lamp or a door that moves |
+| `SE_GI_HURRY_FILL` | on | `0`: a level of voxels filled where nothing was lit before does not count as a change |
+| `SE_GI_ROUND` | 4 | frames that this frame's light on the same surface round about counts as, where a pixel has just come into view. 0: it begins from its own light alone |
+| `SE_GI_CLUMP` | 2 | m along a probe's ray from where a voxel full of leaves or small things stops it whole, without a look at each surface in it. 0: never |
+| `SE_GI_SINCE`, `SE_GI_SINCE_LAST` | 2, 1 | fewest frames the probes' and the pixels' histories keep near such a change; they grow to half the frames since. `SE_GI_SINCE=0`: the histories do not look at it |
+| `SE_GI_UNLIT` | 16 | updates no history is kept after a level was lit from nothing |
+| `SE_FOG_GI_CACHE` | off | `1`: the rays of the fog's light go on in a radiance cache of its own |
+| `SE_GI_VOXEL_SKIP_NEAR` | on | `0`: the rays that start on a surface go through empty voxels one by one |
 | `SE_GI_REFERENCE` | off | `1`: each pixel's light from rays of its own, gathered over frames (slow, to compare with) |
 
 ## Sky

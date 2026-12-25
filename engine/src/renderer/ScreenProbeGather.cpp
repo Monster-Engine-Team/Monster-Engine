@@ -7,6 +7,7 @@
 #include <string>
 
 #include "engine/Log.h"
+#include "engine/gfx/VkGl.h"
 #include "engine/ShaderPreprocessor.h"
 #include "engine/renderer/ComputeShader.h"
 #include "engine/renderer/gi/RadianceCache.h"
@@ -399,14 +400,14 @@ void splitNote(ivec2 at, int k, ivec3 c, vec3 d, vec3 light, float square, bool 
     if (k >= 0 && all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, ivec3(uVoxRes)))) {
         side = voxMet;
         if (side < 0) {
-            uint  m    = texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r;
+            uint  m    = texelFetch(uVoxMask, voxTexel(k, c), 0).r;
             float most = 0.0;
             for (int a = 0; a < 3; ++a) {
                 int s = 2 * a + (d[a] > 0.0 ? 0 : 1);
                 if ((m & (1u << uint(s))) != 0u && d[a] * d[a] > most) most = d[a] * d[a], side = s;
             }
         }
-        if (side >= 0) raw = texelFetch(uVoxLight, ivec3(c.x + side * uVoxRes, c.y, c.z + k * uVoxRes), 0).r;
+        if (side >= 0) raw = texelFetch(uVoxLight, voxSideTexel(k, c, side), 0).r;
     }
     if (side < 0) side = 7, c = ivec3(0), k = 0, raw = voxPack(light);
     imageStore(uReadOut, at, uvec4(uint(c.x) | uint(c.y) << 7u | uint(c.z) << 14u | uint(side) << 21u | uint(k) << 24u | (far ? 1u << 26u : 0u) |
@@ -606,7 +607,7 @@ const char* kWorldMeets = R"(
 int sideOf(int k, ivec3 c, vec3 d) {
     if (k < 0 || any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(uVoxRes)))) return -1;
     if (voxMet >= 0) return voxMet;
-    uint  m    = texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r;
+    uint  m    = texelFetch(uVoxMask, voxTexel(k, c), 0).r;
     int   side = -1;
     float most = 0.0;
     for (int a = 0; a < 3; ++a) {
@@ -1543,6 +1544,25 @@ uniform float uHistoryScale, uHistoryDistance, uFastFraction, uMaxFast;
 uniform int   uCutSwitched;
 uniform vec3  uEye;
 uniform int   uMaxFrames, uHistoryValid;
+uniform float uRound, uYoung;  // the frames roundNow counts as, and the most a pixel begins with
+// This frame's light round about on the surface at p that faces n: one probe's frame of a small bright window is
+// a speck or nothing. The share of the taps that were on that surface.
+float roundNow(ivec2 px, vec3 p, vec3 n, float ahead, float noise, inout vec3 light, inout vec3 spec) {
+    const int kTaps = 16;
+    float some = 1.0;
+    for (int i = 0; i < kTaps; ++i) {
+        if (i == kTaps / 4 && some < 1.5) return 0.0;  // (a leaf, a branch: nothing of the same surface near)
+        float a = 2.39996323 * (float(i) + 16.0 * noise), r = 72.0 * sqrt((float(i) + 0.5) / float(kTaps));
+        ivec2 q = px + ivec2(r * vec2(cos(a), sin(a)));
+        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uScreen))) continue;
+        if (dot(texelFetch(uNormal, q, 0).xyz, n) < 0.95) continue;
+        vec4 h = uInvViewProj * vec4((vec2(q) + 0.5) / vec2(uScreen) * 2.0 - 1.0, texelFetch(uDepth, q, 0).r * 2.0 - 1.0, 1.0);
+        if (abs(dot(h.xyz / h.w - p, n)) > 0.01 * ahead) continue;
+        light += texelFetch(uNow, q, 0).rgb, spec += texelFetch(uNowSpec, q, 0).rgb, some += 1.0;
+    }
+    light /= some, spec /= some;
+    return (some - 1.0) / float(kTaps);
+}
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(px, uScreen))) return;
@@ -1575,11 +1595,12 @@ void main() {
     float fastNow = fast;
     bool  lost = false, borrowed = false;
     vec3  turn = vec3(0.0);
+    float noise = 0.0;
     if (uHistoryValid == 1) {
         // (where the surface was: what moved by itself is followed)
         vec4 was = uPrevViewProj * vec4(p - texelFetch(uMoved, px, 0).xyz, 1.0);
         vec2 old = was.xy / max(was.w, 1e-4) * 0.5 + 0.5;
-        float noise = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))) + float(uFrame % 64u) * 0.618034);
+        noise = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))) + float(uFrame % 64u) * 0.618034);
         if (was.w > 0.05 && all(greaterThan(old, vec2(0.0))) && all(lessThan(old, vec2(1.0)))) {
             float limit = uHistoryDistance * mix(0.5, 1.5, noise) / clamp(dot(normalize(uEye - p), n), 0.1, 1.0);
             vec2  at = old * vec2(uScreen) - 0.5;
@@ -1614,6 +1635,8 @@ void main() {
             turn /= ts;
         }
         lost = ws <= 1e-3;
+        vec3  told = now, toldS = nowS;
+        float share = lost && uRound > 0.0 ? roundNow(px, p, n, ahead, noise, told, toldS) : 0.0;
         if (lost && uBorrow == 1 && was.w > 0.05) {
             // Something stood in front of it, or it was off the screen: there is no history of it, and one
             // frame's light is off by a third in patches. Begun from that alone, each strip a moving body
@@ -1641,13 +1664,20 @@ void main() {
             }
             if (sum > 1e-5) {
                 // One surface, but not one light: the ground goes on through a door, and what came into
-                // view outside had the room's light on it. The more it differs from this frame's own (off by
+                // view outside had the room's light on it. The more it differs from this frame's own there (off by
                 // a third at most, but for that) the less of it is kept.
-                vec3  a   = had / sum * uHistoryScale, d = abs(a - now);
-                float off = max(max(d.r, d.g), d.b) / max(max(max(max(a.r, a.g), a.b), max(max(now.r, now.g), now.b)), 1e-5);
+                vec3  a   = had / sum * uHistoryScale, d = abs(a - told);
+                float off = max(max(d.r, d.g), d.b) / max(max(max(max(a.r, a.g), a.b), max(max(told.r, told.g), told.b)), 1e-5);
                 had /= sum, hadS /= sum, ws = 1.0, borrowed = true;
-                frames = min(frames / sum, 0.6 * float(uMaxFrames)) * (1.0 - smoothstep(0.3, 0.6, off));
+                frames = min(frames / sum, uYoung) * (1.0 - smoothstep(0.3, 0.6, off));
             }
+        }
+        if (share > 0.0) {
+            if (!borrowed) had = hadS = vec3(0.0), frames = 0.0, turn = vec3(0.0);
+            float more = uRound * share, by = more / ((frames + more) * max(uHistoryScale, 1e-12));
+            had = had * (frames / (frames + more)) + told * by, hadS = hadS * (frames / (frames + more)) + toldS * by;
+            frames = min(frames + more, uYoung), ws = 1.0, borrowed = true;
+            now = mix(now, told, share), nowS = mix(nowS, toldS, share);
         }
     }
     vec3  result = now;
@@ -1669,6 +1699,13 @@ void main() {
         // flash's bounce stayed half the next frame and a tenth four frames on.)
         float gone = uCutSwitched == 1 ? clamp((clamp(nowSM.a / uFastFraction, 0.0, 1.0) - 0.2) / 0.8, 0.0, 1.0) : 0.0;
         kept = min(kept, (1.0 - gone) * float(uMaxFrames));
+        kept = min(kept, changedKept(p, float(uMaxFrames)));
+        // (What came into view a moment ago, not what is short of history because its light changes.)
+        if (!lost && uRound > 0.0 && kept < float(uMaxFrames) - 0.5 && fast <= 0.0 && gone <= 0.0 && changedKept(p, float(uMaxFrames)) >= float(uMaxFrames)) {
+            vec3  about = now, aboutS = nowS;
+            float part = roundNow(px, p, n, ahead, noise, about, aboutS) * (1.0 - kept / float(uMaxFrames));
+            now = mix(now, about, part), nowS = mix(nowS, aboutS, part);
+        }
         // (from probes that stand in the world the light has been gathered over the frames there)
         float part = uStill == 1 ? (nowM.a < 0.0 ? 0.0 : 1.0) : 1.0 / (1.0 + kept);
         result = mix(had * uHistoryScale, now, part);
@@ -1748,7 +1785,7 @@ void main() {
     for (int i = 0; i < 3 && m == 0u; ++i) {
         vec3 q = p + n * ((i == 0 ? 0.0 : i == 1 ? -0.5 : 0.5) * s);
         c = ivec3(floor((q - uVoxLevel[k].xyz) / s));
-        m = texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r;
+        m = texelFetch(uVoxMask, voxTexel(k, c), 0).r;
     }
     // (the G-buffer's speed: what moves is left out of the voxels on purpose)
     bool moves = max(-nw.w, 0.0) > 0.0005;
@@ -1769,7 +1806,7 @@ void main() {
         for (int a = 0; a < 3; ++a) {
             int side = 2 * a + (d[a] > 0.0 ? 0 : 1);
             if ((m & (1u << uint(side))) != 0u) {
-                shown += d[a] * d[a] * texelFetch(uVoxAlbedo, ivec3(c.x + side * uVoxRes, c.y, c.z + k * uVoxRes), 0).rgb;
+                shown += d[a] * d[a] * texelFetch(uVoxAlbedo, voxSideTexel(k, c, side), 0).rgb;
                 ws += d[a] * d[a];
             }
         }
@@ -2058,6 +2095,8 @@ void main() {
 }
 )";
 
+std::string CommonGlsl() { return std::string(kCommon) + ShaderPreprocessor::ProcessFile("assets/shaders/include/blue_noise.glsl") + kCommonTail; }
+
 std::shared_ptr<ComputeShader> Make(const std::string& body, const char* name) {
     auto shader = std::make_shared<ComputeShader>();
     if (!shader->LoadFromSource("#version 430 core\n" + body)) {
@@ -2092,7 +2131,7 @@ ScreenProbeGather::ScreenProbeGather() = default;
 ScreenProbeGather::~ScreenProbeGather() { Shutdown(); }
 
 bool ScreenProbeGather::Init() {
-    const std::string common = std::string(kCommon) + ShaderPreprocessor::ProcessFile("assets/shaders/include/blue_noise.glsl") + kCommonTail;
+    const std::string common = CommonGlsl();
     place_     = Make(common + kPlace, "place");
     mark_      = Make(common + kMark, "adaptive mark");
     spawn_     = Make(common + kSpawn, "adaptive spawn");
@@ -2104,7 +2143,7 @@ bool ScreenProbeGather::Init() {
     movingShare_ = Make(common + kMoving, "moving share");
     project_   = Make(common + kProject, "harmonics");
     integrate_ = Make(common + kIntegrate, "integrate");
-    temporal_  = Make(common + kTemporal, "temporal");
+    temporal_  = Make(common + gi::VoxelLighting::ChangedGlsl() + kTemporal, "temporal");
     shortAo_   = Make(common + kShortAo, "short range AO");
     {
         const std::string rays = common + gi::SplitCascades::RaysGlsl() + kTrace, voxels = std::string(gi::VoxelLighting::TraceGlsl()) + gi::VoxelLighting::NearGlsl();
@@ -2187,7 +2226,7 @@ void ScreenProbeGather::BindHits(ComputeShader& s, const gi::VoxelLighting& voxe
 // shows and then the voxels, into the probes; and out of them each pixel's light.
 bool ScreenProbeGather::GatherWorld(const Inputs& in, const gi::VoxelLighting& voxels) {
     if (!worldRays_) {
-        const std::string common = std::string(kCommon) + ShaderPreprocessor::ProcessFile("assets/shaders/include/blue_noise.glsl") + kCommonTail;
+        const std::string common = CommonGlsl();
         const std::string march = std::string(gi::VoxelLighting::TraceGlsl()) + gi::VoxelLighting::NearGlsl() + gi::VoxelLighting::ShapesGlsl();
         World().Blocked(march + kWorldBlocked, [this](ComputeShader& shader) { worldVoxels_->Bind(shader, 6), worldVoxels_->BindNear(shader, 14), worldVoxels_->BindShapes(shader); });
         worldRays_ = Make(march + common + gi::WorldCascades::Glsl() + kWorldMeets + kWorldThen + kWorldShown + kWorldRays, "world rays");
@@ -2206,7 +2245,7 @@ bool ScreenProbeGather::GatherWorld(const Inputs& in, const gi::VoxelLighting& v
     const GLbitfield wrote = GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT;
     if (!historyValid_) world_->Reset();
     world_->Marks = Marks, world_->Count = config_.Stats;
-    if (!world_->Begin({.Eye = eye, .PixelScale = pixelScale, .Width = width_, .Height = height_, .HistoryScale = in.HistoryScale, .Turning = (voxels.Turning() || std::getenv("XF"))})) return false;
+    if (!world_->Begin({.Eye = eye, .PixelScale = pixelScale, .Width = width_, .Height = height_, .HistoryScale = in.HistoryScale, .Turning = voxels.Turning()})) return false;
 
     hitFrame = frame_;
     if (std::getenv("XE") && (in.Depth != 0) && frame_ % 4 == 0) std::printf("## dims %u\n", frame_), std::fflush(stdout);
@@ -2432,7 +2471,7 @@ void ScreenProbeGather::GatherProbes(const Inputs& in, const gi::VoxelLighting* 
         if (config_.FastUpdate && in.MovedCount > 0) cacheHurry_ = 8;
         const int budget = cache_->Config().TraceBudget;
         if (cacheHurry_ > 0) cache_->Config().TraceBudget = budget * 8, --cacheHurry_;
-        cache_->Update(probePos, probeNormal_, probesX_, totalY_, eye, *voxels, in.Sky, in.SkyLod, in.SkyScale, in.HistoryScale);
+        cache_->Update(probePos, probeNormal_, probesX_, totalY_, eye, *voxels, in.Sky, in.SkyLod, in.SkyScale);
         cache_->Config().TraceBudget = budget;
         if (Marks) Marks->Mark("probes: radiance cache");
     }
@@ -2457,11 +2496,15 @@ void ScreenProbeGather::GatherProbes(const Inputs& in, const gi::VoxelLighting* 
         cascades_->Marks = Marks;
         cascades_->Choose(cascades);
     }
+    vkgl::BeginOverlap();
+    if (in.Beside) in.Beside();
     trace.Bind();
     if (through) {
         voxels->Bind(trace, 6);
         voxels->BindNear(trace, 14);
         trace.SetInt("uNear", config_.NearPlanes ? 1 : 0);
+        static const float clumpAsked = [] { const char* v = std::getenv("SE_GI_CLUMP"); return v && v[0] ? static_cast<float>(std::atof(v)) : -1.0f; }();
+        trace.SetFloat("uVoxClump", clumpAsked >= 0.0f ? clumpAsked : config_.ClumpFrom);
         if (!split) trace.SetInt("uRcOn", cacheOn ? 1 : 0);
         if (cache_ && !split) cache_->Bind(trace, 8);
     }
@@ -2510,6 +2553,7 @@ void ScreenProbeGather::GatherProbes(const Inputs& in, const gi::VoxelLighting* 
     glUniform1ui(glGetUniformLocation(trace.GetID(), "uFrame"), jitterFrame);
     if (split) cascades_->DispatchRays();
     else trace.Dispatch(probesX_, totalY_, 1);
+    vkgl::EndOverlap();
     if (Marks) Marks->Mark("probes: trace");
     glMemoryBarrier(wrote);
 
@@ -2606,6 +2650,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     if (width <= 0 || height <= 0 || !in.Depth || !in.Normal || !in.Moved) return false;
     if (!ready_ && !Init()) return false;
     Resize(width, height);
+    skyWas_ = in.Sky, skyLodWas_ = in.SkyLod, skyScaleWas_ = in.SkyScale;
     ++frame_;
     const uint32_t jitterFrame = config_.Jitter ? frame_ : 0u;
     if (!statsBuffer_) {
@@ -2659,6 +2704,10 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     temporal_->SetMat4("uPrevViewProj", in.PrevViewProj);
     temporal_->SetMat4("uPrevInvViewProj", glm::inverse(in.PrevViewProj));
     temporal_->SetInt("uBorrow", config_.Borrow ? 1 : 0);
+    // (SE_GI_ROUND=0: what comes into view begins from its own one frame's light, as before, for checks.)
+    static const float roundAsked = [] { const char* v = std::getenv("SE_GI_ROUND"); return v && v[0] ? static_cast<float>(std::atof(v)) : -1.0f; }();
+    temporal_->SetFloat("uRound", roundAsked >= 0.0f ? roundAsked : config_.RoundFrames);
+    temporal_->SetFloat("uYoung", 0.6f * static_cast<float>(std::max(1, config_.MaxFrames)));
     temporal_->SetVec2("uProj", proj);
     temporal_->SetFloat("uHistoryScale", in.HistoryScale);
     temporal_->SetInt("uMaxFrames", std::max(1, config_.MaxFrames));
@@ -2670,6 +2719,8 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     temporal_->SetInt("uCutSwitched", config_.FastUpdate && config_.CutSwitched ? 1 : 0);
     const uint32_t turn = config_.Split && !world ? cascades_->TurnTexture() : 0;
     temporal_->SetInt("uStill", world ? 1 : 0);
+    if (voxels) voxels->BindChanged(*temporal_, true);
+    else temporal_->SetInt("uChangedCount", 0);
     temporal_->SetInt("uTurnOn", turn ? 1 : 0);
     temporal_->SetFloat("uTurnTile", 2.0f * static_cast<float>(tile));
     Bind2D(10, turn ? turn : in.Depth), Bind2D(11, turn ? cascades_->LastPlaces() : in.Depth);
@@ -2749,7 +2800,7 @@ void ScreenProbeGather::DrawReference(const Inputs& in, const gi::VoxelLighting&
     if (!truth_) truth_ = Make2D(GL_RGBA32F, width_, height_), truthView_ = glm::mat4(0.0f);
     if (config_.World && worldKnown_) {  // (by the grid's own rays: what its probes should add up to)
         if (!referenceWorld_) {
-            const std::string common = std::string(kCommon) + ShaderPreprocessor::ProcessFile("assets/shaders/include/blue_noise.glsl") + kCommonTail;
+            const std::string common = CommonGlsl();
             referenceWorld_ = Make("#define SE_WORLD\n" + std::string(gi::VoxelLighting::TraceGlsl()) + gi::VoxelLighting::NearGlsl() + gi::VoxelLighting::ShapesGlsl() + common + gi::WorldCascades::Glsl() + kWorldMeets + kReference, "reference by the grid's rays");
         }
         reference_ = referenceWorld_;
@@ -2824,6 +2875,19 @@ uint32_t ScreenProbeGather::DrawView(const Inputs& in, uint32_t picture, uint32_
     if (view <= 0) view = config_.DebugView;
     if (view <= 0 || !gatherView_ || !ready_ || !picture || !gi) return 0;
     if (view >= 18 && view <= 20 && !DrawCache(in, view)) return 0;  // (no cache: the picture as it is)
+    if (gi::StageViews::Has(view)) {
+        const gi::StageViews::Inputs stage{in.Depth, in.Normal, picture, viewOut_, glm::inverse(in.Projection * in.View), width_, height_};
+        return stages_.Draw(view, stage, CommonGlsl(), voxels, config_.Split ? cascades_.get() : nullptr) ? viewOut_ : 0;
+    }
+    if (gi::ReferenceViews::Has(view)) {
+        gi::ReferenceViews::Inputs reference;
+        reference.Depth = in.Depth, reference.Normal = in.Normal, reference.Out = viewOut_, reference.Width = width_, reference.Height = height_;
+        reference.Sky = skyWas_, reference.SkyLod = skyLodWas_, reference.SkyScale = skyScaleWas_;
+        reference.MaxDistance = config_.MaxDistance, reference.MaxRay = config_.MaxRayIntensity;
+        reference.PixelScale  = 2.0f / (std::max(in.Projection[1][1], 1e-6f) * static_cast<float>(height_));
+        reference.InvViewProj = glm::inverse(in.Projection * in.View);
+        return references_.Draw(view, reference, CommonGlsl(), voxels, config_.Split ? cascades_.get() : nullptr) ? viewOut_ : 0;
+    }
     if (const int of = view == kViewGrid ? 2 : view; voxels && voxels->Ready() && surface_ && (of == 2 || of == 3 || of == 6)) {
         DrawVoxels(in, *voxels, of, false);
         glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);

@@ -48,7 +48,15 @@ struct FogGiConfig {
     float SpatialDeviation = 5.0f;   // cells (.SpatialFilter.StandardDeviation)
     bool  SpatialFilter    = true;   // .SpatialFilter
     float HistoryWeight    = 0.9f;   // .Temporal.HistoryWeight
-    bool  RadianceCache    = true;   // .RadianceCache
+    bool  RadianceCache    = false;  // .RadianceCache (on there; here to tell which of its probes each cell sees took 0.8 ms in a forest, and the rays all the way took 0.03 ms more)
+};
+
+struct FogGiFrame {
+    int       Width = 0, Height = 0;
+    uint32_t  Depth = 0;  // the scene's depth buffer
+    glm::mat4 View{1.0f}, Projection{1.0f};
+    uint32_t  Sky = 0;  // a cube (0: none)
+    float     SkyLod = 0.0f, SkyScale = 1.0f, HistoryScale = 1.0f;  // HistoryScale: this frame's pre-exposure over the last's
 };
 
 class FogGiVolume {
@@ -60,10 +68,11 @@ class FogGiVolume {
     FogGiVolume(const FogGiVolume&)            = delete;
     FogGiVolume& operator=(const FogGiVolume&) = delete;
 
-    // depth: the scene's depth buffer; voxels ready; sky a cube (0: none); historyScale: this frame's
-    // pre-exposure over the last's (the radiance cache's probes are kept).
-    bool Update(int width, int height, uint32_t depth, const glm::mat4& view, const glm::mat4& projection, const VoxelLighting& voxels, uint32_t sky, float skyLod,
-                float skyScale, float historyScale);
+    // A frame's update in three parts, voxels ready: the cells and the cache's probes to trace, those probes'
+    // rays (nothing waits for them here, vkgl::Overlap), and the rest. False: not ready to be read.
+    bool Begin(const FogGiFrame& in, const VoxelLighting& voxels);
+    void TraceCache(const VoxelLighting& voxels);
+    bool Finish(const VoxelLighting& voxels);
     void Shutdown();
     void Reset();  // (its history and its cache's probes: after a cut)
 
@@ -82,13 +91,15 @@ class FogGiVolume {
 
    private:
     bool Init();
+    void Common(ComputeShader& s) const;
     FogGiConfig config_;
+    FogGiFrame  in_;
     std::shared_ptr<ComputeShader> far_, place_, trace_, traceDirect_, filter_, integrate_;
     std::unique_ptr<RadianceCache> cache_;
     uint32_t  farthest_ = 0, pos_ = 0, rays_[2] = {0, 0}, gi0_[2] = {0, 0}, gi1_[2] = {0, 0};
     int       gx_ = 0, gy_ = 0, gz_ = 0, cur_ = 0;
     uint32_t  frame_ = 0;
-    bool      failed_ = false, valid_ = false;
+    bool      failed_ = false, valid_ = false, begun_ = false, cacheChosen_ = false;
     glm::mat4 viewProj_{1.0f}, wasViewProj_{1.0f};
 };
 
