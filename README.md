@@ -18,6 +18,8 @@ cd build\apps\third_person_game
 .\RelWithDebInfo\third_person_game.exe
 ```
 
+To give the editor to a computer without any of this, make an installer: [Install](docs/Editor.md#install).
+
 A game in the editor, step by step: [Your first game](docs/FirstGame.md). Editor and project hub: [Editor](docs/Editor.md). Your first app in code: [Getting started](docs/GettingStarted.md).
 
 ## Layout

@@ -10,6 +10,7 @@
 #include <ctime>
 #include <utility>
 
+#include "EngineFolder.h"
 #include "McpSetup.h"
 #include "Platform.h"
 #include "engine/Application.h"
@@ -109,7 +110,7 @@ void HubLayer::OnAttach() {
         Shown(list_.location.empty() ? DocumentsFolder() / "Monster Projects" : list_.location);
     guide_.actions["mcp"]  = [] { return McpSetup(); };
     guide_.actions["docs"] = [] {
-        ShowInFolder(fs::path(MST_ENGINE_SOURCE) / "docs" / "Wiki.md");
+        ShowInFolder(EngineFolder() / "docs" / "Wiki.md");
         return std::string();
     };
 }

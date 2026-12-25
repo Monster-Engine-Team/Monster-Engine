@@ -4,9 +4,23 @@
 
 ![The editor with the player selected](images/editor.jpg)
 
+## Install
+
+On a computer without this repository, run `MonsterEngine-<version>-Setup.exe`. It needs no administrator, and puts *Monster Engine* in the Start menu.
+
+- Leave **C++ compiler** checked: game code needs it. The installer downloads Microsoft's Build Tools (some GB) and starts them; that part asks for an administrator. It is not shown when the computer has a Visual Studio 2022 with CMake and MSVC 14.44.
+- To update, run a newer installer. Your projects compile again when you open them.
+- Windows may warn of an unknown publisher, as the file is not signed: *More info*, then *Run anyway*.
+
+Make the installer, with [Inno Setup](https://jrsoftware.org/isdl.php) installed. It ends up in `build/installer/`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\make_installer.ps1 -Build
+```
+
 ## Start
 
-Game code needs the engine as a DLL, so build them in the DLL build:
+To build the editor from the repository instead: game code needs the engine as a DLL, so use the DLL build:
 
 ```powershell
 cmake -S . -B build/dll -G "Visual Studio 17 2022" -A x64 -T v143,version=14.44 -DSE_ENGINE_SHARED=ON

@@ -1,5 +1,7 @@
 #include "CodeCompiler.h"
 
+#include "Toolchain.h"
+
 namespace fs = std::filesystem;
 
 namespace mst {
@@ -7,6 +9,10 @@ namespace {
 
 fs::path BuildFolder(const fs::path& project) {
     return project / "saved" / "build";
+}
+
+std::string Slashed(const fs::path& path) {
+    return ToUtf8(fs::path(path.generic_wstring()));
 }
 
 bool IsError(const std::string& line) {
@@ -34,31 +40,42 @@ void CodeCompiler::Start(const fs::path& project, const Say& say) {
 }
 
 void CodeCompiler::Run(Step step, const Say& say) {
+    step_ = step;
     std::vector<std::string> args;
+    Toolchain                tools;
+    std::string              error;
+    if (!FindToolchain(tools, &error) ||
+        (step == Step::Configure && !RenewBuild(project_, tools, &error))) {
+        failed_ = true;
+        errors_.push_back(error);
+        say(Level::Error, error);
+        return;
+    }
     if (step == Step::Configure) {
-        args = {MST_CMAKE,
+        args = {ToUtf8(tools.cmake),
                 "-S",
                 ToUtf8(project_),
                 "-B",
                 ToUtf8(BuildFolder(project_)),
                 "-G",
                 MST_GENERATOR,
-                "-DMONSTER_ENGINE=" MST_SDK,
+                "-DMONSTER_ENGINE=" + Slashed(tools.sdk),
                 "-DCMAKE_BUILD_TYPE=" MST_CONFIG};
         if (*MST_PLATFORM) args.insert(args.end(), {"-A", MST_PLATFORM});
         if (*MST_TOOLSET) args.insert(args.end(), {"-T", MST_TOOLSET});
+        if (!tools.visualStudio.empty())
+            args.push_back("-DCMAKE_GENERATOR_INSTANCE=" + Slashed(tools.visualStudio));
     } else {
-        args = {MST_CMAKE, "--build", ToUtf8(BuildFolder(project_)), "--config", MST_CONFIG};
+        args = {ToUtf8(tools.cmake), "--build", ToUtf8(BuildFolder(project_)), "--config",
+                MST_CONFIG};
         // (Without node reuse: the helpers MSBuild leaves running would hold the output open.)
         if (std::string(MST_GENERATOR).starts_with("Visual Studio"))
             args.insert(args.end(),
                         {"--", "/m", "/nologo", "/verbosity:minimal", "/nodeReuse:false"});
     }
-    step_ = step;
-    std::string error;
     if (command_.Start(args, project_, &error)) return;
     failed_ = true;
-    errors_.push_back("cannot run " MST_CMAKE ": " + error);
+    errors_.push_back("cannot run " + ToUtf8(tools.cmake) + ": " + error);
     say(Level::Error, errors_.back());
 }
 
