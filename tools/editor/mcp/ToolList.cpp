@@ -103,7 +103,8 @@ const std::vector<ToolInfo>& Tools() {
          "holds "
          "it, step pauses and goes some frames on.",
          R"("action": {"type": "string", "enum": ["play", "stop", "pause", "step"]},
-            "frames": {"type": "integer", "description": "For step: how many, of 1/60 s; 600 at most"})",
+            "frames": {"type": "integer", "description": "For step: how many, of 1/60 s; 3600 at most"},
+            "keys": {"type": "array", "items": {"type": "string"}, "description": "For step: keys held down meanwhile, such as W, Space, LeftShift"})",
          "action"},
         {"click_ui", "Click in the game's interface",
          "While the game plays: clicks a button or toggle as the player would.",

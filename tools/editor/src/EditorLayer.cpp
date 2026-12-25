@@ -129,7 +129,8 @@ void EditorLayer::OnUpdate(float dt) {
     // The game hears the keys only while its picture has the focus.
     auto&      input      = se::InputManager::Get();
     const bool suppressed = input.IsInputSuppressed();
-    if (editor_->document.Playing() && !viewport_.Focused()) input.SetInputSuppressed(true);
+    if (editor_->document.Playing() && !viewport_.Focused() && !editor_->gameHasKeys)
+        input.SetInputSuppressed(true);
     editor_->document.Update(dt);
     input.SetInputSuppressed(suppressed);
 }
