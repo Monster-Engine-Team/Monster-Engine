@@ -43,6 +43,10 @@ class GamepadManager {
     bool  IsButtonReleased(GamepadButton button) const;
     float GetAxis(GamepadAxis axis) const;
 
+    // For tests: from now on the first gamepad is one that is not there, with this state until the
+    // next call. Presses count from this frame.
+    void Simulate(const GamepadState& state);
+
     // Full state access
     const GamepadState& GetState(GamepadId id) const;
 
@@ -66,6 +70,7 @@ class GamepadManager {
     float                                 deadzone_  = DefaultDeadzone;
     EventBus*                             eventBus_  = nullptr;
     bool                                  initialized_ = false;
+    bool                                  simulated_   = false;
 };
 
 }  // namespace se

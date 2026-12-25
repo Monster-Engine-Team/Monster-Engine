@@ -48,7 +48,8 @@ Ask the client:
 
 - Only programs of your own user, on this computer, reach the editor. *Tools > MCP server* turns that off, for every project.
 - Files: only inside the project, without `saved/` and `.git/`. Compiling runs the project's code, as Ctrl+B does.
-- `build_game` writes [the game](Editor.md#build-the-game) to `build/<name>/`, or to another folder of the project.
+- `play` with `step` plays frames of 1/60 s, up to 3600 at a time, with the `keys` that you name held.
+- `build_game` writes [the game](Editor.md#build-the-game) to `build/<name>/`, or to another folder of the project. That game [tests itself](Editor.md#test-the-built-game) from a command.
 - It does not throw away unsaved changes unless the client says so (`discard`).
 
 ## Add a tool

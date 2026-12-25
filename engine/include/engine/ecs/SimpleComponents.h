@@ -234,6 +234,11 @@ struct SpringArmComponent {
 };
 
 // ==================== Relationship Component ====================
+// Given to the entities without a parent once one of them was moved (Entity::SetSiblingIndex).
+struct RootPlaceComponent {
+    uint32_t Index = 0;
+};
+
 struct RelationshipComponent {
     entt::entity              Parent = entt::null;
     std::vector<entt::entity> Children;

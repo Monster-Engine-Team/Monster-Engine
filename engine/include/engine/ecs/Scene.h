@@ -43,6 +43,11 @@ class Scene {
     // With its children. During OnUpdate it goes at the end of the components' updates.
     void DestroyEntity(Entity entity);
 
+    // The entities without a parent, in order: as created, or as Entity::SetSiblingIndex put them.
+    std::vector<Entity> GetRootEntities();
+    // Whether the root that `a` is under comes before that of `b`.
+    static bool ComesBefore(Entity a, Entity b);
+
     template <typename... Components>
     auto GetAllEntitiesWith() {
         return registry_.view<Components...>();
@@ -54,6 +59,8 @@ class Scene {
         return name_;
     }
 
+    // `deltaTime` is the frame's real time. The game goes on by that times Time::TimeScale(), and
+    // the interface by all of it.
     void OnUpdate(float deltaTime);
     
     // Render with explicit camera

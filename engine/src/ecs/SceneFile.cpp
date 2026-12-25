@@ -251,19 +251,12 @@ bool Check(const rapidjson::Document& doc, std::string* error) {
 }  // namespace
 
 std::vector<Entity> SceneFile::InOrder(Scene& scene) {
-    std::vector<Entity> roots, all;
-    for (auto handle : scene.GetRegistry().view<NameComponent, TransformComponent>()) {
-        const Entity e(handle, &scene);
-        if (!e.HasParent()) roots.push_back(e);
-    }
-    std::sort(roots.begin(), roots.end(), [](Entity a, Entity b) {
-        return entt::to_entity(a.GetHandle()) < entt::to_entity(b.GetHandle());
-    });
-    const auto add = [&all](const auto& self, Entity e) -> void {
+    std::vector<Entity> all;
+    const auto          add = [&all](const auto& self, Entity e) -> void {
         all.push_back(e);
         for (Entity child : e.GetChildren()) self(self, child);
     };
-    for (Entity e : roots) add(add, e);
+    for (Entity e : scene.GetRootEntities()) add(add, e);
     return all;
 }
 

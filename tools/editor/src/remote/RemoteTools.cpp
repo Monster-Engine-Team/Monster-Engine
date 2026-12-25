@@ -1,6 +1,5 @@
 #include "RemoteTools.h"
 
-#include <Version.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
@@ -14,10 +13,12 @@
 #include "Picture.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
+#include "engine/core/Build.h"
 #include "engine/core/Project.h"
 #include "engine/ecs/SceneFile.h"
 #include "engine/ecs/SimpleComponents.h"
 #include "engine/gfx/VkGl.h"
+#include "engine/input/InputManager.h"
 
 #ifdef _WIN32
 #define GLFW_EXPOSE_NATIVE_WIN32
@@ -555,6 +556,7 @@ se::Entity RemoteTools::MakeNew(const Json& e, se::Entity parent, Keys& keys) {
     se::Entity        made;
     if (std::find(ui.begin(), ui.end(), kind) != ui.end()) {
         made = CreateUI(scene, kind, parent);
+        if (kind == "Canvas" && parent.IsValid()) made.SetParent(parent);
     } else {
         if (!asset.empty()) {
             made = editor_.CreateFromAsset(Inside(asset), {0, 0, 0});
@@ -571,6 +573,13 @@ se::Entity RemoteTools::MakeNew(const Json& e, se::Entity parent, Keys& keys) {
     }
     const std::string name = String(e, "name", "");
     if (!name.empty()) made.GetComponent<se::NameComponent>().Name = name;
+    if (parent.IsValid() && made.GetParent() != parent)
+        elsewhere_ += "Note: '" + NameOf(made) + "' is in '" + NameOf(made.GetParent()) + "': '" +
+                      NameOf(parent) + "' is no part of an interface, as it has no RectTransform\n";
+    // What makes it a part of an interface comes before its children, which look for that.
+    if (const Json* components = Get(e, "components"))
+        for (const char* part : {"Canvas", "RectTransform"})
+            if (components->HasMember(part) && !TypeOf(part).get(made)) TypeOf(part).add(made, {});
     if (const std::string key = String(e, "key", ""); !key.empty()) keys["$" + key] = made;
     made_.push_back({made, Get(e, "components")});
     if (const Json* children = Get(e, "children"))
@@ -632,7 +641,7 @@ Result RemoteTools::Create(const Json& a) {
 
     const se::Entity selected = editor_.document.Selected();
     Keys             keys;
-    made_.clear();
+    made_.clear(), elsewhere_.clear();
     std::vector<se::Entity> roots;
     for (const Json& e : list.GetArray()) roots.push_back(MakeNew(e, parent, keys));
     const auto made = std::exchange(made_, {});
@@ -649,7 +658,7 @@ Result RemoteTools::Create(const Json& a) {
             out += "in " + Id(root.GetParent()) + "  " + NameOf(root.GetParent()) + "\n";
         Tree(root, 0, 100, "", skip, left, out);
     }
-    return {out};
+    return {out + elsewhere_};
 }
 
 Result RemoteTools::Update(const Json& a) {
@@ -740,7 +749,7 @@ Result RemoteTools::Status() {
     w.StartObject();
     w.Key("project"), w.String(project.name.c_str());
     w.Key("folder"), w.String(ToUtf8(se::Project::Root()).c_str());
-    w.Key("engine"), w.String(SIMPLEENGINE_VERSION_STRING);
+    w.Key("engine"), w.String(se::BuildName());
     w.Key("startScene"), w.String(project.startScene.c_str());
     w.Key("scene"), w.String(document.Path().empty() ? "" : Slashes(document.Path()).c_str());
     w.Key("unsaved"), w.Bool(document.Unsaved());
@@ -866,10 +875,27 @@ Result RemoteTools::Undo(const Json& a) {
             ". The entities have new ids: call get_scene."};
 }
 
+namespace {
+// Down for as long as this lives, also when the client goes away meanwhile.
+struct HeldKeys {
+    HeldKeys(Editor& e, std::vector<se::KeyCode> k) : editor(e), keys(std::move(k)) {
+        editor.gameHasKeys = !keys.empty();
+        for (const auto key : keys) se::InputManager::Get().OnKeyPressed(key);
+    }
+    ~HeldKeys() {
+        editor.gameHasKeys = false;
+        for (const auto key : keys) se::InputManager::Get().OnKeyReleased(key);
+    }
+    Editor&                  editor;
+    std::vector<se::KeyCode> keys;
+};
+}  // namespace
+
 Result RemoteTools::Play(const Json& a, Later& later) {
-    Only(a, {"action", "frames"});
+    Only(a, {"action", "frames", "keys"});
     const std::string action   = String(a, "action");
     auto&             document = editor_.document;
+    if (Get(a, "keys") && action != "step") throw Wrong("'keys' goes with step");
     if (action == "play") {
         if (document.Playing()) {
             document.SetPaused(false);
@@ -889,10 +915,17 @@ Result RemoteTools::Play(const Json& a, Later& later) {
         return {"Paused"};
     }
     if (action != "step") throw Wrong("'action' is one of play, stop, pause, step");
-    const int frames = Int(a, "frames", 1, 1, 600);
+    const int                frames = Int(a, "frames", 1, 1, 3600);
+    std::vector<se::KeyCode> keys;
+    if (Get(a, "keys"))
+        for (const Json& name : Array(a, "keys").GetArray())
+            if (!name.IsString() ||
+                !se::InputManager::TryParseKey(Text(name), &keys.emplace_back()))
+                throw Wrong("'keys' are names such as W, Space, Left, LeftShift, F1");
     document.SetPaused(true);
     document.StepOnce();
-    later = [this, frames, left = frames - 1]() mutable -> std::optional<Result> {
+    later = [this, frames, held = std::make_shared<HeldKeys>(editor_, std::move(keys)),
+             left = frames - 1]() mutable -> std::optional<Result> {
         if (!editor_.document.Playing()) return Result{"The game stopped", "", true};
         if (left-- <= 0)
             return Result{"Paused after " + std::to_string(frames) + " frames of 1/60 s"};

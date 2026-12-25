@@ -66,7 +66,7 @@ const std::vector<ToolInfo>& Tools() {
                 "entity": {"type": "string"},
                 "name": {"type": "string"},
                 "parent": {"type": ["string", "null"], "description": "Id of the new parent, null for none. It stays where it is in the world, or on the screen"},
-                "index": {"type": "integer", "description": "Its place among its siblings; in an interface the last is drawn on top"},
+                "index": {"type": "integer", "description": "Its place among its siblings, or among those without a parent, from 0; in an interface the last is drawn on top"},
                 "components": {"type": "object", "description": "{\"Transform\": {\"position\": [0, 1, 0]}}", "additionalProperties": {"type": "object"}},
                 "remove": {"type": "array", "items": {"type": "string"}, "description": "Names of components"}}}})",
          "changes"},
@@ -103,7 +103,8 @@ const std::vector<ToolInfo>& Tools() {
          "holds "
          "it, step pauses and goes some frames on.",
          R"("action": {"type": "string", "enum": ["play", "stop", "pause", "step"]},
-            "frames": {"type": "integer", "description": "For step: how many, of 1/60 s; 600 at most"})",
+            "frames": {"type": "integer", "description": "For step: how many, of 1/60 s; 3600 at most"},
+            "keys": {"type": "array", "items": {"type": "string"}, "description": "For step: keys held down meanwhile, such as W, Space, LeftShift"})",
          "action"},
         {"click_ui", "Click in the game's interface",
          "While the game plays: clicks a button or toggle as the player would.",

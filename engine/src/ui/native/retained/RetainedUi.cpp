@@ -1007,7 +1007,7 @@ void RetainedUiContext::PollInput(se::InputManager& input) {
                 MarkDirty(focused->id, DirtyFlag::Data | DirtyFlag::Paint);
             }
 
-            if (input.IsKeyJustPressed(Key::Backspace) && !focused->state.valueText.empty()) {
+            if (input.IsKeyPressedOrRepeated(Key::Backspace) && !focused->state.valueText.empty()) {
                 focused->state.valueText.pop_back();
                 MarkDirty(focused->id, DirtyFlag::Data | DirtyFlag::Paint);
             }

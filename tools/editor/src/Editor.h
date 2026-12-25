@@ -66,6 +66,7 @@ struct Editor {
     se::Entity CreateFromAsset(const std::filesystem::path& file, const se::Vector3& at);
     void       Delete(se::Entity entity);
 
+    bool        gameHasKeys = false;  // a client holds keys down for the game that plays
     se::Vector3 newEntityAt{0.0f};
     se::Matrix4 view{1.0f};  // where the viewport looks from, in the world: for a new camera
 };

@@ -1,9 +1,10 @@
 #pragma once
 
-#include "engine/renderer/PostProcessPass.h"
-#include "engine/Shader.h"
-
+#include <cstdint>
 #include <memory>
+
+#include "engine/Shader.h"
+#include "engine/renderer/PostProcessPass.h"
 
 namespace se {
 
@@ -97,7 +98,7 @@ private:
     GLuint luminanceFBO_ = 0, luminanceTex_ = 0;
     GLuint adaptFBO_[2] = {0, 0}, adaptTex_[2] = {0, 0};
     int    adaptNow_ = 0;
-    double lastTime_ = -1.0;
+    uint64_t lastFrame_ = 0;  // of the game, when the eye last adapted; 0: never
     bool   snapNext_ = false;
 
     GLuint quadVAO_ = 0;

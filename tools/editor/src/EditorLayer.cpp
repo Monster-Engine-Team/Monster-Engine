@@ -13,6 +13,7 @@
 #include "ProjectList.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
+#include "engine/core/Build.h"
 #include "engine/core/Project.h"
 #include "engine/debug/DebugTools.h"
 #include "engine/ecs/SceneFile.h"
@@ -128,7 +129,8 @@ void EditorLayer::OnUpdate(float dt) {
     // The game hears the keys only while its picture has the focus.
     auto&      input      = se::InputManager::Get();
     const bool suppressed = input.IsInputSuppressed();
-    if (editor_->document.Playing() && !viewport_.Focused()) input.SetInputSuppressed(true);
+    if (editor_->document.Playing() && !viewport_.Focused() && !editor_->gameHasKeys)
+        input.SetInputSuppressed(true);
     editor_->document.Update(dt);
     input.SetInputSuppressed(suppressed);
 }
@@ -640,8 +642,8 @@ void EditorLayer::Questions() {
     about_ = false;
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, {0.5f, 0.5f});
     if (ImGui::BeginPopupModal("About", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted("Monster Engine " SIMPLEENGINE_VERSION_STRING);
-        ImGui::TextDisabled("%s, %s", SIMPLEENGINE_GIT_HASH, MST_CONFIG);
+        ImGui::Text("Monster Engine %s", se::BuildName());
+        ImGui::TextDisabled("%s", MST_CONFIG);
         ImGui::Dummy({ui::Em(16), ui::Em(0.5f)});
         if (ImGui::Button("Close", {ui::Em(7), 0})) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();

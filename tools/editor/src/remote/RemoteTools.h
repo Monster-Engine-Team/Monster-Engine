@@ -88,6 +88,7 @@ class RemoteTools {
     ConsolePanel&   console_;
     // Made by the request, and the components still to be written.
     std::vector<std::pair<se::Entity, const Json*>> made_;
+    std::string elsewhere_;  // of those, which went to another parent than was asked, and why
 };
 
 }  // namespace mst

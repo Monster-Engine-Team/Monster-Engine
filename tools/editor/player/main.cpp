@@ -3,7 +3,10 @@
  * copies this program there under the game's name (tools/editor/src/CodeCompiler.h).
  */
 #include <GLFW/glfw3.h>
+#include <spdlog/sinks/callback_sink.h>
 
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <memory>
@@ -11,20 +14,32 @@
 
 #include "BuiltGame.h"
 #include "Platform.h"
+#include "TestRun.h"
 #include "engine/Application.h"
 #include "engine/Layer.h"
 #include "engine/Log.h"
+#include "engine/core/DiskCache.h"
 #include "engine/core/GameModule.h"
 #include "engine/core/Project.h"
 #include "engine/ecs/Scene.h"
 #include "engine/ecs/SceneFile.h"
+#include "engine/perf/PerfOverlay.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
 namespace {
 
-mst::BuiltGame game;
-std::string    failure;  // why the game cannot start
+mst::BuiltGame   game;
+mst::TestRun     test;
+std::string      failure;     // why the game cannot start
+std::atomic<int> errors = 0;  // that the log got, in a test
 
 class GameLayer : public se::Layer {
    public:
@@ -44,8 +59,9 @@ class GameLayer : public se::Layer {
         scene_ = std::make_unique<se::Scene>(project.name);
         // Active before its components wake up: they may ask the application for it.
         se::Application::Get().SetActiveScene(scene_.get());
-        if (se::SceneFile::Load(*scene_, mst::FromUtf8(project.startScene), &failure))
-            se::Logger()->info("Playing {}", project.startScene);
+        const std::string scene = test.scene.empty() ? project.startScene : test.scene;
+        if (se::SceneFile::Load(*scene_, mst::FromUtf8(scene), &failure))
+            se::Logger()->info("Playing {}", scene);
     }
 
     void OnDetach() override {
@@ -56,6 +72,7 @@ class GameLayer : public se::Layer {
     }
 
     void OnUpdate(float dt) override {
+        test.Begin();
         scene_->OnUpdate(dt);
     }
 
@@ -65,6 +82,7 @@ class GameLayer : public se::Layer {
         } else if (!std::exchange(told_, true)) {
             SE_LOG_WARN("The scene has no active camera: there is nothing to show");
         }
+        if (test.End()) se::Application::Get().Close();
     }
 
    private:
@@ -82,6 +100,18 @@ fs::path SavedFolder(const std::string& name) {
     return {};
 }
 
+// Tests leave the player's folder alone, and several run at a time, each in a folder of its own.
+// The cache is the same for all: a new one means seconds of shaders to compile.
+bool OpenForTest(const fs::path& game, const std::string& name) {
+    if (!test.save.empty()) return se::Project::Open(game, &failure, test.save);
+    if (!std::getenv("SE_CACHE_DIR")) se::DiskCache::SetDir(SavedFolder(name) / "tests" / "cache");
+    for (int i = 1; i <= 32; ++i) {
+        const fs::path saved = SavedFolder(name) / "tests" / std::to_string(i);
+        if (failure.clear(); se::Project::Open(game, &failure, saved)) return true;
+    }
+    return false;
+}
+
 int Run() {
     const fs::path  folder = mst::ProgramFolder();
     std::error_code ec;
@@ -92,7 +122,9 @@ int Run() {
         failure = "This program runs a game that the editor built: File > Build game";
         return 1;
     }
-    if (!se::Project::Open(folder, &failure, SavedFolder(project.name))) return 1;
+    if (!(test.Wanted() ? OpenForTest(folder, project.name)
+                        : se::Project::Open(folder, &failure, SavedFolder(project.name))))
+        return 1;
 
     se::ApplicationSpecification spec;
     spec.Name             = project.name;
@@ -102,20 +134,60 @@ int Run() {
     spec.EnableImGui      = false;
     spec.CloseOnEscape    = false;  // (Esc is the game's)
     spec.DeveloperConsole = false;
+    if (test.Wanted()) {
+        spec.WindowWidth  = static_cast<uint32_t>(test.width);
+        spec.WindowHeight = static_cast<uint32_t>(test.height);
+        // (With a frame, Windows does not let a window be larger than the screen.)
+        spec.WindowDecorated = !test.Hidden();
+        spec.Visible         = !test.Hidden();
+        spec.FixedTimestep   = test.RealTime() ? 0.0f : 1.0f / 60.0f;
+    }
+    se::perf::PerfOverlay::SetVisible(false);
     se::Application app(spec);
-    glfwMaximizeWindow(app.GetWindow().GetNativeWindow());
+    if (test.Wanted()) {
+        se::Logger()->sinks().push_back(std::make_shared<spdlog::sinks::callback_sink_mt>(
+            [](const spdlog::details::log_msg& m) { errors += m.level >= spdlog::level::err; }));
+    } else {
+        glfwMaximizeWindow(app.GetWindow().GetNativeWindow());
+    }
+    if (!test.RealTime()) {
+        app.GetWindow().SetTargetFPS(0);
+        app.GetWindow().SetVSync(false);
+    }
     app.PushLayer<GameLayer>();
     if (!failure.empty()) SE_LOG_ERROR("{}", failure);
-    return failure.empty() ? app.Run() : 1;
+    if (!failure.empty() || app.Run() != 0) return 1;
+    return errors > 0 ? 2 : 0;
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     int code = 1;
-    try {
-        code = Run();
-    } catch (const std::exception& e) { failure = e.what(); }
-    if (!failure.empty()) mst::ShowError("The game cannot start", failure);
-    return failure.empty() ? code : 1;
+    if (test.Read({argv + 1, argv + argc}, &failure)) {
+#ifdef _WIN32
+        // Nobody is there to close a message. A picture has its textures, not grey ones that wait.
+        // The sounds play, but nobody hears them.
+        if (test.Wanted()) {
+            SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+            // Overlays of other programs stay out: one of them crashes when several games start
+            // together.
+            PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY hooks{};
+            hooks.DisableExtensionPoints = 1;
+            SetProcessMitigationPolicy(ProcessExtensionPointDisablePolicy, &hooks, sizeof(hooks));
+        }
+        if (test.Hidden() && !std::getenv("SE_TEXTURE_ASYNC")) _putenv_s("SE_TEXTURE_ASYNC", "0");
+        if (test.Hidden() && !std::getenv("ALSOFT_DRIVERS")) _putenv_s("ALSOFT_DRIVERS", "null");
+#endif
+        try {
+            code = Run();
+        } catch (const std::exception& e) { failure = e.what(); }
+    }
+    if (failure.empty()) return code;
+    if (test.Wanted()) {
+        std::fprintf(stderr, "%s\n", failure.c_str());
+    } else {
+        mst::ShowError("The game cannot start", failure);
+    }
+    return 1;
 }
