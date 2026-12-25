@@ -1,5 +1,7 @@
 #include "engine/renderer/AutoLod.h"
 
+#include <meshoptimizer.h>
+
 #include <algorithm>
 #include <cstdlib>
 
@@ -79,39 +81,63 @@ const std::shared_ptr<VertexArray>& AutoLod::Pick(const std::shared_ptr<VertexAr
     return pick <= 0 ? mesh : mesh->Lods()[static_cast<size_t>(pick - 1)];
 }
 
-std::vector<MeshLodLevel> AutoLod::SkinnedLevels(const SkinnedSubMeshData& mesh, const AutoLodOptions& options) {
-    std::vector<MeshLodLevel> kept;
-    if (!Enabled() || mesh.Vertices.empty() || mesh.Indices.size() / 3 < options.MinTriangles) return kept;
-    // Which bones a vertex follows, as four numbers: each bone has its own direction in them (made
-    // from its number), and a vertex is the sum of its bones' by weight. Two vertices that follow
-    // the same bones alike are then close; across a joint they are far apart.
-    constexpr int      kDims = 4;
-    std::vector<float> bones(mesh.Vertices.size() * kDims, 0.0f);
+namespace {
+constexpr int kBoneDims = 4;
+
+// Which bones a vertex follows, as four numbers: each bone has its own direction in them (made
+// from its number), and a vertex is the sum of its bones' by weight. Two vertices that follow
+// the same bones alike are then close; across a joint they are far apart.
+std::vector<float> BoneDirections(const SkinnedSubMeshData& mesh) {
+    std::vector<float> bones(mesh.Vertices.size() * kBoneDims, 0.0f);
     for (size_t v = 0; v < mesh.Vertices.size(); ++v) {
         for (int i = 0; i < MAX_BONE_INFLUENCE; ++i) {
             const int   id = mesh.Vertices[v].BoneIds[i];
             const float w  = mesh.Vertices[v].BoneWeights[i];
             if (id < 0 || w <= 0.0f) continue;
             uint32_t h = static_cast<uint32_t>(id) * 2654435761u + 0x9e3779b9u;
-            for (int k = 0; k < kDims; ++k) {
+            for (int k = 0; k < kBoneDims; ++k) {
                 h ^= h >> 15, h *= 0x2c1b3c6du, h ^= h >> 12, h *= 0x297a2d39u, h ^= h >> 15;
-                bones[v * kDims + static_cast<size_t>(k)] += w * (static_cast<float>(h & 0xffffu) / 32767.5f - 1.0f);
+                bones[v * kBoneDims + static_cast<size_t>(k)] += w * (static_cast<float>(h & 0xffffu) / 32767.5f - 1.0f);
             }
         }
     }
-    MeshLodOptions lod = options.Lod;
-    lod.Normals        = &mesh.Vertices[0].Normal.x;
-    lod.NormalStride   = sizeof(SkinnedVertex);
-    lod.Extra          = bones.data();
-    lod.ExtraStride    = kDims * sizeof(float);
-    lod.ExtraCount     = kDims;
-    size_t last        = mesh.Indices.size();
-    for (MeshLodLevel& level : MeshLod::Build(&mesh.Vertices[0].Position.x, mesh.Vertices.size(), sizeof(SkinnedVertex), mesh.Indices.data(), mesh.Indices.size(), lod)) {
+    return bones;
+}
+
+// The levels over `indices`, without those that do not save a fifth of the one before.
+std::vector<MeshLodLevel> SkinnedLevelsOver(const SkinnedSubMeshData& mesh, const std::vector<uint32_t>& indices, MeshLodOptions lod) {
+    const std::vector<float> bones = BoneDirections(mesh);
+    lod.Extra       = bones.data();
+    lod.ExtraStride = kBoneDims * sizeof(float);
+    lod.ExtraCount  = kBoneDims;
+    std::vector<MeshLodLevel> kept;
+    size_t                    last = indices.size();
+    for (MeshLodLevel& level : MeshLod::Build(&mesh.Vertices[0].Position.x, mesh.Vertices.size(), sizeof(SkinnedVertex), indices.data(), indices.size(), lod)) {
         if (level.Indices.empty() || level.Indices.size() * 5 > last * 4) continue;
         last = level.Indices.size();
         kept.push_back(std::move(level));
     }
     return kept;
+}
+}  // namespace
+
+std::vector<MeshLodLevel> AutoLod::SkinnedLevels(const SkinnedSubMeshData& mesh, const AutoLodOptions& options) {
+    if (!Enabled() || mesh.Vertices.empty() || mesh.Indices.size() / 3 < options.MinTriangles) return {};
+    MeshLodOptions lod = options.Lod;
+    lod.Normals        = &mesh.Vertices[0].Normal.x;
+    lod.NormalStride   = sizeof(SkinnedVertex);
+    return SkinnedLevelsOver(mesh, mesh.Indices, lod);
+}
+
+std::vector<MeshLodLevel> AutoLod::CasterLevels(const SkinnedSubMeshData& mesh) {
+    if (!Enabled() || mesh.Vertices.empty() || mesh.Indices.size() / 3 < AutoLodOptions().MinTriangles) return {};
+    std::vector<uint32_t> welded(mesh.Indices.size());
+    meshopt_generateShadowIndexBuffer(welded.data(), mesh.Indices.data(), mesh.Indices.size(), mesh.Vertices.data(), mesh.Vertices.size(), sizeof(glm::vec3), sizeof(SkinnedVertex));
+    MeshLodOptions lod;
+    lod.Ratios           = {0.3f, 0.12f, 0.05f, 0.02f};
+    lod.MaxError         = 0.02f;  // of the mesh's size, as the picture's levels
+    lod.PruneFrom        = 1;
+    return SkinnedLevelsOver(mesh, welded, lod);
 }
 
 float AutoLod::Distance(const VertexArray& mesh, const glm::mat4& world, const glm::vec3& eye, float* scale) {

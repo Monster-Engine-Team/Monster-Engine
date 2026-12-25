@@ -1,6 +1,9 @@
 #include "engine/animation/SkinnedMesh.h"
 
 #include <glad/glad.h>
+#include <meshoptimizer.h>
+
+#include <utility>
 
 #include "engine/Log.h"
 #include "engine/renderer/AutoClusters.h"
@@ -22,13 +25,74 @@ struct SkinnedVertexGPU {
     float BoneWeights[4];
 };
 
-void SkinnedMesh::Create(const SkinnedSubMeshData& data) {
-    name_ = data.Name;
+namespace {
+// The attributes of the bound vertex buffer, into the bound vertex array.
+void SetVertexAttributes() {
+    constexpr GLsizei stride = sizeof(SkinnedVertexGPU);
     
-    if (data.Vertices.empty() || data.Indices.empty()) {
+    // Position (location 0)
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Position));
+    
+    // Normal (location 1)
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Normal));
+    
+    // TexCoord (location 2)
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, TexCoord));
+    
+    // Tangent (location 3)
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Tangent));
+    
+    // Bitangent (location 4)
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Bitangent));
+    
+    // BoneIds (location 5) - integer attribute
+    glEnableVertexAttribArray(5);
+    glVertexAttribIPointer(5, 4, GL_INT, stride, (void*)offsetof(SkinnedVertexGPU, BoneIds));
+    
+    // BoneWeights (location 6)
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, BoneWeights));
+}
+
+// A level of detail over the vertices in `vbo`: its own list of triangles.
+SkinnedMeshLevel MakeLevel(uint32_t vbo, const MeshLodLevel& level) {
+    SkinnedMeshLevel made{.count = static_cast<uint32_t>(level.Indices.size()), .error = level.Error};
+    glGenVertexArrays(1, &made.vao);
+    glGenBuffers(1, &made.ebo);
+    glBindVertexArray(made.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, made.ebo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(level.Indices.size() * sizeof(uint32_t)), level.Indices.data(), GL_STATIC_DRAW);
+    SetVertexAttributes();
+    glBindVertexArray(0);
+    return made;
+}
+}  // namespace
+
+SkinnedSubMeshData JoinSameVertices(const SkinnedSubMeshData& mesh) {
+    SkinnedSubMeshData    joined = mesh;
+    std::vector<uint32_t> to(mesh.Vertices.size());
+    const size_t          count = meshopt_generateVertexRemap(to.data(), mesh.Indices.data(), mesh.Indices.size(), mesh.Vertices.data(), mesh.Vertices.size(), sizeof(SkinnedVertex));
+    meshopt_remapVertexBuffer(joined.Vertices.data(), mesh.Vertices.data(), mesh.Vertices.size(), sizeof(SkinnedVertex), to.data());
+    meshopt_remapIndexBuffer(joined.Indices.data(), mesh.Indices.data(), mesh.Indices.size(), to.data());
+    joined.Vertices.resize(count);
+    meshopt_optimizeVertexCache(joined.Indices.data(), joined.Indices.data(), joined.Indices.size(), count);
+    return joined;
+}
+
+void SkinnedMesh::Create(const SkinnedSubMeshData& loaded) {
+    name_ = loaded.Name;
+    
+    if (loaded.Vertices.empty() || loaded.Indices.empty()) {
         SE_LOG_WARN("SkinnedMesh::Create: Empty data for '{}'", name_);
         return;
     }
+    const SkinnedSubMeshData data = JoinSameVertices(loaded);
     
     // Convert to GPU format
     std::vector<SkinnedVertexGPU> gpuVertices;
@@ -63,37 +127,7 @@ void SkinnedMesh::Create(const SkinnedSubMeshData& data) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, eboId_);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, data.Indices.size() * sizeof(uint32_t), data.Indices.data(), GL_STATIC_DRAW);
     
-    // Vertex attributes
-    size_t stride = sizeof(SkinnedVertexGPU);
-    
-    // Position (location 0)
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Position));
-    
-    // Normal (location 1)
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Normal));
-    
-    // TexCoord (location 2)
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, TexCoord));
-    
-    // Tangent (location 3)
-    glEnableVertexAttribArray(3);
-    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Tangent));
-    
-    // Bitangent (location 4)
-    glEnableVertexAttribArray(4);
-    glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Bitangent));
-    
-    // BoneIds (location 5) - integer attribute
-    glEnableVertexAttribArray(5);
-    glVertexAttribIPointer(5, 4, GL_INT, stride, (void*)offsetof(SkinnedVertexGPU, BoneIds));
-    
-    // BoneWeights (location 6)
-    glEnableVertexAttribArray(6);
-    glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, BoneWeights));
-    
+    SetVertexAttributes();
     glBindVertexArray(0);
     
     indexCount_ = static_cast<uint32_t>(data.Indices.size());
@@ -106,38 +140,23 @@ void SkinnedMesh::Create(const SkinnedSubMeshData& data) {
 
     // The coarser levels: the same vertices (so the same skinning), fewer triangles each.
     FreeLods();
-    {
-        for (const MeshLodLevel& level : AutoLod::SkinnedLevels(data)) {
-            uint32_t vao = 0, ebo = 0;
-            glGenVertexArrays(1, &vao);
-            glGenBuffers(1, &ebo);
-            glBindVertexArray(vao);
-            glBindBuffer(GL_ARRAY_BUFFER, vboId_);
-            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, level.Indices.size() * sizeof(uint32_t), level.Indices.data(), GL_STATIC_DRAW);
-            glEnableVertexAttribArray(0);
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Position));
-            glEnableVertexAttribArray(1);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Normal));
-            glEnableVertexAttribArray(2);
-            glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, TexCoord));
-            glEnableVertexAttribArray(3);
-            glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Tangent));
-            glEnableVertexAttribArray(4);
-            glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Bitangent));
-            glEnableVertexAttribArray(5);
-            glVertexAttribIPointer(5, 4, GL_INT, stride, (void*)offsetof(SkinnedVertexGPU, BoneIds));
-            glEnableVertexAttribArray(6);
-            glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, BoneWeights));
-            glBindVertexArray(0);
-            lodVaos_.push_back(vao);
-            lodEbos_.push_back(ebo);
-            lodCounts_.push_back(static_cast<uint32_t>(level.Indices.size()));
-            lodErrors_.push_back(level.Error);
-        }
+    for (const MeshLodLevel& level : AutoLod::SkinnedLevels(data)) {
+        const SkinnedMeshLevel made = MakeLevel(vboId_, level);
+        lodVaos_.push_back(made.vao);
+        lodEbos_.push_back(made.ebo);
+        lodCounts_.push_back(made.count);
+        lodErrors_.push_back(level.Error);
     }
-    
+    for (const MeshLodLevel& level : AutoLod::CasterLevels(data)) casters_.push_back(MakeLevel(vboId_, level));
+
     SE_LOG_INFO("SkinnedMesh::Create: '{}' - {} vertices, {} indices", name_, gpuVertices.size(), indexCount_);
+}
+
+const SkinnedMeshLevel* SkinnedMesh::Caster(float error) const {
+    const SkinnedMeshLevel* pick = nullptr;
+    for (const SkinnedMeshLevel& level : casters_)
+        if (level.error <= error) pick = &level;
+    return pick;
 }
 
 void SkinnedMesh::Draw() const {
@@ -158,6 +177,8 @@ void SkinnedMesh::Draw(int level) const {
 void SkinnedMesh::FreeLods() {
     if (!lodVaos_.empty()) glDeleteVertexArrays(static_cast<GLsizei>(lodVaos_.size()), lodVaos_.data());
     if (!lodEbos_.empty()) glDeleteBuffers(static_cast<GLsizei>(lodEbos_.size()), lodEbos_.data());
+    for (const SkinnedMeshLevel& caster : casters_) glDeleteVertexArrays(1, &caster.vao), glDeleteBuffers(1, &caster.ebo);
+    casters_.clear();
     lodVaos_.clear();
     lodEbos_.clear();
     lodCounts_.clear();
@@ -182,6 +203,7 @@ SkinnedMesh::SkinnedMesh(SkinnedMesh&& other) noexcept
       lodEbos_(std::move(other.lodEbos_)),
       lodCounts_(std::move(other.lodCounts_)),
       lodErrors_(std::move(other.lodErrors_)),
+      casters_(std::exchange(other.casters_, {})),
       clusterSource_(std::move(other.clusterSource_)) {
     other.vaoId_ = 0;
     other.vboId_ = 0;
@@ -208,6 +230,7 @@ SkinnedMesh& SkinnedMesh::operator=(SkinnedMesh&& other) noexcept {
         lodEbos_    = std::move(other.lodEbos_);
         lodCounts_  = std::move(other.lodCounts_);
         lodErrors_  = std::move(other.lodErrors_);
+        casters_    = std::exchange(other.casters_, {});
         clusterSource_ = std::move(other.clusterSource_);
         
         other.vaoId_ = 0;

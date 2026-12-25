@@ -45,6 +45,7 @@
 #include "engine/renderer/LensPass.h"
 #include "engine/renderer/SSAOPass.h"
 #include "engine/renderer/VolumetricPass.h"
+#include "engine/animation/SkinnedMesh.h"
 #include "engine/renderer/StageDump.h"
 #include "engine/renderer/BloomPass.h"
 #include "engine/renderer/TonemappingPass.h"
@@ -235,6 +236,8 @@ void main() {
     gl_Position = uLightSpaceMatrix * uModel * localPos;
 }
 )";
+
+constexpr GLint kHdrFormat = GL_RGBA16F;  // the picture before the lens
 
 // Pre-computed uniform names to avoid string allocations in render loop
 constexpr const char* kCascadeMatrixNames[4] = {
@@ -1442,11 +1445,8 @@ void SceneRenderer::RenderGlassPass() {
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
     glassBehindOn_ = false;
     if (hdrFBO_ != 0 && hdrColorTexture_ != 0 && static_cast<GLuint>(target) == hdrFBO_ && Lit()) {
-        GLint w = 0, h = 0, format = 0;
-        glBindTexture(GL_TEXTURE_2D, hdrColorTexture_);
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
+        // (As InitHDRFramebuffer made it: asked of the texture, the frame waited for all it had queued.)
+        const GLint w = hdrWidth_, h = hdrHeight_, format = kHdrFormat;
         if (w > 0 && h > 0) {
             if (glassBehind_ == 0 || w != glassBehindW_ || h != glassBehindH_ || format != glassBehindFormat_) {
                 if (glassBehind_ != 0) glDeleteTextures(1, &glassBehind_);
@@ -1973,11 +1973,8 @@ void SceneRenderer::FinishFrame() {
         // The picture as it is now, before the lens, kept for the next frame's reflections of
         // what is on the screen (a copy: the post-process passes write over their input's chain).
         if ((screenReflections_ || (ssgiPass_ && ssgiPass_->IsReady()) || screenProbeGi_) && hdrColorTexture_ != 0) {
-            GLint w = 0, h = 0, format = 0;
-            glBindTexture(GL_TEXTURE_2D, hdrColorTexture_);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
+            // (As InitHDRFramebuffer made it: asked of the texture, the frame waited for all it had queued.)
+            const GLint w = hdrWidth_, h = hdrHeight_, format = kHdrFormat;
             if (w > 0 && h > 0) {
                 if (historyTexture_ == 0 || w != historyWidth_ || h != historyHeight_ || format != historyFormat_) {
                     if (historyTexture_ != 0) glDeleteTextures(1, &historyTexture_);
@@ -2238,7 +2235,6 @@ bool SceneRenderer::TrackMover(VertexArray& mesh, const glm::mat4& world, const 
         if (was && !was->moves) stale(was->world);
         if (first) stale(world);  // (made cluster geometry after the voxels round it were filled)
     }
-    if (std::getenv("XBOX") && !is.moves && first && panel && world[3].y > 4.4f && world[3].y < 4.6f && size.x > 1.0f) is.moves = true, is.frames = kMoverStill;  // DEBUG: the held lid as a box
     kept.now.push_back(is);
     if (is.moves) {
         const glm::vec3 color = !look ? glm::vec3(0.5f) : look->HasAlbedo() ? (voxelLighting_ ? voxelLighting_->MeanColour(look->Albedo->GetId()) : glm::vec3(0.5f)) * look->Tint : glm::vec3(look->BaseColor);
@@ -2452,23 +2448,9 @@ bool SceneRenderer::SkinnedInView(const Matrix4& world) const {
     return view.IsSphereInside(Vector3(s), s.w);
 }
 
-void SceneRenderer::SubmitSkinnedForShadow(
-    uint32_t vaoId,
-    uint32_t indexCount,
-    const Matrix4& transform,
-    const std::vector<Matrix4>& boneMatrices,
-    bool hasBones,
-    int command) {
-    if (vaoId == 0 || indexCount == 0) return;
-    
-    SkinnedSubmission submission;
-    submission.vaoId = vaoId;
-    submission.indexCount = indexCount;
-    submission.transform = transform;
-    submission.boneMatrices = boneMatrices;
-    submission.hasBones = hasBones;
-    submission.command  = command;
-    skinnedSubmissions_.emplace_back(std::move(submission));
+void SceneRenderer::SubmitSkinnedForShadow(const SkinnedSubmission& submission) {
+    if (submission.vaoId == 0 || submission.indexCount == 0 || !submission.bones) return;
+    skinnedSubmissions_.push_back(submission);
 }
 
 int SceneRenderer::AddFigure(const Matrix4& world, const uint32_t* counts, int levels) {
@@ -3874,7 +3856,7 @@ void SceneRenderer::RenderGBufferPass() {
         skinnedMotion_.Begin();
         for (const auto& skinned : skinnedSubmissions_) {
             if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
-            skinnedMotion_.Add(skinned.vaoId, skinned.hasBones && !skinned.boneMatrices.empty() ? skinned.transform * skinned.boneMatrices[0] : skinned.transform);
+            skinnedMotion_.Add(skinned.vaoId, skinned.hasBones && !skinned.bones->empty() ? skinned.transform * (*skinned.bones)[0] : skinned.transform);
         }
         skinnedMotion_.Match();
         if (!lastBoneBuffer_) glGenBuffers(1, &lastBoneBuffer_);
@@ -3887,7 +3869,7 @@ void SceneRenderer::RenderGBufferPass() {
         size_t                   index = 0;
         for (const auto& skinned : skinnedSubmissions_) {
             if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
-            SkinnedPose pose{skinned.transform, static_cast<uint32_t>(bones.size()), skinned.hasBones ? static_cast<uint32_t>(skinned.boneMatrices.size()) : 0u};
+            SkinnedPose pose{skinned.transform, static_cast<uint32_t>(bones.size()), skinned.hasBones ? static_cast<uint32_t>(skinned.bones->size()) : 0u};
             const int   before = skinnedMotion_.Was(index);
             const bool  known  = before >= 0 && static_cast<size_t>(before) < lastPoses_.size() && lastPoses_[static_cast<size_t>(before)].count == pose.count;
             gbufferSkinnedShader_->setInt("uMoved", known ? 1 : 0);
@@ -3895,18 +3877,18 @@ void SceneRenderer::RenderGBufferPass() {
                 gbufferSkinnedShader_->setMat4("uWasModel", lastPoses_[static_cast<size_t>(before)].transform);
                 gbufferSkinnedShader_->setInt("uWasBones", static_cast<int>(lastPoses_[static_cast<size_t>(before)].first));
             }
-            if (pose.count > 0) bones.insert(bones.end(), skinned.boneMatrices.begin(), skinned.boneMatrices.end());
+            if (pose.count > 0) bones.insert(bones.end(), skinned.bones->begin(), skinned.bones->end());
             poses.push_back(pose);
             // (How far its first bone went: kept in the normal's alpha, which tells the passes that only
             // ask whether a surface is a body's.)
-            const Matrix4 placed = skinned.hasBones && !skinned.boneMatrices.empty() ? skinned.transform * skinned.boneMatrices[0] : skinned.transform;
+            const Matrix4 placed = skinned.hasBones && !skinned.bones->empty() ? skinned.transform * (*skinned.bones)[0] : skinned.transform;
             gbufferSkinnedShader_->setFloat("uSpeed", before < 0 ? 0.0f : glm::length(Vector3(placed[3]) - Vector3(skinnedMotion_.LastWorld(before)[3])));
             ++index;
             if (!SkinnedInView(skinned.transform)) continue;  // (after its place is kept: it may come into view next frame)
             gbufferSkinnedShader_->setMat4("uModel", skinned.transform);
             gbufferSkinnedShader_->setInt("uHasBones", skinned.hasBones ? 1 : 0);
-            if (skinned.hasBones && !skinned.boneMatrices.empty()) {
-                gbufferSkinnedShader_->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
+            if (skinned.hasBones && !skinned.bones->empty()) {
+                gbufferSkinnedShader_->setMat4Array("uBoneMatrices", skinned.bones->data(), static_cast<int>(std::min<size_t>(skinned.bones->size(), 128)));
             }
             DrawFigure(skinned.vaoId, skinned.indexCount, skinned.command);
         }
@@ -5390,14 +5372,14 @@ bool SceneRenderer::RenderCSMPass() {
                 static int skinnedDrawLog = 0;
                 if (skinnedDrawLog++ < 20) {
                     printf("[CSM] Drawing skinned mesh: vao=%u, indices=%u, bones=%zu\n",
-                        skinned.vaoId, skinned.indexCount, skinned.boneMatrices.size());
+                        skinned.vaoId, skinned.indexCount, skinned.bones->size());
                 }
 
                 sceneData_.SkinnedShadowShader->setMat4("uModel", skinned.transform);
                 sceneData_.SkinnedShadowShader->setInt("uHasBones", skinned.hasBones ? 1 : 0);
 
-                if (skinned.hasBones && !skinned.boneMatrices.empty()) {
-                    sceneData_.SkinnedShadowShader->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
+                if (skinned.hasBones && !skinned.bones->empty()) {
+                    sceneData_.SkinnedShadowShader->setMat4Array("uBoneMatrices", skinned.bones->data(), static_cast<int>(std::min<size_t>(skinned.bones->size(), 128)));
                 }
 
                 // Draw using raw GL since SkinnedMesh doesn't use VertexArray wrapper
@@ -5693,6 +5675,57 @@ bool SceneRenderer::InstancedReaches(const InstancedSubmission& s, const Vector3
     return it == instancedTrack_.end() || !it->second.bounded || glm::length(it->second.centre - at) < range + it->second.radius;
 }
 
+namespace {
+// How wide a spot's map looks: its cone, a little over. A perspective cannot go much past 150 degrees
+// (what of a wider cone falls outside is not in the map: point_lights.glsl follows rays there).
+float SpotMapFov(float coneCos) {
+    return std::min(2.0f * std::acos(std::clamp(coneCos, -1.0f, 1.0f)) + 0.12f, glm::radians(150.0f));
+}
+
+// The level a character's mesh casts a lamp's shadow at: the coarsest that strays less than half a
+// texel of the map where it stands. Null: the picture's own. SE_LAMP_LOD=0: always that.
+const SkinnedMeshLevel* LampCaster(const SceneRenderer::SkinnedSubmission& s, const Vector3& lamp, float fov, int size) {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_LAMP_LOD");
+        return !v || v[0] != '0';
+    }();
+    if (!on || !s.mesh) return nullptr;
+    constexpr float kTexels = 0.5f, kBody = 1.0f, kNearest = 0.25f;  // of the map; m round its middle; m
+    const Vector3   middle  = Vector3(s.transform[3]) + Vector3(0.0f, kBody, 0.0f);
+    const float     away    = std::max(glm::length(middle - lamp) - kBody, kNearest);
+    const float     texel   = 2.0f * std::tan(0.5f * fov) * away / static_cast<float>(size);
+    return s.mesh->Caster(kTexels * texel / s.unit);
+}
+}  // namespace
+
+// Those within the lamp's reach and this view, 2 m round where each stands (one lying down is within
+// that of its root). The meshes of one character follow each other and share its bones, set once.
+void SceneRenderer::DrawLampFigures(const Matrix4& lightSpace, const Frustum& inView, const PointLightData& l, float fov, int size) {
+    constexpr float kReach = 2.0f;  // m
+    if (skinnedSubmissions_.empty() || !sceneData_.SkinnedShadowShader) return;
+    Shader&                  shader = *sceneData_.SkinnedShadowShader;
+    const SkinnedSubmission* posed  = nullptr;
+    for (const SkinnedSubmission& s : skinnedSubmissions_) {
+        if (glm::length(Vector3(s.transform[3]) - l.Position) > l.Range + kReach) continue;
+        if (!inView.IsSphereInside(Vector3(s.transform[3]), kReach)) continue;
+        if (!posed) {
+            shader.bind();
+            shader.setMat4("uLightSpaceMatrix", lightSpace);
+        }
+        if (!posed || s.bones != posed->bones || s.transform != posed->transform) {
+            shader.setMat4("uModel", s.transform);
+            shader.setInt("uHasBones", s.hasBones ? 1 : 0);
+            if (s.hasBones && !s.bones->empty()) shader.setMat4Array("uBoneMatrices", s.bones->data(), static_cast<int>(std::min<size_t>(s.bones->size(), 128)));
+            posed = &s;
+        }
+        const SkinnedMeshLevel* caster = LampCaster(s, l.Position, fov, size);
+        const uint32_t          count  = caster ? caster->count : s.indexCount;
+        glBindVertexArray(caster ? caster->vao : s.vaoId);
+        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(count), GL_UNSIGNED_INT, nullptr);
+    }
+    glBindVertexArray(0);
+}
+
 void SceneRenderer::RenderOmniShadowPass() {
     for (int i = 0; i < kMaxPointLights; ++i) omniShadowOf_[i] = -1;
     ++omniFrame_;
@@ -5815,27 +5848,7 @@ void SceneRenderer::RenderOmniShadowPass() {
         }
         DrawInstancedShadows(lightSpace, inView, l, moves);
         if (!moves) return;
-        if (!skinnedSubmissions_.empty() && sceneData_.SkinnedShadowShader) {
-            bool bound = false;
-            for (const auto& skinned : skinnedSubmissions_) {
-                if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
-                if (glm::length(Vector3(skinned.transform[3]) - l.Position) > l.Range + 2.0f) continue;
-                if (!inView.IsSphereInside(Vector3(skinned.transform[3]), 2.0f)) continue;
-                if (!bound) {
-                    sceneData_.SkinnedShadowShader->bind();
-                    sceneData_.SkinnedShadowShader->setMat4("uLightSpaceMatrix", lightSpace);
-                    bound = true;
-                }
-                sceneData_.SkinnedShadowShader->setMat4("uModel", skinned.transform);
-                sceneData_.SkinnedShadowShader->setInt("uHasBones", skinned.hasBones ? 1 : 0);
-                if (skinned.hasBones && !skinned.boneMatrices.empty()) {
-                    sceneData_.SkinnedShadowShader->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
-                }
-                glBindVertexArray(skinned.vaoId);
-                glDrawElements(GL_TRIANGLES, skinned.indexCount, GL_UNSIGNED_INT, nullptr);
-            }
-            glBindVertexArray(0);
-        }
+        DrawLampFigures(lightSpace, inView, l, glm::radians(90.0f), kOmniShadowSize);
     };
     // Each thing twice: the sides that face the lamp pushed back by their slope (seen edge-on, a
     // wall's depth changes by centimetres across one texel: unpushed, the floor where it meets
@@ -5872,14 +5885,17 @@ void SceneRenderer::RenderOmniShadowPass() {
                 glClear(GL_DEPTH_BUFFER_BIT);
                 draw(projection * glm::lookAt(l.Position, l.Position + look[face], up[face]), l, false);
             }
+            giMarks_.Mark("lamps: cube still");
             moving[w] = movesNear(l);
         }
         glCopyImageSubData(omniShadowArray_, GL_TEXTURE_CUBE_MAP_ARRAY, 0, 0, 0, kept, omniShadowArray_, GL_TEXTURE_CUBE_MAP_ARRAY, 0, 0, 0, read, kOmniShadowSize, kOmniShadowSize, 6);
+        giMarks_.Mark("lamps: cube copied");
         if (moving[w]) {
             for (int face = 0; face < 6; ++face) {
                 glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, omniShadowArray_, 0, read + face);
                 draw(projection * glm::lookAt(l.Position, l.Position + look[face], up[face]), l, true);
             }
+            giMarks_.Mark("lamps: cube moving");
         }
         omniSlots_[s].ready = true;
         omniSlots_[s].stale = moving[w];  // what moved is in the cube: it is redone once more when that has gone
@@ -6008,29 +6024,7 @@ void SceneRenderer::RenderSpotShadowPass() {
         glEnable(GL_POLYGON_OFFSET_FILL);
         DrawInstancedShadows(lightSpace, inView, l, moves);
         if (!moves) return;
-        // Characters: only those the spot can reach (their bones are a lot of uniforms to set), 2 m
-        // round where each stands (one lying down is within that of its root).
-        if (!skinnedSubmissions_.empty() && sceneData_.SkinnedShadowShader) {
-            bool bound = false;
-            for (const auto& skinned : skinnedSubmissions_) {
-                if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
-                if (glm::length(Vector3(skinned.transform[3]) - l.Position) > l.Range + 2.0f) continue;
-                if (!inView.IsSphereInside(Vector3(skinned.transform[3]), 2.0f)) continue;
-                if (!bound) {
-                    sceneData_.SkinnedShadowShader->bind();
-                    sceneData_.SkinnedShadowShader->setMat4("uLightSpaceMatrix", lightSpace);
-                    bound = true;
-                }
-                sceneData_.SkinnedShadowShader->setMat4("uModel", skinned.transform);
-                sceneData_.SkinnedShadowShader->setInt("uHasBones", skinned.hasBones ? 1 : 0);
-                if (skinned.hasBones && !skinned.boneMatrices.empty()) {
-                    sceneData_.SkinnedShadowShader->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
-                }
-                glBindVertexArray(skinned.vaoId);
-                glDrawElements(GL_TRIANGLES, skinned.indexCount, GL_UNSIGNED_INT, nullptr);
-            }
-            glBindVertexArray(0);
-        }
+        DrawLampFigures(lightSpace, inView, l, SpotMapFov(l.ConeCos), kSpotShadowSize);
     };
 
     for (int w = 0; w < count; ++w) {
@@ -6039,9 +6033,7 @@ void SceneRenderer::RenderSpotShadowPass() {
         const PointLightData& l   = pointLights_[static_cast<size_t>(wanted[w])];
         const Vector3         dir = glm::normalize(l.Direction);
         const Vector3         up  = std::abs(dir.y) > 0.98f ? Vector3(0.0f, 0.0f, 1.0f) : Vector3(0.0f, 1.0f, 0.0f);
-        // As wide as the cone, a little over; a perspective cannot go much past 150 degrees (what
-        // of a wider cone falls outside is not in the map: point_lights.glsl follows rays there).
-        const float   fov        = std::min(2.0f * std::acos(std::clamp(l.ConeCos, -1.0f, 1.0f)) + 0.12f, glm::radians(150.0f));
+        const float   fov        = SpotMapFov(l.ConeCos);
         const Matrix4 lightSpace = glm::perspective(fov, 1.0f, 0.06f, std::max(l.Range, 0.5f)) * glm::lookAt(l.Position, l.Position + dir, up);
         spotShadowMatrix_[s]     = lightSpace;
         spotShadowOf_[wanted[w]] = s;
@@ -6051,6 +6043,7 @@ void SceneRenderer::RenderSpotShadowPass() {
             glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, spotShadowArray_, 0, kept);
             glClear(GL_DEPTH_BUFFER_BIT);
             draw(lightSpace, l, false);
+            giMarks_.Mark("lamps: spot still");
             spotSlots_[s].ready = true;
             spotSlots_[s].stale = true;
         }
@@ -6071,9 +6064,11 @@ void SceneRenderer::RenderSpotShadowPass() {
         }
         if (!moving && !spotSlots_[s].stale) continue;
         glCopyImageSubData(spotShadowArray_, GL_TEXTURE_2D_ARRAY, 0, 0, 0, kept, spotShadowArray_, GL_TEXTURE_2D_ARRAY, 0, 0, 0, s, kSpotShadowSize, kSpotShadowSize, 1);
+        giMarks_.Mark("lamps: spot copied");
         if (moving) {
             glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, spotShadowArray_, 0, s);
             draw(lightSpace, l, true);
+            giMarks_.Mark("lamps: spot moving");
         }
         spotSlots_[s].stale = moving;
     }
@@ -6173,9 +6168,10 @@ void SceneRenderer::InitHDRFramebuffer() {
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFBO_);
     
     // Color attachment (HDR)
+    hdrWidth_ = static_cast<int>(screenWidth_), hdrHeight_ = static_cast<int>(screenHeight_);
     glGenTextures(1, &hdrColorTexture_);
     glBindTexture(GL_TEXTURE_2D, hdrColorTexture_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, screenWidth_, screenHeight_, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, kHdrFormat, screenWidth_, screenHeight_, 0, GL_RGBA, GL_FLOAT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

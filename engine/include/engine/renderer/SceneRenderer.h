@@ -41,6 +41,7 @@ class FogGiVolume;
 struct TextureMaterial;
 class ClusterRenderer;
 class AutoClusters;
+class SkinnedMesh;
 
 struct RenderStats {
     uint32_t DrawCalls        = 0;
@@ -138,13 +139,17 @@ class SceneRenderer {
                          const Vector3& emissiveColor = Vector3(0.0f), float emissiveFactor = 0.0f);
 
     // Submit skinned model for shadow casting only (uses raw VAO since SkinnedMesh doesn't use VertexArray)
-    void SubmitSkinnedForShadow(
-        uint32_t vaoId,
-        uint32_t indexCount,
-        const Matrix4& transform,
-        const std::vector<Matrix4>& boneMatrices,
-        bool hasBones,
-        int command = -1);
+    struct SkinnedSubmission {
+        const SkinnedMesh*          mesh       = nullptr;
+        float                       unit       = 1.0f;  // m: one unit of its bind pose
+        uint32_t                    vaoId      = 0;
+        uint32_t                    indexCount = 0;
+        Matrix4                     transform{1.0f};
+        const std::vector<Matrix4>* bones    = nullptr;  // never null once submitted; read until the frame ends
+        bool                        hasBones = false;
+        int                         command  = -1;  // AddFigure's
+    };
+    void SubmitSkinnedForShadow(const SkinnedSubmission& submission);
     // A character's mesh this frame, before it is drawn: a draw for each of its levels of detail
     // (`counts`: their indices), the first one's number returned. DrawFigure draws one (number + level),
     // or nothing where the character stands behind what the G-buffer holds (SE_FIGURE_OCCLUSION=0: always).
@@ -1079,14 +1084,8 @@ class SceneRenderer {
     bool SkinnedInView(const Matrix4& world) const;
 
    private:
-    struct SkinnedSubmission {
-        uint32_t                     vaoId = 0;
-        uint32_t                     indexCount = 0;
-        Matrix4                      transform{1.0f};
-        std::vector<Matrix4>         boneMatrices;
-        bool                         hasBones = false;
-        int                          command  = -1;  // AddFigure's
-    };
+    // The characters a lamp reaches, into one view of its map: `fov` radians wide, `size` texels.
+    void DrawLampFigures(const Matrix4& lightSpace, const Frustum& inView, const PointLightData& l, float fov, int size);
     std::vector<SkinnedSubmission> skinnedSubmissions_;
     std::vector<uint32_t>          figureCommands_;  // glDrawElementsIndirect's five numbers each
     std::vector<Vector4>           figureBoxes_;     // centre, half size, for each command
@@ -1235,6 +1234,7 @@ class SceneRenderer {
     // HDR Scene Framebuffer (for post-processing input)
     GLuint hdrFBO_ = 0;
     GLuint hdrColorTexture_ = 0;
+    int hdrWidth_ = 0, hdrHeight_ = 0;  // as it was made
     GLuint hdrDepthRBO_ = 0;
     void InitHDRFramebuffer();
     void DestroyHDRFramebuffer();
