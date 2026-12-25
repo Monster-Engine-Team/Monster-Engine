@@ -48,10 +48,24 @@ std::vector<GpuMarks::Mean> GpuMarks::Means() const {
     std::vector<Mean> out;
     const int         frames = std::min(read_, kFramesKept);
     for (const Kept& k : kept_) {
-        Mean m{k.Name, 0.0, 0};
-        for (int i = 0; i < frames; ++i) m.Ms += k.Ms[i] / frames, m.Frames += k.Ms[i] > 0.0f ? 1 : 0;
+        Mean m{k.Name, 0.0, 0, 0.0};
+        for (int i = 0; i < frames; ++i) m.Ms += k.Ms[i] / frames, m.Frames += k.Ms[i] > 0.0f ? 1 : 0, m.Most = std::max(m.Most, static_cast<double>(k.Ms[i]));
         out.push_back(m);
     }
+    return out;
+}
+
+std::vector<GpuMarks::Mean> GpuMarks::FrameAt(double share) const {
+    std::vector<Mean>                  out;
+    std::vector<std::pair<float, int>> whole;
+    for (int i = 0; i < std::min(read_, kFramesKept); ++i) {
+        whole.push_back({0.0f, i});
+        for (const Kept& k : kept_) whole.back().first += k.Ms[i];
+    }
+    if (whole.empty()) return out;
+    std::sort(whole.begin(), whole.end());
+    const int at = whole[std::min(static_cast<size_t>(share * static_cast<double>(whole.size())), whole.size() - 1)].second;
+    for (const Kept& k : kept_) out.push_back({k.Name, k.Ms[at], 1, k.Ms[at]});
     return out;
 }
 

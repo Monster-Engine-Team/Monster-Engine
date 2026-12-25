@@ -1939,8 +1939,11 @@ int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (
         centre_[k] = at;
         lowest_[k] = (glm::vec3(at) - static_cast<float>(config_.Resolution / 2)) * s;
         filled_[k] = true, again_[k] = false;
+        if (marks_) marks_->Mark("voxels: set aside");
         Fill(clusters, k);
+        if (marks_) marks_->Mark("voxels: drawn in");
         BuildDistance(k);
+        if (marks_) marks_->Mark("voxels: distances");
         if (keeps) Carry(k, moved, false);
         if (config_.Bounce) RunBounce(k, 1, bounceKnown_[k] ? was - config_.Resolution / 2 : glm::ivec3(1 << 24));
         bounceKnown_[k]   = true;
