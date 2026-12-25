@@ -1544,6 +1544,25 @@ uniform float uHistoryScale, uHistoryDistance, uFastFraction, uMaxFast;
 uniform int   uCutSwitched;
 uniform vec3  uEye;
 uniform int   uMaxFrames, uHistoryValid;
+uniform float uRound, uYoung;  // the frames roundNow counts as, and the most a pixel begins with
+// This frame's light round about on the surface at p that faces n: one probe's frame of a small bright window is
+// a speck or nothing. The share of the taps that were on that surface.
+float roundNow(ivec2 px, vec3 p, vec3 n, float ahead, float noise, inout vec3 light, inout vec3 spec) {
+    const int kTaps = 16;
+    float some = 1.0;
+    for (int i = 0; i < kTaps; ++i) {
+        if (i == kTaps / 4 && some < 1.5) return 0.0;  // (a leaf, a branch: nothing of the same surface near)
+        float a = 2.39996323 * (float(i) + 16.0 * noise), r = 72.0 * sqrt((float(i) + 0.5) / float(kTaps));
+        ivec2 q = px + ivec2(r * vec2(cos(a), sin(a)));
+        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uScreen))) continue;
+        if (dot(texelFetch(uNormal, q, 0).xyz, n) < 0.95) continue;
+        vec4 h = uInvViewProj * vec4((vec2(q) + 0.5) / vec2(uScreen) * 2.0 - 1.0, texelFetch(uDepth, q, 0).r * 2.0 - 1.0, 1.0);
+        if (abs(dot(h.xyz / h.w - p, n)) > 0.01 * ahead) continue;
+        light += texelFetch(uNow, q, 0).rgb, spec += texelFetch(uNowSpec, q, 0).rgb, some += 1.0;
+    }
+    light /= some, spec /= some;
+    return (some - 1.0) / float(kTaps);
+}
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(px, uScreen))) return;
@@ -1576,11 +1595,12 @@ void main() {
     float fastNow = fast;
     bool  lost = false, borrowed = false;
     vec3  turn = vec3(0.0);
+    float noise = 0.0;
     if (uHistoryValid == 1) {
         // (where the surface was: what moved by itself is followed)
         vec4 was = uPrevViewProj * vec4(p - texelFetch(uMoved, px, 0).xyz, 1.0);
         vec2 old = was.xy / max(was.w, 1e-4) * 0.5 + 0.5;
-        float noise = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))) + float(uFrame % 64u) * 0.618034);
+        noise = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))) + float(uFrame % 64u) * 0.618034);
         if (was.w > 0.05 && all(greaterThan(old, vec2(0.0))) && all(lessThan(old, vec2(1.0)))) {
             float limit = uHistoryDistance * mix(0.5, 1.5, noise) / clamp(dot(normalize(uEye - p), n), 0.1, 1.0);
             vec2  at = old * vec2(uScreen) - 0.5;
@@ -1615,6 +1635,8 @@ void main() {
             turn /= ts;
         }
         lost = ws <= 1e-3;
+        vec3  told = now, toldS = nowS;
+        float share = lost && uRound > 0.0 ? roundNow(px, p, n, ahead, noise, told, toldS) : 0.0;
         if (lost && uBorrow == 1 && was.w > 0.05) {
             // Something stood in front of it, or it was off the screen: there is no history of it, and one
             // frame's light is off by a third in patches. Begun from that alone, each strip a moving body
@@ -1642,13 +1664,20 @@ void main() {
             }
             if (sum > 1e-5) {
                 // One surface, but not one light: the ground goes on through a door, and what came into
-                // view outside had the room's light on it. The more it differs from this frame's own (off by
+                // view outside had the room's light on it. The more it differs from this frame's own there (off by
                 // a third at most, but for that) the less of it is kept.
-                vec3  a   = had / sum * uHistoryScale, d = abs(a - now);
-                float off = max(max(d.r, d.g), d.b) / max(max(max(max(a.r, a.g), a.b), max(max(now.r, now.g), now.b)), 1e-5);
+                vec3  a   = had / sum * uHistoryScale, d = abs(a - told);
+                float off = max(max(d.r, d.g), d.b) / max(max(max(max(a.r, a.g), a.b), max(max(told.r, told.g), told.b)), 1e-5);
                 had /= sum, hadS /= sum, ws = 1.0, borrowed = true;
-                frames = min(frames / sum, 0.6 * float(uMaxFrames)) * (1.0 - smoothstep(0.3, 0.6, off));
+                frames = min(frames / sum, uYoung) * (1.0 - smoothstep(0.3, 0.6, off));
             }
+        }
+        if (share > 0.0) {
+            if (!borrowed) had = hadS = vec3(0.0), frames = 0.0, turn = vec3(0.0);
+            float more = uRound * share, by = more / ((frames + more) * max(uHistoryScale, 1e-12));
+            had = had * (frames / (frames + more)) + told * by, hadS = hadS * (frames / (frames + more)) + toldS * by;
+            frames = min(frames + more, uYoung), ws = 1.0, borrowed = true;
+            now = mix(now, told, share), nowS = mix(nowS, toldS, share);
         }
     }
     vec3  result = now;
@@ -1671,6 +1700,12 @@ void main() {
         float gone = uCutSwitched == 1 ? clamp((clamp(nowSM.a / uFastFraction, 0.0, 1.0) - 0.2) / 0.8, 0.0, 1.0) : 0.0;
         kept = min(kept, (1.0 - gone) * float(uMaxFrames));
         kept = min(kept, changedKept(p, float(uMaxFrames)));
+        // (What came into view a moment ago, not what is short of history because its light changes.)
+        if (!lost && uRound > 0.0 && kept < float(uMaxFrames) - 0.5 && fast <= 0.0 && gone <= 0.0 && changedKept(p, float(uMaxFrames)) >= float(uMaxFrames)) {
+            vec3  about = now, aboutS = nowS;
+            float part = roundNow(px, p, n, ahead, noise, about, aboutS) * (1.0 - kept / float(uMaxFrames));
+            now = mix(now, about, part), nowS = mix(nowS, aboutS, part);
+        }
         // (from probes that stand in the world the light has been gathered over the frames there)
         float part = uStill == 1 ? (nowM.a < 0.0 ? 0.0 : 1.0) : 1.0 / (1.0 + kept);
         result = mix(had * uHistoryScale, now, part);
@@ -2667,6 +2702,10 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     temporal_->SetMat4("uPrevViewProj", in.PrevViewProj);
     temporal_->SetMat4("uPrevInvViewProj", glm::inverse(in.PrevViewProj));
     temporal_->SetInt("uBorrow", config_.Borrow ? 1 : 0);
+    // (SE_GI_ROUND=0: what comes into view begins from its own one frame's light, as before, for checks.)
+    static const float roundAsked = [] { const char* v = std::getenv("SE_GI_ROUND"); return v && v[0] ? static_cast<float>(std::atof(v)) : -1.0f; }();
+    temporal_->SetFloat("uRound", roundAsked >= 0.0f ? roundAsked : config_.RoundFrames);
+    temporal_->SetFloat("uYoung", 0.6f * static_cast<float>(std::max(1, config_.MaxFrames)));
     temporal_->SetVec2("uProj", proj);
     temporal_->SetFloat("uHistoryScale", in.HistoryScale);
     temporal_->SetInt("uMaxFrames", std::max(1, config_.MaxFrames));

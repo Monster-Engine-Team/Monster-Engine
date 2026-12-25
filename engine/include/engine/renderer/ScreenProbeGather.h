@@ -109,6 +109,8 @@ struct ScreenProbeConfig {
     // frame's (off: for checks only). Lumen begins from the one frame and leaves the rest to TSR; its
     // MegaLights widens the filter there instead (r.MegaLights.Spatial.MaxDisocclusionFrames).
     bool  Borrow = true;
+    // ... and from this frame's light on the same surface up to 72 pixels round, counted as so many frames. 0: not.
+    float RoundFrames = 4.0f;
     bool  Voxels = true;   // trace the voxels where the screen gives up (off: the sky there)
     bool  Jitter = true;   // move the probes and their rays each frame (off: for checks only)
     // Rays by the BRDF and last frame's light (r.Lumen.ScreenProbeGather.ImportanceSample), none where
