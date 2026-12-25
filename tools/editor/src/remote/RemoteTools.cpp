@@ -1,6 +1,5 @@
 #include "RemoteTools.h"
 
-#include <Version.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
@@ -14,6 +13,7 @@
 #include "Picture.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
+#include "engine/core/Build.h"
 #include "engine/core/Project.h"
 #include "engine/ecs/SceneFile.h"
 #include "engine/ecs/SimpleComponents.h"
@@ -740,7 +740,7 @@ Result RemoteTools::Status() {
     w.StartObject();
     w.Key("project"), w.String(project.name.c_str());
     w.Key("folder"), w.String(ToUtf8(se::Project::Root()).c_str());
-    w.Key("engine"), w.String(SIMPLEENGINE_VERSION_STRING);
+    w.Key("engine"), w.String(se::BuildName());
     w.Key("startScene"), w.String(project.startScene.c_str());
     w.Key("scene"), w.String(document.Path().empty() ? "" : Slashes(document.Path()).c_str());
     w.Key("unsaved"), w.Bool(document.Unsaved());

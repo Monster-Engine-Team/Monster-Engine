@@ -9,6 +9,7 @@
 #include "Engine.h"
 #include "engine/Log.h"
 #include "engine/console/ConsoleSystem.h"
+#include "engine/core/Build.h"
 #include "engine/console/DeveloperConsoleLayer.h"
 #include "engine/core/ServiceLocator.h"
 #include "engine/core/Time.h"
@@ -36,7 +37,7 @@ Application::Application(const ApplicationSpecification& specification) : specif
     LogInit(true);
 #endif
 
-    SE_LOG_INFO("Starting Simple Engine");
+    if (Logger()) Logger()->info("Monster Engine {}", BuildName());
 
     InputManager::Get().Init(event_bus_.get());
 

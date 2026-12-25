@@ -383,6 +383,14 @@ if (MSVC)
     target_compile_options(simple_engine PRIVATE /we4099)
 endif ()
 
+# The commit goes into BuildName() at every build, not only when CMake runs.
+set(_stamp ${CMAKE_CURRENT_BINARY_DIR}/stamp/BuildStamp.h)
+add_custom_target(se_build_stamp BYPRODUCTS ${_stamp}
+        COMMAND ${CMAKE_COMMAND} -D SOURCE=${CMAKE_SOURCE_DIR} -D OUT=${_stamp} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildStamp.cmake
+        COMMENT "" VERBATIM)
+add_dependencies(simple_engine se_build_stamp)
+target_include_directories(simple_engine PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/stamp)
+
 # se_lod_tool: builds and reports the levels of detail of a model file (tools/lod_tool/main.cpp).
 add_executable(se_lod_tool EXCLUDE_FROM_ALL tools/lod_tool/main.cpp)
 target_link_libraries(se_lod_tool PRIVATE simple_engine)
