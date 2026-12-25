@@ -74,6 +74,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_HURRY_STEADY` | 1 | the same where the change goes on: a lamp or a door that moves |
 | `SE_GI_HURRY_FILL` | on | `0`: a level of voxels filled where nothing was lit before does not count as a change |
 | `SE_GI_ROUND` | 4 | frames that this frame's light on the same surface round about counts as, where a pixel has just come into view. 0: it begins from its own light alone |
+| `SE_GI_CLUMP` | 2 | m along a probe's ray from where a voxel full of leaves or small things stops it whole, without a look at each surface in it. 0: never |
 | `SE_GI_SINCE`, `SE_GI_SINCE_LAST` | 2, 1 | fewest frames the probes' and the pixels' histories keep near such a change; they grow to half the frames since. `SE_GI_SINCE=0`: the histories do not look at it |
 | `SE_GI_UNLIT` | 16 | updates no history is kept after a level was lit from nothing |
 | `SE_FOG_GI_CACHE` | off | `1`: the rays of the fog's light go on in a radiance cache of its own |

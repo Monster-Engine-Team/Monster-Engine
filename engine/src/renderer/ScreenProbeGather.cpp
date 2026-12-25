@@ -2503,6 +2503,8 @@ void ScreenProbeGather::GatherProbes(const Inputs& in, const gi::VoxelLighting* 
         voxels->Bind(trace, 6);
         voxels->BindNear(trace, 14);
         trace.SetInt("uNear", config_.NearPlanes ? 1 : 0);
+        static const float clumpAsked = [] { const char* v = std::getenv("SE_GI_CLUMP"); return v && v[0] ? static_cast<float>(std::atof(v)) : -1.0f; }();
+        trace.SetFloat("uVoxClump", clumpAsked >= 0.0f ? clumpAsked : config_.ClumpFrom);
         if (!split) trace.SetInt("uRcOn", cacheOn ? 1 : 0);
         if (cache_ && !split) cache_->Bind(trace, 8);
     }

@@ -260,6 +260,14 @@ const std::string& TraceSource() {
 // corner of a room it goes on behind the other: the ray is stopped.
 const char* kFrontGlsl = R"(
 uniform sampler3D uVoxNormal;
+uniform float uVoxClump;  // m from the ray's start: past it voxClump holds. 0: never
+// Surfaces that face five ways or six in one voxel, none of them glowing: leaves, a branch, a small thing. Their mean
+// planes say little of where a ray meets them, and cost the most: from afar such a voxel stops the ray as it is.
+bool voxClump(int k, ivec3 c, float t) {
+    if (uVoxClump <= 0.0 || t < uVoxClump) return false;
+    uint m = texelFetch(uVoxMask, voxTexel(k, c), 0).r;
+    return bitCount(m & 63u) >= 5 && (m & 4032u) == 0u;
+}
 uint voxSides(int k, ivec3 c) {
     if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(uVoxRes)))) return 0u;
     return texelFetch(uVoxMask, voxTexel(k, c), 0).r;
@@ -331,7 +339,7 @@ std::string MarchThat(const char* as, const char* stops) {
 
 const std::string& NearSource() {
     static const std::string s = std::string(kFrontGlsl) + "uniform int uVoxSkipNear;\n" +
-                                 MarchThat("bool voxMarchNear(vec3 o, vec3 d, float tNear, float tMin,", ", 0).r != 0u && (t >= tNear || voxFront(k, c, o, d))) {");
+                                 MarchThat("bool voxMarchNear(vec3 o, vec3 d, float tNear, float tMin,", ", 0).r != 0u && (t >= tNear || voxClump(k, c, t) || voxFront(k, c, o, d))) {");
     return s;
 }
 

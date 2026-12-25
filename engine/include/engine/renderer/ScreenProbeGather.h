@@ -111,6 +111,8 @@ struct ScreenProbeConfig {
     bool  Borrow = true;
     // ... and from this frame's light on the same surface up to 72 pixels round, counted as so many frames. 0: not.
     float RoundFrames = 4.0f;
+    // m along a ray: from there a voxel full of leaves or small things stops it as it is (voxClump). 0: never.
+    float ClumpFrom = 2.0f;
     bool  Voxels = true;   // trace the voxels where the screen gives up (off: the sky there)
     bool  Jitter = true;   // move the probes and their rays each frame (off: for checks only)
     // Rays by the BRDF and last frame's light (r.Lumen.ScreenProbeGather.ImportanceSample), none where
