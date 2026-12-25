@@ -2703,13 +2703,29 @@ void SceneRenderer::SetPreExposure(float p) {
 // range touches (the cell taken as the box round it, in the eye's own axes: a few cells too many,
 // never one too few).
 bool SceneRenderer::ClusterLights(const Matrix4& view, const Matrix4& projection, const std::vector<PointLightData>& lights, std::vector<uint32_t>& data) {
-    static thread_local std::vector<Vector4> spheres;
-    spheres.clear();
-    for (const PointLightData& l : lights) spheres.push_back(Vector4(l.Position, l.Range));
-    return ClusterSpheres(view, projection, spheres, data);
+    static thread_local std::vector<Vector4> spheres, cones;
+    spheres.clear(), cones.clear();
+    for (const PointLightData& l : lights) {
+        const float length = glm::length(l.Direction);
+        const bool  round  = l.Bounce || l.ConeCos <= 0.0f || length < 1e-5f;  // (wider than half a sphere: as all round)
+        spheres.push_back(Vector4(l.Position, l.Range));
+        cones.push_back(round ? Vector4(0.0f, 0.0f, 0.0f, -1.0f) : Vector4(l.Direction / length, std::min(l.ConeCos, 0.9999f)));
+    }
+    return ClusterSpheres(view, projection, spheres, data, &cones);
 }
 
-bool SceneRenderer::ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data) {
+namespace {
+// Whether a cone from `tip` along `way` (unit; `cosHalf` of its half angle, under 90 degrees) may reach
+// the box lo..hi, taken as the ball round it: never no where it does.
+bool ConeReaches(const Vector3& tip, const Vector3& way, float cosHalf, const Vector3& lo, const Vector3& hi) {
+    const Vector3 to     = (lo + hi) * 0.5f - tip;
+    const float   radius = glm::length(hi - lo) * 0.5f, along = glm::dot(to, way);
+    const float   aside  = std::sqrt(std::max(glm::dot(to, to) - along * along, 0.0f));
+    return along > -radius && aside * cosHalf - along * std::sqrt(std::max(1.0f - cosHalf * cosHalf, 0.0f)) <= radius;
+}
+}  // namespace
+
+bool SceneRenderer::ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data, const std::vector<Vector4>* cones) {
     const int count = static_cast<int>(spheres.size());
     constexpr int   kX = kClusterX, kY = kClusterY, kZ = kClusterZ;
     constexpr float kNear = kClusterNear, kFar = kClusterFar;
@@ -2740,6 +2756,15 @@ bool SceneRenderer::ClusterSpheres(const Matrix4& view, const Matrix4& projectio
         if (std::abs(c.x) * px - ahead > r * offX || std::abs(c.y) * py - ahead > r * offY) continue;  // ... or off one side of the view
         const int z0 = std::clamp(static_cast<int>(std::floor(std::log(std::max(ahead - r, kNear) / kNear) / step)), 0, kZ - 1);
         const int z1 = std::clamp(static_cast<int>(std::floor(std::log(std::max(ahead + r, kNear) / kNear) / step)), 0, kZ - 1);
+        const Vector4  cone = cones ? (*cones)[static_cast<size_t>(i)] : Vector4(0.0f, 0.0f, 0.0f, -1.0f);
+        const Vector3  way  = Vector3(view * Vector4(Vector3(cone), 0.0f));
+        // The part of a cell within the sphere's own box: what of it the cone has to reach.
+        auto inCone = [&](int x, int y, int z) {
+            if (cone.w <= 0.0f) return true;
+            const Vector3 lo(std::max(xLo[z][x], c.x - r), std::max(yLo[z][y], c.y - r), std::max(-zHi[z], c.z - r));
+            const Vector3 hi(std::min(xHi[z][x], c.x + r), std::min(yHi[z][y], c.y + r), std::min(-zLo[z], c.z + r));
+            return ConeReaches(c, way, cone.w, lo, hi);
+        };
         for (int z = z0; z <= z1; ++z) {
             const float dz = ahead - std::clamp(ahead, zLo[z], zHi[z]);
             for (int y = 0; y < kY; ++y) {
@@ -2747,7 +2772,7 @@ bool SceneRenderer::ClusterSpheres(const Matrix4& view, const Matrix4& projectio
                 if (dy * dy > r * r) continue;
                 for (int x = 0; x < kX; ++x) {
                     const float dx = c.x - std::clamp(c.x, xLo[z][x], xHi[z][x]);
-                    if (dx * dx + dy * dy + dz * dz <= r * r) cells[static_cast<size_t>(x + kX * (y + kY * z))].push_back(static_cast<uint32_t>(i));
+                    if (dx * dx + dy * dy + dz * dz <= r * r && inCone(x, y, z)) cells[static_cast<size_t>(x + kX * (y + kY * z))].push_back(static_cast<uint32_t>(i));
                 }
             }
         }

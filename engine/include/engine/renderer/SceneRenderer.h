@@ -249,7 +249,9 @@ class SceneRenderer {
     // tell a lamp that turned from one that did not.
     static float LampTurn(const Vector3& a, const Vector3& b);
     // The same sorting for any spheres (xyz: the middle, w: the radius): the decals use it.
-    static bool ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data);
+    // With `cones` (one a sphere, from its middle: xyz the unit way it points, w the cosine of its half
+    // angle, -1 for all round), a cell that the cone does not reach goes without it.
+    static bool ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data, const std::vector<Vector4>* cones = nullptr);
     // The shadow maps, the picture's depth and the rest that what is drawn in colour reads: done by
     // EndScene, or here, earlier, by whoever draws something of its own before EndScene (after
     // everything that casts a shadow has been submitted).
