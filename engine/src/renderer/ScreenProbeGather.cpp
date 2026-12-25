@@ -400,14 +400,14 @@ void splitNote(ivec2 at, int k, ivec3 c, vec3 d, vec3 light, float square, bool 
     if (k >= 0 && all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, ivec3(uVoxRes)))) {
         side = voxMet;
         if (side < 0) {
-            uint  m    = texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r;
+            uint  m    = texelFetch(uVoxMask, voxTexel(k, c), 0).r;
             float most = 0.0;
             for (int a = 0; a < 3; ++a) {
                 int s = 2 * a + (d[a] > 0.0 ? 0 : 1);
                 if ((m & (1u << uint(s))) != 0u && d[a] * d[a] > most) most = d[a] * d[a], side = s;
             }
         }
-        if (side >= 0) raw = texelFetch(uVoxLight, ivec3(c.x + side * uVoxRes, c.y, c.z + k * uVoxRes), 0).r;
+        if (side >= 0) raw = texelFetch(uVoxLight, voxSideTexel(k, c, side), 0).r;
     }
     if (side < 0) side = 7, c = ivec3(0), k = 0, raw = voxPack(light);
     imageStore(uReadOut, at, uvec4(uint(c.x) | uint(c.y) << 7u | uint(c.z) << 14u | uint(side) << 21u | uint(k) << 24u | (far ? 1u << 26u : 0u) |
@@ -607,7 +607,7 @@ const char* kWorldMeets = R"(
 int sideOf(int k, ivec3 c, vec3 d) {
     if (k < 0 || any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(uVoxRes)))) return -1;
     if (voxMet >= 0) return voxMet;
-    uint  m    = texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r;
+    uint  m    = texelFetch(uVoxMask, voxTexel(k, c), 0).r;
     int   side = -1;
     float most = 0.0;
     for (int a = 0; a < 3; ++a) {
@@ -1749,7 +1749,7 @@ void main() {
     for (int i = 0; i < 3 && m == 0u; ++i) {
         vec3 q = p + n * ((i == 0 ? 0.0 : i == 1 ? -0.5 : 0.5) * s);
         c = ivec3(floor((q - uVoxLevel[k].xyz) / s));
-        m = texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r;
+        m = texelFetch(uVoxMask, voxTexel(k, c), 0).r;
     }
     // (the G-buffer's speed: what moves is left out of the voxels on purpose)
     bool moves = max(-nw.w, 0.0) > 0.0005;
@@ -1770,7 +1770,7 @@ void main() {
         for (int a = 0; a < 3; ++a) {
             int side = 2 * a + (d[a] > 0.0 ? 0 : 1);
             if ((m & (1u << uint(side))) != 0u) {
-                shown += d[a] * d[a] * texelFetch(uVoxAlbedo, ivec3(c.x + side * uVoxRes, c.y, c.z + k * uVoxRes), 0).rgb;
+                shown += d[a] * d[a] * texelFetch(uVoxAlbedo, voxSideTexel(k, c, side), 0).rgb;
                 ws += d[a] * d[a];
             }
         }

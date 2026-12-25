@@ -227,7 +227,7 @@ void main() {
         int  side = int(r.x >> 21u & 7u), k = int(r.x >> 24u & 3u);
         if (side < 6 && (uVoxNew >> k & 1) == 0) {
             ivec3 c   = ivec3(int(r.x & 127u), int(r.x >> 7u & 127u), int(r.x >> 14u & 127u));
-            uint  raw = texelFetch(uVoxLight, ivec3(c.x + side * uVoxRes, c.y, c.z + k * uVoxRes), 0).r;
+            uint  raw = texelFetch(uVoxLight, voxSideTexel(k, c, side), 0).r;
             // (as it was: not lit again since, and still of the last exposure)
             if (raw != r.y) has = voxUnpack(raw) / uHistoryScale;
         }

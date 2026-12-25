@@ -11,8 +11,9 @@
 // the lamps on it at the surface's own place, each shadowed by a ray through the voxels, sent on by
 // a matt surface (colour / pi), plus what the voxel gives off itself.
 //
-// A level is filled again when the eye has gone RefillMoved of its voxels from where it was last
-// filled, and lit again in the same frame; otherwise the levels are lit again one a frame, in turn.
+// A level goes after the eye when it has gone more than RefillMoved of its voxels from the middle: what stays in the
+// level stays where it is in the textures, and only the voxels that come into it are filled and lit, in the same frame
+// (as Lumen scrolls its clipmaps). Otherwise the levels are lit again one a frame, in turn.
 // Skinned meshes are left out (they move): the screen's rays see them.
 //
 // Meshes that are not cluster geometry go in as well (SetPlain): each from its own vertex and index
@@ -38,7 +39,7 @@ struct VoxelLightingConfig {
     int   Resolution  = 128;   // voxels along a level's side
     int   Levels      = 4;     // at most kMaxLevels
     float FinestVoxel = 0.25f; // m, the first level's voxel; each next level's is twice
-    int   RefillMoved = 4;     // voxels the eye goes before a level is filled again around it
+    int   RefillMoved = 4;     // voxels the eye goes along an axis before a level goes after it
     bool  Mips        = true;  // each level's voxels inside the finer one hold its mean light
     // The light that surfaces send one another (Lumen's radiosity, r.LumenScene.Radiosity): without it
     // a voxel has only the sun's and the lamps' light on it, and a wall lit by what glows, by the sky
@@ -234,11 +235,18 @@ class VoxelLighting {
         glm::vec3 lo, hi;
     };
     void Fill(ClusterRenderer& clusters, int level, const Box* part = nullptr);  // part: only what is in it
-    void FillPlain(int level, const Box* part);
+    // The voxels from `from` to before `to` (dark: other places than before, whose light goes too).
+    void FillVoxels(ClusterRenderer& clusters, int level, const glm::ivec3& from, const glm::ivec3& to, bool dark);
+    void FillPlain(int level, const Box& of, const glm::ivec3& from, const glm::ivec3& to);
+    void FillFrom(ComputeShader& shader, const glm::ivec3& from, const glm::ivec3& to) const;
+    glm::ivec3 NewFrom(const glm::ivec3& moved, int axis) const;
+    glm::ivec3 NewTo(const glm::ivec3& moved, int axis) const;
+    void BindTexels(ComputeShader& shader) const;  // where each level's voxels are in the textures (voxTexel)
     std::vector<Box> refresh_;
     // The empty voxels' distance to the nearest that is not, for the march to go past empty space
-    // (Lumen's global distance field, from the voxels): after each fill of a level.
-    void BuildDistance(int level);
+    // (Lumen's global distance field, from the voxels): after each fill of a level,
+    // round the voxels filled.
+    void BuildDistance(int level, const glm::ivec3& from, const glm::ivec3& to);
     std::shared_ptr<ComputeShader> MakeShade() const;
     static void BindTree(ComputeShader& shader, const Shapes& shapes);
     Shapes shapes_, trueShapes_;
@@ -249,13 +257,11 @@ class VoxelLighting {
     void MarkMixed(int finest);
     static constexpr int kDistanceCap  = 10;  // voxels
     static constexpr int kDistanceUnit = 30;  // its texture unit in every shader that marches
-    // carried: its voxels moved by this many since its last turn and took their light along (Carry); null: they did not.
+    // carried: its voxels moved by this many since its last turn and kept their light; null: it has not moved.
     void Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps, bool whole, const glm::ivec3* carried = nullptr);
-    // The levels round the eye, filled again where it has gone (at most one an update, but for those without any light yet).
+    // The levels round the eye, taken after it where it has gone (at most one an update, but for those without any light yet).
     // Which ones, in `refilled`; by how many voxels each moved, in `carried` (kNotCarried: it is lit anew).
     int Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (&refilled)[kMaxLevels], glm::ivec3 (&carried)[kMaxLevels]);
-    // The light of a level's voxels set aside before it is filled again (out), and put where they are now (in).
-    void Carry(int level, const glm::ivec3& moved, bool out);
     // What each level was last lit by, to tell what has changed since.
     struct LitBy {  // (the lights without the exposure, which drifts)
         std::vector<Lamp> Lamps;
@@ -308,7 +314,6 @@ class VoxelLighting {
     glm::vec3           lowest_[kMaxLevels]{};  // each level's lowest corner
     bool                filled_[kMaxLevels]{};
     bool                again_[kMaxLevels]{};  // what stands in it is not what it was filled with
-    uint32_t            carryBuf_ = 0;
     int                 nextLight_ = 0, fills_ = 0;
     uint32_t            bounceTex_ = 0, jobBuf_ = 0, lightJobBuf_ = 0, sky_ = 0, bounceTurn_ = 0;
     uint32_t            sunGlassColour_ = 0, sunGlassDepth_ = 0;
@@ -323,7 +328,7 @@ class VoxelLighting {
     int                 nextBounce_ = 0;
     size_t              lastClusters_ = 0;
     std::vector<glm::uvec2> work_;
-    std::shared_ptr<ComputeShader> carryOut_, carryIn_, clear_, voxelize_, voxelizePlain_, shade_, lightSelect_, down_, mean_, select_, bounce_, distance_, mixed_;
+    std::shared_ptr<ComputeShader> clear_, voxelize_, voxelizePlain_, shade_, lightSelect_, down_, mean_, select_, bounce_, distance_, mixed_;
     const std::vector<PlainMesh>*  plain_ = nullptr;
     uint64_t                       plainWanted_ = 0, plainSignature_ = 0;
     int                            plainAge_ = 1000;  // updates since the levels were filled again for the plain meshes

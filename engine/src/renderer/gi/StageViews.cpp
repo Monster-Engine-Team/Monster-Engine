@@ -44,7 +44,7 @@ bool voxelOf(vec3 p, vec3 n, out int k, out ivec3 c, out int side) {
     for (int i = 0; i < 3 && k >= 0; ++i) {
         float off = i == 0 ? 0.0 : (i == 1 ? -0.5 : 0.5);
         c = ivec3(floor((p + n * (off * uVoxLevel[k].w) - uVoxLevel[k].xyz) / uVoxLevel[k].w));
-        if ((texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r & (1u << uint(side))) != 0u) return true;
+        if ((texelFetch(uVoxMask, voxTexel(k, c), 0).r & (1u << uint(side))) != 0u) return true;
     }
     return false;
 }
@@ -95,7 +95,7 @@ void main() {
     vec4  block  = voxBlock(k, own, side);
     if (uView == 21) shown = voxBounce(k, c, centre, side);
     else if (uView == 22) shown = block.rgb * uBounceScale[k];
-    else if (uView == 23) shown = voxSide(k, c, side) / max(texelFetch(uVoxAlbedo, ivec3(c.x + side * uVoxRes, c.y, c.z + k * uVoxRes), 0).rgb, vec3(0.02));
+    else if (uView == 23) shown = voxSide(k, c, side) / max(texelFetch(uVoxAlbedo, voxSideTexel(k, c, side), 0).rgb, vec3(0.02));
     else if (uView == 24) shown = block.a == 0.0 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, min(abs(block.a) / 16.0, 1.0), block.a < 0.0 ? 1.0 : 0.0);
     else shown = unevenness(k, own, side);
     imageStore(uOut, px, vec4(shown, 1.0));

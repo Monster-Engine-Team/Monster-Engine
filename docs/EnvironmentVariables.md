@@ -66,7 +66,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_SHAPES` | on | `0`: the rays of the voxels' bounce and of the grid meet what stands still as the voxels have it, not its exact shapes (`SceneRenderer::SetStaticOccluders`) |
 | `SE_GI_DIRECT_SHARE` | 32 | the sun's and lamps' shadow rays of a voxel block are sent again in one of this many of its turns (and where something changed); `1`: every turn |
 | `SE_GI_LIGHT_BUDGET`, `SE_GI_BOUNCE_BUDGET` | 256, 2048 | most blocks of voxels lit, and block sides whose bounce is traced, an update |
-| `SE_GI_CARRY` | on | `0`: a level of voxels filled again round the eye is lit anew, all at once |
+| `SE_GI_CARRY` | on | `0`: a level of voxels that goes after the eye is filled and lit anew, all of it at once |
 | `SE_FOG_GI_CACHE` | off | `1`: the rays of the fog's light go on in a radiance cache of its own |
 | `SE_GI_VOXEL_SKIP_NEAR` | on | `0`: the rays that start on a surface go through empty voxels one by one |
 | `SE_GI_REFERENCE` | off | `1`: each pixel's light from rays of its own, gathered over frames (slow, to compare with) |

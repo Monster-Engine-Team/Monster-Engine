@@ -31,6 +31,13 @@ uniform int  uVoxRes;
 uniform int  uVoxLevels;
 uniform vec4 uVoxLevel[4];  // xyz: the level's lowest corner (m), w: its voxel's size (m)
 uniform usampler3D uVoxMask;
+// A level's texels go round: a voxel's is its place in the world modulo the level's width, and what stays in the
+// level as it goes after the eye stays where it is (Follow). uVoxTurn: the texel of the level's lowest voxel.
+uniform ivec3 uVoxTurn[4];
+// (Without a sign, what is below the width less the width is past every other number: the least of the two is the place.)
+ivec3 voxRound(ivec3 at) { return ivec3(min(uvec3(at), uvec3(at - uVoxRes))); }
+ivec3 voxTexel(int k, ivec3 c) { return voxRound(c + uVoxTurn[k]) + ivec3(0, 0, k * uVoxRes); }
+ivec3 voxSideTexel(int k, ivec3 c, int side) { return voxTexel(k, c) + ivec3(side * uVoxRes, 0, 0); }
 // Each empty voxel's distance, in voxels of its level, to the nearest that is not (at most
 // kDistanceCap; 0 for one that is not empty): every voxel less than that far from it on each axis is
 // empty (VoxelLighting::BuildDistance). uVoxSkip 0: the march goes voxel by voxel.
@@ -128,11 +135,12 @@ bool voxMarch(vec3 o, vec3 d, float tMin, float tMax, out int level, out ivec3 c
                             abs(d.y) > 1e-7 ? (bound.y - o.y) / d.y : 1e30,
                             abs(d.z) > 1e-7 ? (bound.z - o.z) / d.z : 1e30);
         vec3  tDelta = vec3(abs(d.x) > 1e-7 ? s / abs(d.x) : 1e30, abs(d.y) > 1e-7 ? s / abs(d.y) : 1e30, abs(d.z) > 1e-7 ? s / abs(d.z) : 1e30);
-        int   zOff   = k * uVoxRes;
+        ivec3 turn   = uVoxTurn[k], slab = ivec3(0, 0, k * uVoxRes);
         for (int i = 0; i < 3 * uVoxRes; ++i) {
             // (The mask only where the distance is 0: four bytes a voxel, and most voxels are empty.)
-            int e = uVoxSkip == 1 ? int(texelFetch(uVoxDist, ivec3(c.x, c.y, c.z + zOff), 0).r) : 0;
-            if (e == 0 && texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + zOff), 0).r != 0u) {
+            ivec3 at = voxRound(c + turn) + slab;
+            int   e  = uVoxSkip == 1 ? int(texelFetch(uVoxDist, at, 0).r) : 0;
+            if (e == 0 && texelFetch(uVoxMask, at, 0).r != 0u) {
                 level = k, cell = c, tHit = t;
                 return true;
             }
@@ -165,7 +173,7 @@ bool voxMarch(vec3 o, vec3 d, float tMin, float tMax, out int level, out ivec3 c
 const char* kRadianceGlsl = R"(
 uniform usampler3D uVoxLight;
 vec3 voxSide(int k, ivec3 c, int side) {
-    return voxUnpack(texelFetch(uVoxLight, ivec3(c.x + side * uVoxRes, c.y, c.z + k * uVoxRes), 0).r);
+    return voxUnpack(texelFetch(uVoxLight, voxSideTexel(k, c, side), 0).r);
 }
 // The light a voxel sends back along -d: its sides that face the ray, each by how squarely. The others
 // are backs, and send nothing: of a coarse voxel with a whole wall in it they are the wall's far side,
@@ -173,7 +181,7 @@ vec3 voxSide(int k, ivec3 c, int side) {
 vec3 voxRadiance(int k, ivec3 c, vec3 d) {
     if (k < 0) return voxMoverGlow();
     if (voxMet >= 0) return voxSide(k, c, voxMet);  // (the surface it met: in a corner not the wall's light for the floor's)
-    uint  m   = texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r;
+    uint  m   = texelFetch(uVoxMask, voxTexel(k, c), 0).r;
     vec3  w   = d * d, sum = vec3(0.0);
     float ws  = 0.0;
     for (int a = 0; a < 3; ++a) {
@@ -193,7 +201,7 @@ bool voxLightAt(int k, vec3 p, vec3 d, out vec3 light) {
     ivec3 own  = ivec3(floor(g)), b = ivec3(floor(g - 0.5));
     if (any(lessThan(own, ivec3(0))) || any(greaterThanEqual(own, ivec3(uVoxRes)))) return false;
     vec3  f    = g - 0.5 - vec3(b);
-    uint  m    = texelFetch(uVoxMask, ivec3(own.x, own.y, own.z + k * uVoxRes), 0).r;
+    uint  m    = texelFetch(uVoxMask, voxTexel(k, own), 0).r;
     float all1 = 0.0;
     for (int a = 0; a < 3; ++a) {
         int  side = 2 * a + (d[a] > 0.0 ? 0 : 1);
@@ -207,7 +215,7 @@ bool voxLightAt(int k, vec3 p, vec3 d, out vec3 light) {
             ivec3 c = own;
             c[u] = b[u] + (n & 1), c[v] = b[v] + (n >> 1);
             if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(uVoxRes)))) continue;
-            if ((texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r & (has | mixed)) != has) continue;
+            if ((texelFetch(uVoxMask, voxTexel(k, c), 0).r & (has | mixed)) != has) continue;
             float w = ((n & 1) == 1 ? f[u] : 1.0 - f[u]) * ((n >> 1) == 1 ? f[v] : 1.0 - f[v]);
             sum += w * voxSide(k, c, side), ws += w;
         }
@@ -254,20 +262,22 @@ const char* kFrontGlsl = R"(
 uniform sampler3D uVoxNormal;
 uint voxSides(int k, ivec3 c) {
     if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(uVoxRes)))) return 0u;
-    return texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + k * uVoxRes), 0).r;
+    return texelFetch(uVoxMask, voxTexel(k, c), 0).r;
 }
 // One side's plane in its voxel (read where it is wanted: the six held in an array took the
 // registers of every ray that marches near, the radiance cache's and the probes' traces among them).
-vec4 voxPlane(int k, ivec3 c, int side) {
-    vec4 nd = texelFetch(uVoxNormal, ivec3(c.x + side * uVoxRes, c.y, c.z + k * uVoxRes), 0);
+vec4 voxPlaneAt(ivec3 texel, int side) {
+    vec4 nd = texelFetch(uVoxNormal, texel + ivec3(side * uVoxRes, 0, 0), 0);
     return vec4(normalize(nd.xyz * 2.0 - 1.0), nd.a * 2.0 - 1.0);
 }
+vec4 voxPlane(int k, ivec3 c, int side) { return voxPlaneAt(voxTexel(k, c), side); }
 // (voxBack: a surface was met from behind on the way, which only a ray from inside a wall does, or one
 // through a thing with a single side. It goes on, as if nothing were there.)
 bool voxBack = false;
 ivec3 voxAxis(int a) { return ivec3(a == 0 ? 1 : 0, a == 1 ? 1 : 0, a == 2 ? 1 : 0); }
 bool voxFront(int k, ivec3 c, vec3 o, vec3 d) {
-    uint m = voxSides(k, c) & 63u;
+    ivec3 texel = voxTexel(k, c);
+    uint m = texelFetch(uVoxMask, texel, 0).r & 63u;
     vec3 p = (o - uVoxLevel[k].xyz) / uVoxLevel[k].w - vec3(c) - 0.5;
     // (The nearest of its surfaces: past an outer corner's near face the ray would come out through the
     // back of the other, and what it met counted as seen from inside the wall.)
@@ -276,7 +286,7 @@ bool voxFront(int k, ivec3 c, vec3 o, vec3 d) {
     for (uint left = m; left != 0u; left &= left - 1u) {
         int   side = findLSB(left), a = side >> 1;
         uint  has  = 1u << uint(side);
-        vec4  plane = voxPlane(k, c, side);
+        vec4  plane = voxPlaneAt(texel, side);
         float down = -dot(plane.xyz, d), above = dot(p, plane.xyz) - plane.w;
         // The origin is already biased along its own normal. A second bias would
         // discard the perpendicular wall at a corner, especially at grazing angles.
@@ -295,7 +305,7 @@ bool voxFront(int k, ivec3 c, vec3 o, vec3 d) {
         bool there = true;
         for (uint rest = m & ~(3u << uint(2 * a)); rest != 0u && there; rest &= rest - 1u) {
             int  other  = findLSB(rest);
-            vec4 across = voxPlane(k, c, other);
+            vec4 across = voxPlaneAt(texel, other);
             if (dot(q, across.xyz) <= across.w + 0.02) continue;
             there = (voxSides(k, c + voxAxis(other >> 1) * ((other & 1) == 1 ? 1 : -1)) & has) != 0u;
         }
@@ -478,8 +488,8 @@ float rnd() {
     uint w = ((seed >> ((seed >> 28u) + 4u)) ^ seed) * 277803737u;
     return float((w >> 22u) ^ w) / 4294967296.0;
 }
-bool solid(ivec3 c, int zOff) {
-    return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, ivec3(uVoxRes))) && texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + zOff), 0).r != 0u;
+bool solid(ivec3 c) {
+    return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, ivec3(uVoxRes))) && texelFetch(uVoxMask, voxTexel(uLevel, c), 0).r != 0u;
 }
 )";
 const char* kBounceSelect = R"(
@@ -488,7 +498,7 @@ struct Lamp { vec4 posRange; vec4 color; vec4 dirCone; vec4 extra; };
 layout(std430, binding = 6) readonly buffer VoxH { Lamp hurried[]; };  // the lamps that have just changed
 uniform int uHurried;
 void main() {
-    int   h = uVoxRes / 2, zOff = uLevel * uVoxRes;
+    int   h = uVoxRes / 2;
     ivec3 b = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(b, ivec3(h)))) return;
     ivec3 B  = (uFirst >> 1) + b;
@@ -509,7 +519,7 @@ void main() {
         for (int i = 0; i < uHurried && !turn; ++i) turn = distance(mid, hurried[i].posRange.xyz) < hurried[i].posRange.w;
     if (!turn && uFresh == 0) return;
     uint any8 = 0u;
-    for (int i = 0; i < 8; ++i) any8 |= texelFetch(uVoxMask, ivec3(2 * b.x + (i & 1), 2 * b.y + ((i >> 1) & 1), 2 * b.z + (i >> 2) + zOff), 0).r;
+    for (int i = 0; i < 8; ++i) any8 |= texelFetch(uVoxMask, voxTexel(uLevel, 2 * b + ivec3(i & 1, (i >> 1) & 1, i >> 2)), 0).r;
     if (any8 == 0u) return;
     // Well inside the next finer level its voxels are the finer one's mean (kDownSource): no rays.
     if (uLevel > 0 && uMips == 1) {
@@ -553,7 +563,7 @@ void main() {
     bool  here = n0 < min(count.x, uint(jobs.length()));
     uint  job  = here ? jobs[n0] : 0u;
     ivec3 b    = ivec3(job & 255u, (job >> 8u) & 255u, (job >> 16u) & 255u);
-    int   side = int(job >> 24u), h = uVoxRes / 2, zOff = uLevel * uVoxRes;
+    int   side = int(job >> 24u), h = uVoxRes / 2;
     ivec3 at   = ((((uFirst >> 1) + b) % h) + h) % h;
     seed = uint(at.x) + 8192u * uint(at.y) + 67108864u * uint(at.z) + uint(side) * 1640531527u + uTurn * 2654435769u;
     rnd();
@@ -565,8 +575,8 @@ void main() {
     float chosen = 0.0;
     for (int j = 0; j < 8; ++j) {
         ivec3 c = 2 * b + ivec3(j & 1, (j >> 1) & 1, j >> 2);
-        if ((texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + zOff), 0).r & (1u << uint(side))) == 0u) continue;
-        float w = solid(c + step1, zOff) ? 1e-4 : 1.0;
+        if ((texelFetch(uVoxMask, voxTexel(uLevel, c), 0).r & (1u << uint(side))) == 0u) continue;
+        float w = solid(c + step1) ? 1e-4 : 1.0;
         chosen += w;
         if (rnd() * chosen < w) cell = c;
     }
@@ -578,7 +588,7 @@ void main() {
         room = voxAnchor(uLevel, cell, side, p, n);
         p    = uVoxLevel[uLevel].xyz + (p + n * 0.03) * s;
     } else if (here) {
-        vec4 nd = texelFetch(uVoxNormal, ivec3(cell.x + side * uVoxRes, cell.y, cell.z + zOff), 0);
+        vec4 nd = texelFetch(uVoxNormal, voxSideTexel(uLevel, cell, side), 0);
         n  = normalize(nd.xyz * 2.0 - 1.0);
         p  = uVoxLevel[uLevel].xyz + (vec3(cell) + 0.5 + n * (nd.a * 2.0 - 1.0 + 0.03)) * s;
     }
@@ -702,7 +712,7 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 layout(r32ui, binding = 0) uniform uimage3D uMask;
 uniform sampler3D uVoxNormal;
 uniform int uLevel;
-uint maskAt(int k, ivec3 c) { return imageLoad(uMask, ivec3(c.x, c.y, c.z + k * uVoxRes)).r; }
+uint maskAt(int k, ivec3 c) { return imageLoad(uMask, voxTexel(k, c)).r; }
 void main() {
     ivec3 b = ivec3(gl_GlobalInvocationID) * 2;
     if (any(greaterThanEqual(b, ivec3(uVoxRes)))) return;
@@ -725,7 +735,7 @@ void main() {
         vec3 here[6];
         for (int side = 0; side < 6; ++side) {
             if ((m[i] & (1u << uint(side))) == 0u) continue;
-            vec4 nd    = texelFetch(uVoxNormal, ivec3(c.x + side * uVoxRes, c.y, c.z + uLevel * uVoxRes), 0);
+            vec4 nd    = texelFetch(uVoxNormal, voxSideTexel(uLevel, c, side), 0);
             here[side] = normalize(nd.xyz * 2.0 - 1.0);
             vec3 p     = vec3(c - b) + 0.5 + here[side] * (nd.a * 2.0 - 1.0);
             if ((seen & (1u << uint(side))) == 0u) seen |= 1u << uint(side), n0[side] = here[side], p0[side] = p;
@@ -743,7 +753,7 @@ void main() {
     for (int i = 0; i < 8; ++i) {
         if (m[i] == 0u) continue;
         ivec3 c = b + ivec3(i & 1, (i >> 1) & 1, i >> 2);
-        imageStore(uMask, ivec3(c.x, c.y, c.z + uLevel * uVoxRes), uvec4(m[i] | (own[i] << 12u) | (block << 18u) | other[i]));
+        imageStore(uMask, voxTexel(uLevel, c), uvec4(m[i] | (own[i] << 12u) | (block << 18u) | other[i]));
     }
 }
 )";
@@ -752,14 +762,20 @@ const char* kClearSource = R"(
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 layout(r32ui, binding = 0) uniform writeonly uimage3D uMask;
 layout(r32ui, binding = 3) uniform writeonly uimage3D uGlow;
-uniform int   uRes, uLevel;
+layout(r32ui, binding = 4) uniform writeonly uimage3D uLight;
+layout(r32ui, binding = 5) uniform writeonly uimage3D uDirect;
+uniform int   uLevel, uDark;  // uDark: the light too, that of the places which were there before
 uniform ivec3 uFrom, uTo;
 void main() {
     ivec3 c = uFrom + ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(c, uTo))) return;
-    ivec3 at = ivec3(c.x, c.y, c.z + uLevel * uRes);
+    ivec3 at = voxTexel(uLevel, c);
     imageStore(uMask, at, uvec4(0u));
     imageStore(uGlow, at, uvec4(0u));
+    for (int side = 0; side < 6 && uDark == 1; ++side) {
+        imageStore(uLight, voxSideTexel(uLevel, c, side), uvec4(0u));
+        imageStore(uDirect, voxSideTexel(uLevel, c, side), uvec4(0u));
+    }
 }
 )";
 
@@ -774,8 +790,9 @@ layout(r32ui, binding = 0) uniform uimage3D uMask;
 layout(rgba8, binding = 1) uniform writeonly image3D uAlbedo;
 layout(rgba8, binding = 2) uniform writeonly image3D uNormal;
 layout(r32ui, binding = 3) uniform uimage3D uGlow;
-uniform int  uRes, uLevel;
-uniform vec4 uBox;  // the level's lowest corner (m), its voxel's size (m)
+uniform int   uLevel;
+uniform ivec3 uFrom, uTo;  // the voxels that are filled
+uniform vec4  uBox;        // the level's lowest corner (m), its voxel's size (m)
 
 bool apart(vec3 a, vec3 v0, vec3 v1, vec3 v2) {
     float p0 = dot(v0, a), p1 = dot(v1, a), p2 = dot(v2, a);
@@ -808,28 +825,27 @@ void voxWrite(vec3 p0, vec3 p1, vec3 p2, vec3 nv, vec3 albedo, vec3 glow) {
     // shone as wide as the voxel.)
     vec3  hair = uBox.xyz + nf * (1e-3 * uBox.w);
     vec3  g0 = (p0 - hair) / uBox.w, g1 = (p1 - hair) / uBox.w, g2 = (p2 - hair) / uBox.w;
-    ivec3 lo = max(ivec3(floor(min(min(g0, g1), g2))), ivec3(0));
+    ivec3 lo = max(ivec3(floor(min(min(g0, g1), g2))), uFrom);
     // An edge exactly on the far boundary has zero area in the next voxel.
     // Keep a planar triangle in its own slice even on a grid plane.
     vec3 high = max(max(g0, g1), g2);
-    ivec3 hi = min(max(ivec3(ceil(high)) - 1, ivec3(floor(min(min(g0, g1), g2)))), ivec3(uRes - 1));
+    ivec3 hi = min(max(ivec3(ceil(high)) - 1, ivec3(floor(min(min(g0, g1), g2)))), uTo - 1);
     if (any(greaterThan(lo, hi))) return;
     uint glowBits = dot(glow, glow) > 0.0 ? voxPack(glow) : 0u;
     uint other    = onShape(p0, p1, p2) ? 0u : 1u << 30u;
-    int  zOff     = uLevel * uRes;
     for (int z = lo.z; z <= hi.z; ++z)
         for (int y = lo.y; y <= hi.y; ++y)
             for (int x = lo.x; x <= hi.x; ++x) {
                 vec3 cc = vec3(x, y, z) + 0.5;
                 if (!overlaps(g0 - cc, g1 - cc, g2 - cc)) continue;
-                ivec3 at = ivec3(x, y, z + zOff);
+                ivec3 at = voxTexel(uLevel, ivec3(x, y, z));
                 // (alpha: how far the triangle's plane is from the voxel's centre along the normal, in
                 // voxels, -1..1 as 0..1: where the surface is, for its light to be worked out there)
                 vec4  nOut = vec4(nf * 0.5 + 0.5, clamp(dot(nf, g0 - cc) * 0.5 + 0.5, 0.0, 1.0));
                 imageAtomicOr(uMask, at, (glowBits != 0u ? sides | (sides << 6u) : sides) | other);
                 for (int side = 0; side < 6; ++side) {
                     if ((sides & (1u << uint(side))) == 0u) continue;
-                    ivec3 as = ivec3(x + side * uRes, y, z + zOff);
+                    ivec3 as = at + ivec3(side * uVoxRes, 0, 0);
                     imageStore(uAlbedo, as, vec4(albedo, 1.0));
                     imageStore(uNormal, as, nOut);
                 }
@@ -938,7 +954,7 @@ void main() {
     uint sides[64], count = 0u;
     for (int i = 0; i < 64; ++i) {
         ivec3 c  = wg * 4 + ivec3(i & 3, (i >> 2) & 3, i >> 4);
-        sides[i] = any(greaterThanEqual(c, ivec3(uVoxRes))) ? 0u : texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + uLevel * uVoxRes), 0).r & 63u;
+        sides[i] = any(greaterThanEqual(c, ivec3(uVoxRes))) ? 0u : texelFetch(uVoxMask, voxTexel(uLevel, c), 0).r & 63u;
         count += uint(bitCount(sides[i]));
     }
     if (count == 0u) return;
@@ -1096,12 +1112,11 @@ void main() {
     bool  again = (job >> 27u & 1u) != 0u;
     int   side  = int(job >> 24u & 7u);
     ivec3 c     = ivec3(job & 255u, job >> 8u & 255u, job >> 16u & 255u);
-    int   zOff  = uLevel * uVoxRes;
-    uint  m     = texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + zOff), 0).r;
+    uint  m     = texelFetch(uVoxMask, voxTexel(uLevel, c), 0).r;
     float s      = uVoxLevel[uLevel].w;
     vec3  centre = uVoxLevel[uLevel].xyz + (vec3(c) + 0.5) * s;
-    vec3  glow   = voxUnpack(imageLoad(uGlow, ivec3(c.x, c.y, c.z + zOff)).r) * uPre;
-    ivec3 at     = ivec3(c.x + side * uVoxRes, c.y, c.z + zOff);
+    vec3  glow   = voxUnpack(imageLoad(uGlow, voxTexel(uLevel, c)).r) * uPre;
+    ivec3 at     = voxSideTexel(uLevel, c, side);
     vec3  albedo = imageLoad(uAlbedo, at).rgb;
     vec4  nd     = imageLoad(uNormal, at);
     vec3  n      = normalize(nd.xyz * 2.0 - 1.0);
@@ -1123,53 +1138,6 @@ void main() {
 }
 )";
 
-// The light of a level's voxels taken along when the level moves (Carry): each side of a voxel that will still be in it into a
-// list, and from there to where the voxel is now. A side that has just come to a voxel has none until it is lit.
-const char* kCarryHead = R"(
-layout(r32ui, binding = 0) uniform uimage3D uDirect;
-layout(r32ui, binding = 4) uniform uimage3D uLight;
-struct Side { uint cell, light, direct; };
-layout(std430, binding = 5) buffer VoxC { uint groups[3]; uint count; Side sides[]; };
-uniform int   uLevel, uPass;
-uniform ivec3 uMoved;
-ivec3 texel(ivec3 c, int side) { return ivec3(c.x + side * uVoxRes, c.y, c.z + uLevel * uVoxRes); }
-uint  maskAt(ivec3 c) { return texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + uLevel * uVoxRes), 0).r; }
-)";
-const char* kCarryOut = R"(
-layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
-void main() {
-    ivec3 c = ivec3(gl_GlobalInvocationID), to = c - uMoved;
-    if (any(lessThan(to, ivec3(0))) || any(greaterThanEqual(to, ivec3(uVoxRes)))) return;
-    uint m = maskAt(c);
-    for (int side = 0; side < 6; ++side) {
-        if ((m & (1u << uint(side))) == 0u) continue;
-        uint n = atomicAdd(count, 1u);
-        if (n >= uint(sides.length())) return;
-        sides[n] = Side(uint(to.x) | (uint(to.y) << 8u) | (uint(to.z) << 16u) | (uint(side) << 24u), imageLoad(uLight, texel(c, side)).r, imageLoad(uDirect, texel(c, side)).r);
-        atomicMax(groups[0], n / 64u + 1u);
-    }
-}
-)";
-const char* kCarryIn = R"(
-layout(local_size_x = 64) in;
-void main() {
-    if (uPass == 0) {  // (a group for each 4 x 4 x 4 voxels, as going out)
-        ivec3 c = ivec3(gl_WorkGroupID) * 4 + ivec3(gl_LocalInvocationID.x & 3u, (gl_LocalInvocationID.x >> 2u) & 3u, gl_LocalInvocationID.x >> 4u);
-        uint  m = maskAt(c);
-        for (int side = 0; side < 6; ++side)
-            if ((m & (1u << uint(side))) != 0u) imageStore(uLight, texel(c, side), uvec4(0u)), imageStore(uDirect, texel(c, side), uvec4(0u));
-        return;
-    }
-    if (gl_GlobalInvocationID.x >= min(count, uint(sides.length()))) return;
-    Side  s = sides[gl_GlobalInvocationID.x];
-    ivec3 c = ivec3(s.cell & 255u, (s.cell >> 8u) & 255u, (s.cell >> 16u) & 255u);
-    int   side = int(s.cell >> 24u);
-    if ((maskAt(c) & (1u << uint(side))) == 0u) return;
-    imageStore(uLight, texel(c, side), uvec4(s.light));
-    imageStore(uDirect, texel(c, side), uvec4(s.direct));
-}
-)";
-
 // Each voxel of a level that lies inside the next finer one: each of its sides the mean of that side
 // over the eight finer voxels it holds that have it (a mip of the finer level's light).
 const char* kDownSource = R"(
@@ -1180,7 +1148,7 @@ void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(c, ivec3(uVoxRes)))) return;
     int  k = uLevel - 1;
-    uint m = texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + uLevel * uVoxRes), 0).r;
+    uint m = texelFetch(uVoxMask, voxTexel(uLevel, c), 0).r;
     if (m == 0u) return;
     vec3  lo = uVoxLevel[uLevel].xyz + vec3(c) * uVoxLevel[uLevel].w;
     ivec3 g  = ivec3(floor((lo - uVoxLevel[k].xyz) / uVoxLevel[k].w + 0.5));
@@ -1188,7 +1156,7 @@ void main() {
     uint fm[8];
     for (int i = 0; i < 8; ++i) {
         ivec3 f = g + ivec3(i & 1, (i >> 1) & 1, i >> 2);
-        fm[i]   = texelFetch(uVoxMask, ivec3(f.x, f.y, f.z + k * uVoxRes), 0).r;
+        fm[i]   = texelFetch(uVoxMask, voxTexel(k, f), 0).r;
     }
     for (int side = 0; side < 6; ++side) {
         if ((m & (1u << uint(side))) == 0u) continue;
@@ -1197,10 +1165,10 @@ void main() {
         for (int i = 0; i < 8; ++i) {
             if ((fm[i] & (1u << uint(side))) == 0u) continue;
             ivec3 f = g + ivec3(i & 1, (i >> 1) & 1, i >> 2);
-            sum += voxUnpack(imageLoad(uLight, ivec3(f.x + side * uVoxRes, f.y, f.z + k * uVoxRes)).r);
+            sum += voxUnpack(imageLoad(uLight, voxSideTexel(k, f, side)).r);
             n += 1.0;
         }
-        if (n > 0.0) imageStore(uLight, ivec3(c.x + side * uVoxRes, c.y, c.z + uLevel * uVoxRes), uvec4(voxPack(sum / n)));
+        if (n > 0.0) imageStore(uLight, voxSideTexel(uLevel, c, side), uvec4(voxPack(sum / n)));
     }
 }
 )";
@@ -1226,21 +1194,22 @@ const char* kDistanceSource = R"(
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 uniform usampler3D uFrom;
 layout(r8ui, binding = 0) uniform writeonly uimage3D uTo;
-uniform int uRes, uLevel, uAxis, uCap, uFromMask, uToLevel;
+uniform int   uLevel, uAxis, uCap, uFromMask, uToLevel;
+uniform ivec3 uFirst, uPast;  // the voxels it is worked out for
 void main() {
-    ivec3 c = ivec3(gl_GlobalInvocationID);
-    if (any(greaterThanEqual(c, ivec3(uRes)))) return;
+    ivec3 c = uFirst + ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uPast))) return;
     ivec3 ax   = ivec3(uAxis == 0 ? 1 : 0, uAxis == 1 ? 1 : 0, uAxis == 2 ? 1 : 0);
     int   best = uCap;
     for (int a = 0; a <= uCap && a < best; ++a) {
         for (int side = -1; side <= 1; side += 2) {
             ivec3 p = c + ax * (a * side);
-            if (any(lessThan(p, ivec3(0))) || any(greaterThanEqual(p, ivec3(uRes)))) continue;
-            int v = uFromMask == 1 ? (texelFetch(uFrom, ivec3(p.x, p.y, p.z + uLevel * uRes), 0).r != 0u ? 0 : uCap) : int(texelFetch(uFrom, p, 0).r);
+            if (any(lessThan(p, ivec3(0))) || any(greaterThanEqual(p, ivec3(uVoxRes)))) continue;
+            int v = uFromMask == 1 ? (texelFetch(uFrom, voxTexel(uLevel, p), 0).r != 0u ? 0 : uCap) : int(texelFetch(uFrom, p, 0).r);
             best  = min(best, max(v, a));
         }
     }
-    imageStore(uTo, uToLevel == 1 ? ivec3(c.x, c.y, c.z + uLevel * uRes) : c, uvec4(uint(best)));
+    imageStore(uTo, uToLevel == 1 ? voxTexel(uLevel, c) : c, uvec4(uint(best)));
 }
 )";
 
@@ -1310,20 +1279,18 @@ bool VoxelLighting::Init(const VoxelLightingConfig& config) {
     config_        = config;
     config_.Levels = std::clamp(config_.Levels, 1, kMaxLevels);
     config_.Resolution = std::max(8, config_.Resolution / 4 * 4);
-    clear_    = Make(kClearSource, "clear");
+    clear_    = Make(std::string(kMarchGlsl) + kClearSource, "clear");
     voxelize_ = Make(std::string(kMarchGlsl) + kVoxelizeHead + TreeSource() + kKnownGlsl + kVoxelWriteGlsl + kVoxelizeMain, "voxelize");
     voxelizePlain_ = Make(std::string(kMarchGlsl) + kVoxelizePlainHead + TreeSource() + kKnownGlsl + kVoxelWriteGlsl + kVoxelizePlainMain, "voxelize plain meshes");
     shade_    = MakeShade();
     lightSelect_ = Make(std::string(kMarchGlsl) + kShareGlsl + kShadeSelect, "light's list");
-    carryOut_ = Make(std::string(kMarchGlsl) + kCarryHead + kCarryOut, "light set aside");
-    carryIn_  = Make(std::string(kMarchGlsl) + kCarryHead + kCarryIn, "light taken along");
     select_   = Make(kMarchGlsl + std::string(kShareGlsl) + kBounceHead + kBounceSelect, "bounced light's list");
     bounce_   = Make(TraceSource() + NearSource() + ShapesSource() + kAnchorGlsl + kBounceHead + kBounceSource, "bounced light");
     down_     = Make(std::string(kMarchGlsl) + kDownSource, "light mips");
     mean_     = Make(kMeanSource, "material");
-    distance_ = Make(kDistanceSource, "empty distance");
+    distance_ = Make(std::string(kMarchGlsl) + kDistanceSource, "empty distance");
     mixed_    = Make(std::string(kMarchGlsl) + kMixedSource, "mixed voxels");
-    if (!carryOut_ || !carryIn_ || !mixed_ || !clear_ || !voxelize_ || !shade_ || !lightSelect_ || !down_ || !mean_ || !select_ || !bounce_ || !distance_) return false;
+    if (!mixed_ || !clear_ || !voxelize_ || !shade_ || !lightSelect_ || !down_ || !mean_ || !select_ || !bounce_ || !distance_) return false;
     const int r = config_.Resolution, l = config_.Levels;
     mask_   = Make3D(GL_R32UI, r, r, r * l);
     glow_   = Make3D(GL_R32UI, r, r, r * l);
@@ -1350,10 +1317,10 @@ bool VoxelLighting::Init(const VoxelLightingConfig& config) {
 void VoxelLighting::Shutdown() {
     for (uint32_t* t : {&mask_, &glow_, &albedo_, &normal_, &light_, &direct_, &bounceTex_, &dist_, &distWork_[0], &distWork_[1]})
         if (*t) glDeleteTextures(1, t), *t = 0;
-    for (uint32_t* b : {&workBuf_, &matBuf_, &lampBuf_, &meanBuf_, &jobBuf_, &lightJobBuf_, &hurryBuf_, &tallyBuf_, &carryBuf_})
+    for (uint32_t* b : {&workBuf_, &matBuf_, &lampBuf_, &meanBuf_, &jobBuf_, &lightJobBuf_, &hurryBuf_, &tallyBuf_})
         if (*b) glDeleteBuffers(1, b), *b = 0;
     workCapacity_ = lampCapacity_ = matCount_ = 0;
-    carryOut_.reset(), carryIn_.reset(), clear_.reset(), voxelize_.reset(), voxelizePlain_.reset(), shade_.reset(), lightSelect_.reset(), down_.reset(), mean_.reset(), select_.reset(), bounce_.reset(), distance_.reset(), mixed_.reset();
+    clear_.reset(), voxelize_.reset(), voxelizePlain_.reset(), shade_.reset(), lightSelect_.reset(), down_.reset(), mean_.reset(), select_.reset(), bounce_.reset(), distance_.reset(), mixed_.reset();
     means_.clear();
     ready_ = false;
 }
@@ -1408,34 +1375,53 @@ void VoxelLighting::Materials(ClusterRenderer& clusters) {
     matCount_ = count;
 }
 
+void VoxelLighting::BindTexels(ComputeShader& shader) const {
+    const int r = config_.Resolution;
+    shader.SetInt("uVoxRes", r);
+    for (int k = 0; k < config_.Levels; ++k) {
+        const glm::ivec3 turn = ((centre_[k] - r / 2) % r + r) % r;
+        glUniform3i(glGetUniformLocation(shader.GetID(), ("uVoxTurn[" + std::to_string(k) + "]").c_str()), turn.x, turn.y, turn.z);
+    }
+}
+
+void VoxelLighting::FillFrom(ComputeShader& shader, const glm::ivec3& from, const glm::ivec3& to) const {
+    BindTexels(shader);
+    glUniform3i(glGetUniformLocation(shader.GetID(), "uFrom"), from.x, from.y, from.z);
+    glUniform3i(glGetUniformLocation(shader.GetID(), "uTo"), to.x, to.y, to.z);
+}
+
 void VoxelLighting::Fill(ClusterRenderer& clusters, int level, const Box* part) {
-    const int   r = config_.Resolution;
+    const glm::vec3 lo = lowest_[level];
+    const float     s  = VoxelSize(level);
+    glm::ivec3      from(0), to(config_.Resolution);
+    if (part) {  // (whole voxels: each one touched is cleared and filled again)
+        from = glm::clamp(glm::ivec3(glm::floor((part->lo - lo) / s)), glm::ivec3(0), to);
+        to   = glm::clamp(glm::ivec3(glm::ceil((part->hi - lo) / s)), glm::ivec3(0), to);
+        if (glm::any(glm::lessThanEqual(to, from))) return;
+    }
+    FillVoxels(clusters, level, from, to, false);
+}
+
+void VoxelLighting::FillVoxels(ClusterRenderer& clusters, int level, const glm::ivec3& from, const glm::ivec3& to, bool dark) {
     const float s = VoxelSize(level);
     clear_->Bind();
     glBindImageTexture(0, mask_, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R32UI);
     glBindImageTexture(3, glow_, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R32UI);
-    clear_->SetInt("uRes", r);
+    glBindImageTexture(4, light_, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R32UI);
+    glBindImageTexture(5, direct_, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R32UI);
     clear_->SetInt("uLevel", level);
-    const glm::vec3 lo = lowest_[level], hi = lo + glm::vec3(static_cast<float>(r) * s);
-    Box             of{lo, hi};
-    glm::ivec3      from(0), to(r);
-    if (part) {  // (whole voxels: each one touched is cleared and filled again)
-        from = glm::clamp(glm::ivec3(glm::floor((part->lo - lo) / s)), glm::ivec3(0), glm::ivec3(r));
-        to   = glm::clamp(glm::ivec3(glm::ceil((part->hi - lo) / s)), glm::ivec3(0), glm::ivec3(r));
-        if (glm::any(glm::lessThanEqual(to, from))) return;
-        of = {lo + glm::vec3(from) * s, lo + glm::vec3(to) * s};
-    }
-    glUniform3i(glGetUniformLocation(clear_->GetID(), "uFrom"), from.x, from.y, from.z);
-    glUniform3i(glGetUniformLocation(clear_->GetID(), "uTo"), to.x, to.y, to.z);
+    clear_->SetInt("uDark", dark ? 1 : 0);
+    FillFrom(*clear_, from, to);
+    const glm::vec3 lo = lowest_[level];
+    const Box       of{lo + glm::vec3(from) * s, lo + glm::vec3(to) * s};
     const glm::ivec3 groups = (to - from + 3) / 4;
     clear_->Dispatch(groups.x, groups.y, groups.z);
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 
     clusters.LeafClustersIn(of.lo, of.hi, work_);
     lastClusters_ += work_.size();
-    if (!part) ++fills_;
     if (work_.empty()) {
-        FillPlain(level, part ? &of : nullptr);
+        FillPlain(level, of, from, to);
         return;
     }
     Store(workBuf_, workCapacity_, work_.data(), work_.size() * sizeof(glm::uvec2));
@@ -1452,7 +1438,7 @@ void VoxelLighting::Fill(ClusterRenderer& clusters, int level, const Box* part) 
     glBindImageTexture(1, albedo_, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA8);
     glBindImageTexture(2, normal_, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA8);
     glBindImageTexture(3, glow_, 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
-    voxelize_->SetInt("uRes", r);
+    FillFrom(*voxelize_, from, to);
     voxelize_->SetInt("uLevel", level);
     voxelize_->SetInt("uWorkCount", static_cast<int>(work_.size()));
     voxelize_->SetVec4("uBox", glm::vec4(lo, s));
@@ -1462,13 +1448,13 @@ void VoxelLighting::Fill(ClusterRenderer& clusters, int level, const Box* part) 
         voxelize_->Dispatch(static_cast<uint32_t>(std::min(kGroups, work_.size() - first)), 1, 1);
     }
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-    FillPlain(level, part ? &of : nullptr);
+    FillPlain(level, of, from, to);
 }
 
-void VoxelLighting::BuildDistance(int level) {
-    const int r = config_.Resolution;
+void VoxelLighting::BuildDistance(int level, const glm::ivec3& from0, const glm::ivec3& to0) {
+    const glm::ivec3 whole(config_.Resolution);
     distance_->Bind();
-    distance_->SetInt("uRes", r);
+    BindTexels(*distance_);
     distance_->SetInt("uLevel", level);
     distance_->SetInt("uCap", kDistanceCap);
     // x from the mask into a work texture, y into the other, z into the level's slab.
@@ -1481,7 +1467,13 @@ void VoxelLighting::BuildDistance(int level) {
         distance_->SetInt("uAxis", axis);
         distance_->SetInt("uFromMask", axis == 0 ? 1 : 0);
         distance_->SetInt("uToLevel", axis == 2 ? 1 : 0);
-        distance_->Dispatch(r / 4, r / 4, r / 4);
+        // (Those that a voxel of the part is within reach of; the passes to come read further along their own axes.)
+        glm::ivec3 first = glm::max(from0 - kDistanceCap, glm::ivec3(0)), past = glm::min(to0 + kDistanceCap, whole);
+        for (int later = axis + 1; later < 3; ++later) first[later] = std::max(first[later] - kDistanceCap, 0), past[later] = std::min(past[later] + kDistanceCap, whole[later]);
+        glUniform3i(glGetUniformLocation(distance_->GetID(), "uFirst"), first.x, first.y, first.z);
+        glUniform3i(glGetUniformLocation(distance_->GetID(), "uPast"), past.x, past.y, past.z);
+        const glm::ivec3 groups = (past - first + 3) / 4;
+        distance_->Dispatch(groups.x, groups.y, groups.z);
         glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     }
     glBindTexture(GL_TEXTURE_3D, 0);
@@ -1500,25 +1492,23 @@ void VoxelLighting::MarkMixed(int finest) {
     }
 }
 
-void VoxelLighting::FillPlain(int level, const Box* part) {
+void VoxelLighting::FillPlain(int level, const Box& of, const glm::ivec3& from, const glm::ivec3& to) {
     if (!plain_ || plain_->empty() || !voxelizePlain_) return;
-    const int       r  = config_.Resolution;
     const float     s  = VoxelSize(level);
-    const glm::vec3 lo = lowest_[level], hi = lo + glm::vec3(static_cast<float>(r) * s);
+    const glm::vec3 lo = lowest_[level];
     voxelizePlain_->Bind();
     BindShapes(*voxelizePlain_);
     glBindImageTexture(0, mask_, 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
     glBindImageTexture(1, albedo_, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA8);
     glBindImageTexture(2, normal_, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA8);
     glBindImageTexture(3, glow_, 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
-    voxelizePlain_->SetInt("uRes", r);
+    FillFrom(*voxelizePlain_, from, to);
     voxelizePlain_->SetInt("uLevel", level);
     voxelizePlain_->SetVec4("uBox", glm::vec4(lo, s));
     constexpr uint32_t kGroups = 65535, kThreads = 128;
     for (const PlainMesh& m : *plain_) {
         if (!m.Vertices || !m.Indices || m.IndexCount < 3 || m.Stride < 6) continue;
-        if (part && m.Sphere.w >= 0.0f && (glm::any(glm::lessThan(glm::vec3(m.Sphere) + m.Sphere.w, part->lo)) || glm::any(glm::greaterThan(glm::vec3(m.Sphere) - m.Sphere.w, part->hi)))) continue;
-        if (m.Sphere.w >= 0.0f && (glm::any(glm::lessThan(glm::vec3(m.Sphere) + m.Sphere.w, lo)) || glm::any(glm::greaterThan(glm::vec3(m.Sphere) - m.Sphere.w, hi)))) continue;
+        if (m.Sphere.w >= 0.0f && (glm::any(glm::lessThan(glm::vec3(m.Sphere) + m.Sphere.w, of.lo)) || glm::any(glm::greaterThan(glm::vec3(m.Sphere) - m.Sphere.w, of.hi)))) continue;
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m.Vertices);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m.Indices);
         const uint32_t triangles = m.IndexCount / 3;
@@ -1887,64 +1877,49 @@ void VoxelLighting::TraceBounce() {
     ++bounceTurn_, ++bounceLevelTurn_[level];
 }
 
-void VoxelLighting::Carry(int level, const glm::ivec3& moved, bool out) {
-    constexpr GLsizeiptr kEntries = 1 << 20;  // sides (a forest's finest level has half of that)
-    const uint32_t       none[4]  = {0, 1, 1, 0};
-    if (!carryBuf_) {
-        glGenBuffers(1, &carryBuf_);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, carryBuf_);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(sizeof none) + kEntries * 12, nullptr, GL_STATIC_COPY);
-    }
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, carryBuf_);
-    if (out) glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof none, none);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-    ComputeShader& shader = out ? *carryOut_ : *carryIn_;
-    shader.Bind();
-    BindMarch(shader, 8);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, carryBuf_);
-    glBindImageTexture(0, direct_, 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
-    glBindImageTexture(4, light_, 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
-    shader.SetInt("uLevel", level);
-    glUniform3i(glGetUniformLocation(shader.GetID(), "uMoved"), moved.x, moved.y, moved.z);
-    const int groups = config_.Resolution / 4;
-    if (out) {
-        shader.Dispatch(groups, groups, groups);
-    } else {
-        shader.SetInt("uPass", 0);
-        shader.Dispatch(groups, groups, groups);
-        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-        shader.SetInt("uPass", 1);
-        glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, carryBuf_);
-        glDispatchComputeIndirect(0);
-        glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
-    }
-    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+// The voxels that have come into a level gone by `moved`, along one axis: a slab as thick as the way it went.
+glm::ivec3 VoxelLighting::NewFrom(const glm::ivec3& moved, int axis) const {
+    glm::ivec3 from(0);
+    if (moved[axis] > 0) from[axis] = config_.Resolution - moved[axis];
+    return from;
+}
+glm::ivec3 VoxelLighting::NewTo(const glm::ivec3& moved, int axis) const {
+    glm::ivec3 to(config_.Resolution);
+    if (moved[axis] < 0) to[axis] = -moved[axis];
+    return to;
 }
 
 int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (&refilled)[kMaxLevels], glm::ivec3 (&carried)[kMaxLevels]) {
     // (SE_GI_CARRY=0: a level filled again is lit anew, all of it at once, for checks.)
     static const bool carry   = [] { const char* v = std::getenv("SE_GI_CARRY"); return !(v && v[0] == '0'); }();
+    constexpr int     kStep   = 4;  // voxels: whole blocks of those lit together (kShadeSelect), and of the bounced light
     int               refills = 0;
     for (int k = 0; k < config_.Levels; ++k) {
         const float      s     = VoxelSize(k);
-        const glm::ivec3 at    = 2 * glm::ivec3(glm::round(eye / (2.0f * s)));  // (whole blocks of the bounced light)
-        const glm::ivec3 was   = centre_[k], moved = at - was, gone = glm::abs(moved);
+        const glm::ivec3 was = centre_[k];
+        glm::ivec3       at  = kStep * glm::ivec3(glm::round(eye / (static_cast<float>(kStep) * s)));
+        for (int a = 0; a < 3 && filled_[k]; ++a)
+            if (std::abs(eye[a] / s - static_cast<float>(was[a])) <= static_cast<float>(config_.RefillMoved)) at[a] = was[a];
+        const glm::ivec3 moved = at - was, gone = glm::abs(moved);
         const int        most  = std::max(gone.x, std::max(gone.y, gone.z));
         const bool       known = filled_[k] && most < config_.Resolution / 4;
-        if (known && !again_[k] && most <= config_.RefillMoved) continue;
+        if (known && !again_[k] && most == 0) continue;
         if (known && refills > 0) continue;  // (at its next update)
         const bool keeps = carry && known && !again_[k];
         if (!keeps && !again_[k]) settling_ = config_.SettleFor;
-        if (keeps) Carry(k, moved, true);
         centre_[k] = at;
         lowest_[k] = (glm::vec3(at) - static_cast<float>(config_.Resolution / 2)) * s;
         filled_[k] = true, again_[k] = false;
-        if (marks_) marks_->Mark("voxels: set aside");
-        Fill(clusters, k);
+        ++fills_;
+        const glm::ivec3 r(config_.Resolution);
+        if (!keeps) FillVoxels(clusters, k, glm::ivec3(0), r, false);
+        for (int a = 0; a < 3 && keeps; ++a)
+            if (moved[a] != 0) FillVoxels(clusters, k, NewFrom(moved, a), NewTo(moved, a), true);
         if (marks_) marks_->Mark("voxels: drawn in");
-        BuildDistance(k);
+        if (!keeps) BuildDistance(k, glm::ivec3(0), r);
+        for (int a = 0; a < 3 && keeps; ++a)
+            if (moved[a] != 0) BuildDistance(k, NewFrom(moved, a), NewTo(moved, a));
         if (marks_) marks_->Mark("voxels: distances");
-        if (keeps) Carry(k, moved, false);
         if (config_.Bounce) RunBounce(k, 1, bounceKnown_[k] ? was - config_.Resolution / 2 : glm::ivec3(1 << 24));
         bounceKnown_[k]   = true;
         bounceFresh_[k]   = 2;  // (its next two turns: the list may have had no room at the first)
@@ -1985,10 +1960,10 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     for (const Box& b : refresh_) Stale(0.5f * (b.lo + b.hi), 0.5f * glm::distance(b.lo, b.hi) + kShadowReach);
     for (const Box& b : refresh_)
         for (int k = 0; k < config_.Levels; ++k)
-            if (!(lastRefilled_ >> k & 1)) Fill(clusters, k, &b), glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+            Fill(clusters, k, &b), glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     if (!refresh_.empty())
         for (int k = 0; k < config_.Levels; ++k)
-            if (!(lastRefilled_ >> k & 1)) BuildDistance(k);
+            BuildDistance(k, glm::ivec3(0), glm::ivec3(config_.Resolution));
     if (!refresh_.empty()) MarkMixed(0);
     else if (refills > 0) MarkMixed(refilled[0]);
     if (marks_ && (refills > 0 || !refresh_.empty())) marks_->Mark("voxels: filled");
@@ -2043,7 +2018,7 @@ void VoxelLighting::BindMarch(ComputeShader& shader, int unit) const {
     shader.SetInt("uMoverCount", static_cast<int>(movers_.size() / 5));
     if (!movers_.empty()) glUniform4fv(glGetUniformLocation(shader.GetID(), "uMovers"), static_cast<GLsizei>(movers_.size()), &movers_[0].x), glUniform4fv(glGetUniformLocation(shader.GetID(), "uMoversWere"), static_cast<GLsizei>(moversWere_.size()), &moversWere_[0].x);
     shader.SetFloat("uMoverPre", GlowScale());
-    shader.SetInt("uVoxRes", config_.Resolution);
+    BindTexels(shader);
     shader.SetInt("uVoxLevels", config_.Levels);
     for (int k = 0; k < config_.Levels; ++k) shader.SetVec4("uVoxLevel[" + std::to_string(k) + "]", glm::vec4(lowest_[k], VoxelSize(k)));
     glActiveTexture(GL_TEXTURE0 + unit);
