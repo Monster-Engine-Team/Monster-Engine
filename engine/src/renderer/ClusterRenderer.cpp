@@ -708,10 +708,21 @@ void ClusterRenderer::OccludeScene(uint32_t depth, int width, int height) {
 
 void ClusterRenderer::ViewPlanes(const glm::mat4& viewProjection, glm::vec4 out[6]) { Planes(viewProjection, out); }
 
+int ClusterRenderer::ViewsFor(size_t room) {
+    // SE_CLUSTER_BIG_VIEWS=0: none past kViewRoom (to compare).
+    static const bool big = [] {
+        const char* v = std::getenv("SE_CLUSTER_BIG_VIEWS");
+        return !v || v[0] != '0';
+    }();
+    if (room <= kViewRoom) return kViews;
+    const int views = static_cast<int>(std::min<size_t>(kViewPairs / room, kViews));
+    return big && views >= kSunViews ? views : 0;
+}
+
 void ClusterRenderer::SetMerged(const std::vector<uint32_t>& merged) {
     views_            = -1;
     const size_t room = lists_[1].capacity;
-    if (!MergeOn() || copies_.empty() || room == 0 || room > kViewRoom || merged.empty()) return;
+    if (!MergeOn() || copies_.empty() || room == 0 || ViewsFor(room) == 0 || merged.empty()) return;
     if (!cullView_) {
         cullView_ = std::make_shared<ComputeShader>(ShaderPreprocessor::ProcessFile("assets/shaders/core/cluster_view.comp"));
         cullView_->SetLabel("cluster_view.comp");
@@ -726,11 +737,11 @@ void ClusterRenderer::SetMerged(const std::vector<uint32_t>& merged) {
         Fill(mergedBuf_, merged_.data(), merged_.size() * sizeof(uint32_t), GL_DYNAMIC_DRAW);
     }
     if (room != viewRoom_) {
-        viewRoom_ = room;
-        Fill(viewDraws_, nullptr, sizeof(uint32_t) * (kViews + 2 * room * kViews), GL_DYNAMIC_COPY);
+        viewRoom_ = room, viewCount_ = ViewsFor(room);
+        Fill(viewDraws_, nullptr, sizeof(uint32_t) * (viewCount_ + 2 * room * viewCount_), GL_DYNAMIC_COPY);
         Fill(viewCommands_, nullptr, 16 * kViews, GL_DYNAMIC_COPY);
     }
-    views_ = 0;
+    views_ = sunViews_ = 0;
     cullView_->Bind();
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCommands, viewCommands_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kDraws, viewDraws_);
@@ -739,7 +750,7 @@ void ClusterRenderer::SetMerged(const std::vector<uint32_t>& merged) {
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kClusters, clusterBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCopies, copyBuf_);
     cullView_->SetInt("uStep", 0);
-    cullView_->SetInt("uViews", kViews);
+    cullView_->SetInt("uViews", viewCount_);
     cullView_->SetInt("uRoom", static_cast<int>(viewRoom_));
     cullView_->Dispatch((kViews + kGroupSize - 1) / kGroupSize, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -777,7 +788,7 @@ void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, 
     bind(kVertices, vertexBuf_), bind(kIndices, indexBuf_), bind(kClusters, clusterBuf_), bind(kCopies, copyBuf_), bind(kDraws, which == 1 ? viewDraws_ : lists_[of].draws);
     index_->SetInt("uLists", which == 1 ? 0 : static_cast<int>(lists));
     index_->SetInt("uView", of);
-    index_->SetInt("uBase", which == 1 ? static_cast<int>(kViews + 2 * viewRoom_ * static_cast<size_t>(of)) : static_cast<int>(lists));
+    index_->SetInt("uBase", which == 1 ? static_cast<int>(viewCount_ + 2 * viewRoom_ * static_cast<size_t>(of)) : static_cast<int>(lists));
     index_->SetMat4("uViewProj", viewProjection);
     index_->SetVec2("uSize", size);
     index_->SetInt("uBackCull", which == 0 ? 1 : 0);  // (a lamp's and the sun's maps hold both sides)
@@ -795,7 +806,9 @@ void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, 
 }
 
 int ClusterRenderer::CullView(const glm::vec4 planes[6], const glm::mat4& viewProjection, int size, const SunReach* sun, int sunTiles) {
-    if (views_ < 0 || views_ >= kViews) return -1;
+    const bool ofSun = sun || sunTiles >= 0;
+    if (ofSun && sunViews_ < kSunViews) ++sunViews_;
+    if (views_ < 0 || views_ + (viewCount_ < kViews ? kSunViews - sunViews_ : 0) >= viewCount_) return -1;
     static const char* const names[6] = {"uPlanes[0]", "uPlanes[1]", "uPlanes[2]", "uPlanes[3]", "uPlanes[4]", "uPlanes[5]"};
     cullView_->Bind();
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kVisible, lists_[1].visible);
