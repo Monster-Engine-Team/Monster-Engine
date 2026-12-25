@@ -7,6 +7,7 @@
 #include <string>
 
 #include "engine/Log.h"
+#include "engine/gfx/VkGl.h"
 #include "engine/ShaderPreprocessor.h"
 #include "engine/renderer/ComputeShader.h"
 #include "engine/renderer/gi/RadianceCache.h"
@@ -2208,7 +2209,7 @@ bool ScreenProbeGather::GatherWorld(const Inputs& in, const gi::VoxelLighting& v
     const GLbitfield wrote = GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT;
     if (!historyValid_) world_->Reset();
     world_->Marks = Marks, world_->Count = config_.Stats;
-    if (!world_->Begin({.Eye = eye, .PixelScale = pixelScale, .Width = width_, .Height = height_, .HistoryScale = in.HistoryScale, .Turning = (voxels.Turning() || std::getenv("XF"))})) return false;
+    if (!world_->Begin({.Eye = eye, .PixelScale = pixelScale, .Width = width_, .Height = height_, .HistoryScale = in.HistoryScale, .Turning = voxels.Turning()})) return false;
 
     hitFrame = frame_;
     if (std::getenv("XE") && (in.Depth != 0) && frame_ % 4 == 0) std::printf("## dims %u\n", frame_), std::fflush(stdout);
@@ -2434,7 +2435,7 @@ void ScreenProbeGather::GatherProbes(const Inputs& in, const gi::VoxelLighting* 
         if (config_.FastUpdate && in.MovedCount > 0) cacheHurry_ = 8;
         const int budget = cache_->Config().TraceBudget;
         if (cacheHurry_ > 0) cache_->Config().TraceBudget = budget * 8, --cacheHurry_;
-        cache_->Update(probePos, probeNormal_, probesX_, totalY_, eye, *voxels, in.Sky, in.SkyLod, in.SkyScale, in.HistoryScale);
+        cache_->Update(probePos, probeNormal_, probesX_, totalY_, eye, *voxels, in.Sky, in.SkyLod, in.SkyScale);
         cache_->Config().TraceBudget = budget;
         if (Marks) Marks->Mark("probes: radiance cache");
     }
@@ -2459,6 +2460,8 @@ void ScreenProbeGather::GatherProbes(const Inputs& in, const gi::VoxelLighting* 
         cascades_->Marks = Marks;
         cascades_->Choose(cascades);
     }
+    vkgl::BeginOverlap();
+    if (in.Beside) in.Beside();
     trace.Bind();
     if (through) {
         voxels->Bind(trace, 6);
@@ -2512,6 +2515,7 @@ void ScreenProbeGather::GatherProbes(const Inputs& in, const gi::VoxelLighting* 
     glUniform1ui(glGetUniformLocation(trace.GetID(), "uFrame"), jitterFrame);
     if (split) cascades_->DispatchRays();
     else trace.Dispatch(probesX_, totalY_, 1);
+    vkgl::EndOverlap();
     if (Marks) Marks->Mark("probes: trace");
     glMemoryBarrier(wrote);
 

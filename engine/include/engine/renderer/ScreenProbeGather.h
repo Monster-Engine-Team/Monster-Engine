@@ -19,6 +19,7 @@
 // importance sampling), and reach the probe's texels by a bilinear dither (its composite).
 // Not yet: probes placed where the 16-pixel ones cannot stand in (Lumen's adaptive probes).
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include <glm.hpp>
@@ -194,6 +195,7 @@ class ScreenProbeGather {
         };
         MovedLamp MovedLamps[8];
         int       MovedCount = 0;
+        std::function<void()> Beside;  // sends rays that only read what the probes' read, to run beside those
     };
     ScreenProbeGather();
     ~ScreenProbeGather();

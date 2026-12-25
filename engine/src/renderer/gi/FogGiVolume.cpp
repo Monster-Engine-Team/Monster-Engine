@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 
 #include "engine/Log.h"
@@ -259,6 +260,16 @@ float Halton(uint32_t index, uint32_t base) {
     return r;
 }
 
+void Bind2D(int unit, uint32_t tex) {
+    glActiveTexture(GL_TEXTURE0 + unit);
+    glBindTexture(GL_TEXTURE_2D, tex);
+}
+
+void Bind3D(int unit, uint32_t tex) {
+    glActiveTexture(GL_TEXTURE0 + unit);
+    glBindTexture(GL_TEXTURE_3D, tex);
+}
+
 }  // namespace
 
 FogGiVolume::FogGiVolume() = default;
@@ -288,8 +299,23 @@ bool FogGiVolume::Init() {
     return far_ && place_ && trace_ && traceDirect_ && filter_ && integrate_;
 }
 
-bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4& view, const glm::mat4& projection, const VoxelLighting& voxels, uint32_t sky, float skyLod,
-                         float skyScale, float historyScale) {
+void FogGiVolume::Common(ComputeShader& s) const {
+    const glm::mat4 viewProj = in_.Projection * in_.View, inverse = glm::inverse(in_.View);
+    s.Bind();
+    s.SetMat4("uInvViewProj", glm::inverse(viewProj));
+    s.SetMat4("uViewProj", viewProj);
+    s.SetVec3("uEye", glm::vec3(inverse[3]));
+    s.SetVec3("uAhead", -glm::normalize(glm::vec3(inverse[2])));
+    s.SetVec2("uRange", glm::vec2(config_.Near, config_.Far));
+    s.SetVec2("uProj", glm::vec2(in_.Projection[2][2], in_.Projection[3][2]));
+    glUniform3i(glGetUniformLocation(s.GetID(), "uGrid"), gx_, gy_, gz_);
+    glUniform1ui(glGetUniformLocation(s.GetID(), "uFrame"), frame_);
+}
+
+bool FogGiVolume::Begin(const FogGiFrame& in, const VoxelLighting& voxels) {
+    begun_ = false;
+    const int      width = in.Width, height = in.Height;
+    const uint32_t depth = in.Depth;
     if (failed_ || width <= 0 || height <= 0 || !depth || !voxels.Ready()) return false;
     if (!far_ && !Init()) {
         SE_LOG_ERROR("[fog gi] the fog keeps its one ambient colour");
@@ -311,32 +337,12 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
         if (cache_) cache_->Reset();
     }
     ++frame_;
-    const glm::mat4  viewProj = projection * view, inverse = glm::inverse(view);
-    const glm::vec3  eye = glm::vec3(inverse[3]);
+    in_ = in;
+    const glm::vec3  eye = glm::vec3(glm::inverse(in.View)[3]);
     const GLbitfield wrote = GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT;
-    const auto       common = [&](ComputeShader& s) {
-        s.Bind();
-        s.SetMat4("uInvViewProj", glm::inverse(viewProj));
-        s.SetMat4("uViewProj", viewProj);
-        s.SetVec3("uEye", eye);
-        s.SetVec3("uAhead", -glm::normalize(glm::vec3(inverse[2])));
-        s.SetVec2("uRange", glm::vec2(config_.Near, config_.Far));
-        s.SetVec2("uProj", glm::vec2(projection[2][2], projection[3][2]));
-        glUniform3i(glGetUniformLocation(s.GetID(), "uGrid"), gx, gy, gz);
-        glUniform1ui(glGetUniformLocation(s.GetID(), "uFrame"), frame_);
-    };
-    const auto bind2D = [](int unit, uint32_t tex) {
-        glActiveTexture(GL_TEXTURE0 + unit);
-        glBindTexture(GL_TEXTURE_2D, tex);
-    };
-    const auto bind3D = [](int unit, uint32_t tex) {
-        glActiveTexture(GL_TEXTURE0 + unit);
-        glBindTexture(GL_TEXTURE_3D, tex);
-    };
-
-    common(*far_);
+    Common(*far_);
     glBindImageTexture(0, farthest_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
-    bind2D(0, depth);
+    Bind2D(0, depth);
     far_->SetInt("uDepth", 0);
     far_->SetInt("uCell", cell);
     glUniform2i(glGetUniformLocation(far_->GetID(), "uScreen"), width, height);
@@ -344,9 +350,9 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
     glMemoryBarrier(wrote);
     if (Marks) Marks->Mark("fog: farthest");
 
-    common(*place_);
+    Common(*place_);
     glBindImageTexture(0, pos_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
-    bind2D(0, depth), bind2D(1, farthest_);
+    Bind2D(0, depth), Bind2D(1, farthest_);
     place_->SetInt("uDepth", 0), place_->SetInt("uFarthest", 1);
     place_->SetVec3("uJitter", glm::vec3(Halton(frame_ & 1023u, 2), Halton(frame_ & 1023u, 3), Halton(frame_ & 1023u, 5)));
     place_->SetFloat("uDepthOffset", config_.DepthOffset);
@@ -357,7 +363,10 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
 
     // The volume's own radiance cache (r.Lumen.TranslucencyVolume.RadianceCache.*: clipmaps of 24^3
     // cells, the first 25 m each way, as many as reach Far; probes of 8 x 8 texels; 100 traced a frame).
-    const bool cached = config_.RadianceCache;
+    // (SE_FOG_GI_CACHE=1: the cells' rays go on in probes of the world's, for checks.)
+    static const bool asked = [] { const char* v = std::getenv("SE_FOG_GI_CACHE"); return v && v[0] == '1'; }();
+    config_.RadianceCache   = config_.RadianceCache || asked;
+    const bool cached       = config_.RadianceCache;
     if (cached) {
         if (!cache_) {
             cache_ = std::make_unique<RadianceCache>();
@@ -368,22 +377,38 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
             c.TraceBudget     = 100;
             c.Clipmaps        = std::clamp(1 + static_cast<int>(std::ceil(std::log2(std::max(config_.Far / c.FirstExtent, 1.0f)))), 1, 4);
         }
-        cache_->Update(pos_, 0, gx, gy * gz, eye, voxels, sky, skyLod, skyScale, historyScale);
+        cache_->Marks = Marks;
+        cacheChosen_ = cache_->Choose(pos_, 0, gx, gy * gz, eye, voxels);
     }
     if (Marks) Marks->Mark("fog: radiance cache");
+    begun_ = true;
+    return true;
+}
 
+void FogGiVolume::TraceCache(const VoxelLighting& voxels) {
+    if (begun_ && cacheChosen_) cache_->Trace(voxels, in_.Sky, in_.SkyLod, in_.SkyScale);
+    cacheChosen_ = false;
+}
+
+bool FogGiVolume::Finish(const VoxelLighting& voxels) {
+    if (!begun_) return false;
+    begun_ = false;
+    const int        gx = gx_, gy = gy_, gz = gz_;
+    const bool       cached = config_.RadianceCache;
+    const GLbitfield wrote  = GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT;
+    glMemoryBarrier(wrote);
     ComputeShader& trace = cached ? *trace_ : *traceDirect_;
-    common(trace);
+    Common(trace);
     voxels.Bind(trace, 6);
     if (cached) cache_->Bind(trace, 8);
     glBindImageTexture(0, rays_[0], 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-    bind2D(0, pos_);
+    Bind2D(0, pos_);
     glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, sky);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, in_.Sky);
     trace.SetInt("uPos", 0), trace.SetInt("uSky", 1);
-    trace.SetInt("uHasSky", sky ? 1 : 0);
-    trace.SetFloat("uSkyLod", skyLod);
-    trace.SetFloat("uSkyScale", skyScale);
+    trace.SetInt("uHasSky", in_.Sky ? 1 : 0);
+    trace.SetFloat("uSkyLod", in_.SkyLod);
+    trace.SetFloat("uSkyScale", in_.SkyScale);
     trace.SetFloat("uMaxRay", config_.MaxRayIntensity);
     trace.SetFloat("uMaxDistance", config_.MaxDistance);
     trace.Dispatch(static_cast<uint32_t>((gx * 3 + 7) / 8), static_cast<uint32_t>((gy * 3 + 7) / 8), static_cast<uint32_t>(gz));
@@ -392,14 +417,14 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
 
     int from = 0;
     if (config_.SpatialFilter) {
-        common(*filter_);
+        Common(*filter_);
         filter_->SetInt("uIn", 0);
         filter_->SetInt("uSamples", std::clamp(config_.SpatialSamples, 1, 8));
         filter_->SetFloat("uDeviation", std::max(config_.SpatialDeviation, 0.01f));
         for (int axis = 0; axis < 3; ++axis) {
             glUniform3i(glGetUniformLocation(filter_->GetID(), "uAxis"), axis == 0, axis == 1, axis == 2);
             glBindImageTexture(0, rays_[1 - from], 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-            bind3D(0, rays_[from]);
+            Bind3D(0, rays_[from]);
             filter_->Dispatch(static_cast<uint32_t>((gx * 3 + 7) / 8), static_cast<uint32_t>((gy * 3 + 7) / 8), static_cast<uint32_t>(gz));
             glMemoryBarrier(wrote);
             from = 1 - from;
@@ -409,20 +434,20 @@ bool FogGiVolume::Update(int width, int height, uint32_t depth, const glm::mat4&
 
     const int prev = cur_;
     cur_           = 1 - cur_;
-    common(*integrate_);
+    Common(*integrate_);
     glBindImageTexture(0, gi0_[cur_], 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA16F);
     glBindImageTexture(1, gi1_[cur_], 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-    bind3D(0, rays_[from]), bind2D(1, pos_), bind3D(2, gi0_[prev]), bind3D(3, gi1_[prev]);
+    Bind3D(0, rays_[from]), Bind2D(1, pos_), Bind3D(2, gi0_[prev]), Bind3D(3, gi1_[prev]);
     integrate_->SetInt("uRays", 0), integrate_->SetInt("uPos", 1), integrate_->SetInt("uWasAmbient", 2), integrate_->SetInt("uWasDirectional", 3);
     integrate_->SetMat4("uPrevViewProj", wasViewProj_);
     integrate_->SetInt("uHasHistory", valid_ ? 1 : 0);
     integrate_->SetFloat("uKeep", std::clamp(config_.HistoryWeight, 0.0f, 0.99f));
-    integrate_->SetFloat("uHistoryScale", historyScale);
+    integrate_->SetFloat("uHistoryScale", in_.HistoryScale);
     integrate_->Dispatch(static_cast<uint32_t>((gx + 3) / 4), static_cast<uint32_t>((gy + 3) / 4), static_cast<uint32_t>(gz / 4));
     glMemoryBarrier(wrote);
     if (Marks) Marks->Mark("fog: integrate");
     glActiveTexture(GL_TEXTURE0);
-    viewProj_ = wasViewProj_ = viewProj;
+    viewProj_ = wasViewProj_ = in_.Projection * in_.View;
     valid_    = true;
     return true;
 }

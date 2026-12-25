@@ -35,7 +35,7 @@ Met byShapes(vec3 o, vec3 d) {
     float mover = voxMover(o, d, 0.0, uMaxDistance);
     int   shape;
     float t = closestStaticShape(o, d, uMaxDistance, shape);
-    if (mover < t) return Met(true, mover, vec3(0.0), true, false);  // (a mover sends nothing back: voxRadiance)
+    if (mover < t) return Met(true, mover, voxMoverGlow(), true, false);  // (a mover sends only what it glows: voxRadiance)
     if (shape < 0) {
         m.light = skyLight(d);
         return m;
