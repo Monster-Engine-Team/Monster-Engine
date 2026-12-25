@@ -60,8 +60,28 @@ vec3 sunAndAround(vec3 dir, float near, float whole, float jitter) {
     return whole > near ? sum + (uAmbient + sun) * (before - through(dir, whole)) : sum;
 }
 
-// One lamp over the part of the ray in its range, cut evenly: 1 / distance^2 over each piece in closed form, times
-// the air, its cone, its reach and its shadow at one place in the piece.
+// Cuts from..to (m along the ray) to what of it is in the lamp's cone; false: nothing. The cone's surface is where
+// (axis.p)^2 = cos^2 |p|^2, a quadratic in t; of its two halves the one along the axis.
+bool toCone(int i, vec3 toEye, vec3 dir, inout float from, inout float to) {
+    float w = uLightDirCone[i].w, cosOuter = w - 2.0;
+    if (w < 0.5 || cosOuter <= 0.0) return true;
+    float eyeOn = dot(uLightDirCone[i].xyz, toEye), dirOn = dot(uLightDirCone[i].xyz, dir), c2 = cosOuter * cosOuter;
+    float a     = dirOn * dirOn - c2, b = eyeOn * dirOn - c2 * dot(toEye, dir), c = eyeOn * eyeOn - c2 * dot(toEye, toEye);
+    float root  = b * b - a * c;
+    if (abs(a) < 1e-5) return true;  // (along the cone's own side: left whole, cone() darkens what is out)
+    if (root < 0.0) return a > 0.0;
+    root = sqrt(root);
+    float first = min((-b - root) / a, (-b + root) / a), last = max((-b - root) / a, (-b + root) / a);
+    if (a < 0.0) {
+        if (eyeOn + dirOn * 0.5 * (first + last) < 0.0) return false;
+        from = max(from, first), to = min(to, last);
+    } else if (dirOn > 0.0) from = max(from, last);
+    else to = min(to, first);
+    return to > from;
+}
+
+// One lamp over the part of the ray in its range and cone, cut evenly: 1 / distance^2 over each piece in
+// closed form, times the air, its cone, its reach and its shadow at one place in the piece.
 vec3 lampLight(int i, vec3 dir, float end, float jitter) {
     float strength = uLightColor[i].w, range = max(uLightPosRange[i].w, 0.01);
     vec3  toEye  = uCameraPos - uLightPosRange[i].xyz;
@@ -69,7 +89,7 @@ vec3 lampLight(int i, vec3 dir, float end, float jitter) {
     if (strength <= 0.0 || apart2 >= range * range) return vec3(0.0);
     float inside = sqrt(range * range - apart2);
     float from   = max(-along - inside, 0.0), to = min(-along + inside, end);
-    if (to <= from) return vec3(0.0);
+    if (to <= from || !toCone(i, toEye, dir, from, to)) return vec3(0.0);
     bool  shadowed = uLightExtra[i].x > 0.5 && uSpotShadowCount > 0;
     int   pieces   = max(shadowed ? uLampSteps : uLampSteps / 2, 1);
     float apart    = sqrt(max(apart2, kNearest * kNearest)), sum = 0.0;
