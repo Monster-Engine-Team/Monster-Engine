@@ -35,6 +35,7 @@
 namespace se {
 namespace gi {
 class FogGiVolume;
+class ScreenLight;
 }
 
 // Forward declaration
@@ -856,6 +857,8 @@ class SceneRenderer {
     bool     screenProbeGi_ = true, screenProbeReady_ = false, screenProbeGlow_ = true;
     float    historyPreExposure_ = 1.0f;  // the pre-exposure the history picture was drawn at
     std::unique_ptr<ScreenProbeGather>  screenProbes_;
+    std::unique_ptr<gi::ScreenLight>    screenLight_;  // SE_SCREEN_LIGHT=1: in place of the probes' two textures
+    bool RunScreenLight(const ScreenProbeGather::Inputs& from);
     // The post passes over hdrColorTexture_ into a framebuffer, set for a view of the probes (0: the picture).
     void RunPost(int giView, uint32_t framebuffer, int width, int height);
     std::unique_ptr<gi::VoxelLighting>  voxelLighting_;

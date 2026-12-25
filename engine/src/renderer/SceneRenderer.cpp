@@ -1,6 +1,7 @@
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/TemporalResolve.h"
 #include "engine/renderer/gi/FogGiVolume.h"
+#include "engine/renderer/gi/ScreenLight.h"
 #include "engine/renderer/gi/SplitCascades.h"
 #include "engine/renderer/gi/WorldCascades.h"
 #include "engine/renderer/PreExposure.h"
@@ -927,6 +928,7 @@ void SceneRenderer::RenderLightPasses() {
                 if (!voxelLighting_ || changed) {
                     if (!voxelLighting_) voxelLighting_ = std::make_unique<gi::VoxelLighting>();
                     if (!voxelLighting_->Init(voxelConfig)) SE_LOG_ERROR("[gi] the voxels could not be made: the screen probes trace the screen only");
+                    if (changed && screenLight_) screenLight_->ResetHistory();
                     if (changed) screenProbes_->ResetHistory();  // (and its world probes with it: they hold the old voxels' light)
                 }
             }
@@ -1231,15 +1233,20 @@ void SceneRenderer::RenderLightPasses() {
                 if (voxels) voxelLighting_->TraceBounce();
                 if (fogGi) fogGi_->TraceCache(*voxelLighting_);
             };
-            screenProbeReady_ = screenProbes_->Execute(screenWidth_, screenHeight_, in, voxels ? voxelLighting_.get() : nullptr);
+            // SE_SCREEN_LIGHT=1: gi::ScreenLight makes the light; the old probes run beside it only for their debug views.
+            const bool ownLight = gi::ScreenLight::Asked() && voxels && RunScreenLight(in);
+            if (ownLight) in.Beside = [] {};
+            screenProbeReady_ = ownLight;
+            if (!ownLight || screenProbes_->Config().DebugView > 0 || screenProbes_->Config().KeepTraced)
+                screenProbeReady_ = screenProbes_->Execute(screenWidth_, screenHeight_, in, voxels ? voxelLighting_.get() : nullptr) || ownLight;
             if (!besideSent) in.Beside();
             fogGiReady_ = fogGi && fogGi_->Finish(*voxelLighting_);
             if (fogGi) giMarks_.Mark("fog's light");
             // Their light steadied from frame to frame before the surfaces' colours are on it (on the
             // finished picture the same resolve took a third of its detail while the eye moved).
-            probeGiTexture_     = screenProbeReady_ ? screenProbes_->GetTexture() : 0;
-            probeGiSpecTexture_ = screenProbeReady_ ? screenProbes_->GetSpecularTexture() : 0;
-            if (temporalResolveOn_ && screenProbeReady_) {
+            probeGiTexture_     = ownLight ? screenLight_->Diffuse() : screenProbeReady_ ? screenProbes_->GetTexture() : 0;
+            probeGiSpecTexture_ = ownLight ? screenLight_->Mirrored() : screenProbeReady_ ? screenProbes_->GetSpecularTexture() : 0;
+            if (temporalResolveOn_ && screenProbeReady_ && !ownLight) {  // (its own is steadied already)
                 if (!temporalResolve_) temporalResolve_ = std::make_unique<TemporalResolve>();
                 temporalResolve_->Surfaces() = true;
                 const glm::mat4 viewProj = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
@@ -1289,6 +1296,7 @@ void SceneRenderer::RenderLightPasses() {
         if (viewResolve_) viewResolve_->Reset();
         if (!screenProbeReady_) {
             if (screenProbes_) screenProbes_->ResetHistory();
+            if (screenLight_) screenLight_->ResetHistory();
             if (temporalResolve_) temporalResolve_->Reset();
             if (fogGi_) fogGi_->Reset();
         }
@@ -2078,8 +2086,26 @@ void SceneRenderer::RunPost(int giView, uint32_t framebuffer, int width, int hei
     if (bloomPass) bloomPass->SetEnabled(bloomWasEnabled);
 }
 
+// This frame's light on the screen by gi::ScreenLight, from what the old probes would have taken.
+bool SceneRenderer::RunScreenLight(const ScreenProbeGather::Inputs& from) {
+    if (!screenLight_) screenLight_ = std::make_unique<gi::ScreenLight>();
+    gi::ScreenLight::Inputs in;
+    in.Depth = from.Depth, in.Normal = from.Normal, in.Moved = from.Moved;
+    in.Sky = from.Sky, in.SkyLod = from.SkyLod, in.SkyScale = from.SkyScale, in.HistoryScale = from.HistoryScale;
+    in.View = from.View, in.Projection = from.Projection, in.PrevViewProj = from.PrevViewProj;
+    in.LampCount = std::min(static_cast<int>(from.MovedCount), gi::ScreenLight::kMaxLamps);
+    for (int i = 0; i < in.LampCount; ++i) {
+        const auto& [at, way, change] = from.MovedLamps[i];
+        in.Lamps[i] = {at, way, change};
+    }
+    in.Beside           = from.Beside;
+    screenLight_->Marks = &giMarks_;
+    return screenLight_->Execute(screenWidth_, screenHeight_, in, voxelLighting_.get());
+}
+
 void SceneRenderer::ResetGi() {
     voxelLighting_.reset();
+    if (screenLight_) screenLight_->ResetHistory();
     if (screenProbes_) screenProbes_->ResetHistory();
 }
 
