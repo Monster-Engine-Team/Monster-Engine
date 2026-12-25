@@ -97,6 +97,8 @@ private:
 
     std::shared_ptr<Shader> shader_;
     GLuint  quadVAO_ = 0;
+    GLuint  dustVAO_ = 0;  // (of no attributes)
+    void    DrawDust(const glm::vec2& screen);
     GLuint  quadVBO_ = 0;
     Frame   frame_;
     float   density_ = 0.0f;
