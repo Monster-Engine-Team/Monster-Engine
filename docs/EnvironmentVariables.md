@@ -73,6 +73,8 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_HURRY_BOUNCES` | 4 | bounces in one update in the first 10 after such a change |
 | `SE_GI_HURRY_STEADY` | 1 | the same where the change goes on: a lamp or a door that moves |
 | `SE_GI_HURRY_FILL` | on | `0`: a level of voxels filled where nothing was lit before does not count as a change |
+| `SE_GI_PLAIN_PARTS` | 1 | 0: a standing mesh that comes or goes has every voxel level filled again whole, not its own place alone |
+| `SE_GI_ASK_BURIED` | 0 | 1: the sides of voxels inside walls are traced again after each fill of a level |
 | `SE_GI_BY_PLACE` | 1 | 0: a standing mesh is another one to the voxels with each level of detail and each place in its batch: they were filled again without it for half a second |
 | `SE_GI_SWAY` | 1 | 0: a lamp that sways (under 0.25 m, 10 degrees and a tenth of its light since the last rush), or is carried about past the second level, sets the voxels' rush off too, as one switched does |
 | `SE_GI_ROUND` | 4 | frames that this frame's light on the same surface round about counts as, where a pixel has just come into view. 0: it begins from its own light alone |

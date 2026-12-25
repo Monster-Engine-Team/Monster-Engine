@@ -1020,9 +1020,10 @@ void SceneRenderer::RenderLightPasses() {
                     m.Albedo = glm::dot(albedo, albedo) < 1e-4f ? glm::vec3(0.5f) : glm::min(albedo, glm::vec3(1.0f));
                     m.Glow   = glow;
                     m.Sphere = sphere;
-                    plain.push_back(m);
                     // (and its colour and glow: changed in place, the voxels kept sending the old light)
                     const uint64_t h = mix(mix(place, &m.Albedo[0], 3), &m.Glow[0], 3);
+                    m.Id = h;
+                    plain.push_back(m);
                     if (!byPlace || counted.insert(h).second) plainSignature += h;
                 };
                 const glm::vec4 unknown(0.0f, 0.0f, 0.0f, -1.0f);
