@@ -1,5 +1,6 @@
 #ifndef LOCAL_GI_GLSL
 #define LOCAL_GI_GLSL
+#include "fragment_place.glsl"
 // =============================================================================
 // Light that moves, bounced (LocalGiPass): two boxes of probes round the player,
 // a fine one inside a coarse one, each probe holding the bounced light arriving
@@ -123,7 +124,7 @@ vec4 giFirst(vec3 n, out float mirror, out vec3 later, out bool found) {
     vec2  st    = gl_FragCoord.xy * uGiFirstTexel * vec2(size) - 0.5;
     ivec2 base  = ivec2(floor(st));
     vec2  f     = st - vec2(base);
-    float here  = 1.0 / gl_FragCoord.w;
+    float here  = SE_AHEAD;
     vec4  sum   = vec4(0.0), nearest = vec4(0.0, 0.0, 0.0, 1.0);
     float total = 0.0, least = 1e9, msum = 0.0, mnear = 1.0;
     vec3  lsum  = vec3(0.0);

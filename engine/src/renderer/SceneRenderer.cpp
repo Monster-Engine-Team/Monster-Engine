@@ -3798,6 +3798,7 @@ void SceneRenderer::RenderGBufferPass() {
     Frustum view;
     view.ExtractPlanes(sceneData_.view_projection_matrix);
     const bool cull = frustumCullingEnabled_;
+    keepSurfaces_   = CanKeepSurfaces();
     // The clusters hidden last frame wait until the rest has left its depth (OccludeFirst).
     const bool occlusion = clusters_ && clusters_->OccludeFirst(sceneData_.ProjectionMatrix * sceneData_.ViewMatrix, screenWidth_, screenHeight_);
     giMarks_.Mark("hidden clusters");
@@ -3821,6 +3822,7 @@ void SceneRenderer::RenderGBufferPass() {
         if (merging && submission.Cluster >= 0 && clusters_->Merges(submission.Cluster)) continue;
         if (!submission.vertex_array || !submission.Seen || IsGlass(submission)) continue;  // (glass is not in the depth: what is behind it is)
         if (cull && OffScreen(submission, view)) continue;
+        if (KeepsSurface(submission)) continue;
         if (IsCutout(submission) && cutoutShader) {
             anyCutout = true;
             continue;
@@ -3833,6 +3835,7 @@ void SceneRenderer::RenderGBufferPass() {
         for (const auto& submission : sceneData_.Submissions) {
             if (clustersOnly && submission.Cluster < 0) continue;
             if (!submission.vertex_array || !submission.Seen || IsGlass(submission) || !IsCutout(submission)) continue;
+            if (KeepsSurface(submission)) continue;
             if (cull && OffScreen(submission, view)) continue;
             Shader& shader = ShaderFor(*cutoutShader, submission);
             use(shader);
@@ -3846,6 +3849,7 @@ void SceneRenderer::RenderGBufferPass() {
     }
     };
     drawSubmissions(false);
+    if (keepSurfaces_) DrawKeptSurfaces(cull ? &view : nullptr), bound = nullptr;
     
     // Render instanced submissions with per-batch emissive
     gbufferInstancedShader_->bind();
@@ -4047,6 +4051,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         with(coat > 0.0f && !unlit_, "SE_COAT");
         with(look && look->Baked && !unlit_, "SE_BAKED");
         with(unlit_, "SE_UNLIT");
+        with(lightingKept_, "SE_RESOLVE");
     }
     // A cluster list: the same program's SE_CLUSTERS variant (ShaderFor).
     if (submission.Cluster >= 0)
@@ -4160,75 +4165,13 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     auto texMat = submission.textureMaterial;
     shader->setVec3("uTintCut", texMat ? glm::vec3(1.0f) - texMat->Tint : glm::vec3(0.0f));
     if (texMat) {
-        int hasAlbedo = 0, hasNormal = 0, hasSpecular = 0, hasAO = 0;
-        int hasMetallic = 0, hasRoughness = 0, hasEmissive = 0;
-        int hasMetallicRoughness = 0;
-
-        if (texMat->HasAlbedo()) {
-            texMat->Albedo->Bind(1);
-            hasAlbedo = 1;
-        }
-        if (texMat->HasNormal()) {
-            texMat->Normal->Bind(2);
-            hasNormal = 1;
-        }
-        if (texMat->HasSpecular()) {
-            texMat->Specular->Bind(3);
-            hasSpecular = 1;
-        }
-        if (texMat->HasAO()) {
-            texMat->AO->Bind(4);
-            hasAO = 1;
-        }
-        if (texMat->HasMetallic()) {
-            texMat->Metallic->Bind(5);
-            hasMetallic = 1;
-        }
-        if (texMat->HasRoughness()) {
-            texMat->Roughness->Bind(6);
-            hasRoughness = 1;
-        }
-        if (texMat->HasEmissive()) {
-            texMat->Emissive->Bind(7);
-            hasEmissive = 1;
-        }
-        // glTF's packed map: occlusion red, roughness green, metalness blue.
-        if (texMat->Packed) {
-            texMat->Packed->Bind(6);
-            hasMetallicRoughness = 1, hasRoughness = 0, hasMetallic = 0;
-            if (!hasAO) texMat->Packed->Bind(4), hasAO = 1;
-        }
-        shader->setInt("uMetallicRoughnessMap", 6);
-
-        // Texture sampler bindings
-        shader->setInt("uAlbedoMap", 1);
-        shader->setInt("uNormalMap", 2);
-        shader->setInt("uSpecularMap", 3);
-        shader->setInt("uAOMap", 4);
-        shader->setInt("uMetallicMap", 5);
-        shader->setInt("uRoughnessMap", 6);
-        shader->setInt("uEmissiveMap", 7);
-
-        // Texture presence flags
-        shader->setInt("uHasAlbedo", hasAlbedo);
-        shader->setInt("uHasNormal", hasNormal);
-        shader->setInt("uNormalFormat", hasNormal ? texMat->NormalFormat : 0);
-        shader->setInt("uHasSpecular", hasSpecular);
-        shader->setInt("uHasAO", hasAO);
-        shader->setInt("uHasMetallic", hasMetallic);
-        shader->setInt("uHasRoughness", hasRoughness);
-        shader->setInt("uHasEmissive", hasEmissive);
-        shader->setInt("uHasMetallicRoughness", hasMetallicRoughness);
+        BindSurfaceMaps(*shader, *texMat);
 
         // PBR material parameters from TextureMaterial
         shader->setVec4("uBaseColor", texMat->BaseColor);
-        shader->setFloat("uMetallicFactor", texMat->MetallicFactor);
-        shader->setFloat("uRoughnessFactor", texMat->RoughnessFactor);
         shader->setFloat("uReflectance", 0.5f);
-        shader->setFloat("uAOFactor", 1.0f);
         shader->setVec3("uEmissiveColor", texMat->EmissiveColor);
         shader->setFloat("uEmissiveFactor", preExposure_);
-        shader->setFloat("uNormalScale", 1.0f);
         shader->setFloat("uShininess", texMat->Shininess);
     } else {
         // Default values when no TextureMaterial
@@ -4438,6 +4381,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     // HDR exposure control
     if (pass) shader->setFloat("uExposure", sceneData_.Exposure);
 
+    if (lightingKept_) DrawKeptLight(*shader);
     if (!submission.vertex_array) return;
     const bool      twoSided = cutoutShader && submission.textureMaterial && submission.textureMaterial->TwoSided;
     const GLboolean culled   = twoSided && glIsEnabled(GL_CULL_FACE);
@@ -4514,6 +4458,9 @@ void SceneRenderer::RenderScenePass() {
     const float                    kOccluderThreshold = 5.0f;
 
     glassQueue_.clear();
+    // The whole depth from the G-buffer, if it was drawn this frame (SetDepthFromGBuffer).
+    const bool        depthReused = CopyGBufferDepth();
+    const Submission* kept        = nullptr;
     Frustum frustumView;
     frustumView.ExtractPlanes(sceneData_.view_projection_matrix);
     for (const auto& submission : sceneData_.Submissions) {
@@ -4531,6 +4478,11 @@ void SceneRenderer::RenderScenePass() {
             continue;
         }
 
+        if (depthReused && KeepsSurface(submission)) {  // (lit once a pixel, LightKeptSurfaces)
+            if (!kept) kept = &submission;
+            continue;
+        }
+
         if (submission.BoundingRadius > kOccluderThreshold) {
             occluders.push_back(&submission);
         } else {
@@ -4540,9 +4492,9 @@ void SceneRenderer::RenderScenePass() {
 
     // What is cut out, into the depth alone first (the G-buffer's cut-out shader: the same place,
     // the same holes, the same hand-overs), then shaded where it is the nearest (DrawSubmission).
-    // Or the whole depth from the G-buffer, if it was drawn this frame (SetDepthFromGBuffer).
+    // Not needed where the G-buffer's depth was taken.
     cutoutPrepassDone_ = false;
-    depthReused_       = CopyGBufferDepth();
+    depthReused_       = depthReused;
     giMarks_.Mark("scene: depth");
     stats_.DepthReused = depthReused_ ? 1 : 0;
     std::shared_ptr<Shader> pre = cutoutPrepass_ && !unlit_ && !depthReused_ && gbufferShader_ ? gbufferShader_->Variant("SE_CUTOUT") : nullptr;
@@ -4582,6 +4534,7 @@ void SceneRenderer::RenderScenePass() {
     for (const auto* submission : occluders) { renderObject(*submission); }
 
     giMarks_.Mark("scene: large");
+    if (kept) LightKeptSurfaces(*kept), giMarks_.Mark("scene: kept");
 
     // PHASE 2: Test occludee bounding boxes against depth buffer filled by occluders
     // (With the eye inside its box a thing is taken as seen: the box's faces are turned away from there.)

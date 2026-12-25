@@ -1,4 +1,7 @@
 #version 430 core
+#ifdef SE_RESOLVE  // one triangle over the screen: model.frag reads the surfaces from the G-buffer
+void main() { gl_Position = vec4(vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0, 0.0, 1.0); }
+#else
 
 // Vertex layout for loaded models (Position, Normal, TexCoord, Tangent, Bitangent)
 layout(location = 0) in vec3 a_Position;
@@ -147,3 +150,4 @@ void main() {
     
     gl_Position = uProj * uView * worldPosition;
 }
+#endif

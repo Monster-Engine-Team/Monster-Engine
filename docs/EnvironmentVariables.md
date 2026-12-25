@@ -28,6 +28,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_AUTO_CLUSTER_THREADS` | 2 | builder threads |
 | `SE_AUTO_CLUSTER_LOG` | off | `1`: print each mesh built or refused |
 | `SE_SKINNED_CLUSTERS` | off | `1`: skinned meshes too (experimental) |
+| `SE_KEEP_SURFACES` | on | `0`: each triangle of a batch lit by itself, not each pixel once (`KeptSurfaces.cpp`) |
 | `SE_CLUSTER_VIEW` | off | `triangles`, `clusters`, `groups`, `levels` |
 | `SE_CLUSTER_CAPACITY` | per mesh | test: shorter cluster list |
 | `SE_CLUSTER_SHADOW_PIXELS` | same as view | test: other error for shadows |

@@ -1,5 +1,6 @@
 #ifndef POINT_LIGHTS_GLSL
 #define POINT_LIGHTS_GLSL
+#include "fragment_place.glsl"
 // =============================================================================
 // Point and spot lights without shadows (SceneRenderer::SetPointLights).
 // =============================================================================
@@ -170,10 +171,10 @@ const float kFaintLamp = 0.08;
 // light ends without a visible edge and lights beyond their range cost nothing.
 vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, vec3 normal) {
     vec3 sum = vec3(0.0);
-    vec3 face = normalize(cross(dFdx(worldPos), dFdy(worldPos)));  // the triangle's own, not the normal map's
+    vec3 face = SE_FACE(worldPos);  // the triangle's own, not the normal map's
     int  count = uPointLightCount, first = -1;
     if (uClusterInfo.x > 0.5) {
-        float ahead = 1.0 / gl_FragCoord.w;  // m in front of the eye
+        float ahead = SE_AHEAD;  // m in front of the eye
         ivec3 cell  = ivec3(clamp(gl_FragCoord.xy / uClusterScreen * vec2(16.0, 9.0), vec2(0.0), vec2(15.0, 8.0)),
                             clamp(log(max(ahead, 1e-3) / uClusterInfo.y) * uClusterInfo.z * 16.0, 0.0, 15.0));
         int   at    = 2 * (cell.x + 16 * (cell.y + 9 * cell.z));

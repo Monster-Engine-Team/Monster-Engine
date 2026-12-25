@@ -948,6 +948,16 @@ class SceneRenderer {
     static bool IsCutout(const Submission& s);
     // An impostor's card (TextureMaterial::kShadingImpostor): placed by the vertex shader.
     static bool IsImpostor(const Submission& s);
+    // Surfaces lit once a pixel (KeptSurfaces.cpp): a wood's triangles are smaller than a pixel, and shading each
+    // of them lit most pixels several times over. The G-buffer keeps such a surface whole (packed_surface.glsl), and one
+    // triangle over the screen lights them all, with the same model.frag. SE_KEEP_SURFACES=0: off.
+    bool CanKeepSurfaces() const;
+    bool KeepsSurface(const Submission& s) const;       // a batch's copies of a plain material
+    void DrawKeptSurfaces(const Frustum* view);         // into the G-buffer; view: what is off it is left out
+    void LightKeptSurfaces(const Submission& any);      // in the scene pass, its depth taken from the G-buffer
+    void DrawKeptLight(const Shader& shader);
+    static void BindSurfaceMaps(const Shader& shader, const TextureMaterial& look);  // surface_maps.glsl's maps
+    bool        keepSurfaces_ = false, lightingKept_ = false;
     // Whether a submission is laid into the depth before the scene pass shades it (SetCutoutDepthPrepass):
     // cut out, seen, not glass, not moved by the wind (foliage: left to the scene pass, as before
     // the G-buffer's shader swayed it too).
