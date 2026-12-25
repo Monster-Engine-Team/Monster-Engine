@@ -265,45 +265,43 @@ vec4 voxPlane(int k, ivec3 c, int side) {
 // (voxBack: a surface was met from behind on the way, which only a ray from inside a wall does, or one
 // through a thing with a single side. It goes on, as if nothing were there.)
 bool voxBack = false;
+ivec3 voxAxis(int a) { return ivec3(a == 0 ? 1 : 0, a == 1 ? 1 : 0, a == 2 ? 1 : 0); }
 bool voxFront(int k, ivec3 c, vec3 o, vec3 d) {
-    uint m = voxSides(k, c);
+    uint m = voxSides(k, c) & 63u;
     vec3 p = (o - uVoxLevel[k].xyz) / uVoxLevel[k].w - vec3(c) - 0.5;
     // (The nearest of its surfaces: past an outer corner's near face the ray would come out through the
     // back of the other, and what it met counted as seen from inside the wall.)
     float front = 1.0e30, behind = 1.0e30;
-    for (int side = 0; side < 6; ++side) {
-        if ((m & (1u << uint(side))) == 0u) continue;
+    // (Only the sides it has, and what costs reads last: this test was two thirds of the rays' time in a forest.)
+    for (uint left = m; left != 0u; left &= left - 1u) {
+        int   side = findLSB(left), a = side >> 1;
+        uint  has  = 1u << uint(side);
         vec4  plane = voxPlane(k, c, side);
         float down = -dot(plane.xyz, d), above = dot(p, plane.xyz) - plane.w;
         // The origin is already biased along its own normal. A second bias would
         // discard the perpendicular wall at a corner, especially at grazing angles.
         if (abs(down) < 1e-6 || above * sign(down) <= 1e-6) continue;
-        bool back = down < 0.0;
-        vec3 q = p + d * (above / down);
+        bool  back = down < 0.0;
+        float at   = above / down;
+        if (at >= (back ? behind : front)) continue;
+        vec3 q = p + d * at;
         // (a quarter of a voxel over: round a bend each voxel has its own mean plane, and they do not meet)
         if (any(greaterThan(abs(q), vec3(0.75)))) continue;
         // (... and only where the surface goes on into the voxel over there: at its own edge it ends. The hole
         // of a hatch was a quarter of a voxel narrower each way, and what passed by a corner met its back.)
-        ivec3 over = ivec3(floor(q * 0.98 + 0.5));
-        over[side / 2] = 0;
-        if (over != ivec3(0)) {
-            ivec3 up = ivec3(0);
-            up[side / 2] = 1;
-            if (((voxSides(k, c + over) | voxSides(k, c + over + up) | voxSides(k, c + over - up)) & (1u << uint(side))) == 0u) continue;
-        }
+        ivec3 up = voxAxis(a), over = ivec3(floor(q * 0.98 + 0.5)) * (1 - up);
+        if (over != ivec3(0) && (voxSides(k, c + over) & has) == 0u && (voxSides(k, c + over + up) & has) == 0u && (voxSides(k, c + over - up) & has) == 0u)
+            continue;
         bool there = true;
-        for (int other = 0; other < 6 && there; ++other) {
-            if ((m & (1u << uint(other))) == 0u || other / 2 == side / 2) continue;
-            const vec4 across = voxPlane(k, c, other);
+        for (uint rest = m & ~(3u << uint(2 * a)); rest != 0u && there; rest &= rest - 1u) {
+            int  other  = findLSB(rest);
+            vec4 across = voxPlane(k, c, other);
             if (dot(q, across.xyz) <= across.w + 0.02) continue;
-            ivec3 next = c;
-            next[other / 2] += (other & 1) == 1 ? 1 : -1;
-            there = (voxSides(k, next) & (1u << uint(side))) != 0u;
+            there = (voxSides(k, c + voxAxis(other >> 1) * ((other & 1) == 1 ? 1 : -1)) & has) != 0u;
         }
         if (!there) continue;
-        float at = above / down;
-        if (back) behind = min(behind, at);
-        else if (at < front) front = at, voxMet = side;
+        if (back) behind = at;
+        else front = at, voxMet = side;
     }
     if (behind < front) voxBack = true;
     return front < 1.0e30;
