@@ -130,11 +130,12 @@ bool voxMarch(vec3 o, vec3 d, float tMin, float tMax, out int level, out ivec3 c
         vec3  tDelta = vec3(abs(d.x) > 1e-7 ? s / abs(d.x) : 1e30, abs(d.y) > 1e-7 ? s / abs(d.y) : 1e30, abs(d.z) > 1e-7 ? s / abs(d.z) : 1e30);
         int   zOff   = k * uVoxRes;
         for (int i = 0; i < 3 * uVoxRes; ++i) {
-            if (texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + zOff), 0).r != 0u) {
+            // (The mask only where the distance is 0: four bytes a voxel, and most voxels are empty.)
+            int e = uVoxSkip == 1 ? int(texelFetch(uVoxDist, ivec3(c.x, c.y, c.z + zOff), 0).r) : 0;
+            if (e == 0 && texelFetch(uVoxMask, ivec3(c.x, c.y, c.z + zOff), 0).r != 0u) {
                 level = k, cell = c, tHit = t;
                 return true;
             }
-            int e = uVoxSkip == 1 ? int(texelFetch(uVoxDist, ivec3(c.x, c.y, c.z + zOff), 0).r) : 0;
             if (e > 1) {
                 vec3  te   = voxPlanes(o, d, lo + (vec3(c) + mix(vec3(float(1 - e)), vec3(float(e)), up)) * s);
                 float tOut = min(min(te.x, te.y), te.z);
