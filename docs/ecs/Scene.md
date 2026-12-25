@@ -102,7 +102,11 @@ gun.SetParent(player);                 // gun follows player
 gun.GetComponent<TransformComponent>().SetPosition({0.3f, 1.2f, 0.5f});   // local to parent
 glm::mat4 world = gun.ComputeWorldMatrix();
 auto kids = player.GetChildren();
+gun.SetSiblingIndex(0);                // first among them
+auto roots = scene->GetRootEntities(); // in the order of the Hierarchy
 ```
+
+`SetSiblingIndex` also orders the entities without a parent. The scene file keeps the order.
 
 ## Camera
 

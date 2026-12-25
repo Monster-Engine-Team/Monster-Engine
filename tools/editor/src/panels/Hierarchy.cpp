@@ -43,7 +43,7 @@ bool AcceptEntity(Editor& editor, se::Entity parent) {
         const se::Entity over = parent;
         int              side = 0;
         const float      part = (ImGui::GetMousePos().y - low.y) / std::max(1.0f, high.y - low.y);
-        if (parent.HasParent()) side = part < 0.28f ? -1 : part > 0.72f ? 1 : 0;
+        if (over.IsValid()) side = part < 0.28f ? -1 : part > 0.72f ? 1 : 0;
         const ImU32 color = ImGui::GetColorU32(se::theme::Accent);
         if (side) {
             const float y = side < 0 ? low.y : high.y;
@@ -59,7 +59,7 @@ bool AcceptEntity(Editor& editor, se::Entity parent) {
             int index = -1;
             if (side) {
                 index = static_cast<int>(over.GetSiblingIndex()) + (side > 0);
-                if (dragged.GetParent() == parent &&
+                if (dragged.GetParent().GetHandle() == parent.GetHandle() &&
                     dragged.GetSiblingIndex() < over.GetSiblingIndex())
                     --index;
             }

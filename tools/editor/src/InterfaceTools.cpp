@@ -174,7 +174,7 @@ void Reparent(se::Scene& scene, const se::Vector2& screen, se::Entity entity, se
         return node->inLayout ? -1 : node->parent;
     };
     const glm::mat4 world = entity.ComputeWorldMatrix();
-    if (entity.GetParent() != parent) {
+    if (entity.GetParent().GetHandle() != parent.GetHandle()) {
         known = Place(scene, screen, entity, was) &&
                 pivot(scene.GetUI().Layout(scene, screen), before) >= 0;
         entity.SetParent(parent);

@@ -1,12 +1,13 @@
 #include "engine/ecs/Scene.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "engine/Application.h"
 #include "engine/Camera.h"
 #include "engine/Log.h"
-#include "engine/ecs/AnimationSystem.h"
 #include "engine/core/Time.h"
+#include "engine/ecs/AnimationSystem.h"
 #include "engine/ecs/ComponentSystem.h"
 #include "engine/ecs/RenderSystem.h"
 #include "engine/ecs/SimpleComponents.h"
@@ -67,6 +68,30 @@ Entity Scene::CreateEntity(const std::string& name) {
     SE_LOG_INFO("Entity '{}' created with ID: {}", name, entity.GetID());
 
     return entity;
+}
+
+std::vector<Entity> Scene::GetRootEntities() {
+    std::vector<Entity> roots;
+    for (auto handle : registry_.view<NameComponent, TransformComponent>()) {
+        const Entity e(handle, this);
+        if (!e.HasParent()) roots.push_back(e);
+    }
+    std::sort(roots.begin(), roots.end(), ComesBefore);
+    return roots;
+}
+
+bool Scene::ComesBefore(Entity a, Entity b) {
+    // One that was not moved comes after those that were, by when it was made.
+    const auto place = [](Entity& e) {
+        Entity root = e;
+        while (root.HasParent()) root = root.GetParent();
+        return root.HasComponent<RootPlaceComponent>()
+                   ? root.GetComponent<RootPlaceComponent>().Index
+                   : UINT32_MAX;
+    };
+    const uint32_t first = place(a), second = place(b);
+    return first != second ? first < second
+                           : entt::to_entity(a.GetHandle()) < entt::to_entity(b.GetHandle());
 }
 
 void Scene::DestroyEntity(Entity entity) {
@@ -157,6 +182,8 @@ void Scene::UpdateTransforms() {
 
 void Scene::OnUpdate(float deltaTime) {
     updating_ = true;
+    const float realTime = deltaTime;
+    deltaTime *= Time::TimeScale();
 
     // Process pending component starts before physics
     if (component_system_) {
@@ -182,8 +209,6 @@ void Scene::OnUpdate(float deltaTime) {
         component_system_->LateUpdate(deltaTime);
     }
     
-    const float realTime = deltaTime;
-    deltaTime *= Time::TimeScale();
     updating_ = false;
     // (Destroying may ask for more.)
     for (size_t i = 0; i < pending_destroy_.size(); ++i) DestroyNow(pending_destroy_[i]);
