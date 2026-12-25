@@ -646,7 +646,7 @@ void SceneRenderer::TakeUnlit() {
     unlit_        = unlitAsked_;
     historyValid_ = gbufferDrawn_ = bounceReady_ = ssgiReady_ = screenProbeReady_ = fogGiReady_ = clusterReady_ = false;
     ssaoTexture_  = 0;
-    for (TemporalResolve* resolve : {temporalResolve_.get(), temporalResolveSpec_.get(), taaResolve_.get(), viewResolve_.get()})
+    for (TemporalResolve* resolve : {temporalResolve_.get(), taaResolve_.get(), viewResolve_.get()})
         if (resolve) resolve->Reset();
     if (fogGi_) fogGi_->Reset();
     for (SunTurn& turn : sunTurns_) turn = SunTurn{};
@@ -1228,16 +1228,13 @@ void SceneRenderer::RenderLightPasses() {
             probeGiSpecTexture_ = screenProbeReady_ ? screenProbes_->GetSpecularTexture() : 0;
             if (temporalResolveOn_ && screenProbeReady_) {
                 if (!temporalResolve_) temporalResolve_ = std::make_unique<TemporalResolve>();
-                if (!temporalResolveSpec_) temporalResolveSpec_ = std::make_unique<TemporalResolve>();
-                temporalResolve_->Surfaces() = temporalResolveSpec_->Surfaces() = true;
+                temporalResolve_->Surfaces() = true;
                 const glm::mat4 viewProj = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
-                if (temporalResolve_->Execute(screenWidth_, screenHeight_, probeGiTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), viewProj, preExposure_)) probeGiTexture_ = temporalResolve_->GetTexture();
-                if (temporalResolveSpec_->Execute(screenWidth_, screenHeight_, probeGiSpecTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), viewProj, preExposure_))
-                    probeGiSpecTexture_ = temporalResolveSpec_->GetTexture();
+                if (temporalResolve_->Execute(screenWidth_, screenHeight_, probeGiTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), viewProj, preExposure_, probeGiSpecTexture_))
+                    probeGiTexture_ = temporalResolve_->GetTexture(), probeGiSpecTexture_ = temporalResolve_->GetSecond();
                 giMarks_.Mark("temporal resolve");
             } else {
                 if (temporalResolve_) temporalResolve_->Reset();
-                if (temporalResolveSpec_) temporalResolveSpec_->Reset();
             }
         }
         
@@ -1280,7 +1277,6 @@ void SceneRenderer::RenderLightPasses() {
         if (!screenProbeReady_) {
             if (screenProbes_) screenProbes_->ResetHistory();
             if (temporalResolve_) temporalResolve_->Reset();
-            if (temporalResolveSpec_) temporalResolveSpec_->Reset();
             if (fogGi_) fogGi_->Reset();
         }
     }

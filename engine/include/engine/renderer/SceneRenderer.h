@@ -862,7 +862,7 @@ class SceneRenderer {
     int                   voxelLitSinceSwitch_ = 0;
     std::unique_ptr<gi::FogGiVolume>    fogGi_;
     bool                                fogGiOn_ = true, fogGiReady_ = false;
-    std::unique_ptr<class TemporalResolve> temporalResolve_, temporalResolveSpec_, taaResolve_, viewResolve_;
+    std::unique_ptr<class TemporalResolve> temporalResolve_, taaResolve_, viewResolve_;
     bool                                taaOn_    = false;
     uint32_t                            taaFrame_ = 0;
     Matrix4                             taaPlainProjection_{1.0f};  // this frame's projection without the jitter

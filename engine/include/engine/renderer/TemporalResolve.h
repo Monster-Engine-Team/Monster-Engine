@@ -29,8 +29,10 @@ class TemporalResolve {
     // color: this frame's picture (rgba16f, pre-exposed); depth: its depth buffer; preExposure: what
     // the picture is multiplied by; moved: how far each pixel's surface went since the last frame
     // (GBufferPass::GetMovedTexture). False: nothing was made (GetTexture is not this frame's).
-    bool     Execute(int width, int height, uint32_t color, uint32_t depth, uint32_t moved, const glm::mat4& viewProj, float preExposure);
+    bool     Execute(int width, int height, uint32_t color, uint32_t depth, uint32_t moved, const glm::mat4& viewProj, float preExposure,
+                     uint32_t color2 = 0);  // color2: another picture of the same surfaces (GetSecond)
     uint32_t GetTexture() const { return texture_[cur_]; }
+    uint32_t GetSecond() const { return second_[cur_]; }
     // Red: how far ahead each surface is (m); green: for how many frames it has been in sight (to 64).
     uint32_t GetMemory() const { return memory_[cur_]; }
     void     Reset() { valid_ = false; }
@@ -44,9 +46,9 @@ class TemporalResolve {
 
    private:
     std::shared_ptr<ComputeShader> shader_;
-    uint32_t  texture_[2] = {0, 0}, memory_[2] = {0, 0};
+    uint32_t  texture_[2] = {0, 0}, second_[2] = {0, 0}, memory_[2] = {0, 0};
     int       width_ = 0, height_ = 0, cur_ = 0;
-    bool      valid_ = false, failed_ = false, surfaces_ = false;
+    bool      valid_ = false, failed_ = false, surfaces_ = false, pair_ = false;
     float     currentWeight_ = 0.1f, movingWeight_ = 0.0f, wasPreExposure_ = 1.0f;
     glm::mat4 wasViewProj_{1.0f};
 };
