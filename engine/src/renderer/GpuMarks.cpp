@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <numeric>
 
 namespace se {
 
@@ -28,6 +29,7 @@ void GpuMarks::Frame() {
                 if (k == kept_.size()) kept_.push_back({names_[slot][i], std::vector<float>(kFramesKept, 0.0f)});
                 kept_[k].Ms[read_ % kFramesKept] += static_cast<float>(ms);
             }
+            when_[read_ % kFramesKept] = frame_ - kLate + 1;
             ++read_;
         }
     }
@@ -67,6 +69,24 @@ std::vector<GpuMarks::Mean> GpuMarks::FrameAt(double share) const {
     const int at = whole[std::min(static_cast<size_t>(share * static_cast<double>(whole.size())), whole.size() - 1)].second;
     for (const Kept& k : kept_) out.push_back({k.Name, k.Ms[at], 1, k.Ms[at]});
     return out;
+}
+
+std::vector<uint32_t> GpuMarks::Slowest(const std::string& name, size_t most) const {
+    std::vector<uint32_t> out;
+    const auto            k = std::find_if(kept_.begin(), kept_.end(), [&](const Kept& a) { return a.Name == name; });
+    if (k == kept_.end()) return out;
+    std::vector<int> order(static_cast<size_t>(std::min(read_, kFramesKept)));
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return k->Ms[a] > k->Ms[b]; });
+    for (size_t i = 0; i < std::min(most, order.size()); ++i) out.push_back(when_[order[i]]);
+    return out;
+}
+
+double GpuMarks::Took(const std::string& name, uint32_t frame) const {
+    for (const Kept& k : kept_)
+        for (int i = 0; i < std::min(read_, kFramesKept) && k.Name == name; ++i)
+            if (when_[i] == frame) return k.Ms[i];
+    return 0.0;
 }
 
 void GpuMarks::Reset() { kept_.clear(), read_ = 0; }
