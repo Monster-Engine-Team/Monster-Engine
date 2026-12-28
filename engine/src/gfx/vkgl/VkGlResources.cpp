@@ -7,6 +7,7 @@
 
 #include "VkGlCore.h"
 #include "engine/Log.h"
+#include "engine/perf/FrameLog.h"
 
 namespace se::vkgl {
 
@@ -371,6 +372,7 @@ void ReleaseImage(Texture& t) {
     t.alloc = nullptr;
     DeferDelete([img, alloc, views]() {
         for (auto& [k, v] : views) vkDestroyImageView(g->dev, v, nullptr);
+        MemoryGiven(alloc);
         vmaDestroyImage(g->vma, img, alloc);
     });
 }
@@ -383,6 +385,7 @@ GLenum BaseTarget(GLenum target) {
 // A new image for `t` (the old one, if any, copied into it where both have the level and layer).
 bool CreateImage(Texture& t, GLenum target, const FormatInfo& fmt, uint32_t w, uint32_t h, uint32_t d, uint32_t layers,
                  uint32_t levels) {
+    SE_FRAME_PART("vk: make texture");
     if (fmt.vk == VK_FORMAT_UNDEFINED) {
         LogOnce("texture format " + std::to_string(t.internalFormat) + " not supported");
         return false;
@@ -424,6 +427,7 @@ bool CreateImage(Texture& t, GLenum target, const FormatInfo& fmt, uint32_t w, u
         SE_LOG_ERROR("[vkgl] image {}x{}x{} format {} failed: {}", w, h, d, static_cast<int>(fmt.vk), static_cast<int>(r));
         return false;
     }
+    MemoryTaken(alloc, g_site, "backbuffer");
     if (g->SetDebugUtilsObjectNameEXT && !t.name.empty()) {
         VkDebugUtilsObjectNameInfoEXT ni{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
         ni.objectType   = VK_OBJECT_TYPE_IMAGE;
@@ -485,6 +489,7 @@ void Upload(Texture& t, uint32_t level, uint32_t layer, int32_t x, int32_t y, in
     const size_t   bytes = static_cast<size_t>(w) * rows * t.fmt.texelBytes;
     Slice          s     = RingAlloc(bytes, 16);
     if (!s.ptr) return;
+    g_tally.uploaded += bytes, ++g_tally.copies;
     ConvertIn(static_cast<const uint8_t*>(data), format, type, g->st.unpackAlignment, w, h, d * layerCount, t.fmt, s.ptr);
     EndScope();
     Barrier();
@@ -679,6 +684,7 @@ void UploadBlocks(Texture& t, const BlockRegion& at, size_t size, const void* da
     }
     Slice s = RingAlloc(need, 16);
     if (!s.ptr) return;
+    g_tally.uploaded += need, ++g_tally.copies;
     std::memcpy(s.ptr, data, need);
     EndScope();
     Barrier();
@@ -940,6 +946,7 @@ GLuint Dummy(VkImageViewType type, bool shadow) {
 
 void ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, int w, int h, GLenum format, GLenum type,
                void* dst, GLint packAlignment) {
+    SE_FRAME_SCOPE("wait: picture read back");
     if (g->tracing) Trace("read %s level %u layer %u %dx%d", TexDesc(NameOf(t)).c_str(), level, layer, w, h);
     if (!t.image || w <= 0 || h <= 0 || !dst) return;
     if (t.fmt.block) {
@@ -992,6 +999,7 @@ void ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, int w, 
 }
 
 void ReadBuffer(Buffer& b, GLintptr offset, GLsizeiptr size, void* dst) {
+    SE_FRAME_SCOPE("wait: buffer read back");
     if (!b.cur.buf || size <= 0 || !dst) return;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size  = static_cast<VkDeviceSize>(size);
@@ -1057,10 +1065,11 @@ void ReleaseOwn(Buffer& b) {
     VmaAllocation alloc = b.ownAlloc;
     b.own               = VK_NULL_HANDLE;
     b.ownAlloc          = nullptr;
-    DeferDelete([buf, alloc]() { vmaDestroyBuffer(g->vma, buf, alloc); });
+    DeferDelete([buf, alloc]() { MemoryGiven(alloc), vmaDestroyBuffer(g->vma, buf, alloc); });
 }
 
 bool MakeOwn(Buffer& b, VkDeviceSize size) {
+    SE_FRAME_PART("vk: make buffer");
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size  = std::max<VkDeviceSize>(size, 16);
     bi.usage = kBufUsage;
@@ -1070,12 +1079,14 @@ bool MakeOwn(Buffer& b, VkDeviceSize size) {
         SE_LOG_ERROR("[vkgl] buffer of {} bytes failed", size);
         return false;
     }
+    MemoryTaken(b.ownAlloc, g_site, "small changing buffers");
     return true;
 }
 
 // Bytes into the device-local buffer, in command order.
 void CopyIntoOwn(Buffer& b, VkDeviceSize offset, VkDeviceSize size, const void* data) {
     if (!size || !data) return;
+    g_tally.uploaded += size, ++g_tally.copies;
     EndScope();
     Barrier();
     if (size <= 65536 && (offset % 4) == 0 && (size % 4) == 0) {
@@ -1093,6 +1104,7 @@ void CopyIntoOwn(Buffer& b, VkDeviceSize offset, VkDeviceSize size, const void* 
 void Rename(Buffer& b, int cause) {
     Slice s = RingAlloc(std::max<VkDeviceSize>(b.size, 16), 256);
     if (!b.shadow.empty()) std::memcpy(s.ptr, b.shadow.data(), b.shadow.size());
+    g_tally.uploaded += b.shadow.size();
     ++g->statRenames[cause];
     g->statRenameBytes[cause] += b.shadow.size();
     b.cur            = s;

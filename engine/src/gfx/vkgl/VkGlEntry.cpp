@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "engine/perf/CallSites.h"
 #include "engine/perf/FrameLog.h"
 #include "VkGlCore.h"
 #include "VkGlQueue.h"
@@ -328,7 +329,9 @@ void APIENTRY X_glDebugMessageControl(GLenum, GLenum, GLenum, GLsizei, const GLu
 void APIENTRY X_glObjectLabel(GLenum identifier, GLuint name, GLsizei length, const GLchar* label) {
     if (identifier != GL_PROGRAM || !label) return;
     auto it = g->programs.find(name);
-    if (it != g->programs.end()) it->second->label.assign(label, length < 0 ? std::strlen(label) : static_cast<size_t>(length));
+    if (it == g->programs.end()) return;
+    it->second->label.assign(label, length < 0 ? std::strlen(label) : static_cast<size_t>(length));
+    perf::FrameLog::Get().Note("shader made: " + it->second->label);
 }
 void APIENTRY X_glPushDebugGroup(GLenum, GLuint, GLsizei, const GLchar*) {}
 void APIENTRY X_glPopDebugGroup() {}
@@ -1204,6 +1207,17 @@ void AskOverlap(bool on) {
 }  // namespace
 void BeginOverlap() { AskOverlap(true); }
 void EndOverlap() { AskOverlap(false); }
+
+void PassesBegin(uint32_t frame) {
+    if (g) RunQueued<&TallyBegin>(frame);
+}
+void PassEnd(const char* name) {
+    if (g) RunQueued<&TallyEnd>(name);
+}
+void LogMemory(bool last) {
+    if (g) RunQueued<&TallyMemory>(last);
+    if (last) DrainQueue();
+}
 
 void DrainQueue() {
     if (g_queue.On()) g_queue.Drain();

@@ -37,6 +37,9 @@ void PresentTexture(GLFWwindow*, unsigned) {}
 void ForgetWindow(GLFWwindow*) {}
 void SetSwapInterval(int) {}
 void Shutdown() {}
+void PassesBegin(uint32_t) {}
+void PassEnd(const char*) {}
+void LogMemory(bool) {}
 }  // namespace se::vkgl
 #else
 
@@ -47,6 +50,7 @@ void  DestroyAll();               // VkGlEntry.cpp: GL objects still alive at sh
 namespace {
 
 constexpr VkDeviceSize kRingChunk = 32ull << 20;
+constexpr int          kRingIdle  = 2;   // turns of a frame without use before a chunk is given back
 
 bool Check(VkResult r, const char* what) {
     if (r == VK_SUCCESS) return true;
@@ -273,6 +277,8 @@ bool CreateDevice() {
     on.depthBiasClamp                          = has.depthBiasClamp;
     on.shaderInt64                             = has.shaderInt64;
     on.shaderFloat64                           = has.shaderFloat64;
+    on.pipelineStatisticsQuery                 = has.pipelineStatisticsQuery;
+    g->passStatistics                          = has.pipelineStatisticsQuery;
     VkPhysicalDeviceVulkan11Features e11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     e11.shaderDrawParameters = f11.shaderDrawParameters;
     VkPhysicalDeviceVulkan12Features e12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -465,6 +471,7 @@ void SwapchainParts(VkSwapchainKHR sc, std::vector<VkImage>& images, std::vector
 }
 
 bool CreateSwapchain() {
+    SE_FRAME_SCOPE("vk: make swapchain");
     vkDeviceWaitIdle(g->dev);
     VkSwapchainKHR sc     = VK_NULL_HANDLE;
     VkFormat       format = g->swapFormat;
@@ -554,6 +561,7 @@ VkCommandBuffer Cmd() {
     g->boundGraphics        = nullptr;
     g->boundCompute         = nullptr;
     g->boundVertexInputHash = 0;
+    TallyResume();
     g->pendingBarrier       = true;  // order against whatever the queue ran before
     return g->cmd;
 }
@@ -571,6 +579,7 @@ void Barrier(bool dispatch) {
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers    = &mb;
+    ++g_tally.barriers;
     vkCmdPipelineBarrier2(Cmd(), &di);
     g->pendingBarrier = g->overlapWritten = false;
 }
@@ -582,6 +591,7 @@ void Submit(VkFence fence, VkSemaphore wait, VkSemaphore signal) {
     VkSemaphoreSubmitInfo     si{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     VkSubmitInfo2             sub{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     if (g->cmd) {
+        TallyPause();
         vkEndCommandBuffer(g->cmd);
         cbi.commandBuffer          = g->cmd;
         sub.commandBufferInfoCount = 1;
@@ -642,6 +652,9 @@ Slice RingAlloc(VkDeviceSize size, VkDeviceSize align) {
         VmaAllocationInfo info{};
         if (!Check(vmaCreateBuffer(g->vma, &bi, &ac, &c.buf, &c.alloc, &info), "ring chunk")) return {};
         c.ptr = static_cast<uint8_t*>(info.pMappedData);
+        VkMemoryPropertyFlags where = 0;
+        vmaGetMemoryTypeProperties(g->vma, info.memoryType, &where);
+        MemoryTaken(c.alloc, 0, where & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ? "upload ring" : "upload ring (in system memory)");
         f.ring.push_back(c);
         f.ringCur = f.ring.size() - 1;
     }
@@ -851,6 +864,16 @@ void ForgetWindow(GLFWwindow* window) {
     g->others.erase(it);
 }
 
+// Loading takes chunks by the dozen. Kept, they fill the card, and what is drawn may then lie in the system's memory.
+static void GiveBackRing(FrameRes& f) {
+    for (size_t i = 0; i < f.ring.size(); ++i) f.ring[i].idle = i <= f.ringCur ? 0 : f.ring[i].idle + 1;
+    while (!f.ring.empty() && f.ring.back().idle > kRingIdle) {
+        MemoryGiven(f.ring.back().alloc);
+        vmaDestroyBuffer(g->vma, f.ring.back().buf, f.ring.back().alloc);
+        f.ring.pop_back();
+    }
+}
+
 void PresentFrame(int w, int h, bool queued, uint32_t logged) {
     const auto presentStart = std::chrono::steady_clock::now();
     static int  presented    = 0;
@@ -877,6 +900,7 @@ void PresentFrame(int w, int h, bool queued, uint32_t logged) {
         Barrier();
         BlitToWindow(c, *Tex(g->backColor), g->swapImages[idx], g->swapExtent);
     }
+    TallyFrameEnd();
     FrameTimestamp(true);
     Submit(f.fence, have ? f.acquired : VK_NULL_HANDLE, have ? g->swapDone[idx] : VK_NULL_HANDLE);
     f.submitted = true;
@@ -923,10 +947,12 @@ void PresentFrame(int w, int h, bool queued, uint32_t logged) {
         FrameTimeCollect(n);
     }
     FrameBegin();
+    TallyCollect(n);
     for (auto& fn : n.deletes) fn();
     n.deletes.clear();
     vkResetCommandPool(g->dev, n.pool, 0);
     n.cmdUsed = 0;
+    GiveBackRing(n);
     for (RingChunk& rc : n.ring) rc.used = 0;
     n.ringCur = 0;
     for (VkDescriptorPool p : n.descPools) vkResetDescriptorPool(g->dev, p, 0);
@@ -971,6 +997,7 @@ void Shutdown() {
         for (auto& [k, s] : g->samplers) vkDestroySampler(g->dev, s, nullptr);
         for (VkQueryPool p : g->queryPools)
             if (p) vkDestroyQueryPool(g->dev, p, nullptr);
+        if (g->passPool) vkDestroyQueryPool(g->dev, g->passPool, nullptr);
         if (g->zeroBuf) vmaDestroyBuffer(g->vma, g->zeroBuf, g->zeroAlloc);
         if (g->flushFence) vkDestroyFence(g->dev, g->flushFence, nullptr);
         for (auto& [window, o] : g->others) DropWindow(o);

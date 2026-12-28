@@ -3,10 +3,12 @@
 #include <glad/glad.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <string>
 
+#include "engine/perf/FrameLog.h"
 #include "engine/renderer/GpuMarks.h"
 
 #include "engine/Log.h"
@@ -2285,6 +2287,9 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
         if ((relight_ >> k & 1) && !(lastLitLevels_ >> k & 1)) Light(k, toSun, sunLight, lamps, false), lastLitLevels_ |= 1 << k;
     relight_ = 0;
     if (marks_) marks_->Mark("voxels: lit");
+    perf::FrameLog::Get().Count("voxels: levels filled", refills);
+    perf::FrameLog::Get().Count("voxels: levels lit", std::popcount(static_cast<unsigned>(lastLitLevels_)));
+    perf::FrameLog::Get().Count("voxels: updates of four times the budget left", settling_);
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     if (config_.Mips) {
         const int r = config_.Resolution;

@@ -19,7 +19,7 @@ static std::unique_ptr<ThreadPool> s_navThreadPool;
 static ThreadPool& GetNavThreadPool() {
     if (!s_navThreadPool) {
         size_t threadCount = std::max(2u, std::thread::hardware_concurrency() / 2);
-        s_navThreadPool = std::make_unique<ThreadPool>(threadCount);
+        s_navThreadPool = std::make_unique<ThreadPool>(threadCount, "navigation");
         SE_LOG_INFO("[NavigationSystem] Created navigation thread pool with {} threads", threadCount);
     }
     return *s_navThreadPool;

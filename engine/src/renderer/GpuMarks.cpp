@@ -6,6 +6,7 @@
 #include <cstring>
 #include <numeric>
 
+#include "engine/gfx/VkGl.h"
 #include "engine/perf/FrameLog.h"
 
 #include <cstdlib>
@@ -25,7 +26,6 @@ void GpuMarks::Frame() {
     if (frame_ >= kLate && n > 0) {
         GLint ready = 0;
         glGetQueryObjectiv(queries_[slot][n], GL_QUERY_RESULT_AVAILABLE, &ready);
-        if (!ready && JoinFile()) std::fprintf(JoinFile(), "L,%d\n", join_[slot]);
         if (ready) {
             GLuint64 at[kMax + 1] = {};
             for (int i = 0; i <= n; ++i) glGetQueryObjectui64v(queries_[slot][i], GL_QUERY_RESULT, &at[i]);
@@ -42,12 +42,16 @@ void GpuMarks::Frame() {
             }
             when_[read_ % kFramesKept] = frame_ - kLate + 1;
             ++read_;
+        } else {
+            perf::FrameLog::Get().Count("GPU marks not ready", 1.0);
+            if (JoinFile()) std::fprintf(JoinFile(), "L,%d\n", join_[slot]);
         }
     }
     count_[slot]  = 0;
     logged_[slot] = perf::FrameLog::Get().Frame();
     join_[slot] = gJoinFrame.load();
     glQueryCounter(queries_[slot][0], GL_TIMESTAMP);
+    if (perf::FrameLog::On()) vkgl::PassesBegin(logged_[slot]);
     slot_ = slot;
     ++frame_;
 }
@@ -60,6 +64,7 @@ void GpuMarks::Mark(const char* name) {
     }
     const int c       = count_[slot_]++;
     names_[slot_][c]  = name;
+    if (perf::FrameLog::On()) vkgl::PassEnd(name);
     glQueryCounter(queries_[slot_][c + 1], GL_TIMESTAMP);
 }
 

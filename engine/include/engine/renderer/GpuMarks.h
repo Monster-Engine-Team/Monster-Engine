@@ -1,7 +1,7 @@
 #pragma once
 // The GPU's time between marks set through a frame: what each named stretch of work took, as a mean
-// over the last kFramesKept frames. Read three frames late (two in flight, and the GL calls'
-// own thread a frame behind), so nothing waits for the GPU. Off: Mark and Frame do nothing.
+// over the last kFramesKept frames. Read four frames late (two in flight, the GL calls'
+// own thread a frame behind, and one more for a slow frame), so nothing waits for the GPU. Off: Mark and Frame do nothing.
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -14,7 +14,7 @@ std::FILE* JoinFile();
 
 class GpuMarks {
 public:
-    // Where the frame's first stretch starts: reads back the set of three frames ago.
+    // Where the frame's first stretch starts: reads back the set of four frames ago.
     void Frame();
     // The stretch since the last mark (or Frame) is `name`'s (a literal: kept by pointer). A name
     // marked twice in a frame has both stretches.
@@ -38,7 +38,7 @@ public:
     bool              On = false;
 
 private:
-    static constexpr int kMax = 192, kLate = 3;  // (a mark a lamp's shadow map: 96 were not enough)
+    static constexpr int kMax = 192, kLate = 4;  // (a mark a lamp's shadow map: 96 were not enough)
     uint32_t             queries_[kLate][kMax + 1] = {};
     const char*          names_[kLate][kMax]       = {};
     int                  join_[kLate] = {};

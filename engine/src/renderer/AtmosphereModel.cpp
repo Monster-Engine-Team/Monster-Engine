@@ -1,4 +1,5 @@
 #include "engine/renderer/AtmosphereModel.h"
+#include "engine/perf/FrameLog.h"
 
 #include <algorithm>
 #include <atomic>
@@ -63,7 +64,12 @@ void Rows(int n, int threads, const F& row) {
         for (int y = next++; y < n; y = next++) row(y);
     };
     std::vector<std::thread> pool;
-    for (int t = 1; t < std::clamp(threads, 1, n); ++t) pool.emplace_back(work);
+    for (int t = 1; t < std::clamp(threads, 1, n); ++t) {
+        pool.emplace_back([&work] {
+            SE_FRAME_JOB("sky rows");
+            work();
+        });
+    }
     work();
     for (std::thread& t : pool) t.join();
 }
