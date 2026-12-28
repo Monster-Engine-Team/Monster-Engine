@@ -39,6 +39,7 @@ class FogGiVolume;
 
 // Forward declaration
 struct TextureMaterial;
+class RoughGlass;
 class ClusterRenderer;
 class AutoClusters;
 class SkinnedMesh;
@@ -943,6 +944,13 @@ class SceneRenderer {
     bool PassesSun(const Submission& s) const;
     void        DrawSubmission(const Submission& submission);
     void        RenderGlassPass();
+    // SceneRendererGlass.cpp: the glass, with what is seen through it by RoughGlass where SE_GLASS=1.
+    void                        RenderGlass();
+    void                        RenderSeenThroughGlass();
+    void                        DrawGlassFacts(bool solidsOnly);
+    static bool                 Spreads(const Submission& s);
+    glm::ivec4                  PixelsOf(const Submission& s, glm::ivec2 size) const;
+    std::shared_ptr<RoughGlass> roughGlass_;
     std::vector<const Submission*> glassQueue_;
     // Open water (TextureMaterial::Shading water): drawn with the glass, then laid into the
     // G-buffer's depth so that the air, the occlusion and the lens see its surface, not the floor.

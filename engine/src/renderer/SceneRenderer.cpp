@@ -1838,7 +1838,7 @@ void SceneRenderer::FinishFrame() {
     afterSpan_.Begin(stats_.AfterGpuMs);
     giMarks_.Mark("after: what came before");
     glassSpan_.Begin(stats_.GlassGpuMs);
-    RenderGlassPass();
+    RenderGlass();
     glassSpan_.End();
     giMarks_.Mark("after: glass");
     RenderParticlePass();
@@ -4087,6 +4087,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         with(look && look->Baked && !unlit_, "SE_BAKED");
         with(unlit_, "SE_UNLIT");
         with(lightingKept_, "SE_RESOLVE");
+        with(glassPass_ >= 5, "SE_GLASS_FACTS");
     }
     // A cluster list: the same program's SE_CLUSTERS variant (ShaderFor).
     if (submission.Cluster >= 0)

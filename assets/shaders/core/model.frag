@@ -35,6 +35,7 @@ in vec4 v_BakedLean2;
 #include "../include/sun_shadow.glsl"
 #include "../include/decals.glsl"
 #include "../include/glass.glsl"
+#include "../include/glass_facts.glsl"
 #include "../include/unlit.glsl"
 
 // 0 keeps the engine's fills under the indirect light (a floor of 8% of the diffuse colour, an
@@ -410,6 +411,10 @@ void main() {
         glassDirt = glassDirtAt(v_FragPos, normalize(v_Normal), uGlassDirt);
         pixel.diffuseColor = vec3(0.5, 0.49, 0.46) * (0.30 * glassDirt);
     }
+#ifdef SE_GLASS_FACTS  // (a variant: what follows, never reached, is then no part of the program)
+    FragColor = glassFacts(uGlassPass, (uView * vec4(v_FragPos, 1.0)).xyz, mat3(uView) * normal, mat3(uView) * normalize(v_Normal), material.roughness, uGlassSolid != 0);
+    return;
+#endif
     // What is behind the glass, bent by it (Unreal's distortion, DistortionCommon.ush): an offset
     // in the picture from the normal seen from the eye, a solid piece's by the index of refraction
     // (1.5), a sheet's by how its face's normal (its normal map) leaves the mesh's: a flat sheet
