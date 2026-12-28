@@ -5,6 +5,16 @@ project(SimpleEngineProject LANGUAGES CXX C)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# RelWithDebInfo is what games are handed out with. CMake links it incrementally, which keeps all the
+# code that nobody calls; linked as Release is, the engine's DLL is a third smaller.
+if (MSVC)
+    foreach (kind EXE SHARED)
+        string(REGEX REPLACE "/INCREMENTAL(:[A-Za-z]+)?" "" CMAKE_${kind}_LINKER_FLAGS_RELWITHDEBINFO
+                "${CMAKE_${kind}_LINKER_FLAGS_RELWITHDEBINFO}")
+        string(APPEND CMAKE_${kind}_LINKER_FLAGS_RELWITHDEBINFO " /INCREMENTAL:NO /OPT:REF /OPT:ICF")
+    endforeach ()
+endif ()
+
 # Read version from ENGINE_VERSION file
 file(READ "${CMAKE_SOURCE_DIR}/ENGINE_VERSION" VERSION_CONTENT)
 string(STRIP "${VERSION_CONTENT}" VERSION_STRING)
