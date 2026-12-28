@@ -1545,19 +1545,32 @@ uniform int   uCutSwitched;
 uniform vec3  uEye;
 uniform int   uMaxFrames, uHistoryValid;
 uniform float uRound, uYoung;  // the frames roundNow counts as, and the most a pixel begins with
+uniform float uRoundReach;     // px roundNow looks round; 0: kRoundNear, and what falls off the picture is left out
+const float kRoundNear = 72.0;  // px
+bool onSurface(ivec2 q, vec3 p, vec3 n, float ahead) {
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uScreen))) return false;
+    if (dot(texelFetch(uNormal, q, 0).xyz, n) < 0.95) return false;
+    vec4 h = uInvViewProj * vec4((vec2(q) + 0.5) / vec2(uScreen) * 2.0 - 1.0, texelFetch(uDepth, q, 0).r * 2.0 - 1.0, 1.0);
+    return abs(dot(h.xyz / h.w - p, n)) <= 0.01 * ahead;
+}
 // This frame's light round about on the surface at p that faces n: one probe's frame of a small bright window is
-// a speck or nothing. The share of the taps that were on that surface.
+// a speck or nothing. Probes near each other share a block's few rays and are wrong together: it looks past that block,
+// and nearer again where that is another surface. The share of the taps that were on that surface.
 float roundNow(ivec2 px, vec3 p, vec3 n, float ahead, float noise, inout vec3 light, inout vec3 spec) {
     const int kTaps = 16;
-    float some = 1.0;
+    float some = 1.0, reach = uRoundReach > 0.0 ? uRoundReach : kRoundNear;
+    ivec2 top  = uScreen - 1;
     for (int i = 0; i < kTaps; ++i) {
         if (i == kTaps / 4 && some < 1.5) return 0.0;  // (a leaf, a branch: nothing of the same surface near)
-        float a = 2.39996323 * (float(i) + 16.0 * noise), r = 72.0 * sqrt((float(i) + 0.5) / float(kTaps));
+        float a = 2.39996323 * (float(i) + 16.0 * noise), r = reach * sqrt((float(i) + 0.5) / float(kTaps));
         ivec2 q = px + ivec2(r * vec2(cos(a), sin(a)));
-        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uScreen))) continue;
-        if (dot(texelFetch(uNormal, q, 0).xyz, n) < 0.95) continue;
-        vec4 h = uInvViewProj * vec4((vec2(q) + 0.5) / vec2(uScreen) * 2.0 - 1.0, texelFetch(uDepth, q, 0).r * 2.0 - 1.0, 1.0);
-        if (abs(dot(h.xyz / h.w - p, n)) > 0.01 * ahead) continue;
+        if (uRoundReach > 0.0) q = top - abs(top - abs(q));  // (turned back at the picture's edge, where half would be lost)
+        bool  on = onSurface(q, p, n, ahead);
+        if (!on && uRoundReach > kRoundNear) {
+            q  = px + ivec2(vec2(q - px) * (kRoundNear / uRoundReach));
+            on = onSurface(q, p, n, ahead);
+        }
+        if (!on) continue;
         light += texelFetch(uNow, q, 0).rgb, spec += texelFetch(uNowSpec, q, 0).rgb, some += 1.0;
     }
     light /= some, spec /= some;
@@ -2707,6 +2720,9 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     // (SE_GI_ROUND=0: what comes into view begins from its own one frame's light, as before, for checks.)
     static const float roundAsked = [] { const char* v = std::getenv("SE_GI_ROUND"); return v && v[0] ? static_cast<float>(std::atof(v)) : -1.0f; }();
     temporal_->SetFloat("uRound", roundAsked >= 0.0f ? roundAsked : config_.RoundFrames);
+    // (SE_GI_ROUND_REACH=0: from 72 px round alone, and at the picture's edge from the half that is in it, for checks.)
+    static const float reachAsked = [] { const char* v = std::getenv("SE_GI_ROUND_REACH"); return v && v[0] ? static_cast<float>(std::atof(v)) : -1.0f; }();
+    temporal_->SetFloat("uRoundReach", reachAsked >= 0.0f ? reachAsked : config_.RoundReach);
     temporal_->SetFloat("uYoung", 0.6f * static_cast<float>(std::max(1, config_.MaxFrames)));
     temporal_->SetVec2("uProj", proj);
     temporal_->SetFloat("uHistoryScale", in.HistoryScale);

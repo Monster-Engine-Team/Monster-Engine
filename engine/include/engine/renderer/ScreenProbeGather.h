@@ -109,8 +109,10 @@ struct ScreenProbeConfig {
     // frame's (off: for checks only). Lumen begins from the one frame and leaves the rest to TSR; its
     // MegaLights widens the filter there instead (r.MegaLights.Spatial.MaxDisocclusionFrames).
     bool  Borrow = true;
-    // ... and from this frame's light on the same surface up to 72 pixels round, counted as so many frames. 0: not.
+    // ... and from this frame's light on the same surface round about, counted as so many frames. 0: not.
     float RoundFrames = 4.0f;
+    // How far round, px: two blocks of the last cascade (8 probes of 10 px each), whose rays the probes in one share.
+    float RoundReach  = 160.0f;
     // m along a ray: from there a voxel full of leaves or small things stops it as it is (voxClump). 0: never.
     float ClumpFrom = 2.0f;
     bool  Voxels = true;   // trace the voxels where the screen gives up (off: the sky there)
