@@ -9,7 +9,7 @@
  * short for the points there; the shading works the waves' slope out per pixel from where the
  * water is at rest (handed on in its texture coordinate), so near and far are equally sharp.
  * Points off the water's bounds are held at its edge. What the floor does to each wave near a shore
- * (OceanWaves::Shape) goes to the shaders as a storage buffer (binding 7), read in both stages.
+ * (OceanWaves::Shape) goes to the shaders as a texture (unit 46), read in both stages.
  *
  * A TextureMaterial with Shading kShadingWater and its Ocean set to this is drawn so: Submit the
  * top (seen from over the water) and the underside (from under it) with Transform(eye).
@@ -41,9 +41,8 @@ class OceanSurface {
     int Points() const { return points_; }
 
     // The waves' uniforms, the floor's texture (unit 32, read by the vertex shader only) and the
-    // shore's buffer (storage binding 7).
+    // shore's (unit 46).
     void Apply(Shader& shader) const;
-    static constexpr int kShoreBinding = 7;
     static void Off(Shader& shader);  // a surface without swells
 
    private:
@@ -56,8 +55,8 @@ class OceanSurface {
     float                        near_ = 0.25f;
     int                          points_ = 0;
     uint32_t                     floorTex_ = 0;
-    uint32_t                     shoreBuf_ = 0;
-    const OceanShore*            shoreUp_  = nullptr;  // the shore the buffer holds
+    uint32_t                     shoreTex_ = 0;
+    const OceanShore*            shoreUp_  = nullptr;  // the shore the texture holds
 };
 
 }  // namespace se
