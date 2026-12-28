@@ -952,6 +952,7 @@ class SceneRenderer {
     // of them lit most pixels several times over. The G-buffer keeps such a surface whole (packed_surface.glsl), and one
     // triangle over the screen lights them all, with the same model.frag. SE_KEEP_SURFACES=0: off.
     bool CanKeepSurfaces() const;
+    std::shared_ptr<Shader> KeptShader(bool cutout, bool card) const;  // the G-buffer's for one; card: an impostor's
     bool KeepsSurface(const Submission& s) const;       // a batch's copies of a plain material
     void DrawKeptSurfaces(const Frustum* view);         // into the G-buffer; view: what is off it is left out
     void LightKeptSurfaces(const Submission& any);      // in the scene pass, its depth taken from the G-buffer

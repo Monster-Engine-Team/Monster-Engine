@@ -42,7 +42,14 @@ bool SceneRenderer::CanKeepSurfaces() const {
         const char* v = std::getenv("SE_KEEP_SURFACES");
         return !(v && v[0] == '0');
     }();
-    return on && Lit() && depthFromGBuffer_ && !globalMaterialOverride_ && gbufferShader_ && gbufferShader_->Variant("SE_CUTOUT");
+    if (!on || !Lit() || !depthFromGBuffer_ || globalMaterialOverride_ || !gbufferShader_) return false;
+    return KeptShader(false, false) && KeptShader(true, false) && KeptShader(false, true) && KeptShader(true, true);
+}
+
+std::shared_ptr<Shader> SceneRenderer::KeptShader(bool cutout, bool card) const {
+    std::shared_ptr<Shader> shader = cutout ? gbufferShader_->Variant("SE_CUTOUT") : gbufferShader_;
+    if (shader) shader = shader->Variant("SE_MATERIAL");
+    return shader && card ? shader->Variant("SE_CARD") : shader;
 }
 
 bool SceneRenderer::KeepsSurface(const Submission& s) const {
@@ -120,17 +127,12 @@ void SceneRenderer::BindSurfaceMaps(const Shader& shader, const TextureMaterial&
 }
 
 void SceneRenderer::DrawKeptSurfaces(const Frustum* view) {
-    const std::shared_ptr<Shader> whole = gbufferShader_->Variant("SE_MATERIAL"), cut = gbufferShader_->Variant("SE_CUTOUT")->Variant("SE_MATERIAL");
-    if (!whole || !cut) {
-        keepSurfaces_ = false;
-        return;
-    }
     const Shader*   bound  = nullptr;
     const GLboolean culled = glIsEnabled(GL_CULL_FACE);
     for (const Submission& s : sceneData_.Submissions) {
         if (!KeepsSurface(s) || (view && s.BoundsKnown && !view->IsSphereInside(s.Center, s.BoundingRadius + 0.25f))) continue;  // (OffScreen's test)
         const TextureMaterial& look   = *s.textureMaterial;
-        Shader&                shader = IsCutout(s) ? *cut : *whole;
+        Shader&                shader = *KeptShader(IsCutout(s), IsImpostor(s));
         if (!bound) gbuffer_->SetKeepSurface(true);
         if (&shader != bound) {
             bound = &shader;

@@ -10,25 +10,37 @@ layout(location = 1) in vec3 a_Normal;
 layout(location = 2) in vec2 a_TexCoord;
 layout(location = 10) in mat4 a_Instance;  // SceneRenderer::SubmitBatch's copy (model.vert)
 
+// A kept surface (SE_MATERIAL, KeptSurfaces.cpp) hands on only what differs within its batch: with triangles
+// smaller than a pixel, every number handed on costs more than the pixels do.
 out vec3 v_WorldPos;
 out vec3 v_Normal;
-out vec3 v_Color;
 out vec2 v_TexCoord;
+#ifdef SE_MATERIAL
+vec3 v_Color, v_Moved;
+#else
+out vec3 v_Color;
+out vec3 v_Moved;  // since the last frame
+#endif
+#if defined(SE_MATERIAL) && !defined(SE_CARD)
+vec2  v_Atlas2;
+float v_Share2;
+#else
 out vec2 v_Atlas2;        // an impostor: the next picture's place
 flat out float v_Share2;  // ... and its share (model.vert)
-#ifdef SE_MATERIAL
-out mat3 v_TBN;  // an impostor's: its card's frame (no other mesh drawn so has tangents: SceneRenderer::KeepsSurface)
 #endif
 
 uniform mat4 uModel;
 uniform int   uInstanced;
 uniform float uLodFade;
+#if defined(SE_MATERIAL) && !defined(SE_CUTOUT)
+float v_LodFade;
+#else
 flat out float v_LodFade;
+#endif
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform float uShadingTime;  // s
-// Where the surface was last frame: uMoved 1: at uWasModel (0: where it is). The wind's sway then.
-out vec3 v_Moved;
+// Where the surface was last frame, for v_Moved: uMoved 1: at uWasModel (0: where it is). The wind's sway then.
 uniform mat4  uWasModel;
 uniform int   uMoved;
 uniform float uWasShadingTime;
@@ -76,9 +88,7 @@ void main() {
 #endif
     v_Atlas2 = vec2(0.0);
     v_Share2 = 0.0;
-#ifdef SE_MATERIAL
-    v_TBN = mat3(0.0);
-#endif
+#if !defined(SE_MATERIAL) || defined(SE_CARD)
     if (uShading == 5) {
         vec3 world, right, toEye;
         vec2 atlas;
@@ -89,18 +99,17 @@ void main() {
         v_TexCoord  = atlas;
         v_Atlas2    = seImpostorNext(view, inTexCoord);
         v_Share2    = share;
-#ifdef SE_MATERIAL
-        v_TBN       = mat3(right, vec3(0.0, 1.0, 0.0), toEye);
-#endif
         gl_Position = uProj * uView * vec4(world, 1.0);
         return;
     }
+#endif
     vec4 worldPos = model * vec4(inPosition, 1.0);
     if (uMoved == 1) v_Moved = worldPos.xyz - (uWasModel * vec4(inPosition, 1.0)).xyz;
 #ifdef SE_CLUSTERS
     if (uClusters >= 1) v_Moved = seClusterMoved(worldPos.xyz);
     if (uClusterSurface == 1) v_SurfaceBase = seClusterSurface.base, v_SurfaceGlow = seClusterSurface.glow;
 #endif
+#ifndef SE_MATERIAL  // (a kept surface is neither foliage nor water)
     if (uShading == 3) {  // foliage in the wind, as model.vert moves it (the scene pass reuses this depth)
         float w  = inTexCoord.x * inTexCoord.x;
         float ph = dot(worldPos.xz, vec2(0.11, 0.07)) + fract(inTexCoord.y) * 6.2831;
@@ -113,10 +122,18 @@ void main() {
         vec2 rest = clamp(worldPos.xz, uWaveBounds.xy, uWaveBounds.zw);
         worldPos  = vec4(owSwellPoint(rest, uShadingTime, owSwellShoal(rest), inTexCoord.x), 1.0);
     }
+#endif
     v_WorldPos = worldPos.xyz;
 
+#ifdef SE_MATERIAL
+    // (The inverse's transpose but for a scale: a mirrored copy's sign alone is needed of it.)
+    vec3 across = cross(model[1].xyz, model[2].xyz);
+    mat3 turned = mat3(across, cross(model[2].xyz, model[0].xyz), cross(model[0].xyz, model[1].xyz));
+    v_Normal    = normalize(turned * inNormal) * (dot(across, model[0].xyz) < 0.0 ? -1.0 : 1.0);
+#else
     mat3 normalMatrix = transpose(inverse(mat3(model)));
     v_Normal = normalize(normalMatrix * inNormal);
+#endif
 
     v_Color = vec3(1.0);
     v_TexCoord = inTexCoord;

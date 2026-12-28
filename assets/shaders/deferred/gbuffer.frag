@@ -8,9 +8,13 @@ layout(location = 4) out vec4 gMoved;  // how far the surface went since the las
 
 in vec3 v_WorldPos;
 in vec3 v_Normal;
+#ifdef SE_MATERIAL
+const vec3 v_Color = vec3(1.0), v_Moved = vec3(0.0);  // (gbuffer.vert: a batch's copies stand still)
+#else
 in vec3 v_Color;
-in vec2 v_TexCoord;
 in vec3 v_Moved;
+#endif
+in vec2 v_TexCoord;
 
 uniform vec3 uEmissiveColor;
 uniform float uEmissiveFactor;
@@ -27,9 +31,15 @@ flat in vec4 v_SurfaceBase, v_SurfaceGlow;
 #ifdef SE_MATERIAL
 // The surface kept whole, lit once a pixel after (packed_surface.glsl; model.frag's SE_RESOLVE).
 layout(location = 5) out uvec4 gSurface;
-in mat3 v_TBN;
+#ifdef SE_CARD  // an impostor's: its frame is told by the way it faces (no other mesh drawn so has tangents)
 in vec2 v_Atlas2;
 flat in float v_Share2;
+#define v_TBN mat3(v_Normal.z, 0.0, -v_Normal.x, 0.0, 1.0, 0.0, v_Normal)
+#else
+const vec2  v_Atlas2 = vec2(0.0);
+const float v_Share2 = 0.0;
+#define v_TBN mat3(0.0)
+#endif
 uniform vec3  uTintCut;
 uniform float uTranslucency;
 #define v_FragPos v_WorldPos
@@ -60,13 +70,15 @@ float seAlpha() {
 #endif
 
 void main() {
-    vec3 n = normalize(v_Normal);
 #ifdef SE_CUTOUT
     if (v_LodFade != 0.0) {
         float d = seDither(gl_FragCoord.xy);
         if (v_LodFade > 0.0 ? d >= v_LodFade : d < -v_LodFade) discard;
     }
     if (uAlphaCutoff > 0.0 && seAlpha() < uAlphaCutoff) discard;
+#endif
+    vec3 n = normalize(v_Normal);
+#ifdef SE_CUTOUT
     if (uTwoSided == 1 && !gl_FrontFacing) n = -n;
 #endif
     vec3  base   = uBaseColor, glowColour = uEmissiveColor;
