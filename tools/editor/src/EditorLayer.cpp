@@ -143,7 +143,10 @@ void EditorLayer::OnUpdate(float dt) {
                                             GLFW_FOCUSED) != 0;
     if (active && !std::exchange(active_, active)) se::SceneUI::ReloadImages();
     active_ = active;
-    editor_->game.Update(editor_->document);
+    const bool building = editor_->build.Running();
+    editor_->game.Update(editor_->document,
+                         building || ImGui::IsAnyItemActive() || ImGui::IsAnyMouseDown());
+    if (active && !building && !editor_->document.Playing()) editor_->game.CompileIfChanged();
     if (editor_->build.Update(LogBuild) && std::exchange(showBuild_, false) &&
         editor_->build.Ended() == GameBuild::Result::Done)
         ShowInFolder(editor_->build.Program());
@@ -344,6 +347,10 @@ void EditorLayer::Menus() {
                             GameCode::Supported() && e.game.HasSource() && !e.game.Compiling() &&
                                 !e.build.Running()))
             e.Compile();
+        if (ImGui::MenuItem("Compile when the code changes", nullptr, GameCode::Automatic(),
+                            GameCode::Supported()))
+            GameCode::SetAutomatic(!GameCode::Automatic());
+        ui::Tip("When you come back to the editor after saving a source file");
         if (ImGui::MenuItem("Open the code project")) OpenCode();
         CodeEditorMenu();
         if (ImGui::MenuItem("Show the project's folder")) ShowInFolder(se::Project::Root());

@@ -73,7 +73,7 @@ SE_GAME_MODULE(registry) {
 ```
 
 1. *Tools > Open the code project* opens it in **VS Code**, ready to complete the engine's names. Change the code, and save.
-2. Press *Compile game code*, or Ctrl+B. The editor stays open and loads the new code.
+2. Go back to the editor: it compiles the new code by itself and loads it, without closing. By hand: *Compile game code*, or Ctrl+B.
 3. Select an entity, *Add component*, **Spin**. Play.
 
 Errors go to the **Console**, and the code that was loaded stays.
@@ -234,6 +234,7 @@ The editor does not have to be open: the client can open a project, or make a ne
 | Animation graphs | Animations that follow the game's values, made in the **Animation** panel. Page *Animate a character*. |
 | Pictures of the files | Models, textures, materials and sounds show in the **Content Browser**, and play in the **Inspector**. Page *Edit a scene*. |
 | The game's camera | Place it from the **Viewport**, and look through it. Page *Edit a scene*. |
+| Code that reloads | Save the game's code and go back to the editor: it compiles and loads by itself. Page *Game code*. |
 | VS Code | Opens the game's code ready to work, from the menu or from a component. Page *Game code*. |
 | Build the game | A folder with the game, for a computer without the engine. Page *Build the game*. |
 | Panels outside | A panel goes to a second monitor, and layouts have names. Page *Your first project*. |
