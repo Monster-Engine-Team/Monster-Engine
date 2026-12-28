@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 
 #include "engine/Log.h"
 #include "engine/Shader.h"
@@ -57,6 +58,15 @@ void ScissorAt(const glm::ivec4& pixels, int shrink, int margin) {
 
 }  // namespace
 
+static void Stamp(const char* name) {  // TMPSTAMP
+    static GLuint q[16]; static const char* n[16]; static int at = 0, frames = 0; static double sum[16];
+    if (!q[0]) glGenQueries(16, q);
+    if (name) { n[at] = name; glQueryCounter(q[at++], GL_TIMESTAMP); return; }
+    GLuint64 t[16]; for (int i = 0; i < at; ++i) glGetQueryObjectui64v(q[i], GL_QUERY_RESULT, &t[i]);
+    if (++frames > 10) for (int i = 1; i < at; ++i) sum[i] += (t[i] - t[i - 1]) * 1e-6;
+    if (frames == 60) { for (int i = 1; i < at; ++i) std::printf("%s %.4f, ", n[i], sum[i] / 50); std::printf("\n"); }
+    at = 0;
+}
 bool RoughGlass::Wanted() {
     static const bool wanted = [] {
         const char* v = std::getenv("SE_GLASS");
@@ -129,6 +139,7 @@ bool RoughGlass::BeginFacts(Facts which, glm::ivec2 size, const glm::ivec4& pixe
     if (!MakeTargets(static_cast<uint32_t>(size.x), static_cast<uint32_t>(size.y))) return false;
     const float none[4] = {0.0f, 0.0f, 0.0f, 0.0f}, farthest = 1.0f;
     hasBack_            = which == Facts::Back;
+    if (!hasBack_) Stamp("start");
     glBindFramebuffer(GL_FRAMEBUFFER, factsFrame_[hasBack_ ? 1 : 0]);
     glViewport(0, 0, size.x, size.y);
     glEnable(GL_SCISSOR_TEST);
@@ -139,6 +150,7 @@ bool RoughGlass::BeginFacts(Facts which, glm::ivec2 size, const glm::ivec4& pixe
     glDisable(GL_BLEND);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
+    Stamp("clear");
     if (which == Facts::Front) {
         glDisable(GL_CULL_FACE);
     } else {
@@ -158,15 +170,17 @@ void RoughGlass::FindPanes(const glm::ivec4& pixels) {
     tiles_->bind();
     tiles_->setInt("uSource", 0);
     glViewport(0, 0, static_cast<GLsizei>((width_ + kTile - 1) / kTile), static_cast<GLsizei>((height_ + kTile - 1) / kTile));
-    for (int i = 0; i < 2; ++i) {
-        const int spread = i == 0 ? 0 : kTileSpread;
-        tiles_->setInt("uSpread", spread);
-        Bind(0, i == 0 ? front_ : tile_[0]);
-        glBindFramebuffer(GL_FRAMEBUFFER, tileFrame_[i]);
+    // The nearest in each tile, then in the tiles across, then in those up and down.
+    const glm::ivec2 spreads[] = {{0, 0}, {kTileSpread, 0}, {0, kTileSpread}};
+    for (int i = 0; i < 3; ++i) {
+        tiles_->setInt("uAcross", spreads[i].x);
+        tiles_->setInt("uUp", spreads[i].y);
+        Bind(0, i == 0 ? front_ : tile_[(i + 1) % 2]);
+        glBindFramebuffer(GL_FRAMEBUFFER, tileFrame_[i % 2]);
         glDisable(GL_SCISSOR_TEST);
         glClearBufferfv(GL_COLOR, 0, none);
         glEnable(GL_SCISSOR_TEST);
-        ScissorAt(pixels, kTile, spread * kTile);
+        ScissorAt(pixels, kTile, i == 0 ? 0 : kTileSpread * kTile);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 }
@@ -184,7 +198,7 @@ void RoughGlass::BuildPyramid(const Inputs& in) {
     pyramid_->setInt("uPicture", 0);
     pyramid_->setInt("uDepth", 1);
     pyramid_->setInt("uPaneTiles", 2);
-    Bind(2, tile_[1]);
+    Bind(2, tile_[0]);
     for (int i = 0; i < sizes_; ++i) {
         Bind(0, i == 0 ? in.picture : behind_);
         Bind(1, i == 0 ? in.depth : nearness_);
@@ -223,15 +237,22 @@ bool RoughGlass::Execute(const Inputs& in) {
     glDisable(GL_CULL_FACE);
     glBindVertexArray(vao_);
     if (in.alpha > 0.0f) {
+        Stamp("facts");
         FindPanes(in.pixels);
+        Stamp("tiles");
         BuildPyramid(in);
+        Stamp("pyramid");
     }
     SeeThrough(in, true);
+    Stamp("half");
     SeeThrough(in, false);
+    Stamp("full");
     glDisable(GL_SCISSOR_TEST);
     glBindVertexArray(0);
     glActiveTexture(GL_TEXTURE0);
     glCopyImageSubData(seen_, GL_TEXTURE_2D, 0, in.pixels.x, in.pixels.y, 0, in.picture, GL_TEXTURE_2D, 0, in.pixels.x, in.pixels.y, 0, in.pixels.z, in.pixels.w, 1);
+    Stamp("copy");
+    Stamp(nullptr);
     return true;
 }
 
