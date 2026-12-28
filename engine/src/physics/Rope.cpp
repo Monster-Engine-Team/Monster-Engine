@@ -1,5 +1,7 @@
 #include "engine/physics/Rope.h"
 
+#include <emmintrin.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -17,6 +19,33 @@ glm::vec3 ClosestOnSegment(const glm::vec3& a, const glm::vec3& b, const glm::ve
     if (l2 < 1e-12f) return a;
     return a + ab * std::clamp(glm::dot(p - a, ab) / l2, 0.0f, 1.0f);
 }
+
+// Four capsules, to ask at once whether a point lies in any of them, by ClosestOnSegment's own sums. (Most points lie in none.)
+struct FourCapsules {
+    __m128 a[3], ab[3], length2, reach2;
+
+    FourCapsules(const RopeCapsule* capsules, size_t count, float thickness) {
+        alignas(16) float from[3][4] = {}, along[3][4] = {}, l2[4] = {1.0f, 1.0f, 1.0f, 1.0f}, r2[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
+        for (size_t k = 0; k < count; ++k) {
+            const glm::vec3 way = capsules[k].b - capsules[k].a;
+            const float     sq = glm::dot(way, way), r = capsules[k].radius + thickness;
+            const bool      ball = sq < 1e-12f;
+            for (int i = 0; i < 3; ++i) from[i][k] = capsules[k].a[i], along[i][k] = ball ? 0.0f : way[i];
+            l2[k] = ball ? 1.0f : sq, r2[k] = r * r;
+        }
+        for (int i = 0; i < 3; ++i) a[i] = _mm_load_ps(from[i]), ab[i] = _mm_load_ps(along[i]);
+        length2 = _mm_load_ps(l2), reach2 = _mm_load_ps(r2);
+    }
+
+    bool Hold(const glm::vec3& p) const {
+        const auto dot = [](const __m128* u, const __m128* v) { return _mm_add_ps(_mm_add_ps(_mm_mul_ps(u[0], v[0]), _mm_mul_ps(u[1], v[1])), _mm_mul_ps(u[2], v[2])); };
+        __m128     at[3], off[3];
+        for (int i = 0; i < 3; ++i) at[i] = _mm_set1_ps(p[i]), off[i] = _mm_sub_ps(at[i], a[i]);
+        const __m128 t = _mm_min_ps(_mm_max_ps(_mm_div_ps(dot(off, ab), length2), _mm_setzero_ps()), _mm_set1_ps(1.0f));
+        for (int i = 0; i < 3; ++i) off[i] = _mm_sub_ps(at[i], _mm_add_ps(a[i], _mm_mul_ps(ab[i], t)));
+        return _mm_movemask_ps(_mm_cmplt_ps(dot(off, off), reach2)) != 0;
+    }
+};
 
 }  // namespace
 
@@ -130,25 +159,23 @@ float Rope::Length() const {
     return l;
 }
 
-void Rope::Collide(glm::vec3& p, glm::vec3& prev, const std::vector<RopeCapsule>& colliders, bool friction) {
-    for (const RopeCapsule& c : colliders) {
-        const glm::vec3 on   = ClosestOnSegment(c.a, c.b, p);
-        glm::vec3       d    = p - on;
-        const float     r    = c.radius + s_.thickness;
-        const float     d2   = glm::dot(d, d);
-        if (d2 >= r * r) continue;
-        const float     dist = std::sqrt(d2);
-        // Straight out from the line through the middle (a point right on it goes up).
-        const glm::vec3 n = dist > 1e-6f ? d / dist : glm::vec3(0.0f, 1.0f, 0.0f);
-        p                 = on + n * r;
-        if (!friction) continue;
-        // No speed into it, and the sliding along it slowed by the friction.
-        const glm::vec3 move   = p - prev;
-        const float     into   = glm::dot(move, n);
-        const glm::vec3 slide  = move - n * into;
-        if (into < 0.0f) prev += n * into;
-        prev += slide * std::clamp(s_.friction, 0.0f, 1.0f);
-    }
+void Rope::Collide(glm::vec3& p, glm::vec3& prev, const RopeCapsule& c, bool friction) {
+    const glm::vec3 on   = ClosestOnSegment(c.a, c.b, p);
+    glm::vec3       d    = p - on;
+    const float     r    = c.radius + s_.thickness;
+    const float     d2   = glm::dot(d, d);
+    if (d2 >= r * r) return;
+    const float     dist = std::sqrt(d2);
+    // Straight out from the line through the middle (a point right on it goes up).
+    const glm::vec3 n = dist > 1e-6f ? d / dist : glm::vec3(0.0f, 1.0f, 0.0f);
+    p                 = on + n * r;
+    if (!friction) return;
+    // No speed into it, and the sliding along it slowed by the friction.
+    const glm::vec3 move   = p - prev;
+    const float     into   = glm::dot(move, n);
+    const glm::vec3 slide  = move - n * into;
+    if (into < 0.0f) prev += n * into;
+    prev += slide * std::clamp(s_.friction, 0.0f, 1.0f);
 }
 
 void Rope::Reset() {
@@ -202,6 +229,8 @@ void Rope::Step(float dt, const std::vector<RopeCapsule>& colliders) {
     const float minSpan = 2.0f * seg_ * std::cos(0.5f * foldRad);
 
     for (size_t i = 0; i < n; ++i) pinFrom_[i] = p_[i];
+    std::vector<FourCapsules> fours;
+    for (size_t c = 0; c < colliders.size(); c += 4) fours.emplace_back(&colliders[c], std::min<size_t>(4, colliders.size() - c), s_.thickness);
 
     for (int k = 0; k < sub; ++k) {
         const float a = static_cast<float>(k + 1) / static_cast<float>(sub);
@@ -249,7 +278,10 @@ void Rope::Step(float dt, const std::vector<RopeCapsule>& colliders) {
                     const float     len = glm::length(d);
                     if (len > tetherR_[i] && len > 1e-9f) p_[i] = tetherAt_[i] + d * (tetherR_[i] / len);
                 }
-                Collide(p_[i], prev_[i], colliders, it + 1 == iters);
+                for (size_t f = 0; f < fours.size(); ++f) {
+                    if (!fours[f].Hold(p_[i])) continue;
+                    for (size_t c = 4 * f; c < std::min(4 * f + 4, colliders.size()); ++c) Collide(p_[i], prev_[i], colliders[c], it + 1 == iters);
+                }
                 if (p_[i].y < s_.floorY + s_.thickness) {
                     p_[i].y = s_.floorY + s_.thickness;
                     if (it + 1 == iters) {
