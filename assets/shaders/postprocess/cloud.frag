@@ -90,8 +90,11 @@ struct Ray {
     float T, far, weight;
 };
 
+// Light scattered once, twice, three and four times: how deep each reaches, how strong it is and how much of it goes forward.
+const vec4 kReach = vec4(1.0, 0.42, 0.1764, 0.074088), kShare = vec4(1.0, 0.55, 0.3025, 0.166375), kForward = vec4(1.0, 0.5, 0.25, 0.125);
+
 // The march through the layer (v = -1) or through volume v, between s.x and s.y along the ray.
-void march(int v, vec2 s, vec3 ro, vec3 rd, float jit, float c, vec3 skyUp, vec3 skyDown, inout Ray ray) {
+void march(int v, vec2 s, vec3 ro, vec3 rd, float jit, float c, vec4 orders, vec3 skyUp, vec3 skyDown, inout Ray ray) {
     if (s.y <= s.x || ray.T <= 0.0) return;
     float thick, sigmaMax, scale, grow, base;
     vec3  albedo;
@@ -132,11 +135,7 @@ void march(int v, vec2 s, vec3 ro, vec3 rd, float jit, float c, vec3 skyUp, vec3
                 tau += baseAt(v, p + uToSun * far_, lod + 1.0) * sigmaMax * lstep * (1.0 + 0.7 * float(j));
             }
             // Once scattered, and again and again: fainter, reaching deeper, less forward.
-            float sun = 0.0, a = 1.0, b = 1.0, k = 1.0;
-            for (int o = 0; o < 4; ++o) {
-                sun += b * exp(-tau * a) * phase(c, k);
-                a *= 0.42, b *= 0.55, k *= 0.5;
-            }
+            float sun = dot(orders, exp(-tau * kReach));
             // And what is left after many more: no direction to it, reaching through the whole cloud
             // (why a cloud's shaded side and its base are grey, not black).
             sun += 0.05 * exp(-tau * 0.03);
@@ -202,6 +201,7 @@ void main() {
     if (uAtmAerialOn == 1) skyThere = atmSkyThere(rd);  // (the sky the air draws there)
     float jit = dither(gl_FragCoord.xy);
     float c   = dot(rd, uToSun);
+    vec4  orders = kShare * vec4(phase(c, kForward.x), phase(c, kForward.y), phase(c, kForward.z), phase(c, kForward.w));  // (one for the whole ray)
     Ray   ray = Ray(vec3(0.0), 1.0, 0.0, 0.0);
 
     vec2 ls = vec2(1.0, 0.0);
@@ -211,18 +211,18 @@ void main() {
     }
     // From under the layer, what stands on the ground is nearer than it: the volumes first.
     bool volumesFirst = uLayer == 0 || ro.y < uLayerY.x;
-    if (!volumesFirst) march(-1, ls, ro, rd, jit, c, skyUp, skyDown, ray);
+    if (!volumesFirst) march(-1, ls, ro, rd, jit, c, orders, skyUp, skyDown, ray);
     float layerFar = ray.far, layerWeight = ray.weight;
     for (int v = 0; v < uVolCount && v < MAX_CLOUD_VOLUMES; ++v) {
         vec2 s = boxSpan(uVolMin[v].xyz, uVolMax[v].xyz, ro, rd);
         s.y    = min(s.y, scene);
-        march(v, s, ro, rd, jit, c, skyUp, skyDown, ray);
+        march(v, s, ro, rd, jit, c, orders, skyUp, skyDown, ray);
     }
     if (volumesFirst) {
         float farWas = ray.far, weightWas = ray.weight;
         vec3  LWas   = ray.L;
         float TWas   = ray.T;
-        march(-1, ls, ro, rd, jit, c, skyUp, skyDown, ray);
+        march(-1, ls, ro, rd, jit, c, orders, skyUp, skyDown, ray);
         // Far off, the air between takes the layer towards the sky's own colour (what is near, a
         // bank or a body of smoke, keeps its own). The cloud stays as opaque as it is: made to let
         // the picture behind it through instead, the stars and the sun's disc shone through it.
