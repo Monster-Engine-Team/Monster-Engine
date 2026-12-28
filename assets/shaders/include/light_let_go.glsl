@@ -12,6 +12,7 @@ float sureShare(float met, float rays) {
 }
 float lightLetGo(float rays, float changing, float switched, float fastShare, float most, bool apart) {
     if (rays < 1.0) return 0.0;
+    // (No ray meets switched light unless a lamp was switched: a single one is no stray, and there is only this frame to act in.)
     float fast = max(fastShare, 1e-3), slow = min(sureShare(min(changing, rays), rays) / fast, 1.0) * most;
-    return apart ? max(slow, min(sureShare(min(switched, rays), rays) / fast, 1.0)) : slow;
+    return apart ? max(slow, min(switched / (rays * fast), 1.0)) : slow;
 }
