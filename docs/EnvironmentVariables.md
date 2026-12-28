@@ -64,6 +64,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_WORLD_SECOND` | 2 | how many times a cell is doubled in that second grid |
 | `SE_GI_WORLD_MIRROR` | on | `0`: no ray a pixel for what smooth surfaces mirror; they show the whole sky |
 | `SE_GI_SHAPES` | on | `0`: the rays of the voxels' bounce and of the grid meet what stands still as the voxels have it, not its exact shapes (`SceneRenderer::SetStaticOccluders`) |
+| `SE_GI_SHAPES_FIRST` | 1 | 0: the bounce's rays go through the voxels past the exact shape they meet, as before (the same light, dearer) |
 | `SE_GI_DIRECT_SHARE` | 32 | the sun's and lamps' shadow rays of a voxel block are sent again in one of this many of its turns (and where something changed); `1`: every turn |
 | `SE_GI_LIGHT_BUDGET`, `SE_GI_BOUNCE_BUDGET` | 256, 2048 | most blocks of voxels lit, and block sides whose bounce is traced, an update |
 | `SE_GI_CARRY` | on | `0`: a level of voxels that goes after the eye is filled and lit anew, all of it at once |

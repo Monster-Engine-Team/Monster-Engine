@@ -562,13 +562,16 @@ const char* kBounceSource = R"(
 layout(local_size_x = 64) in;  // four sides, 16 rays each
 shared vec3 sLight[64];
 shared uint sBack[64];  // the ray came out through a surface's back
+uniform int uShapesFirst;
 // What comes along d to p: from what stands still where it is, from the rest where the voxels have it.
+// (The shapes first: the march stops nowhere at what they hold, and went on through every wall behind it, voxel by voxel, to
+// the end of the voxels.)
 vec3 byShapes(vec3 p, vec3 d) {
     int   lv, shape;
     ivec3 cell;
     float th;
-    bool  other = voxMarchElse(p, d, 0.0, uMaxDistance, lv, cell, th);
     float t     = closestStaticShape(p, d, uMaxDistance, shape);
+    bool  other = voxMarchElse(p, d, 0.0, uShapesFirst == 1 ? t : uMaxDistance, lv, cell, th);
     if (other && th < t) return voxRadiance(lv, cell, d);
     if (shape < 0) return uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
     vec3 at = p + d * t, n = occNormal(uOccShapes[shape], at), l = vec3(0.0);
@@ -2015,6 +2018,9 @@ void VoxelLighting::TraceBounce() {
     bounce_->SetInt("uBuried", buried ? 1 : 0);
     static const int diag = [] { const char* v = std::getenv("SE_GI_BOUNCE_DIAG"); return v && v[0] ? std::atoi(v) : 0; }();
     bounce_->SetInt("uDiag", diag);
+    // (SE_GI_SHAPES_FIRST=0: the voxels gone through past the shape a ray meets, as before, for checks: the same light.)
+    static const bool shapesFirst = NumberAsked("SE_GI_SHAPES_FIRST", 1) != 0;
+    bounce_->SetInt("uShapesFirst", shapesFirst ? 1 : 0);
     bounce_->SetFloat("uMaxRay", config_.BounceMaxRay);
     bounce_->SetFloat("uMaxDistance", 200.0f);
     bounce_->SetFloat("uScale", bounceExposure_[level] > 0.0f ? exposure_ / bounceExposure_[level] : 1.0f);
