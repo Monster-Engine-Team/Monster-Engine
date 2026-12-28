@@ -1163,7 +1163,7 @@ void SceneRenderer::RenderLightPasses() {
                 for (size_t i = 0; i < pointLights_.size(); ++i) lampPoses_[i] = poseOf(pointLights_[i]);
             }
             // (For checks: SE_GI_SPLIT=0 the probes without the split cascades, _TILE=<pixels a probe>, _EVERY=<1|2>,
-            // _FAR=<1|2>, _KEPT=<frames>, _FIRST=<probe spacings>, _PLANE=<share>, _NEAR=<share>, _FOLLOW=<0|1>; SE_GI_REFERENCE=1 each pixel's light from rays of its own.)
+            // _FAR=<1|2>, _KEPT=<frames>, _FIRST=<probe spacings>, _PLANE=<share>, _NEAR=<share>, _FOLLOW=<0|1>, _REST=<0|1>; SE_GI_REFERENCE=1 each pixel's light from rays of its own.)
             static const bool asked = [this] {
                 const auto number = [](const char* name, float& to) {
                     if (const char* v = std::getenv(name); v && v[0]) to = static_cast<float>(std::atof(v));
@@ -1181,6 +1181,9 @@ void SceneRenderer::RenderLightPasses() {
                 float follow = split.Follow ? 1.0f : 0.0f;
                 number("SE_GI_SPLIT_FOLLOW", follow);
                 split.Follow = follow > 0.0f;
+                float rest = split.RestShare ? 1.0f : 0.0f;
+                number("SE_GI_SPLIT_REST", rest);
+                split.RestShare = rest > 0.0f;
                 if (follow > 1.0f) split.FollowReach = static_cast<int>(follow);  // (over 1: how far round)
                 // SE_GI_WORLD=1 the probes that stand in the world (gi::WorldCascades), _CELL=<pixels>, _SMALLEST=<m>,
                 // _FIRST=<cells>, _APART=<pixels>, _KEPT=<frames>, _TURNING=<frames>, _LIFE=<frames>; _BOUNCE=0 no
