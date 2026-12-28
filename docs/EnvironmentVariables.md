@@ -20,6 +20,8 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | Variable | Default | Values |
 |----------|---------|--------|
 | `SE_FRAME_LOG` | off | `<file>`: each frame's times on every thread and the GPU's passes, read by `tools/frame_log.py` ([Frame log](FrameLog.md)) |
+| `SE_FRAME_DETAIL` | off | `1`: with `SE_FRAME_LOG`, every small part, its allocations and what the GPU ran in each pass (slower) |
+| `SE_MEMORY_LOG` | off | `1`: with `SE_FRAME_LOG`, which function holds the RAM at the end (much slower to load) |
 
 ## Level of detail and clusters
 
