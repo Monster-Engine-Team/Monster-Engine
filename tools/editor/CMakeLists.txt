@@ -28,6 +28,12 @@ target_compile_definitions(monster_editor PRIVATE
         MST_TOOLSET="${CMAKE_GENERATOR_TOOLSET}"
         MST_SDK="${CMAKE_BINARY_DIR}/sdk")
 
+# The DLLs that a built game needs from the engine (src/GameBuild.cpp).
+if (SE_ENGINE_SHARED AND WIN32)
+    set(engine_dlls $<TARGET_FILE_NAME:simple_engine> $<PATH:GET_FILENAME,$<TARGET_RUNTIME_DLLS:simple_engine>>)
+    target_compile_definitions(monster_editor PRIVATE "MST_ENGINE_DLLS=\"$<JOIN:${engine_dlls},|>\"")
+endif ()
+
 # The MCP server: a program of its own, without the engine's library.
 file(GLOB MCP_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/mcp/*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/mcp/*.h)
 add_executable(monster_mcp ${MCP_SOURCES} ${SHARED_DIR}/Pipe.cpp ${SHARED_DIR}/Platform.cpp ${SHARED_DIR}/ProjectList.cpp)

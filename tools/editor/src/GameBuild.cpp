@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <iostream>
+#include <sstream>
 #include <thread>
 
 #include "BuiltGame.h"
@@ -11,6 +12,10 @@
 #include "engine/ecs/SceneFile.h"
 
 namespace fs = std::filesystem;
+
+#ifndef MST_ENGINE_DLLS
+#define MST_ENGINE_DLLS ""  // (an engine that is a static library: it does not build games)
+#endif
 
 namespace mst {
 namespace {
@@ -196,9 +201,12 @@ std::string GameBuild::Files() const {
         if (failed) error = "cannot read " + ToUtf8(from);
         return !failed;
     };
-    if (!copy(ProgramFolder() / "monster_player.exe", fresh / (name_ + ".exe")) ||
-        !libraries(ProgramFolder()) || !libraries(ProgramFolder() / "runtime"))
-        return error;
+    if (!copy(ProgramFolder() / "monster_player.exe", fresh / (name_ + ".exe"))) return error;
+    // (Not every DLL beside the editor: others may be there.)
+    std::istringstream engine(MST_ENGINE_DLLS);
+    for (std::string dll; std::getline(engine, dll, '|');)
+        if (!copy(ProgramFolder() / dll, fresh / dll)) return error;
+    if (!libraries(ProgramFolder() / "runtime")) return error;
     if (code_) {
         // With the DLLs that the game's own CMakeLists.txt puts beside it.
         const fs::path made = CodeCompiler::Library(project_, name_);
