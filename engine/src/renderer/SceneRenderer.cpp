@@ -1,6 +1,7 @@
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/TemporalResolve.h"
 #include "engine/renderer/LampShadowFade.h"
+#include <chrono>
 #include "engine/renderer/gi/FogGiVolume.h"
 #include "engine/renderer/gi/SplitCascades.h"
 #include "engine/renderer/gi/WorldCascades.h"
@@ -5740,6 +5741,21 @@ void SceneRenderer::DrawLampFigures(const Matrix4& lightSpace, const Frustum& in
     glBindVertexArray(0);
 }
 
+template <typename Pick>
+int SceneRenderer::TakeTurns(LampTurns& turns, Pick* picks, int count, int most) {
+    const auto  now     = std::chrono::steady_clock::now();
+    const float seconds = std::chrono::duration<float>(now - turns.before).count();
+    turns.before        = now;
+    std::vector<LampShadowTurns::Lamp> wanted;
+    std::vector<glm::vec3>             places;
+    for (int i = 0; i < count; ++i) wanted.push_back({picks[i].light, picks[i].fade});
+    const auto ofThisKind = [&](const PointLightData& l) { return (l.ConeCos > -1.0f) == (&turns == &spotTurns_) && !l.Bounce && l.CastShadows; };
+    for (const PointLightData& l : pointLights_) places.push_back(ofThisKind(l) ? l.Position : glm::vec3(1e9f));
+    const auto& held = turns.lamps.Settle(wanted, places, most, seconds);
+    for (size_t i = 0; i < held.size(); ++i) picks[i].light = held[i].light, picks[i].fade = held[i].fade;
+    return static_cast<int>(held.size());
+}
+
 void SceneRenderer::RenderOmniShadowPass() {
     for (int i = 0; i < kMaxPointLights; ++i) omniShadowOf_[i] = -1;
     ++omniFrame_;
@@ -5750,7 +5766,8 @@ void SceneRenderer::RenderOmniShadowPass() {
     // (ChooseLampShadows). Each keeps the cube it had (told by where it is), so that a cube drawn
     // frames ago still serves.
     LampShadowPick picks[kMaxOmniShadows];
-    const int      count = ChooseLampShadows(pointLights_, sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, screenWidth_, screenHeight_, false, kMaxOmniShadows, picks);
+    const int      asked = ChooseLampShadows(pointLights_, sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, screenWidth_, screenHeight_, false, kMaxOmniShadows, picks);
+    const int      count = LampShadowFade::Wanted() ? TakeTurns(omniTurns_, picks, asked, kMaxOmniShadows) : asked;
     int            wanted[kMaxOmniShadows], slotOf[kMaxOmniShadows];
     bool           taken[kMaxOmniShadows] = {};
     for (int w = 0; w < count; ++w) wanted[w] = picks[w].light, lampShadowFade_[picks[w].light] = picks[w].fade;
@@ -5951,7 +5968,8 @@ void SceneRenderer::RenderSpotShadowPass() {
     // the slot it had. (It was the first of the list that asked: officers' torches by their
     // number took the maps from the lamps by the camera.)
     LampShadowPick picks[kMaxSpotShadows];
-    const int      count = ChooseLampShadows(pointLights_, sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, screenWidth_, screenHeight_, true, kMaxSpotShadows, picks);
+    const int      asked = ChooseLampShadows(pointLights_, sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, screenWidth_, screenHeight_, true, kMaxSpotShadows, picks);
+    const int      count = LampShadowFade::Wanted() ? TakeTurns(spotTurns_, picks, asked, kMaxSpotShadows) : asked;
     int            wanted[kMaxSpotShadows], slotOf[kMaxSpotShadows];
     bool           taken[kMaxSpotShadows] = {};
     for (int w = 0; w < count; ++w) wanted[w] = picks[w].light, lampShadowFade_[picks[w].light] = picks[w].fade;

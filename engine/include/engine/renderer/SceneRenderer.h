@@ -7,6 +7,7 @@
 #include "engine/renderer/LocalGiPass.h"
 #include <glm.hpp>
 #include <gtc/quaternion.hpp>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <unordered_map>
@@ -28,6 +29,7 @@
 #include "engine/renderer/gi/VoxelLighting.h"
 #include "engine/renderer/SSAOPass.h"
 #include "engine/renderer/CascadedShadowMap.h"
+#include "engine/renderer/LampShadowTurns.h"
 #include "engine/renderer/LensPass.h"
 #include "engine/renderer/PostProcessPipeline.h"
 #include "engine/renderer/VertexArray.h"
@@ -951,6 +953,15 @@ class SceneRenderer {
     static bool                 Spreads(const Submission& s);
     glm::ivec4                  PixelsOf(const Submission& s, glm::ivec2 size) const;
     std::shared_ptr<RoughGlass> roughGlass_;
+
+    // SE_SHADOW_FADE: the lamps chosen for the maps, those that lose or gain one fading (LampShadowTurns.h).
+    struct LampTurns {
+        LampShadowTurns                       lamps;
+        std::chrono::steady_clock::time_point before;
+    };
+    template <typename Pick>
+    int       TakeTurns(LampTurns& turns, Pick* picks, int count, int most);
+    LampTurns omniTurns_, spotTurns_;
     std::vector<const Submission*> glassQueue_;
     // Open water (TextureMaterial::Shading water): drawn with the glass, then laid into the
     // G-buffer's depth so that the air, the occlusion and the lens see its surface, not the floor.
