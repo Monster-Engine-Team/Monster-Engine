@@ -58,7 +58,7 @@ Lit gathered(vec4 share, vec3 n, vec3 r, float rough) {
     float y[9], z[9];
     shBasis(n, y), shBasis(r, z);
     vec2 lobe = lobeBands(rough);
-    Lit  l = Lit(vec3(0.0), vec3(0.0), vec3(1e30), vec3(0.0));
+    Lit  l = Lit(vec3(0.0), vec3(0.0), vec3(6e4), vec3(0.0));
     for (int i = 0; i < 4; ++i) {
         if (share[i] <= 0.0) continue;
         vec3 one = sPart[i][0].rgb * y[0], two = sPart[i][0].rgb * z[0], a = vec3(0.0), b = a, c = a, d = a;
@@ -69,6 +69,9 @@ Lit gathered(vec4 share, vec3 n, vec3 r, float rough) {
         l.diffuse += one * share[i], l.mirrored += two * share[i];
         if (share[i] > 0.02) l.least = min(l.least, one), l.most = max(l.most, one);
     }
+    // (Under the surface the probes have no light, and a lobe goes there: its mean is over what of it is above. The half sphere's own bands
+    // are 1 / 2, 3 / 4 and 0, met by the lobe's like the light's: Ramamoorthi and Hanrahan 2001.)
+    l.mirrored /= max(0.5 + 0.75 * lobe.x * dot(r, n), 0.5);
     return l;
 }
 
@@ -141,8 +144,9 @@ void main() {
     Had   had    = history(px, p);
     float frames = min(had.frames, changedKept(p.xyz, uKept));
     vec3  wide   = (now.most - now.least) * 0.5 + now.diffuse * 0.25;
-    vec3  before = clamp(had.diffuse, max(now.least - wide, vec3(0.0)), now.most + wide);
-    float weight = 1.0 / (frames + 1.0);
+    bool  told   = dot(share, vec4(1.0)) > 0.5;  // (none of the four stands on anything: what the pixel had is all there is)
+    vec3  before = told ? clamp(had.diffuse, max(now.least - wide, vec3(0.0)), now.most + wide) : had.diffuse;
+    float weight = told || had.frames <= 0.0 ? 1.0 / (frames + 1.0) : 0.0;
     open = mix(had.open, open, weight);  // (each kept by itself: the mean of one's share of the other is not the share of their means)
     leave(px, vec4(mix(before, now.diffuse, weight), clamp(open.x / max(open.y, 0.05), 0.0, 1.0)), mix(had.mirrored, now.mirrored, weight), vec4(p.w, min(frames + 1.0, uKept), open));
 }

@@ -60,8 +60,8 @@ void Ask(const char* name, float& to) {
 void AskAll(ScreenLightConfig& own, SplitCascadesConfig& split) {
     float tile = static_cast<float>(own.Tile), every = static_cast<float>(split.Every), kept = static_cast<float>(split.Kept);
     Ask("TILE", tile), Ask("KEPT", own.Kept), Ask("PLANE", own.Plane), Ask("OCCLUSION", own.OcclusionPixels), Ask("ROOM", own.Room), Ask("MAX_RAY", own.MaxRay);
-    Ask("EVERY", every), Ask("CASCADES_KEPT", kept), Ask("FIRST", split.First);
-    own.Tile = tile > 12.0f ? 16 : 8, split.Every = static_cast<int>(every), split.Kept = static_cast<int>(kept);
+    Ask("EVERY", every), Ask("CASCADES_KEPT", kept), Ask("FIRST", split.First), Ask("NEAR", own.NearPlanes);
+    own.Tile = std::clamp(static_cast<int>(tile), 6, 16), split.Every = static_cast<int>(every), split.Kept = static_cast<int>(kept);
 }
 
 }  // namespace
@@ -82,6 +82,8 @@ bool ScreenLight::Init() {
     placeShader_ = Make(common + occlusion + Source("screen_light_place.comp"), "place");
     traceShader_ = Make(std::string(VoxelLighting::TraceGlsl()) + VoxelLighting::NearGlsl() + common + surface + SplitCascades::RaysGlsl() + Source("screen_light_trace.comp"), "trace");
     readShader_  = Make(tile + common + occlusion + VoxelLighting::ChangedGlsl() + Source("screen_light_read.comp"), "read");
+    if (const char* v = std::getenv("SE_SCREEN_LIGHT_BRUTE"); v && v[0] == '1')
+        bruteShader_ = Make(std::string(VoxelLighting::TraceGlsl()) + VoxelLighting::NearGlsl() + common + surface + Source("screen_light_brute.comp"), "brute");
     made_        = placeShader_ && traceShader_ && readShader_ && cascades_.Init(common);
     failed_      = !made_;
     return made_;
@@ -97,7 +99,7 @@ void ScreenLight::Destroy() {
 void ScreenLight::Shutdown() {
     Destroy();
     cascades_.Shutdown();
-    placeShader_.reset(), traceShader_.reset(), readShader_.reset();
+    placeShader_.reset(), traceShader_.reset(), readShader_.reset(), bruteShader_.reset();
     made_ = failed_ = false;
 }
 
@@ -162,6 +164,7 @@ void ScreenLight::Trace(const Inputs& in, const VoxelLighting& voxels) {
     traceShader_->SetInt("uHasSky", in.Sky ? 1 : 0);
     traceShader_->SetFloat("uSkyLod", in.SkyLod), traceShader_->SetFloat("uSkyScale", in.SkyScale);
     traceShader_->SetFloat("uMaxDistance", config_.MaxDistance), traceShader_->SetFloat("uMaxRay", config_.MaxRay);
+    traceShader_->SetFloat("uNearPlanes", config_.NearPlanes);
     traceShader_->SetInt("uLampCount", in.LampCount);
     for (int i = 0; i < in.LampCount; ++i) {
         const std::string at = "[" + std::to_string(i) + "]";
@@ -197,6 +200,20 @@ void ScreenLight::Read(const Inputs& in, const VoxelLighting& voxels) {
     Mark("light: read");
 }
 
+// For checks: this frame's light by rays of each pixel's own, over what Read left.
+void ScreenLight::Brute(const Inputs& in, const VoxelLighting& voxels) {
+    ComputeShader& shader = *bruteShader_;
+    shader.Bind();
+    Common(shader, in);
+    voxels.Bind(shader, 6), voxels.BindNear(shader, 8);
+    BindTexture(shader, "uMoved", 2, in.Moved), BindTexture(shader, "uSky", 4, in.Sky, GL_TEXTURE_CUBE_MAP);
+    shader.SetInt("uHasSky", in.Sky ? 1 : 0), shader.SetFloat("uSkyLod", in.SkyLod), shader.SetFloat("uSkyScale", in.SkyScale), shader.SetFloat("uMaxDistance", config_.MaxDistance);
+    BindImage(0, diffuse_[cur_], GL_RGBA16F), BindImage(1, mirrored_[cur_], GL_RGBA16F);
+    shader.Dispatch(static_cast<uint32_t>(width_ + 7) / 8, static_cast<uint32_t>(height_ + 7) / 8, 1);
+    glMemoryBarrier(kWrote);
+    glActiveTexture(GL_TEXTURE0);
+}
+
 bool ScreenLight::Execute(int width, int height, const Inputs& in, const VoxelLighting* voxels) {
     ready_ = false;
     if (!voxels || !voxels->Ready() || !in.Depth || !in.Normal || !in.Moved || !Init() || !Resize(width, height)) return false;
@@ -211,6 +228,7 @@ bool ScreenLight::Execute(int width, int height, const Inputs& in, const VoxelLi
     Trace(in, *voxels);
     if (!cascades_.Execute(frame, light_, harmonics_)) return false;
     Read(in, *voxels);
+    if (bruteShader_) Brute(in, *voxels);
     historyValid_ = ready_ = true;
     return true;
 }

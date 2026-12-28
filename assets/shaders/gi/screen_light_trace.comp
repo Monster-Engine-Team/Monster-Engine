@@ -8,6 +8,7 @@ layout(rg32ui, binding = 3) uniform writeonly uimage2D uReadOut;
 uniform sampler2D   uProbePos, uProbeNormal;
 uniform samplerCube uSky;
 uniform float uSkyLod, uSkyScale, uMaxDistance, uMaxRay;
+uniform float uNearPlanes;
 uniform int   uHasSky;
 uniform int   uLampCount;
 uniform vec4  uLampAt[8], uLampWay[8], uLampChange[8];  // place and range; way and the cone's cosine; moved by, turned by, a door's
@@ -40,7 +41,7 @@ void main() {
     int   level;
     ivec3 voxel;
     voxBack    = false;
-    bool  met  = voxMarchNear(o, d, 1.0e6, 0.0, ends, level, voxel, t);
+    bool  met  = voxMarchNear(o, d, uNearPlanes, 0.0, ends, level, voxel, t);
     vec3  light = vec3(0.0);
     float away  = met ? t : (stops ? kSplitStopped : kSky), change = 0.0;
     int   side  = kNoSide;
@@ -51,12 +52,14 @@ void main() {
         if (uLampCount > 0) change = changing(o + d * t);
     } else if (!stops && !voxBack && uHasSky == 1) light = textureLod(uSky, d, uSkyLod).rgb * uSkyScale;
     if (any(isnan(light)) || any(isinf(light))) light = vec3(0.0);
-    light *= min(uMaxRay / max(max(light.r, max(light.g, light.b)), 1e-6), 1.0);
+    // (One ray's worst is the same wherever it met its light: in cascade c 4^c probes share what it brings.)
+    float most = uMaxRay * exp2(2.0 * float(splitCascade(away, me.w)));
+    light *= min(most / max(max(light.r, max(light.g, light.b)), 1e-6), 1.0);
     if (side == kNoSide) kept = voxPack(light), voxel = ivec3(0), level = 0;
     uint square = clamp(uint(dot(n, d) * 31.0 + 0.5), 1u, 31u);
     uint note   = uint(voxel.x) | uint(voxel.y) << 7u | uint(voxel.z) << 14u | uint(side) << 21u | uint(level) << 24u | (away > splitEnds(0, me.w) ? 1u << 26u : 0u) | square << 27u;
     imageStore(uRays, at, vec4(light, max(away, 1e-3)));
     imageStore(uMovingOut, at, vec4(change));
-    imageStore(uSourceOut, at, vec4(met ? 1.0 : 0.75));  // (0.25 would be the screen's: SplitCascades counts those)
+    imageStore(uSourceOut, at, vec4(met ? 1.0 : 0.75));
     imageStore(uReadOut, at, uvec4(note, kept, 0u, 0u));
 }

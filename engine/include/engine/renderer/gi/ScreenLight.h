@@ -21,10 +21,11 @@ namespace gi {
 class VoxelLighting;
 
 struct ScreenLightConfig {
-    int   Tile            = 8;       // pixels from one probe to the next: 8 or 16
+    int   Tile            = 8;       // pixels from one probe to the next: 6 to 16
     float Kept            = 24.0f;   // frames of a pixel's light kept
     float MaxRay          = 40.0f;   // no ray brighter than this counts for more (pre-exposed)
     float MaxDistance     = 200.0f;  // m a ray goes
+    float NearPlanes      = 1.0e6f;  // m of a ray that meets the surfaces in the voxels; past it, the whole voxel
     float Plane           = 0.35f;   // probe spacings off a pixel's plane at which a probe says 1 / 2 as much
     float Room            = 0.03f;   // of its distance, how far off what a pixel had may be to be the same surface's
     float OcclusionPixels = 12.0f;   // how far what shuts a crease is looked for (the probes tell what is further). 0: none
@@ -78,6 +79,7 @@ class ScreenLight {
     void Place(const Inputs& in);
     void Trace(const Inputs& in, const VoxelLighting& voxels);
     void Read(const Inputs& in, const VoxelLighting& voxels);
+    void Brute(const Inputs& in, const VoxelLighting& voxels);
     SplitCascades::Frame CascadeFrame(const Inputs& in, const VoxelLighting& voxels) const;
     void                 Mark(const char* name) const;
 
@@ -93,6 +95,7 @@ class ScreenLight {
     uint32_t place_ = 0, normal_ = 0, screen_ = 0, rays_ = 0, moving_ = 0, source_ = 0, light_ = 0, harmonics_ = 0;
     uint32_t diffuse_[2] = {0, 0}, mirrored_[2] = {0, 0}, memory_[2] = {0, 0};
     std::shared_ptr<ComputeShader> placeShader_, traceShader_, readShader_;
+    std::shared_ptr<ComputeShader> bruteShader_;  // SE_SCREEN_LIGHT_BRUTE=1: the right answer in place of the light, for checks
 };
 
 }  // namespace gi
