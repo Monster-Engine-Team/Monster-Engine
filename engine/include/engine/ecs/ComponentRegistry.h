@@ -14,6 +14,7 @@
  * one drops what was saved under the old name.
  */
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
@@ -71,6 +72,27 @@ struct ComponentType {
     std::function<void(Entity)>                                           remove;
     // Call after writing fields: loads the files they name, drops cached values. May be empty.
     std::function<void(Entity, void*)> changed;
+
+    // For ComponentBuilder. A game has hundreds of fields: what they share is compiled once, in the
+    // engine, and the templates only say what is their own.
+    struct FieldShape {
+        FieldType type     = FieldType::Float;
+        uint8_t   bytes    = 4;
+        bool      isSigned = true;
+    };
+    struct Behaviour {
+        const std::type_info* type;
+        std::shared_ptr<Component> (*make)();
+        void* (*down)(Component*);  // to the type itself, and back
+        Component* (*up)(void*);
+    };
+    // `data` (up to 16 bytes) is copied, and `read` gets it with the component.
+    using ReadField = void* (*)(void* component, const void* data);
+    void AddField(std::string_view field, FieldShape shape, ReadField read, const void* data,
+                  size_t size);
+    void AddField(std::string_view field, FieldShape shape, std::function<void*(void*)> at);
+    void SetBehaviour(const Behaviour& of);
+    void SetCategory(std::string_view value);
 };
 
 template <typename T>
@@ -82,7 +104,7 @@ class ComponentRegistry {
 
     // Fails (logs, and the type is not listed) if the name is taken.
     template <typename T>
-    ComponentBuilder<T> Register(const std::string& name);
+    ComponentBuilder<T> Register(std::string_view name);
 
     const ComponentType*                               Find(std::string_view name) const;
     const std::vector<std::unique_ptr<ComponentType>>& All() const {
@@ -98,7 +120,7 @@ class ComponentRegistry {
 
    private:
     ComponentRegistry();
-    ComponentType& Add(const std::string& name);
+    ComponentType& Add(std::string_view name);
 
     std::vector<std::unique_ptr<ComponentType>> types_, rejected_;
     std::string                                 module_;
@@ -113,17 +135,30 @@ class ComponentBuilder {
     explicit ComponentBuilder(ComponentType& type) : type_(&type) {}
 
     template <typename C, typename V>
-    ComponentBuilder& Field(const std::string& name, V C::* member) {
+    ComponentBuilder& Field(std::string_view name, V C::* member) {
         static_assert(std::is_base_of_v<C, T>, "the field is not one of this component");
-        return Add<V>(name, [member](void* c) -> void* { return &(static_cast<T*>(c)->*member); });
+        const ComponentType::ReadField read = [](void* c, const void* data) -> void* {
+            return &(static_cast<T*>(c)->**static_cast<V C::* const*>(data));
+        };
+        type_->AddField(name, ShapeOf<V>(), read, &member, sizeof(member));
+        return *this;
     }
 
     // For a value inside another: .Field("mass", [](Body& b) -> float& { return b.data.mass; })
     template <typename F>
         requires std::invocable<F, T&> && std::is_lvalue_reference_v<std::invoke_result_t<F, T&>>
-    ComponentBuilder& Field(const std::string& name, F access) {
-        return Add<std::remove_reference_t<std::invoke_result_t<F, T&>>>(
-            name, [access](void* c) -> void* { return &access(*static_cast<T*>(c)); });
+    ComponentBuilder& Field(std::string_view name, F access) {
+        using V = std::remove_reference_t<std::invoke_result_t<F, T&>>;
+        if constexpr (std::is_empty_v<F> && std::is_default_constructible_v<F>) {
+            const ComponentType::ReadField read = [](void* c, const void*) -> void* {
+                return &F{}(*static_cast<T*>(c));
+            };
+            type_->AddField(name, ShapeOf<V>(), read, nullptr, 0);
+        } else {
+            type_->AddField(name, ShapeOf<V>(),
+                            [access](void* c) -> void* { return &access(*static_cast<T*>(c)); });
+        }
+        return *this;
     }
 
     // These say more about the field added last.
@@ -153,8 +188,8 @@ class ComponentBuilder {
     }
 
     // These are about the type.
-    ComponentBuilder& Category(const std::string& category) {
-        type_->category = category;
+    ComponentBuilder& Category(std::string_view category) {
+        type_->SetCategory(category);
         return *this;
     }
     ComponentBuilder& Required() {
@@ -168,71 +203,52 @@ class ComponentBuilder {
 
    private:
     template <typename V>
-    ComponentBuilder& Add(const std::string& name, std::function<void*(void*)> at) {
-        ComponentField f;
-        f.name = name;
-        f.at   = std::move(at);
+    static constexpr ComponentType::FieldShape ShapeOf() {
         if constexpr (std::is_same_v<V, bool>) {
-            f.type = FieldType::Bool;
-        } else if constexpr (std::is_enum_v<V> || std::is_integral_v<V>) {
-            f.type  = std::is_enum_v<V> ? FieldType::Enum : FieldType::Int;
-            f.bytes = sizeof(V);
-            if constexpr (std::is_integral_v<V>) f.isSigned = std::is_signed_v<V>;
+            return {FieldType::Bool};
+        } else if constexpr (std::is_enum_v<V>) {
+            return {FieldType::Enum, sizeof(V)};
+        } else if constexpr (std::is_integral_v<V>) {
+            return {FieldType::Int, sizeof(V), std::is_signed_v<V>};
         } else if constexpr (std::is_same_v<V, float>) {
-            f.type = FieldType::Float;
+            return {FieldType::Float};
         } else if constexpr (std::is_same_v<V, Vector2>) {
-            f.type = FieldType::Vector2;
+            return {FieldType::Vector2};
         } else if constexpr (std::is_same_v<V, Vector3>) {
-            f.type = FieldType::Vector3;
+            return {FieldType::Vector3};
         } else if constexpr (std::is_same_v<V, Vector4>) {
-            f.type = FieldType::Vector4;
+            return {FieldType::Vector4};
         } else if constexpr (std::is_same_v<V, std::string>) {
-            f.type = FieldType::String;
+            return {FieldType::String};
         } else {
             static_assert(std::is_same_v<V, Entity>, "a field of this type cannot be saved");
-            f.type = FieldType::Entity;
+            return {FieldType::Entity};
         }
-        type_->fields.push_back(std::move(f));
-        return *this;
     }
 
     ComponentType* type_;
 };
 
 template <typename T>
-ComponentBuilder<T> ComponentRegistry::Register(const std::string& name) {
+ComponentBuilder<T> ComponentRegistry::Register(std::string_view name) {
     static_assert(std::is_default_constructible_v<T>,
                   "a registered component needs a default constructor");
     ComponentType& type = Add(name);
     if constexpr (std::is_base_of_v<Component, T>) {
-        type.behaviour = true;
-        type.get       = [](Entity e) -> void* {
-            if (!e.HasComponent<ScriptComponent>()) return nullptr;
-            for (const auto& c : e.GetComponent<ScriptComponent>().components)
-                if (c && typeid(*c) == typeid(T)) return static_cast<T*>(c.get());
-            return nullptr;
-        };
-        type.add = [get = type.get](Entity e, const std::function<void(void*)>& setup) -> void* {
-            if (void* there = get(e)) return there;
-            auto made = std::make_shared<T>();
-            if (setup) setup(made.get());
-            e.AttachComponent(made);
-            return made.get();
-        };
-        type.remove = [get = type.get](Entity e) {
-            if (void* there = get(e)) e.DetachComponent(static_cast<T*>(there));
-        };
+        type.SetBehaviour({&typeid(T),
+                           []() -> std::shared_ptr<Component> { return std::make_shared<T>(); },
+                           [](Component* c) -> void* { return static_cast<T*>(c); },
+                           [](void* c) -> Component* { return static_cast<T*>(c); }});
     } else {
-        type.get = [](Entity e) -> void* {
-            return e.HasComponent<T>() ? &e.GetComponent<T>() : nullptr;
-        };
-        type.add = [](Entity e, const std::function<void(void*)>& setup) -> void* {
+        type.get =
+            +[](Entity e) -> void* { return e.HasComponent<T>() ? &e.GetComponent<T>() : nullptr; };
+        type.add = +[](Entity e, const std::function<void(void*)>& setup) -> void* {
             if (e.HasComponent<T>()) return &e.GetComponent<T>();
             T& made = e.AddComponent<T>();
             if (setup) setup(&made);
             return &made;
         };
-        type.remove = [](Entity e) {
+        type.remove = +[](Entity e) {
             if (e.HasComponent<T>()) e.RemoveComponent<T>();
         };
     }

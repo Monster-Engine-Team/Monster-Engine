@@ -957,7 +957,7 @@ Result RemoteTools::Compile(Later& later) {
     if (editor_.build.Running()) throw Wrong("the game is being built: wait for it");
     editor_.Compile();
     later = [this]() -> std::optional<Result> {
-        if (editor_.game.Compiling()) return std::nullopt;
+        if (editor_.game.Busy()) return std::nullopt;
         const auto& errors = editor_.game.Errors();
         if (errors.empty()) return Result{"Compiled and loaded. The entities have new ids."};
         std::string out = "The code did not compile; the code that was loaded stays.\n";

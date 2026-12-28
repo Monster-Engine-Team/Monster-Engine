@@ -101,7 +101,7 @@ The pictures are kept in the project's `saved/cache/preview/`, and made again wh
 | F2, Del | Rename, delete: the selected entity, or the file when the Content Browser has the focus |
 | Arrows, Enter, Backspace | In the Content Browser: choose, open, go up a folder. The mouse's side buttons go back and forward |
 | Ctrl+P | Play, stop |
-| Ctrl+B | Compile the game code |
+| Ctrl+B | Compile the [game code](GameCode.md#compile). It also compiles by itself when you come back from the code editor |
 | F1 | The getting started guide |
 
 While the Animation panel has the focus, Ctrl+S, Ctrl+Z, Ctrl+Y, Ctrl+D and Del are for its graph, F shows all of it, and Backspace goes back from the states.

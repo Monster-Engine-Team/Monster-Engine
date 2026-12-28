@@ -44,7 +44,14 @@ file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp src/*.h)
 monster_game(MyGame ${SOURCES})
 ```
 
-The name is the project's. In the editor: *Compile game code* (Ctrl+B). Errors go to the Console, and the code that was loaded stays.
+The name is the project's.
+
+Save a file of `src/` and go back to the editor: it compiles by itself and loads the new code. While the game plays it waits for Stop. *Tools > Compile when the code changes* turns that off; *Compile game code* (Ctrl+B) does it by hand. Errors go to the Console, and the code that was loaded stays.
+
+The first time compiles everything, and takes longer. After that, only the files that changed and those that include them:
+
+- Put what changes often in a `.cpp`, not in a header that many files include.
+- The engine's most used headers are precompiled (`engine/game_pch.h`): including them costs nothing. A file still includes what it uses.
 
 In the Inspector, *Game code* marks what comes from it:
 

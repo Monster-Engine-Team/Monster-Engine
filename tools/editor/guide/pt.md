@@ -73,7 +73,7 @@ SE_GAME_MODULE(registry) {
 ```
 
 1. *Tools > Open the code project* abre o código no **VS Code**, pronto para completar os nomes da engine. Mude o código e salve.
-2. Clique em *Compile game code*, ou use Ctrl+B. O editor continua aberto e carrega o código novo.
+2. Volte para o editor: ele compila o código novo sozinho e carrega, sem fechar. Na mão: *Compile game code*, ou Ctrl+B.
 3. Selecione uma entidade, *Add component*, **Spin**. Rode.
 
 Os erros vão para o **Console**, e o código que estava carregado continua.
@@ -234,6 +234,7 @@ O editor não precisa estar aberto: o cliente pode abrir um projeto ou criar um 
 | Grafos de animação | Animações que seguem os valores do jogo, feitas no painel **Animation**. Página *Animar um personagem*. |
 | Imagens dos arquivos | Modelos, texturas, materiais e sons aparecem no **Content Browser**, e tocam no **Inspector**. Página *Editar uma cena*. |
 | Câmera do jogo | Posicione pela **Viewport** e veja por ela. Página *Editar uma cena*. |
+| Código que recarrega | Salve o código do jogo e volte para o editor: ele compila e carrega sozinho. Página *Código do jogo*. |
 | VS Code | Abre o código do jogo pronto para trabalhar, pelo menu ou por um componente. Página *Código do jogo*. |
 | Build do jogo | Uma pasta com o jogo, para um computador sem a engine. Página *Gerar a build do jogo*. |
 | Painéis para fora | Um painel vai para o segundo monitor, e as arrumações têm nome. Página *Seu primeiro projeto*. |
