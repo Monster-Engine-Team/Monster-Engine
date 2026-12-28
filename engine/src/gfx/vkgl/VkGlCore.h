@@ -270,6 +270,7 @@ struct RingChunk {
 };
 
 struct FrameRes {
+    int join = 0;
     VkCommandPool                      pool = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer>       cmds;
     size_t                             cmdUsed = 0;
@@ -283,6 +284,7 @@ struct FrameRes {
     std::vector<std::function<void()>> deletes;
     uint32_t                           querySlotsUsed[2] = {0, 0};  // timestamp, occlusion
     bool                               submitted = false;  // fence will signal
+    uint32_t                           logged    = 0;      // perf::FrameLog's number of this frame
     uint32_t                           gpuStart = ~0u, gpuEnd = ~0u;  // timestamp slots of the frame's first and last command
 };
 
@@ -310,6 +312,7 @@ struct Ctx {
     VkPhysicalDeviceProperties props{};
     float            maxAniso = 1.0f;
     bool             customBorder = false;
+    bool             blockTextures = false;  // the device reads BC1 to BC7 (textureCompressionBC)
     // window
     struct GLFWwindow* window = nullptr;
     VkSurfaceKHR     surface   = VK_NULL_HANDLE;
@@ -339,6 +342,7 @@ struct Ctx {
     VkCommandBuffer  cmd = VK_NULL_HANDLE;  // being recorded
     VkFence          flushFence = VK_NULL_HANDLE;
     bool             pendingBarrier = false;
+    bool             overlap = false, overlapWritten = false;  // between BeginOverlap and EndOverlap; a dispatch in there has written
     Scope            scope;
     // GL objects
     std::unordered_map<GLuint, std::unique_ptr<Texture>>     textures;
@@ -413,7 +417,7 @@ extern Ctx* g;
 
 // --- VkGlDevice.cpp ---------------------------------------------------------------------------
 VkCommandBuffer Cmd();                     // the command buffer being recorded (begun if needed)
-void            Barrier();                 // full memory barrier if anything wrote since the last one
+void            Barrier(bool dispatch = false);  // full memory barrier if anything wrote since the last one (a dispatch between BeginOverlap and EndOverlap does not wait for those before it in there)
 void            MarkWritten();             // the next Barrier() is needed
 void            Flush(bool wait);          // submit what is recorded; wait for the GPU when asked
 Slice           RingAlloc(VkDeviceSize size, VkDeviceSize align);
@@ -421,7 +425,7 @@ void            DeferDelete(std::function<void()> fn);
 void            LogOnce(const std::string& what);
 void            BackbufferResize(uint32_t w, uint32_t h);
 FrameRes&       Frame();
-void            PresentFrame(int w, int h, bool queued);  // the window's size; queued: on the worker
+void            PresentFrame(int w, int h, bool queued, uint32_t logged);  // the window's size; queued: on the worker; the frame log's number
 
 // --- VkGlEntry.cpp: the GL calls' own thread (VkGlQueue.h) --------------------------------------
 void StartQueue();
@@ -441,11 +445,16 @@ void        TexStorage(Texture& t, GLenum target, GLsizei levels, GLenum interna
 void        TexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h,
                         GLsizei d, GLenum format, GLenum type, const void* data);
 void        GenerateMips(Texture& t);
-// Compressed pictures (BC1 to BC5, BC7): the blocks as they are, `size` bytes, one level.
+// Compressed pictures (BC1 to BC5, BC7): the blocks as they are, `size` bytes, one level. Several
+// layers of an array: each one's blocks after the last one's.
+struct BlockRegion {
+    uint32_t level = 0, layer = 0, layers = 1;
+    int32_t  x = 0, y = 0;
+    uint32_t w = 0, h = 0;
+};
 void        CompressedTexImage(Texture& t, GLenum target, GLint level, GLenum internalFormat, GLsizei w, GLsizei h,
                                GLsizei size, const void* data);
-void        CompressedTexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h,
-                                  GLsizei size, const void* data);
+void        CompressedTexSubImage(Texture& t, GLenum target, const BlockRegion& at, GLsizei size, const void* data);
 void        DestroyTexture(GLuint name);
 VkImageView View(Texture& t, VkImageViewType type, uint32_t baseLevel, uint32_t levelCount, uint32_t baseLayer,
                  uint32_t layerCount, VkFormat format = VK_FORMAT_UNDEFINED, VkImageAspectFlags aspect = 0);
@@ -477,6 +486,7 @@ void        AddPresentTime(double ms);    // SE_VK_PROFILE
 void        PrintCallStats();             // "## vk call ..." when SE_VK_PROFILE=1
 void        PrintProgramStatistics();     // "## vk shader stats ..." when SE_VK_SHADER_STATS=1
 void        MeasureProgram(GLuint name, Program& p);  // (SE_VK_SHADER_STATS) before a program goes
+void        PrintMemory();                // "## vk memory: ..." at the frame SE_VK_MEMORY names
 void        PrintDrawSections();          // "## vk draw ..." when SE_VK_PROFILE=1             // "## vk frame: ..."  // "## vk shaders: ..." (programs, cache hits, glslang and driver time)
 void        DestroyProgram(Program& p);
 void        SetUniform(Program& p, GLint location, int components, int count, const float* f, const GLint* i,
@@ -516,6 +526,8 @@ void        TraceFlush();                  // pending "N draws" line
 
 // --- conversions (VkGlResources.cpp) ------------------------------------------------------------
 uint16_t FloatToHalf(float f);
+// Bytes of client memory a picture of `rows` rows (all its layers) is read from, by how `packed` has its rows lie.
+size_t   ClientImageBytes(const State& packed, GLenum format, GLenum type, GLsizei w, size_t rows);
 float    HalfToFloat(uint16_t h);
 VkCompareOp CompareOp(GLenum f);
 

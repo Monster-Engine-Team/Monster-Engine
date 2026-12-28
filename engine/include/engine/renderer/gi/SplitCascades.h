@@ -40,6 +40,7 @@ struct SplitCascadesConfig {
     float PlaneShare = 0.25f;
     float NearShare  = 1.0f;   // ... or, on any surface, how far from it (of the same)
     int   Every      = 2;      // frames in which all of a probe's directions are traced: 1 or 2 (half of them a frame)
+    bool  RestShare  = true;   // a direction whose ray rests has the next cascade's light meanwhile
     int   Far        = 2;      // one in how many of those goes past the third cascade (1 or 2)
     int   Kept       = 32;     // frames of the first cascade's light kept (0: none)
     bool  Follow     = true;   // where a door or a lamp moves, the history changes by as much as the voxels' light did
@@ -97,6 +98,14 @@ class SplitCascades {
     uint32_t TurnTexture() const { return turned_ ? turn_ : 0; }
     uint32_t LastPlaces() const { return place_[1 - cur_]; }
 
+    // For the debug views (StageViews): each cascade's blocks as this frame's rays filled them and the first with its history
+    // (0: none yet), the GLSL to find a probe's or a pixel's block in them, and its uniforms (4 texture units from `unit` on).
+    uint32_t           Blocks(int cascade) const { return historyValid_ ? fours_[cascade] : 0; }
+    uint32_t           Kept() const { return kept_[cur_]; }
+    static std::string BlocksGlsl();
+    void               BindBlocks(ComputeShader& shader, int unit) const;
+    void               BindLast(ComputeShader& shader) const { Bind(shader, last_); }  // RaysGlsl's own, as the last frame had them
+
     SplitCascadesConfig&       Config() { return config_; }
     const SplitCascadesConfig& Config() const { return config_; }
     GpuMarks*                  Marks = nullptr;
@@ -107,6 +116,7 @@ class SplitCascades {
     void Begin(ComputeShader& shader, const Frame& in) const;
 
     SplitCascadesConfig            config_;
+    Frame                          last_;  // Execute's
     int                            across_ = 0, down_ = 0, rows_ = 0, cur_ = 0;
     bool                           historyValid_ = false, noted_ = false, turned_ = false;
     uint32_t                       listBuf_ = 0, kept_[2] = {0, 0}, place_[2] = {0, 0};

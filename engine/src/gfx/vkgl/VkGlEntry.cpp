@@ -2,6 +2,7 @@
 // top of the objects and state in VkGlCore.h. Functions the engine never calls resolve to a trap
 // that logs the name once, so a missing one shows up in the log instead of as a crash.
 #if SE_HAS_VULKAN
+#include "engine/renderer/GpuMarks.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -17,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "engine/perf/FrameLog.h"
 #include "VkGlCore.h"
 #include "VkGlQueue.h"
 #include "engine/Log.h"
@@ -158,6 +160,9 @@ GLuint UnitBinding(const State& s, GLenum pname) {
     }
 }
 
+// What GL_COMPRESSED_TEXTURE_FORMATS lists on a device that has them.
+constexpr GLint kBlockFormats[] = {GL_COMPRESSED_RGBA_BPTC_UNORM, GL_COMPRESSED_RG_RGTC2, GL_COMPRESSED_RED_RGTC1};
+
 // glGetIntegerv; false when the name is unknown.
 bool GetInts(const State& s, GLenum pname, GLint* v) {
     const VkPhysicalDeviceLimits&    l = g->props.limits;
@@ -181,6 +186,10 @@ bool GetInts(const State& s, GLenum pname, GLint* v) {
         case GL_MAX_SHADER_STORAGE_BLOCK_SIZE: v[0] = static_cast<GLint>(std::min<uint32_t>(l.maxStorageBufferRange, 0x7FFFFFFF)); return true;
         case GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT: v[0] = static_cast<GLint>(l.minUniformBufferOffsetAlignment); return true;
         case GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT: v[0] = static_cast<GLint>(l.minStorageBufferOffsetAlignment); return true;
+        case GL_NUM_COMPRESSED_TEXTURE_FORMATS: v[0] = g->blockTextures ? static_cast<GLint>(std::size(kBlockFormats)) : 0; return true;
+        case GL_COMPRESSED_TEXTURE_FORMATS:
+            if (g->blockTextures) std::copy(std::begin(kBlockFormats), std::end(kBlockFormats), v);
+            return true;
         case GL_MAX_DRAW_BUFFERS:
         case GL_MAX_COLOR_ATTACHMENTS: v[0] = kMaxDrawBuffers; return true;
         case GL_MAX_VERTEX_ATTRIBS: v[0] = kMaxAttribs; return true;
@@ -431,7 +440,9 @@ void APIENTRY X_glDrawArraysIndirect(GLenum mode, const void* indirect) {
 void APIENTRY X_glDrawElementsIndirect(GLenum mode, GLenum type, const void* indirect) {
     DrawElementsIndirect(mode, type, BoundBuffer(GL_DRAW_INDIRECT_BUFFER), reinterpret_cast<GLintptr>(indirect));
 }
-void APIENTRY X_glMemoryBarrier(GLbitfield) { MarkWritten(); }
+void APIENTRY X_glMemoryBarrier(GLbitfield) {
+    if (!g->overlap) MarkWritten();
+}
 
 // Textures.
 void APIENTRY X_glGenTextures(GLsizei n, GLuint* out) {
@@ -500,7 +511,15 @@ void APIENTRY X_glCompressedTexImage2D(GLenum target, GLint level, GLenum ifmt, 
 void APIENTRY X_glCompressedTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum,
                                           GLsizei size, const void* data) {
     if (g_pixelUnpackBuffer) LogOnce("compressed upload from a pixel unpack buffer");
-    if (Texture* t = BoundTexture(target)) CompressedTexSubImage(*t, target, level, x, y, w, h, size, data);
+    const BlockRegion at{static_cast<uint32_t>(level), 0, 1, x, y, static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
+    if (Texture* t = BoundTexture(target)) CompressedTexSubImage(*t, target, at, size, data);
+}
+void APIENTRY X_glCompressedTexSubImage3D(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d,
+                                          GLenum, GLsizei size, const void* data) {
+    if (g_pixelUnpackBuffer) LogOnce("compressed upload from a pixel unpack buffer");
+    const BlockRegion at{static_cast<uint32_t>(level), static_cast<uint32_t>(z), static_cast<uint32_t>(d), x, y,
+                         static_cast<uint32_t>(w),     static_cast<uint32_t>(h)};
+    if (Texture* t = BoundTexture(target)) CompressedTexSubImage(*t, target, at, size, data);
 }
 void APIENTRY X_glTexParameteri(GLenum target, GLenum pname, GLint v) { TexParam(target, pname, nullptr, &v); }
 void APIENTRY X_glTexParameterf(GLenum target, GLenum pname, GLfloat v) { TexParam(target, pname, &v, nullptr); }
@@ -1065,7 +1084,8 @@ const FnEntry kFunctions[] = {
     SE_VKGL_FN(glGenTextures), SE_VKGL_FN(glDeleteTextures), SE_VKGL_FN(glActiveTexture), SE_VKGL_FN(glBindTexture),
     SE_VKGL_FN(glBindSampler), SE_VKGL_FN(glTexImage2D), SE_VKGL_FN(glTexImage3D), SE_VKGL_FN(glTexStorage2D),
     SE_VKGL_FN(glTexStorage3D), SE_VKGL_FN(glTexSubImage2D), SE_VKGL_FN(glTexSubImage3D),
-    SE_VKGL_FN(glCompressedTexImage2D), SE_VKGL_FN(glCompressedTexSubImage2D), SE_VKGL_FN(glTexParameteri),
+    SE_VKGL_FN(glCompressedTexImage2D), SE_VKGL_FN(glCompressedTexSubImage2D), SE_VKGL_FN(glCompressedTexSubImage3D),
+    SE_VKGL_FN(glTexParameteri),
     SE_VKGL_FN(glTexParameterf), SE_VKGL_FN(glTexParameterfv), SE_VKGL_FN(glTexParameteriv), SE_VKGL_FN(glGenerateMipmap),
     SE_VKGL_FN(glGetTexLevelParameteriv), SE_VKGL_FN(glGetTexImage), SE_VKGL_FN(glCopyImageSubData),
     SE_VKGL_FN(glBindImageTexture),
@@ -1170,6 +1190,21 @@ void StartQueue() {
     g_queue.Start();
 }
 
+namespace {
+void SetOverlap(bool on) {
+    static const bool allowed = [] { const char* v = std::getenv("SE_VK_OVERLAP"); return !(v && v[0] == '0'); }();
+    g->overlap = on && allowed;
+    if (!g->overlap && g->overlapWritten) MarkWritten();
+}
+void AskOverlap(bool on) {
+    if (!g) return;
+    if (g_queue.On()) *static_cast<bool*>(g_queue.Push([](void* p) { SetOverlap(*static_cast<bool*>(p)); }, sizeof(bool))) = on;
+    else SetOverlap(on);
+}
+}  // namespace
+void BeginOverlap() { AskOverlap(true); }
+void EndOverlap() { AskOverlap(false); }
+
 void DrainQueue() {
     if (g_queue.On()) g_queue.Drain();
 }
@@ -1177,22 +1212,28 @@ void DrainQueue() {
 bool QueuePresent(int w, int h) {
     if (!g_queue.On()) return false;
     struct Size {
-        int w, h;
+        int      w, h;
+        uint32_t logged;
     };
     *static_cast<Size*>(g_queue.Push(
         [](void* p) {
             const Size s = *static_cast<Size*>(p);
-            PresentFrame(s.w, s.h, true);
+            PresentFrame(s.w, s.h, true, s.logged);
             g_presentsDone.fetch_add(1);
             g_presentsDone.notify_one();
         },
-        sizeof(Size))) = {w, h};
+        sizeof(Size))) = {w, h, perf::FrameLog::Get().Frame()};
     g_queue.Kick();
     ++g_presentsAsked;
     // One frame ahead of the worker at most: what is seen is no older than it has to be.
     const auto t0 = std::chrono::steady_clock::now();
     for (uint64_t done = g_presentsDone.load(); g_presentsAsked - done > 1; done = g_presentsDone.load()) g_presentsDone.wait(done);
-    g_frameWaitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const auto t1 = std::chrono::steady_clock::now();
+    g_frameWaitMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    perf::FrameLog::Get().Cpu("vk: wait for the frame before", perf::FrameLog::Nanoseconds(t0), perf::FrameLog::Nanoseconds(t1));
+    static double waited = 0.0, synced = 0.0;
+    if (se::JoinFile()) std::fprintf(se::JoinFile(), "M,%d,%.3f,%.3f\n", se::gJoinFrame.load(), g_frameWaitMs - waited, g_syncMs - synced);
+    waited = g_frameWaitMs, synced = g_syncMs;
     return true;
 }
 

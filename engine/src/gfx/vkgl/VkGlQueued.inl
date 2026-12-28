@@ -29,7 +29,9 @@ struct Synced<F> {
     static R APIENTRY Call(A... a) {
         const auto t0 = std::chrono::steady_clock::now();
         g_queue.Drain();
-        g_syncMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const auto t1 = std::chrono::steady_clock::now();
+        g_syncMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        if (t1 - t0 > std::chrono::microseconds(20)) perf::FrameLog::Get().Cpu("vk: wait for an answer", perf::FrameLog::Nanoseconds(t0), perf::FrameLog::Nanoseconds(t1));
         ++g_syncs[&Timed<F>::slot].second;
         struct Same {  // (it may have changed the state, as a deleted texture's bindings)
             ~Same() { g_made = g->st, g_facts.clear(); }
@@ -125,6 +127,16 @@ void APIENTRY Q_glTexImage3D(GLenum target, GLint level, GLint ifmt, GLsizei w, 
     g_facts.clear();
     if (data) Synced<&X_glTexImage3D>::Call(target, level, ifmt, w, h, d, border, format, type, data);
     else Queued<&X_glTexImage3D>::Call(target, level, ifmt, w, h, d, border, format, type, data);
+}
+
+void R_TexSubImage2D(const void* d, GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum k) {
+    RunTimed<&X_glTexSubImage2D>(t, l, x, y, w, h, f, k, d);
+}
+void APIENTRY Q_glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* data) {
+    if (!data || w <= 0 || h <= 0) return;
+    const size_t bytes = ClientImageBytes(g_made, format, type, w, static_cast<size_t>(h));
+    if (!PushWith<&R_TexSubImage2D>(data, bytes, target, level, x, y, w, h, format, type))
+        Synced<&X_glTexSubImage2D>::Call(target, level, x, y, w, h, format, type, data);
 }
 
 GLuint BoundOf(const State& s, GLenum target) {
@@ -268,6 +280,32 @@ void NotePacking(State& s, GLenum pname, GLint v) {
 }
 void NoteRect(GLint* r, GLint x, GLint y, GLsizei w, GLsizei h) { r[0] = x, r[1] = y, r[2] = w, r[3] = h; }
 
+// Names are given out on the calling thread (the worker never does), what they name made in its turn: a
+// name made or let go every frame (ImGui's vertex array) would wait for all that is queued each time.
+void APIENTRY MakeBuffer(GLuint name) { EnsureBuffer(name); }
+void APIENTRY MakeVertexArray(GLuint name) { g->vaos[name] = std::make_unique<VertexArray>(); }
+void APIENTRY Q_glGenBuffers(GLsizei n, GLuint* out) {
+    for (GLsizei i = 0; i < n; ++i) Queued<&MakeBuffer>::Call(out[i] = g->nextBuffer++);
+}
+void APIENTRY Q_glGenVertexArrays(GLsizei n, GLuint* out) {
+    for (GLsizei i = 0; i < n; ++i) Queued<&MakeVertexArray>::Call(out[i] = g->nextVao++);
+}
+void R_DeleteBuffers(const void* d, GLsizei n) { RunTimed<&X_glDeleteBuffers>(n, static_cast<const GLuint*>(d)); }
+void APIENTRY Q_glDeleteBuffers(GLsizei n, const GLuint* names) {
+    if (n <= 0 || !names) return;
+    if (!PushWith<&R_DeleteBuffers>(names, sizeof(GLuint) * static_cast<size_t>(n), n)) return Synced<&X_glDeleteBuffers>::Call(n, names);
+    for (GLsizei i = 0; i < n; ++i)
+        for (GLuint* bound : {&g_made.arrayBuffer, &g_made.genericUbo, &g_made.genericSsbo})
+            if (*bound == names[i]) *bound = 0;
+}
+void R_DeleteVertexArrays(const void* d, GLsizei n) { RunTimed<&X_glDeleteVertexArrays>(n, static_cast<const GLuint*>(d)); }
+void APIENTRY Q_glDeleteVertexArrays(GLsizei n, const GLuint* names) {
+    if (n <= 0 || !names) return;
+    if (!PushWith<&R_DeleteVertexArrays>(names, sizeof(GLuint) * static_cast<size_t>(n), n)) return Synced<&X_glDeleteVertexArrays>::Call(n, names);
+    for (GLsizei i = 0; i < n; ++i)
+        if (g_made.vao == names[i]) g_made.vao = 0;
+}
+
 struct QueuedEntry {
     const char* name;
     void*       call;
@@ -325,8 +363,10 @@ const QueuedEntry kQueued[] = {
     SE_UNIFORM(glUniform1iv, GLint, 1), SE_UNIFORM(glUniform2iv, GLint, 2), SE_UNIFORM(glUniform3iv, GLint, 3), SE_UNIFORM(glUniform4iv, GLint, 4),
     SE_UNIFORM(glUniform1fv, GLfloat, 1), SE_UNIFORM(glUniform2fv, GLfloat, 2), SE_UNIFORM(glUniform3fv, GLfloat, 3), SE_UNIFORM(glUniform4fv, GLfloat, 4),
     SE_OWN(glUniformMatrix3fv, QueuedMatrix<&X_glUniformMatrix3fv, 9>::Call), SE_OWN(glUniformMatrix4fv, QueuedMatrix<&X_glUniformMatrix4fv, 16>::Call),
+    SE_OWN(glGenBuffers, Q_glGenBuffers), SE_OWN(glDeleteBuffers, Q_glDeleteBuffers), SE_OWN(glGenVertexArrays, Q_glGenVertexArrays), SE_OWN(glDeleteVertexArrays, Q_glDeleteVertexArrays),
     SE_OWN(glBufferData, Q_glBufferData), SE_OWN(glBufferSubData, Q_glBufferSubData), SE_OWN(glDrawBuffers, Q_glDrawBuffers),
     SE_OWN(glClearBufferfv, Q_glClearBufferfv), SE_OWN(glTexImage2D, Q_glTexImage2D), SE_OWN(glTexImage3D, Q_glTexImage3D),
+    SE_OWN(glTexSubImage2D, Q_glTexSubImage2D),
     SE_OWN(glGetIntegerv, Q_glGetIntegerv), SE_OWN(glGetFloatv, Q_glGetFloatv), SE_OWN(glGetBooleanv, Q_glGetBooleanv), SE_OWN(glIsEnabled, Q_glIsEnabled),
     SE_OWN(glGetError, X_glGetError), SE_OWN(glPushDebugGroup, X_glPushDebugGroup), SE_OWN(glPopDebugGroup, X_glPopDebugGroup),
     SE_OWN(glGetUniformLocation, Q_glGetUniformLocation), SE_OWN(glLinkProgram, Q_glLinkProgram), SE_OWN(glDeleteProgram, Q_glDeleteProgram),

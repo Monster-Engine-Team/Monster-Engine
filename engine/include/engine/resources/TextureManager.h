@@ -4,16 +4,16 @@
 #include <string>
 #include <unordered_map>
 
-namespace se {
+#include "engine/renderer/Texture.h"
 
-class Texture;
+namespace se {
 
 class TextureManager {
    public:
     static void Init();
     static void Shutdown();
 
-    static std::shared_ptr<Texture> Load(const std::string& path);
+    static std::shared_ptr<Texture> Load(const std::string& path, TextureUse use = TextureUse::Colour);
     static std::shared_ptr<Texture> Get(const std::string& name);
     static bool Has(const std::string& name);
     static bool FileExists(const std::string& path);

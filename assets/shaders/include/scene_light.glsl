@@ -17,16 +17,7 @@ uniform float uShadowStrength;
 #include "cloud_shade.glsl"
 float sunShadowStrength() { return uShadowStrength > 0.0 ? uShadowStrength : 0.65; }
 
-// A surface whose normal changes within a pixel (a relief map seen from far, a rounded edge) has
-// highlights smaller than the pixel: they flicker and spark. The roughness is raised by how much
-// the normal turns across the pixel (Kaplanyan and Hill 2016, as Filament does it).
-float specularAntiAliasing(float perceptualRoughness, vec3 worldNormal) {
-    vec3  du = dFdx(worldNormal), dv = dFdy(worldNormal);
-    float variance = 0.25 * (dot(du, du) + dot(dv, dv));
-    float a  = perceptualRoughness * perceptualRoughness;
-    float a2 = clamp(a * a + min(2.0 * variance, 0.18), 0.0, 1.0);
-    return sqrt(sqrt(a2));
-}
+#include "specular_aa.glsl"
 
 // What a pixel may be: a number, not negative, no brighter than anything lit can be.
 vec3 safeRadiance(vec3 c) {
@@ -258,14 +249,16 @@ uniform mat4 uSsrPrevViewProj;                        // ... and in the last fra
 // the point found lies; `uv`, where on the screen. Strides grow with the way gone (2.5 cm at
 // first), each pixel starting a little further or nearer than the next (`grain`): the steps then
 // show as a fine grain, not as bands.
+const float kSsrFurthest = 14.0;  // m: what a ray meets further off is not trusted at all (screenReflection)
 bool ssrMarch(vec3 from, vec3 r, float grain, out float hit, out float gap, out vec2 uv) {
     hit = 0.0, gap = 0.0, uv = vec2(0.0);
-    float stride = 0.025, before = 0.0, t = 0.02 + stride * grain;
     int   traced = 0;
     // (The projection is linear: the point t along the ray is at c0 + cr t on the screen, two
     // products for the whole ray instead of one a step.)
     vec4 c0 = uSsrViewProj * vec4(from, 1.0), cr = uSsrViewProj * vec4(r, 0.0);
-    for (int i = 0; i < 48;) {
+    // (From about a pixel's width on, far off: shorter first steps read the same pixel over and over.)
+    float stride = max(0.025, c0.w * 0.001), before = 0.0, t = 0.02 + stride * grain;
+    for (int i = 0; i < 48 && before < kSsrFurthest;) {
         // The next four places the walk goes to if nothing turns it, their depths read together, as
         // Unreal's screen traces read theirs four at a time (SSRT_SAMPLE_BATCH_SIZE): the reads are
         // in flight at once, not each waiting for the last. Then each place in turn as before; a
@@ -374,7 +367,7 @@ vec4 screenReflection(vec3 worldPos, vec3 n, vec3 r, float perceptualRoughness) 
     // mirrors is: a chair's leg is sharp where it meets a waxed floor and soft higher up.
     float alpha = perceptualRoughness * perceptualRoughness;
     if (!ssrHistory(from + r * hit, uSsrSharp > 0.5 ? 0.0 : hit * alpha * 1.4, seen, trust)) return vec4(0.0);
-    trust *= (1.0 - smoothstep(0.25, 0.45, perceptualRoughness)) * (1.0 - smoothstep(8.0, 14.0, hit)) * (1.0 - smoothstep(0.15, 0.45, gap));
+    trust *= (1.0 - smoothstep(0.25, 0.45, perceptualRoughness)) * (1.0 - smoothstep(8.0, kSsrFurthest, hit)) * (1.0 - smoothstep(0.15, 0.45, gap));
     // A mirror's colour on the screen is what it shows the eye, not what it shows this ray:
     // chrome on a polished floor mirrored the floor mirroring the chrome, frame after frame, the
     // light of neither ever coming in, down to black. There the ray is followed one bounce
@@ -393,7 +386,7 @@ vec4 screenReflection(vec3 worldPos, vec3 n, vec3 r, float perceptualRoughness) 
         if (dot(r2, m) > 0.0 && ssrMarch(p + m * 0.015, r2, grain, hit2, gap2, uv2) && ssrHistory(p + m * 0.015 + r2 * hit2, 0.0, seen2, trust2)) {
             // ... but not another mirror's colour on the screen: that is the eye's view again.
             float other = clamp(textureLod(uSsrNormal, uv2, 0.0).w - 1.0, 0.0, 1.0);
-            there = mix(there, seen2, trust2 * (1.0 - smoothstep(8.0, 14.0, hit2)) * (1.0 - smoothstep(0.15, 0.45, gap2)) * (1.0 - other));
+            there = mix(there, seen2, trust2 * (1.0 - smoothstep(8.0, kSsrFurthest, hit2)) * (1.0 - smoothstep(0.15, 0.45, gap2)) * (1.0 - other));
         }
         // The metal's colour, whiter towards grazing (Schlick).
         vec3 f0 = textureLod(uSsrAlbedo, uv, 0.0).rgb;

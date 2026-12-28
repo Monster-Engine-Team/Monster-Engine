@@ -130,12 +130,15 @@ class ClusterRenderer {
     // A sphere around this frame's copies in list `b` (each pass leaves out a list none of whose
     // copies it can see).
     glm::vec4 ListSphere(int b) const;
+    // The clusters a list is given room for that has room for `had`: half as much again, so that it is not made anew for
+    // each mesh that comes, but not past what is drawn merged (kIndexRoom, kViewRoom) unless it needs that much.
+    static size_t ListRoom(size_t needed, size_t had, size_t limit);
     // Draws list `bucket` with `shader` (bound, its pass's uniforms set): the shadows' clusters or the camera's.
     void Draw(Shader& shader, int bucket, bool shadow);
     // What one shadow map can hold of the lists `merged` says yes to (one entry a list): culled on the
     // GPU cluster by cluster against `planes` (inside: dot(xyz, p) + w >= 0) and drawn by DrawView
     // with one command, where Draw takes one a list. CullView goes before the map's draws; -1 when
-    // it cannot (off, too many views this frame, a scene past kViewRoom clusters): Draw each list.
+    // it cannot (off, too many views this frame or for so large a scene: ViewsFor): Draw each list.
     void SetMerged(const std::vector<uint32_t>& merged);
     // viewProjection and size: the map's, for the triangles that touch none of its texels.
     // sun: for a map of the sun's, what stands surely out of it left out too. sunTiles: the cascade
@@ -200,7 +203,12 @@ class ClusterRenderer {
     // Clusters a list may have room for and still be drawn by indices made on the GPU (1.5 KB each).
     static constexpr size_t kIndexRoom = 49152;
     static constexpr int    kViews    = 48;     // shadow maps culled a frame
-    static constexpr size_t kViewRoom = 65536;  // clusters a shadow list may have room for and still be culled so
+    static constexpr size_t kViewRoom = 65536;  // clusters a shadow list may have room for and still be culled for all of them
+    // Past that, as many maps as these pairs hold (8 bytes each), the sun's four before any lamp's;
+    // fewer than those: none are culled so.
+    static constexpr size_t kViewPairs = size_t(8) << 20;
+    static constexpr int    kSunViews  = 4;
+    static int              ViewsFor(size_t room);  // maps culled a frame with a shadow list of `room` clusters
 
    private:
     struct GpuVertex {
@@ -338,6 +346,8 @@ class ClusterRenderer {
     uint32_t              mergedBuf_ = 0, viewCommands_ = 0, viewDraws_ = 0;
     std::vector<uint32_t> merged_;
     size_t                viewRoom_ = 0;
+    int                   viewCount_ = 0;  // how many of viewRoom_ there is room for
+    int                   sunViews_ = 0;  // of the sun, among views_
     int                   views_    = -1;  // culled this frame; -1: none may be (no Select yet, or too large a scene)
     std::shared_ptr<ComputeShader> cullView_;
     std::shared_ptr<ComputeShader> select_;

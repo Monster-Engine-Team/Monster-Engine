@@ -142,6 +142,7 @@ void GBufferPass::DestroyResources() {
     if (albedoTex_) { glDeleteTextures(1, &albedoTex_); albedoTex_ = 0; }
     if (emissiveTex_) { glDeleteTextures(1, &emissiveTex_); emissiveTex_ = 0; }
     if (movedTex_) { glDeleteTextures(1, &movedTex_); movedTex_ = 0; }
+    if (surfaceTex_) { glDeleteTextures(1, &surfaceTex_); surfaceTex_ = 0; }
     if (depthTex_) { glDeleteTextures(1, &depthTex_); depthTex_ = 0; }
     if (fbo_) { glDeleteFramebuffers(1, &fbo_); fbo_ = 0; }
 }
@@ -151,14 +152,31 @@ void GBufferPass::Bind() {
     glViewport(0, 0, width_, height_);
     
     // Need to set draw buffers each time we bind (state may have been changed by other FBOs)
-    GLenum attachments[5] = { 
+    SetDrawBuffers(false);
+}
+
+void GBufferPass::SetDrawBuffers(bool surface) {
+    const GLenum attachments[6] = {
         lean_ ? GLenum(GL_NONE) : GLenum(GL_COLOR_ATTACHMENT0),
-        GL_COLOR_ATTACHMENT1, 
+        GL_COLOR_ATTACHMENT1,
         GL_COLOR_ATTACHMENT2,
         lean_ ? GLenum(GL_NONE) : GLenum(GL_COLOR_ATTACHMENT3),
-        GL_COLOR_ATTACHMENT4
+        GL_COLOR_ATTACHMENT4,
+        GL_COLOR_ATTACHMENT5
     };
-    glDrawBuffers(5, attachments);
+    glDrawBuffers(surface ? 6 : 5, attachments);
+}
+
+void GBufferPass::SetKeepSurface(bool keep) {
+    if (keep && !surfaceTex_) {
+        glGenTextures(1, &surfaceTex_);
+        glBindTexture(GL_TEXTURE_2D, surfaceTex_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32UI, width_, height_, 0, GL_RGBA_INTEGER, GL_UNSIGNED_INT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT5, GL_TEXTURE_2D, surfaceTex_, 0);
+    }
+    SetDrawBuffers(keep);
 }
 
 void GBufferPass::Unbind() {

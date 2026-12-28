@@ -1,0 +1,26 @@
+// What each tile of the screen shows: its farthest depth (m along the view) and the pixel that has it, and the depth in its middle.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba32f, binding = 0) uniform writeonly image2D uTo;  // farthest, 0, middle, pixel (x + 4096 y)
+uniform sampler2D uDepth;
+uniform vec2      uDepthTerms;  // the projection's [2][2] and [3][2]
+uniform float     uFar;         // m: the sky's
+
+const int   kStride   = 4;  // pixels between the squares of two by two looked at
+const ivec2 kOrder[4] = ivec2[](ivec2(0, 1), ivec2(1, 1), ivec2(1, 0), ivec2(0, 0));  // of textureGather
+
+float metres(float depth) { return depth >= 1.0 ? uFar : min(uDepthTerms.y / (depth * 2.0 - 1.0 + uDepthTerms.x), uFar); }
+
+void main() {
+    ivec2 tiles = imageSize(uTo), tile = ivec2(gl_GlobalInvocationID.xy), size = textureSize(uDepth, 0);
+    if (any(greaterThanEqual(tile, tiles))) return;
+    ivec2 from = tile * size / tiles, to = (tile + 1) * size / tiles, at = from;
+    float far  = -1.0;
+    for (int y = from.y; y < to.y; y += kStride)
+        for (int x = from.x; x < to.x; x += kStride) {
+            vec4 d = textureGather(uDepth, vec2(x + 1, y + 1) / vec2(size));
+            for (int i = 0; i < 4; ++i)
+                if (d[i] > far) far = d[i], at = ivec2(x, y) + kOrder[i];
+        }
+    float middle = metres(texelFetch(uDepth, (from + to) / 2, 0).r);
+    imageStore(uTo, tile, vec4(metres(far), 0.0, middle, float(at.x + 4096 * at.y)));
+}

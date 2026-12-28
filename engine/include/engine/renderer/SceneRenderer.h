@@ -35,12 +35,18 @@
 namespace se {
 namespace gi {
 class FogGiVolume;
+class AirLight;
+class AirLightCheck;
+
+class ScreenLight;
 }
 
 // Forward declaration
 struct TextureMaterial;
+class RoughGlass;
 class ClusterRenderer;
 class AutoClusters;
+class SkinnedMesh;
 
 struct RenderStats {
     uint32_t DrawCalls        = 0;
@@ -138,13 +144,17 @@ class SceneRenderer {
                          const Vector3& emissiveColor = Vector3(0.0f), float emissiveFactor = 0.0f);
 
     // Submit skinned model for shadow casting only (uses raw VAO since SkinnedMesh doesn't use VertexArray)
-    void SubmitSkinnedForShadow(
-        uint32_t vaoId,
-        uint32_t indexCount,
-        const Matrix4& transform,
-        const std::vector<Matrix4>& boneMatrices,
-        bool hasBones,
-        int command = -1);
+    struct SkinnedSubmission {
+        const SkinnedMesh*          mesh       = nullptr;
+        float                       unit       = 1.0f;  // m: one unit of its bind pose
+        uint32_t                    vaoId      = 0;
+        uint32_t                    indexCount = 0;
+        Matrix4                     transform{1.0f};
+        const std::vector<Matrix4>* bones    = nullptr;  // never null once submitted; read until the frame ends
+        bool                        hasBones = false;
+        int                         command  = -1;  // AddFigure's
+    };
+    void SubmitSkinnedForShadow(const SkinnedSubmission& submission);
     // A character's mesh this frame, before it is drawn: a draw for each of its levels of detail
     // (`counts`: their indices), the first one's number returned. DrawFigure draws one (number + level),
     // or nothing where the character stands behind what the G-buffer holds (SE_FIGURE_OCCLUSION=0: always).
@@ -244,7 +254,9 @@ class SceneRenderer {
     // tell a lamp that turned from one that did not.
     static float LampTurn(const Vector3& a, const Vector3& b);
     // The same sorting for any spheres (xyz: the middle, w: the radius): the decals use it.
-    static bool ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data);
+    // With `cones` (one a sphere, from its middle: xyz the unit way it points, w the cosine of its half
+    // angle, -1 for all round), a cell that the cone does not reach goes without it.
+    static bool ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data, const std::vector<Vector4>* cones = nullptr);
     // The shadow maps, the picture's depth and the rest that what is drawn in colour reads: done by
     // EndScene, or here, earlier, by whoever draws something of its own before EndScene (after
     // everything that casts a shadow has been submitted).
@@ -635,6 +647,10 @@ class SceneRenderer {
     // next frame (0: as they are by default, or by SE_GI_VOXEL and SE_GI_VOXEL_RES).
     void  SetGiVoxels(float finest, int resolution) { giVoxelSize_ = finest, giVoxelRes_ = resolution; }
     float GiVoxelSize() const { return giVoxelSize_; }
+    // The finest size the scene asks for (m, 0: the default), under SE_GI_VOXEL and SetGiVoxels: 0.125 for rooms, whose windows and
+    // doors it has to tell apart; 0.25 for open country, where it reaches twice as far.
+    void  SetSceneGiVoxel(float finest) { giVoxelScene_ = finest; }
+    float SceneGiVoxel() const { return giVoxelScene_; }
     int   GiVoxelRes() const { return giVoxelRes_; }
     
     // Screen size management (needed for GBuffer and RC)
@@ -849,6 +865,8 @@ class SceneRenderer {
     bool     screenProbeGi_ = true, screenProbeReady_ = false, screenProbeGlow_ = true;
     float    historyPreExposure_ = 1.0f;  // the pre-exposure the history picture was drawn at
     std::unique_ptr<ScreenProbeGather>  screenProbes_;
+    std::unique_ptr<gi::ScreenLight>    screenLight_;  // SE_SCREEN_LIGHT=1: in place of the probes' two textures
+    bool RunScreenLight(const ScreenProbeGather::Inputs& from);
     // The post passes over hdrColorTexture_ into a framebuffer, set for a view of the probes (0: the picture).
     void RunPost(int giView, uint32_t framebuffer, int width, int height);
     std::unique_ptr<gi::VoxelLighting>  voxelLighting_;
@@ -861,8 +879,15 @@ class SceneRenderer {
     std::vector<LampPose> lampPoses_;
     int                   voxelLitSinceSwitch_ = 0;
     std::unique_ptr<gi::FogGiVolume>    fogGi_;
+    // The same by gi::AirLight, with SE_AIR_LIGHT=1; both, held to the truth, with SE_AIR_CHECK.
+    std::unique_ptr<gi::AirLight>       airLight_;
+    std::unique_ptr<gi::AirLightCheck>  airCheck_;
+    bool                                airLightReady_ = false;
+    void                                BeginAirLight(bool on, uint32_t sky, const glm::vec3& skyMipsScaleHistory);
+    void                                FinishAirLight(bool on);
+    void                                BindAirLight(const Shader& shader) const;
     bool                                fogGiOn_ = true, fogGiReady_ = false;
-    std::unique_ptr<class TemporalResolve> temporalResolve_, temporalResolveSpec_, taaResolve_, viewResolve_;
+    std::unique_ptr<class TemporalResolve> temporalResolve_, taaResolve_, viewResolve_;
     bool                                taaOn_    = false;
     uint32_t                            taaFrame_ = 0;
     Matrix4                             taaPlainProjection_{1.0f};  // this frame's projection without the jitter
@@ -871,6 +896,7 @@ class SceneRenderer {
     uint32_t                            probeGiSpecTexture_ = 0; // ... and as their light along the mirrored way
     uint32_t                            lightProfiles_ = 0;      // SetLightProfile: a 2D array texture, one layer each
     float                               giVoxelSize_ = 0.0f;  // 0: the default
+    float                               giVoxelScene_ = 0.0f;  // the scene's own (SetSceneGiVoxel)
     int                                 giVoxelRes_  = 0;
     std::unique_ptr<class BouncePass> bouncePass_;
     // Which way each still lamp is shut in (LampReach.h); off: SE_LAMP_REACH=0.
@@ -935,6 +961,13 @@ class SceneRenderer {
     bool PassesSun(const Submission& s) const;
     void        DrawSubmission(const Submission& submission);
     void        RenderGlassPass();
+    // SceneRendererGlass.cpp: the glass, with what is seen through it by RoughGlass where SE_GLASS=1.
+    void                        RenderGlass();
+    void                        RenderSeenThroughGlass();
+    void                        DrawGlassFacts(bool solidsOnly);
+    static bool                 Spreads(const Submission& s);
+    glm::ivec4                  PixelsOf(const Submission& s, glm::ivec2 size) const;
+    std::shared_ptr<RoughGlass> roughGlass_;
     std::vector<const Submission*> glassQueue_;
     // Open water (TextureMaterial::Shading water): drawn with the glass, then laid into the
     // G-buffer's depth so that the air, the occlusion and the lens see its surface, not the floor.
@@ -945,6 +978,16 @@ class SceneRenderer {
     static bool IsCutout(const Submission& s);
     // An impostor's card (TextureMaterial::kShadingImpostor): placed by the vertex shader.
     static bool IsImpostor(const Submission& s);
+    // Surfaces lit once a pixel (KeptSurfaces.cpp): a wood's triangles are smaller than a pixel, and shading each
+    // of them lit most pixels several times over. The G-buffer keeps such a surface whole (packed_surface.glsl), and one
+    // triangle over the screen lights them all, with the same model.frag. SE_KEEP_SURFACES=0: off.
+    bool CanKeepSurfaces() const;
+    bool KeepsSurface(const Submission& s) const;       // a batch's copies of a plain material
+    void DrawKeptSurfaces(const Frustum* view);         // into the G-buffer; view: what is off it is left out
+    void LightKeptSurfaces(const Submission& any);      // in the scene pass, its depth taken from the G-buffer
+    void DrawKeptLight(const Shader& shader);
+    static void BindSurfaceMaps(const Shader& shader, const TextureMaterial& look);  // surface_maps.glsl's maps
+    bool        keepSurfaces_ = false, lightingKept_ = false;
     // Whether a submission is laid into the depth before the scene pass shades it (SetCutoutDepthPrepass):
     // cut out, seen, not glass, not moved by the wind (foliage: left to the scene pass, as before
     // the G-buffer's shader swayed it too).
@@ -1083,14 +1126,8 @@ class SceneRenderer {
     bool SkinnedInView(const Matrix4& world) const;
 
    private:
-    struct SkinnedSubmission {
-        uint32_t                     vaoId = 0;
-        uint32_t                     indexCount = 0;
-        Matrix4                      transform{1.0f};
-        std::vector<Matrix4>         boneMatrices;
-        bool                         hasBones = false;
-        int                          command  = -1;  // AddFigure's
-    };
+    // The characters a lamp reaches, into one view of its map: `fov` radians wide, `size` texels.
+    void DrawLampFigures(const Matrix4& lightSpace, const Frustum& inView, const PointLightData& l, float fov, int size);
     std::vector<SkinnedSubmission> skinnedSubmissions_;
     std::vector<uint32_t>          figureCommands_;  // glDrawElementsIndirect's five numbers each
     std::vector<Vector4>           figureBoxes_;     // centre, half size, for each command
@@ -1239,6 +1276,7 @@ class SceneRenderer {
     // HDR Scene Framebuffer (for post-processing input)
     GLuint hdrFBO_ = 0;
     GLuint hdrColorTexture_ = 0;
+    int hdrWidth_ = 0, hdrHeight_ = 0;  // as it was made
     GLuint hdrDepthRBO_ = 0;
     void InitHDRFramebuffer();
     void DestroyHDRFramebuffer();

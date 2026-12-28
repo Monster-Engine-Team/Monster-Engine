@@ -11,6 +11,7 @@ namespace se::bake {
 
 using glm::dvec2;
 using glm::dvec3;
+using glm::ivec2;
 
 namespace {
 
@@ -29,6 +30,11 @@ Corners CornersOf(const Scene& scene, uint32_t mesh, uint32_t triangle) {
     const dvec3 n = glm::cross(c.p[1] - c.p[0], c.p[2] - c.p[0]);
     c.face        = glm::length(n) > 0.0 ? glm::normalize(n) : c.n[0];
     return c;
+}
+
+Place RawPlaceOn(const Corners& c, const SurfacePoint& point) {
+    const double u = point.u, v = point.v, w = 1.0 - u - v;
+    return {vec3(w * c.p[0] + u * c.p[1] + v * c.p[2]), vec3(glm::normalize(w * c.n[0] + u * c.n[1] + v * c.n[2])), vec3(c.face)};
 }
 
 void Frame(const dvec3& n, dvec3& x, dvec3& y) {
@@ -204,6 +210,95 @@ std::vector<SurfacePoint> Spread(const std::vector<Shape>& shapes, int x, int y,
     return points;
 }
 
+// Whether something stands on a flat surface between `low` and `high`, or hangs low over it: as high as
+// Raised looks and as far to the side as Clear does.
+bool Stands(const Bvh& bvh, const Corners& own, const dvec3& low, const dvec3& high, float texelsPerMetre) {
+    const Offsets off    = OffsetsAt(vec3(glm::max(glm::abs(low), glm::abs(high))));
+    const double  over   = 2.0 * 0.1 / texelsPerMetre + off.lift, side = 1.5 * off.clear;
+    const auto    height = [&](const dvec3& p) { return glm::dot(p - own.p[0], own.face); };
+    const auto    near   = [&](const vec3* c) {
+        const double a = height(c[0]), b = height(c[1]), d = height(c[2]);
+        return std::max({a, b, d}) > 0.5 * off.lift && std::min({a, b, d}) <= over + side;
+    };
+    return bvh.Any(glm::min(low, low + over * own.face) - side, glm::max(high, high + over * own.face) + side, near);
+}
+
+Shape ShapeOf(const Unwrap& unwrap, uint32_t mesh, uint32_t triangle) {
+    Shape s{.mesh = mesh, .triangle = triangle};
+    for (int k = 0; k < 3; ++k) s.p[k] = dvec2(unwrap.meshes[mesh].uv[unwrap.meshes[mesh].index[triangle * 3 + k]]) * dvec2(unwrap.width, unwrap.height);
+    const dvec2 a = s.p[1] - s.p[0], b = s.p[2] - s.p[0];
+    s.twice = a.x * b.y - a.y * b.x;
+    return s;
+}
+
+// Finds the texels that each triangle is in.
+struct Raster {
+    const Scene&                         scene;
+    const Unwrap&                        unwrap;
+    const Bvh&                           bvh;
+    const std::vector<std::vector<int>>& charts;
+    float                                reach;
+    bool                                 nearOnly;
+
+    static constexpr int kTile = 16;  // texels across
+
+    // Whether nothing stands on the triangle's plane from texel `low` to before `high`, nor on what those read.
+    bool Bare(const Shape& s, const ivec2& low, const ivec2& high) const {
+        const Corners own = CornersOf(scene, s.mesh, s.triangle);
+        if (s.twice == 0.0 || (scene.meshes[s.mesh].smooth && std::ranges::any_of(own.n, [&](const dvec3& n) { return glm::dot(n, own.face) < 1.0 - 1e-9; }))) return false;
+        dvec3 from(1e300), to(-1e300);
+        for (int k = 0; k < 4; ++k) {
+            double u, v;
+            s.Weights(dvec2(k & 1 ? high.x + reach : low.x - reach, k & 2 ? high.y + reach : low.y - reach), u, v);
+            const dvec3 at = (1.0 - u - v) * own.p[0] + u * own.p[1] + v * own.p[2];
+            from = glm::min(from, at), to = glm::max(to, at);
+        }
+        return !Stands(bvh, own, from, to, unwrap.Density(s.mesh));
+    }
+
+    void Tile(const Shape& s, const ivec2& low, const ivec2& high, std::vector<Entry>& entries, std::vector<int>& owner) const {
+        if (nearOnly && Bare(s, low, high)) return;
+        const vec2 p[3] = {vec2(s.p[0]), vec2(s.p[1]), vec2(s.p[2])};
+        for (int y = low.y; y < high.y; ++y)
+            for (int x = low.x; x < high.x; ++x) {
+                const vec2     middle(x + 0.5f, y + 0.5f);
+                const uint32_t at = static_cast<uint32_t>(y * unwrap.width + x);
+                if (!Meets(middle, reach, p[0], p[1], p[2])) continue;
+                owner[at] = charts[s.mesh][s.triangle];
+                if (s.twice == 0.0 || !Meets(middle, 0.5f, p[0], p[1], p[2])) continue;
+                if (!nearOnly || !Bare(s, {x, y}, {x + 1, y + 1})) entries.push_back({at, s.mesh, s.triangle});
+            }
+    }
+
+    // By texel, and those of a texel in the order of the triangles. `owner`: the chart that reads each texel.
+    std::vector<Entry> Entries(std::vector<int>& owner) const {
+        const ivec2                     size(unwrap.width, unwrap.height);
+        std::vector<std::vector<Shape>> shapes(static_cast<size_t>((size.y + kTile - 1) / kTile));  // by rows of tiles
+        const auto                      box = [&](const Shape& s) {
+            const vec2 a = vec2(s.p[0]), b = vec2(s.p[1]), c = vec2(s.p[2]);
+            return std::pair(glm::max(ivec2(glm::min(a, glm::min(b, c)) - reach), 0), glm::min(ivec2(glm::max(a, glm::max(b, c)) + reach) + 1, size));
+        };
+        for (uint32_t m = 0; m < unwrap.meshes.size(); ++m)
+            for (uint32_t t = 0; t < charts[m].size() && !unwrap.meshes[m].byVertex; ++t) {
+                const Shape s = ShapeOf(unwrap, m, t);
+                const auto [low, high] = box(s);
+                for (int row = low.y / kTile; row * kTile < high.y; ++row) shapes[row].push_back(s);
+            }
+        std::vector<std::vector<Entry>> found(shapes.size());
+        Parallel(shapes.size(), [&](size_t row) {
+            const int top = static_cast<int>(row) * kTile;
+            for (const Shape& s : shapes[row]) {
+                const auto [low, high] = box(s);
+                for (int x = low.x / kTile * kTile; x < high.x; x += kTile) Tile(s, glm::max(low, ivec2(x, top)), glm::min(high, ivec2(x, top) + kTile), found[row], owner);
+            }
+            std::stable_sort(found[row].begin(), found[row].end(), [](const Entry& a, const Entry& b) { return a.texel < b.texel; });
+        }, 1);
+        std::vector<Entry> all;
+        for (const auto& some : found) all.insert(all.end(), some.begin(), some.end());
+        return all;
+    }
+};
+
 // The points of a texel where nothing but its own flat surface is near: none has to move, they all see
 // each other, and what one of them is inside of they all are, so three are asked: no points when inside.
 // Nothing: ask about each by itself.
@@ -211,26 +306,22 @@ std::optional<std::vector<Place>> PlaceAlike(const Scene& scene, const Bvh& bvh,
     if (points.empty()) return {};
     std::vector<Place> places;
     const Corners      own = CornersOf(scene, points[0].mesh, points[0].triangle);
+    const auto         cornersOf = [&](const SurfacePoint& p) { return p.mesh == points[0].mesh && p.triangle == points[0].triangle ? own : CornersOf(scene, p.mesh, p.triangle); };
     dvec3              low(1e300), high(-1e300);
+    places.reserve(points.size());
     for (const SurfacePoint& p : points) {
-        places.push_back(RawPlace(scene, p));
+        places.push_back(RawPlaceOn(cornersOf(p), p));
         low = glm::min(low, dvec3(places.back().at)), high = glm::max(high, dvec3(places.back().at));
     }
-    const vec3    furthest = vec3(glm::max(glm::abs(low), glm::abs(high)));
-    const Offsets off      = OffsetsAt(furthest);
-    const double  over = 2.0 * 0.1 / texelsPerMetre + off.lift, side = 1.5 * off.clear;  // as high as Raised looks, as far as Clear does
+    const Offsets off    = OffsetsAt(vec3(glm::max(glm::abs(low), glm::abs(high))));
     const auto    height = [&](const dvec3& p) { return glm::dot(p - own.p[0], own.face); };
     for (const Shape& s : shapes) {
         const Corners c = CornersOf(scene, s.mesh, s.triangle);
         if (scene.meshes[s.mesh].smooth || glm::dot(c.face, own.face) < 1.0 - 1e-9 || std::ranges::any_of(c.p, [&](const dvec3& p) { return std::abs(height(p)) > 0.5 * off.lift; })) return {};
     }
-    const auto near = [&](const vec3* c) {
-        const double a = height(c[0]), b = height(c[1]), d = height(c[2]);
-        return std::max({a, b, d}) > 0.5 * off.lift && std::min({a, b, d}) <= over + side;
-    };
-    if (bvh.Any(glm::min(low, low + over * own.face) - side, glm::max(high, high + over * own.face) + side, near)) return {};
+    if (Stands(bvh, own, low, high, texelsPerMetre)) return {};
     for (size_t i = 0; i < points.size(); ++i) {
-        const Corners c    = points[i].mesh == points[0].mesh && points[i].triangle == points[0].triangle ? own : CornersOf(scene, points[i].mesh, points[i].triangle);
+        const Corners c    = cornersOf(points[i]);
         const double  u = points[i].u, v = points[i].v;
         places[i].at = vec3((1.0 - u - v) * c.p[0] + u * c.p[1] + v * c.p[2] + OffsetsAt(places[i].at).lift * c.face);
     }
@@ -250,9 +341,7 @@ Offsets OffsetsAt(const glm::vec3& at) {
 }
 
 Place RawPlace(const Scene& scene, const SurfacePoint& point) {
-    const Corners c = CornersOf(scene, point.mesh, point.triangle);
-    const double  u = point.u, v = point.v, w = 1.0 - u - v;
-    return {vec3(w * c.p[0] + u * c.p[1] + v * c.p[2]), vec3(glm::normalize(w * c.n[0] + u * c.n[1] + v * c.n[2])), vec3(c.face)};
+    return RawPlaceOn(CornersOf(scene, point.mesh, point.triangle), point);
 }
 
 bool PlaceAt(const Scene& scene, const Bvh& bvh, const SurfacePoint& point, const PlacementAsk& ask, Place& place) {
@@ -297,32 +386,9 @@ bool Apart(const Bvh& bvh, const dvec3& a, const dvec3& b) {
 
 Placement PlaceTexels(const Scene& scene, const Unwrap& unwrap, const Bvh& bvh, Filter filter, const PlacementAsk& ask) {
     Placement          out;
-    const auto         charts = ChartsOf(unwrap);
-    std::vector<Entry> entries;
+    const auto charts = ChartsOf(unwrap);
     out.owner.assign(static_cast<size_t>(unwrap.width) * unwrap.height, -1);
-    const auto shape = [&](uint32_t mesh, uint32_t triangle) {
-        Shape s{.mesh = mesh, .triangle = triangle};
-        for (int k = 0; k < 3; ++k) s.p[k] = dvec2(unwrap.meshes[mesh].uv[unwrap.meshes[mesh].index[triangle * 3 + k]]) * dvec2(unwrap.width, unwrap.height);
-        const dvec2 a = s.p[1] - s.p[0], b = s.p[2] - s.p[0];
-        s.twice = a.x * b.y - a.y * b.x;
-        return s;
-    };
-    const float reach = Reach(filter);
-    for (uint32_t m = 0; m < unwrap.meshes.size(); ++m)
-        for (uint32_t t = 0; t < charts[m].size() && !unwrap.meshes[m].byVertex; ++t) {
-            const Shape s = shape(m, t);
-            const vec2  p[3] = {vec2(s.p[0]), vec2(s.p[1]), vec2(s.p[2])};
-            const vec2  low = glm::min(p[0], glm::min(p[1], p[2])) - reach, high = glm::max(p[0], glm::max(p[1], p[2])) + reach;
-            for (int y = std::max(0, static_cast<int>(low.y)); y <= std::min(unwrap.height - 1, static_cast<int>(high.y)); ++y)
-                for (int x = std::max(0, static_cast<int>(low.x)); x <= std::min(unwrap.width - 1, static_cast<int>(high.x)); ++x) {
-                    const vec2     middle(x + 0.5f, y + 0.5f);
-                    const uint32_t at = static_cast<uint32_t>(y * unwrap.width + x);
-                    if (!Meets(middle, reach, p[0], p[1], p[2])) continue;
-                    out.owner[at] = charts[m][t];
-                    if (s.twice != 0.0 && Meets(middle, 0.5f, p[0], p[1], p[2])) entries.push_back({at, m, t});
-                }
-        }
-    std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.texel < b.texel; });
+    const std::vector<Entry> entries = Raster{scene, unwrap, bvh, charts, Reach(filter), ask.nearOnly}.Entries(out.owner);
     std::vector<size_t> first;
     for (size_t i = 0; i < entries.size(); ++i)
         if (!i || entries[i].texel != entries[i - 1].texel) first.push_back(i);
@@ -341,7 +407,7 @@ Placement PlaceTexels(const Scene& scene, const Unwrap& unwrap, const Bvh& bvh, 
     std::vector<std::vector<Piece>> together(std::min(out.touched, kTogether));
     const auto                      place = [&](size_t i, std::vector<Piece>& pieces) {
         std::vector<Shape> shapes;
-        for (size_t e = first[i]; e < first[i + 1]; ++e) shapes.push_back(shape(entries[e].mesh, entries[e].triangle));
+        for (size_t e = first[i]; e < first[i + 1]; ++e) shapes.push_back(ShapeOf(unwrap, entries[e].mesh, entries[e].triangle));
         const int x = static_cast<int>(entries[first[i]].texel) % unwrap.width, y = static_cast<int>(entries[first[i]].texel) / unwrap.width;
         const std::vector<SurfacePoint>   points = Spread(shapes, x, y, ask.points);
         std::optional<std::vector<Place>> alike;

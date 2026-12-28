@@ -169,6 +169,7 @@ struct TraceStep {
     uint take, plain;  // `take`: what may come straight to the place, the kTake below together
     uint bounces;  // the most a path takes
     uint recall;   // paths end where `known` has the light
+    uint apart;    // over 0: the batches of a range are one run, each this many paths after the one before it
 };
 
 struct ShareStep {

@@ -1,5 +1,6 @@
 #ifndef DECALS_GLSL
 #define DECALS_GLSL
+#include "fragment_place.glsl"
 // =============================================================================
 // Marks laid over what stands still (SceneRenderer::SetDecals): a bullet's hole,
 // a stain, a tyre's skid, spilt blood, the soot of a blast. Each is a flat box in the world; a surface inside it
@@ -38,7 +39,7 @@ void applyDecals(vec3 worldPos, vec3 n, inout vec3 baseColor, inout float roughn
     int count = min(uDecalCount, MAX_DECALS), first = -1;
     if (uDecalCells == 1) {
         // The cell this pixel is in (the slices from 0.1 m to 100 m, each as much deeper as the last).
-        float ahead = 1.0 / gl_FragCoord.w;
+        float ahead = SE_AHEAD;
         ivec3 cell  = ivec3(clamp(gl_FragCoord.xy / uDecalScreen * vec2(16.0, 9.0), vec2(0.0), vec2(15.0, 8.0)),
                             clamp(log(max(ahead, 1e-3) / 0.1) * (16.0 / log(1000.0)), 0.0, 15.0));
         int   at    = 2 * (cell.x + 16 * (cell.y + 9 * cell.z));

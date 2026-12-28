@@ -4,7 +4,9 @@
 #include <memory>
 
 #include "engine/Shader.h"
+#include "engine/renderer/LocalExposure.h"
 #include "engine/renderer/PostProcessPass.h"
+#include "engine/renderer/ToeShoulderCurve.h"
 
 namespace se {
 
@@ -16,7 +18,11 @@ enum class TonemapOperator {
     AgX,
     Uchimura,    // Gran Turismo Sport's curve: straight through the mid tones
     PbrNeutral,  // Khronos PBR Neutral: hue kept, only the highlights compressed (made for products on a grey ground: it takes 0.04 off the shade)
-    Film         // the Academy's rendering with Unreal's stock: a photograph's
+    Film,        // the Academy's rendering with Unreal's stock: a photograph's
+    AcesPublic,    // the Academy's film look in Stephen Hill's published fit (include/display_curves.glsl, as the three below)
+    ToeShoulder,   // Hable 2017: a toe, a straight line and a shoulder, each with its control
+    GranTurismo7,  // Polyphony Digital, SIGGRAPH 2025: hue mostly kept
+    Retina         // a photoreceptor's response, hue held in OKLab
 };
 
 class TonemappingPass : public PostProcessPass {
@@ -44,6 +50,8 @@ public:
     void SetOutputSrgb(bool on) { outputSrgb_ = on; }
     TonemapOperator GetOperator() const { return tonemapOp_; }
     void SetOperator(TonemapOperator op) { tonemapOp_ = op; }
+    // The controls of the operator ToeShoulder.
+    ToeShoulderCurve& FilmShape() { return filmShape_; }
 
     // Exposure that follows the picture, as an eye does: the scene's mean luminance (eased over
     // time: faster going into the light than into the dark) is brought to `key`, the exposure
@@ -88,6 +96,8 @@ private:
     float gamma_ = 1.161f;
     bool  outputSrgb_ = false;
     TonemapOperator tonemapOp_ = TonemapOperator::ACES;
+    ToeShoulderCurve filmShape_;
+    LocalExposure regions_;  // SE_LOCAL_EXPOSURE=1
 
     bool  autoExposure_ = false;
     float key_ = 0.18f, minExposure_ = 0.5f, maxExposure_ = 3.0f;

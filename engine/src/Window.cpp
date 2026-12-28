@@ -270,9 +270,9 @@ void Window::Init() {
         window_handle_ =
             glfwCreateWindow(spec_.Width, spec_.Height, spec_.Title.c_str(), nullptr, nullptr);
 
-        int          width, height;
-        GLFWmonitor* primary_monitor = glfwGetPrimaryMonitor();
-        glfwGetMonitorWorkarea(primary_monitor, nullptr, nullptr, &width, &height);
+        // None where nobody is signed in at a screen (a run over ssh).
+        int width = 1920, height = 1080;
+        if (GLFWmonitor* primary_monitor = glfwGetPrimaryMonitor()) glfwGetMonitorWorkarea(primary_monitor, nullptr, nullptr, &width, &height);
 
         // to open in the center of screen
         glfwSetWindowPos(window_handle_, width / 2 - spec_.Width / 2,

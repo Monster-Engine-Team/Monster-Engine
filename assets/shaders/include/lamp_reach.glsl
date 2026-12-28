@@ -53,4 +53,24 @@ bool lampReachLit(sampler2DArray reach, float layer, vec3 to, vec3 face) {
     return true;
 }
 
+// How much of the point `to` (from the lamp), on a surface facing `face`, the lamp sees by the four
+// directions round its own alone, with no ray: a shadow's edge as wide as a direction (4 cm, 5 m off).
+// Below 0 at the square's rim: not known.
+float lampReachSoft(sampler2DArray reach, float layer, vec3 to, vec3 face) {
+    float r = length(to);
+    vec2  p = lampReachUv(to / max(r, 1e-6)) * float(LAMP_REACH_SIZE);
+    if (min(p.x, p.y) < 0.5 || max(p.x, p.y) > float(LAMP_REACH_SIZE) - 0.5) return -1.0;
+    ivec2 at   = ivec2(floor(p - 0.5));
+    vec2  part = p - 0.5 - vec2(at);
+    float away = dot(to, face), seen = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 side  = ivec2(i & 1, i >> 1);
+        float along = dot(lampReachDirection((vec2(at + side) + 0.5) / float(LAMP_REACH_SIZE)), face);
+        float plane = along * away > 0.0 ? min(away / along, r * 1.02) : r;
+        vec2  share = mix(1.0 - part, part, vec2(side));
+        if (texelFetch(reach, ivec3(at + side, int(layer + 0.5)), 0).r > plane * 0.995 - 0.02) seen += share.x * share.y;
+    }
+    return seen;
+}
+
 #endif

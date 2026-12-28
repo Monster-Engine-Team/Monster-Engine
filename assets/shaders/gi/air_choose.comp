@@ -1,0 +1,33 @@
+// Chooses the points to trace: first those asked for that have no light yet, then the others in turn, so that the
+// budget holds; those with little light gathered, and those near a lamp that changed, more often.
+layout(local_size_x = 64) in;
+#include "air_probes.glsl"
+#include "air_jobs.glsl"
+
+uniform int uAirVisits;
+
+const float kOftener = 4.0;    // times more turns where a lamp changed
+const float kStale   = 120.0;  // frames without a trace after which a record is no history: no less than four turns
+
+void main() {
+    int at = int(gl_GlobalInvocationID.x), side = uAirAcross;
+    if (at >= uAirGrids * side * side * side || airProbes[at].state.y != uint(uAirFrame)) return;
+    int   grid   = at / (side * side * side);
+    ivec3 rest   = ivec3(at, at / side, at / (side * side)) % side;
+    ivec3 lowest = airLowest(grid);
+    ivec3 point  = lowest + (((rest - lowest) % side) + side) % side;
+    uvec4 state  = airProbes[at].state;
+    float room   = max(float(uAirBudget) - float(lastFresh), 0.25 * float(uAirBudget));
+    float period = max(float(lastAsked) / room, 1.0);
+    bool  fresh  = state.x != airName(point) || float(uint(uAirFrame) - state.w) > max(kStale, 4.0 * period);
+    atomicAdd(asked, 1u);
+    if (fresh) atomicAdd(unlit, 1u);
+    float kept   = changedKept(airPlace(grid, point), float(uAirVisits));
+    float visits = min(float(state.z >> 24u), kept);
+    if (kept < float(uAirVisits)) period /= kOftener;
+    period *= clamp(2.0 * visits / float(uAirVisits), 0.25, 1.0);
+    int turns = max(int(ceil(period)), 1);
+    if (!fresh && (uint(at) * 2654435769u >> 8u) % uint(turns) != uint(uAirFrame) % uint(turns)) return;
+    uint slot = atomicAdd(listed, 1u);
+    if (slot < uint(2 * uAirBudget)) jobs[slot] = uint(at) | (fresh ? 1u << 31u : 0u);
+}

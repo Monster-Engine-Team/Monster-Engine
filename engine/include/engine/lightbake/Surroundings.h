@@ -53,6 +53,7 @@ struct PictureSettings {
     int      width = 128, height = 64;
     uint32_t paths   = 256;  // a pixel
     uint32_t bounces = 32;
+    bool     clean   = false;  // the light's noise taken out (CleanLight): a room lit through a window by few paths is mostly noise
 };
 // One picture a point: radiance, the pixels laid out as PanoramaDirection (SkyLight.h) says. It shows all
 // the light, the sun's and the lamps' too, but neither of these themselves.
