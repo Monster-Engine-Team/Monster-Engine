@@ -10,6 +10,7 @@
 
 #include "ProjectList.h"
 #include "Templates.h"
+#include "Update.h"
 #include "engine/Layer.h"
 #include "engine/core/Project.h"
 #include "engine/renderer/Texture.h"
@@ -37,6 +38,8 @@ class HubLayer : public se::Layer {
     void Reload();
     void Header();
     void Projects();
+    void UpdateMenu();
+    void UpdateNotice();
     void ProjectRow(size_t index);
     void NewProject();
     void TemplateCard(size_t index);
@@ -46,6 +49,7 @@ class HubLayer : public se::Layer {
     void OpenFolder();
     void Locate(const std::filesystem::path& lost);
     void Create();
+    void KeepUpdating();
 
     ProjectList                               list_;
     std::vector<Row>                          rows_;
@@ -60,6 +64,11 @@ class HubLayer : public se::Layer {
     bool        new_ = false, showGuide_ = false;
     size_t      template_ = 0;
     std::string name_     = "MyGame", location_;
+
+    Updater                  updater_;
+    bool                     asked_ = false, later_ = false;  // for a release; put off
+    std::vector<std::string> editors_;                        // the update waits for
+    double                   look_ = 0;                       // for them again
 
     std::function<void()> next_;  // run between frames: dialogs wait there
 };

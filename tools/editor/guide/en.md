@@ -231,6 +231,7 @@ The editor does not have to be open: the client can open a project, or make a ne
 
 # What is new
 
+| Updates | The hub tells when there is a newer Monster Engine, and installs it. Page *Update the engine*. |
 | Animation graphs | Animations that follow the game's values, made in the **Animation** panel. Page *Animate a character*. |
 | Pictures of the files | Models, textures, materials and sounds show in the **Content Browser**, and play in the **Inspector**. Page *Edit a scene*. |
 | The game's camera | Place it from the **Viewport**, and look through it. Page *Edit a scene*. |
@@ -239,6 +240,21 @@ The editor does not have to be open: the client can open a project, or make a ne
 | Build the game | A folder with the game, for a computer without the engine. Page *Build the game*. |
 | Panels outside | A panel goes to a second monitor, and layouts have names. Page *Your first project*. |
 | MCP server | An MCP client works in the editor, on animation graphs too. Page *MCP server*. |
+
+# Update the engine
+
+When there is a newer version, the hub shows it above your projects, with what changed.
+
+1. Press *Update*. The hub downloads the installer and checks that it is the published one.
+2. Save your work and close the editor, if it is open: the update waits for it.
+3. The hub closes, the new version is installed, and the hub opens again.
+
+- *Later* hides it until you open the hub again.
+- The **...** button, beside *New project*, turns off *Look for updates at start*.
+- An MCP client loses its connection: restart it after the update.
+- Your projects stay as they are. The game's code compiles again when you open them.
+
+> Only an engine put there by the installer updates this way, not one built from the repository.
 
 # Learn more
 

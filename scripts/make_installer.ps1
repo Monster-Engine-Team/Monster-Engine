@@ -1,5 +1,6 @@
 # Makes build\installer\MonsterEngine-<version>-Setup.exe: the hub, the editor and what game code
-# needs of the engine, for a computer without this repository.
+# needs of the engine, for a computer without this repository. Beside it goes its SHA-256: a release
+# needs both files, or the hubs do not offer it (docs\Editor.md, "Publish a version").
 #   powershell -ExecutionPolicy Bypass -File scripts\make_installer.ps1          the engine is built
 #   powershell -ExecutionPolicy Bypass -File scripts\make_installer.ps1 -Build   builds it first
 # Needs Inno Setup 6.5 or newer (https://jrsoftware.org/isdl.php).
@@ -17,6 +18,17 @@ $iscc = @("$env:LOCALAPPDATA\Programs", $env:ProgramFiles, ${env:ProgramFiles(x8
     ForEach-Object { Join-Path $_.FullName 'ISCC.exe' } | Where-Object { Test-Path -LiteralPath $_ } |
     Select-Object -First 1
 if (-not $iscc) { throw 'Inno Setup was not found. Install it from https://jrsoftware.org/isdl.php' }
+
+# A hub only updates to a higher number, so a version that is out is never made again.
+$version = [IO.File]::ReadAllText("$root\ENGINE_VERSION").Trim()
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $released = @(Invoke-RestMethod -TimeoutSec 15 -Uri 'https://api.github.com/repos/Monster-Engine-Team/Monster-Engine/releases?per_page=100' | ForEach-Object { $_.tag_name })
+} catch {
+    $released = @()
+    Write-Warning "Cannot tell if $version was already released: $($_.Exception.Message)"
+}
+if ($released -contains "v$version" -or $released -contains $version) { throw "Version $version was already released. Write a higher one in ENGINE_VERSION." }
 
 if ($Build) {
     cmake -S $root -B $dll -G 'Visual Studio 17 2022' -A x64 -T 'v143,version=14.44' -DSE_ENGINE_SHARED=ON
@@ -103,8 +115,9 @@ foreach ($folder in @(Get-ChildItem "$root\engine\third_party" -Directory) + @(G
     }
 }
 
-$version = [IO.File]::ReadAllText("$root\ENGINE_VERSION").Trim()
 & $iscc /Qp "/DVersion=$version" "/DFiles=$stage" "/DOut=$out" "$PSScriptRoot\installer\MonsterEngine.iss"
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup could not make the installer: see above.' }
 $setup = Get-Item "$out\MonsterEngine-$version-Setup.exe"
+$hash  = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash.ToLower()
+[IO.File]::WriteAllText("$($setup.FullName).sha256", "$hash  $($setup.Name)`n")
 Write-Host ("Installer: {0} ({1:N0} MB)" -f $setup.FullName, ($setup.Length / 1MB))
