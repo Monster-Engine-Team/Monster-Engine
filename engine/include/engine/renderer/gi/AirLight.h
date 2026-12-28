@@ -29,6 +29,7 @@ struct AirLightConfig {
     float NearReach  = 4.0f;                     // m that rays meet surfaces as they are, not as their voxels: all the way was no closer
     float Reach      = 200.0f;                   // m a ray goes
     float SkyBlur    = 0.35f;                    // share of the sky's mips: a lobe as wide as a ray's part of the sphere
+    int   Truth      = 0;                        // frames until brute force takes over, summed from then on, for pictures to compare with (0: never)
     static AirLightConfig FromEnvironment();     // SE_AIR_*
 };
 
@@ -78,6 +79,8 @@ class AirLight {
     void ClearPoints();
     void FindDeep(const Frame& frame);
     void FindHidden(const VoxelLighting& voxels);
+    void FillWithTruth(const VoxelLighting& voxels);
+    void SetRays(ComputeShader& shader, const VoxelLighting& voxels) const;
     void SetPoints(ComputeShader& shader) const;
     void SetCells(ComputeShader& shader) const;
     void Mark(const char* name) const;
@@ -90,9 +93,10 @@ class AirLight {
     uint32_t       epoch_       = 0;     // 1..3, another after each Reset: what the points held before has another name
     float          exposed_     = 1.0f;  // this frame's exposure over that of the first since Reset
     bool           failed_ = false, traced_ = false, clear_ = true;
-    uint32_t       points_ = 0, jobs_ = 0, deep_ = 0, wide_ = 0, hidden_ = 0;
+    uint32_t       points_ = 0, jobs_ = 0, deep_ = 0, wide_ = 0, hidden_ = 0, truthSum_ = 0;
+    int            truthFrames_ = 0;
 
-    std::shared_ptr<ComputeShader> deepest_, widen_, ask_, choose_, order_, trace_, hide_, fill_;
+    std::shared_ptr<ComputeShader> deepest_, widen_, ask_, choose_, order_, trace_, hide_, fill_, truth_;
 };
 
 }  // namespace gi

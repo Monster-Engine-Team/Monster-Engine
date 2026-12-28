@@ -1,0 +1,31 @@
+// The truth in place of the blended points, for pictures to compare with (SE_AIR_TRUTH, a still camera): each cell's own
+// rays with the air's phase function, added up over the frames.
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(rgba16f, binding = 0) uniform writeonly image3D uToEye;
+layout(rgba32f, binding = 1) uniform image3D uSum;  // rgb over the frames so far (exposure of the start)
+#include "air_probes.glsl"
+#include "air_cells_of_view.glsl"
+#include "air_directions.glsl"
+#include "air_ray.glsl"
+
+uniform float uAirExposed;
+uniform float uAirForward;  // Henyey and Greenstein's g
+uniform int   uFrames;      // summed before this one
+
+const int kRays = 32;  // a cell and frame: under the time a driver lets one dispatch take
+
+void main() {
+    ivec3 cell = ivec3(gl_GlobalInvocationID);
+    vec3  p, sum = vec3(0.0);
+    if (any(greaterThanEqual(cell, uAirCells)) || !airCellPlace(cell, p)) return;
+    vec3 way  = normalize(p - uAirEye);
+    vec4 turn = airTurn((cell.z * uAirCells.y + cell.y) * uAirCells.x + cell.x, uFrames);
+    for (int i = 0; i < kRays; ++i) {
+        vec3  d  = airTurned(turn, airSpiral(i, kRays));
+        float hg = 1.0 + uAirForward * uAirForward - 2.0 * uAirForward * dot(d, way);
+        sum += airAlong(p, d, 0.0) * (1.0 - uAirForward * uAirForward) / (hg * sqrt(hg));
+    }
+    sum = sum / (float(kRays) * uAirExposed) + (uFrames > 0 ? imageLoad(uSum, cell).rgb : vec3(0.0));
+    imageStore(uSum, cell, vec4(sum, 0.0));
+    imageStore(uToEye, cell, vec4(sum * uAirExposed / float(uFrames + 1), 1.0));
+}

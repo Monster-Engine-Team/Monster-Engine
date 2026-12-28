@@ -98,6 +98,7 @@ AirLightConfig AirLightConfig::FromEnvironment() {
     c.Visits    = static_cast<int>(Number("SE_AIR_VISITS", static_cast<float>(c.Visits)));
     c.NearReach = Number("SE_AIR_NEAR", c.NearReach);
     c.SkyBlur   = Number("SE_AIR_SKY_BLUR", c.SkyBlur);
+    c.Truth     = static_cast<int>(Number("SE_AIR_TRUTH", 0.0f));
     return c;
 }
 
@@ -119,7 +120,8 @@ bool AirLight::MakeShaders() {
     trace_   = Make("air_trace", voxels + VoxelLighting::ChangedGlsl());
     hide_    = Make("air_hide", voxels);
     fill_    = Make("air_fill");
-    return deepest_ && widen_ && ask_ && choose_ && order_ && trace_ && hide_ && fill_;
+    if (config_.Truth) truth_ = Make("air_truth", voxels);
+    return deepest_ && widen_ && ask_ && choose_ && order_ && trace_ && hide_ && fill_ && (truth_ || !config_.Truth);
 }
 
 void AirLight::MakeStorage() {
@@ -128,6 +130,7 @@ void AirLight::MakeStorage() {
     for (uint32_t* texture : {&volume_.Red, &volume_.Green, &volume_.Blue, &volume_.ToEye, &volume_.Second}) *texture = MakeVolume(config_, GL_RGBA16F, config_.Slices, GL_LINEAR);
     volume_.SecondYz = MakeVolume(config_, GL_R16F, config_.Slices, GL_LINEAR);
     hidden_ = MakeVolume(config_, GL_R8UI, config_.Slices * kCorners, GL_NEAREST);
+    if (config_.Truth) truthSum_ = MakeVolume(config_, GL_RGBA32F, config_.Slices, GL_NEAREST);
     deep_   = MakeTiles(config_, GL_RGBA32F);
     wide_   = MakeTiles(config_, GL_RGBA32F);
 }
@@ -226,18 +229,23 @@ void AirLight::Begin(const Frame& frame, const VoxelLighting& voxels) {
     Mark("air: what is asked for");
 }
 
+// What air_ray.glsl reads.
+void AirLight::SetRays(ComputeShader& shader, const VoxelLighting& voxels) const {
+    voxels.Bind(shader, kVoxelUnit);
+    voxels.BindNear(shader, kNormalUnit);
+    BindTexture(shader, "uAirSky", kSkyUnit, GL_TEXTURE_CUBE_MAP, frame_.Sky);
+    shader.SetFloat("uAirSkyLod", config_.SkyBlur * frame_.SkyMips);
+    shader.SetFloat("uAirSkyScale", frame_.Sky ? frame_.SkyScale : 0.0f);
+    shader.SetFloat("uAirReach", config_.Reach);
+    shader.SetFloat("uAirNearReach", config_.NearReach);
+}
+
 void AirLight::Trace(const VoxelLighting& voxels) {
     if (failed_ || !points_ || !voxels.Ready() || traced_) return;
     trace_->Bind();
     SetPoints(*trace_);
-    voxels.Bind(*trace_, kVoxelUnit);
-    voxels.BindNear(*trace_, kNormalUnit);
+    SetRays(*trace_, voxels);
     voxels.BindChanged(*trace_, false);
-    BindTexture(*trace_, "uAirSky", kSkyUnit, GL_TEXTURE_CUBE_MAP, frame_.Sky);
-    trace_->SetFloat("uAirSkyLod", config_.SkyBlur * frame_.SkyMips);
-    trace_->SetFloat("uAirSkyScale", frame_.Sky ? frame_.SkyScale : 0.0f);
-    trace_->SetFloat("uAirReach", config_.Reach);
-    trace_->SetFloat("uAirNearReach", config_.NearReach);
     glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, jobs_);
     glDispatchComputeIndirect(0);
     glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
@@ -272,12 +280,29 @@ bool AirLight::Finish(const VoxelLighting& voxels) {
     fill_->Dispatch(GroupsOf(config_.Columns, kCellGroup), GroupsOf(config_.Rows, kCellGroup), GroupsOf(config_.Slices, kCellGroup));
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
     Mark("air: cells");
+    if (config_.Truth) FillWithTruth(voxels);
     return true;
 }
 
+void AirLight::FillWithTruth(const VoxelLighting& voxels) {
+    const int now = truthFrames_++ - config_.Truth;
+    if (now < 0) return;
+    truth_->Bind();
+    SetPoints(*truth_), SetCells(*truth_), SetRays(*truth_, voxels);
+    truth_->SetFloat("uAirNearReach", config_.Reach);
+    truth_->SetFloat("uAirForward", frame_.Forward);
+    truth_->SetInt("uFrames", now);
+    glBindImageTexture(0, volume_.ToEye, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    glBindImageTexture(1, truthSum_, 0, GL_TRUE, 0, GL_READ_WRITE, GL_RGBA32F);
+    truth_->Dispatch(GroupsOf(config_.Columns, kCellGroup), GroupsOf(config_.Rows, kCellGroup), GroupsOf(config_.Slices, kCellGroup));
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+    Mark("air: truth");
+}
+
 void AirLight::Reset() {
-    clear_  = true;
-    traced_ = false;
+    clear_       = true;
+    traced_      = false;
+    truthFrames_ = 0;
 }
 
 void AirLight::Shutdown() {
@@ -285,11 +310,11 @@ void AirLight::Shutdown() {
         if (*buffer) glDeleteBuffers(1, buffer);
         *buffer = 0;
     }
-    for (uint32_t* texture : {&volume_.Red, &volume_.Green, &volume_.Blue, &volume_.Second, &volume_.SecondYz, &volume_.ToEye, &deep_, &wide_, &hidden_}) {
+    for (uint32_t* texture : {&volume_.Red, &volume_.Green, &volume_.Blue, &volume_.Second, &volume_.SecondYz, &volume_.ToEye, &deep_, &wide_, &hidden_, &truthSum_}) {
         if (*texture) glDeleteTextures(1, texture);
         *texture = 0;
     }
-    for (auto* shader : {&deepest_, &widen_, &ask_, &choose_, &order_, &trace_, &hide_, &fill_}) shader->reset();
+    for (auto* shader : {&deepest_, &widen_, &ask_, &choose_, &order_, &trace_, &hide_, &fill_, &truth_}) shader->reset();
     clear_ = true;
 }
 
