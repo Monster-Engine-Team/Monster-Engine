@@ -17,7 +17,10 @@ void main() {
     if (at.w > 0.0) {
         n = normalize(n);
         vec2 r = rayJitter(probe);
-        for (int i = 0; i < kSlices; ++i) open += occlusionSlice(px, at, n, (float(i) + r.x) * kPi / float(kSlices), fract(r.y + float(i) * kGolden), uOcclusionPixels);
+        for (int i = 0; i < kSlices; ++i) {
+            float turn = (float(i) + r.x) * kPi / float(kSlices);
+            open += occlusionSlice(px, at, n, turn, fract(r.y + float(i) * kGolden), uOcclusionPixels);
+        }
     }
     imageStore(uOutPlace, probe, at);
     imageStore(uOutNormal, probe, vec4(n, open / float(kSlices)));

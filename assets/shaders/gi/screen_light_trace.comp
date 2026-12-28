@@ -52,12 +52,14 @@ void main() {
         if (uLampCount > 0) change = changing(o + d * t);
     } else if (!stops && !voxBack && uHasSky == 1) light = textureLod(uSky, d, uSkyLod).rgb * uSkyScale;
     if (any(isnan(light)) || any(isinf(light))) light = vec3(0.0);
-    // (One ray's worst is the same wherever it met its light: in cascade c 4^c probes share what it brings.)
-    float most = uMaxRay * exp2(2.0 * float(splitCascade(away, me.w)));
+    // (One ray's worst is the same wherever it met its light: in cascade c 4^c probes share what it brings. Not the sky's: what is brighter
+    // there is the sun's disc in a photographed sky, and the sun is a light of its own.)
+    float most = uMaxRay * (met ? exp2(2.0 * float(splitCascade(away, me.w))) : 1.0);
     light *= min(most / max(max(light.r, max(light.g, light.b)), 1e-6), 1.0);
     if (side == kNoSide) kept = voxPack(light), voxel = ivec3(0), level = 0;
     uint square = clamp(uint(dot(n, d) * 31.0 + 0.5), 1u, 31u);
-    uint note   = uint(voxel.x) | uint(voxel.y) << 7u | uint(voxel.z) << 14u | uint(side) << 21u | uint(level) << 24u | (away > splitEnds(0, me.w) ? 1u << 26u : 0u) | square << 27u;
+    uint note   = uint(voxel.x) | uint(voxel.y) << 7u | uint(voxel.z) << 14u | uint(side) << 21u | uint(level) << 24u |
+                  (away > splitEnds(0, me.w) ? 1u << 26u : 0u) | square << 27u;
     imageStore(uRays, at, vec4(light, max(away, 1e-3)));
     imageStore(uMovingOut, at, vec4(change));
     imageStore(uSourceOut, at, vec4(met ? 1.0 : 0.75));

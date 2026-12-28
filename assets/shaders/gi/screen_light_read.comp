@@ -3,7 +3,7 @@
 layout(local_size_x = TILE, local_size_y = TILE) in;
 layout(rgba16f, binding = 0) uniform writeonly image2D uOutDiffuse;
 layout(rgba16f, binding = 1) uniform writeonly image2D uOutMirrored;
-layout(rgba16f, binding = 2) uniform writeonly image2D uOutMemory;  // how far before the eye (m), frames kept, how open the pixel is and its probes are
+layout(rgba16f, binding = 2) uniform writeonly image2D uOutMemory;  // m before the eye, frames kept, how open the pixel is and its probes are
 uniform sampler2D uProbePos, uProbeNormal, uHarmonics, uLight, uMoved, uHadDiffuse, uHadMirrored, uHadMemory, uTurn;
 uniform mat4  uPrevViewProj;
 uniform ivec2 uShift, uGrid, uLastShift;
@@ -49,29 +49,43 @@ vec4 shares(vec4 p, vec3 n, vec2 f) {
     return all1 > 0.0 ? s / all1 : vec4(0.0);
 }
 
-// A lobe's own bands, its light's mean over the lobe being band by band the light's times these (Funk-Hecke): GGX from straight above,
-// roughness 0.3 to 1, a cubic through its integrals (rewrite/gather/kernels.py; off by 0.005 and 0.012 at the most).
-vec2 lobeBands(float r) { return ((vec2(0.5815, 0.8291) * r - vec2(0.7173, 0.5210)) * r - vec2(0.3345, 1.4562)) * r + vec2(1.1036, 1.3418); }
+// The GGX lobe as the eye sees it at this roughness, m the cosine of the eye's angle: its middle, as a share of the angle from the normal to
+// the mirror's way, and its bands 1 and 2 about it (Funk-Hecke). Fits to its integrals (rewrite/gather/lobe.py), off by 0.012, 0.006 and
+// 0.013 on the mean. Rougher and flatter, it leans to the normal: none of it goes under the surface, where the probes have no light.
+vec3 lobeSeen(float r, float m) {
+    return vec3(1.2819, 1.1479, 1.3506) + r * (vec3(-1.8145, -0.9370, -1.9825) + r * vec3(0.5409, 0.3240, 0.6603)) +
+           m * (vec3(0.2371, 0.3311, 0.6478) + r * (vec3(1.8705, -0.1895, -0.6515) + r * vec3(-2.2021, 0.0579, 0.3223)) +
+                m * (vec3(-0.6188, -0.2760, -0.5465) + r * vec3(0.6820, 0.1604, 0.3666)));
+}
+vec3 lobeWay(vec3 n, vec3 mirror, float share) {
+    vec3  side = mirror - n * dot(mirror, n);
+    float l = length(side), angle = atan(l, dot(mirror, n)) * clamp(share, 0.0, 1.0);
+    return l > 1e-4 ? n * cos(angle) + side * (sin(angle) / l) : n;
+}
 
 struct Lit { vec3 diffuse, mirrored, least, most; };
-Lit gathered(vec4 share, vec3 n, vec3 r, float rough) {
+Lit gathered(vec4 share, vec3 n, vec3 r, vec2 lobe) {
     float y[9], z[9];
-    shBasis(n, y), shBasis(r, z);
-    vec2 lobe = lobeBands(rough);
+    shBasis(n, y);
+    shBasis(r, z);
     Lit  l = Lit(vec3(0.0), vec3(0.0), vec3(6e4), vec3(0.0));
     for (int i = 0; i < 4; ++i) {
         if (share[i] <= 0.0) continue;
         vec3 one = sPart[i][0].rgb * y[0], two = sPart[i][0].rgb * z[0], a = vec3(0.0), b = a, c = a, d = a;
-        for (int k = 1; k < 4; ++k) a += sPart[i][k].rgb * y[k], c += sPart[i][k].rgb * z[k];
-        for (int k = 4; k < 9; ++k) b += sPart[i][k].rgb * y[k], d += sPart[i][k].rgb * z[k];
+        for (int k = 1; k < 4; ++k) {
+            a += sPart[i][k].rgb * y[k];
+            c += sPart[i][k].rgb * z[k];
+        }
+        for (int k = 4; k < 9; ++k) {
+            b += sPart[i][k].rgb * y[k];
+            d += sPart[i][k].rgb * z[k];
+        }
         one = max(one + a * (2.0 / 3.0) + b * 0.25, vec3(0.0));  // (the cosine's bands over pi)
         two = max(two + c * lobe.x + d * lobe.y, vec3(0.0));
-        l.diffuse += one * share[i], l.mirrored += two * share[i];
+        l.diffuse += one * share[i];
+        l.mirrored += two * share[i];
         if (share[i] > 0.02) l.least = min(l.least, one), l.most = max(l.most, one);
     }
-    // (Under the surface the probes have no light, and a lobe goes there: its mean is over what of it is above. The half sphere's own bands
-    // are 1 / 2, 3 / 4 and 0, met by the lobe's like the light's: Ramamoorthi and Hanrahan 2001.)
-    l.mirrored /= max(0.5 + 0.75 * lobe.x * dot(r, n), 0.5);
     return l;
 }
 
@@ -103,7 +117,11 @@ Had history(ivec2 px, vec4 p) {
         if (w <= 0.0) continue;
         vec4 m = texelFetch(uHadMemory, q, 0);
         if (abs(m.x - was.w) > uRoom * was.w) continue;
-        h.diffuse += texelFetch(uHadDiffuse, q, 0).rgb * w, h.mirrored += texelFetch(uHadMirrored, q, 0).rgb * w, h.frames += m.y * w, h.open += m.zw * w, ws += w;
+        h.diffuse += texelFetch(uHadDiffuse, q, 0).rgb * w;
+        h.mirrored += texelFetch(uHadMirrored, q, 0).rgb * w;
+        h.frames += m.y * w;
+        h.open += m.zw * w;
+        ws += w;
     }
     if (ws < 0.05) return Had(vec3(0.0), vec3(0.0), 0.0, vec2(0.0));
     h.diffuse /= ws, h.mirrored /= ws, h.frames /= ws, h.open /= ws;
@@ -112,15 +130,21 @@ Had history(ivec2 px, vec4 p) {
         vec2  t = (g + 0.5 - vec2(uLastShift)) / float(2 * TILE) - 0.25;
         ivec2 c = ivec2(floor(t)), top = uGrid / 2 - 1;
         vec2  k = t - vec2(c);
-        vec3  by = mix(mix(texelFetch(uTurn, clamp(c, ivec2(0), top), 0).rgb, texelFetch(uTurn, clamp(c + ivec2(1, 0), ivec2(0), top), 0).rgb, k.x),
-                       mix(texelFetch(uTurn, clamp(c + ivec2(0, 1), ivec2(0), top), 0).rgb, texelFetch(uTurn, clamp(c + 1, ivec2(0), top), 0).rgb, k.x), k.y);
+        vec3  by = vec3(0.0);
+        for (int i = 0; i < 4; ++i) {
+            ivec2 o = ivec2(i & 1, i >> 1);
+            by += texelFetch(uTurn, clamp(c + o, ivec2(0), top), 0).rgb * (o.x == 1 ? k.x : 1.0 - k.x) * (o.y == 1 ? k.y : 1.0 - k.y);
+        }
         turn *= 1.0 + by;
     }
-    h.diffuse *= turn, h.mirrored *= turn;
+    h.diffuse *= turn;
+    h.mirrored *= turn;
     return h;
 }
 void leave(ivec2 px, vec4 diffuse, vec3 mirrored, vec4 memory) {
-    imageStore(uOutDiffuse, px, diffuse), imageStore(uOutMirrored, px, vec4(mirrored, 0.0)), imageStore(uOutMemory, px, memory);
+    imageStore(uOutDiffuse, px, diffuse);
+    imageStore(uOutMirrored, px, vec4(mirrored, 0.0));
+    imageStore(uOutMemory, px, memory);
 }
 void main() {
     loadProbes();
@@ -133,13 +157,14 @@ void main() {
     vec2  by    = rayJitter(px);
     vec4  share = shares(p, n, (vec2(gl_LocalInvocationID.xy)) / float(TILE));
     float rough = clamp(texelFetch(uMoved, px, 0).a, 0.3, 1.0);
-    vec3  r     = reflect(normalize(p.xyz - uEye), n);
-    Lit   now   = gathered(share, n, r, rough);
+    vec3  eye   = normalize(p.xyz - uEye), lobe = lobeSeen(rough, clamp(-dot(eye, n), 0.0, 1.0)), r = lobeWay(n, reflect(eye, n), lobe.x);
+    Lit   now   = gathered(share, n, r, lobe.yz);
     now.mirrored = sharper(now.mirrored, share, r, rough, by.x);
     // The probes' own rays have what is close by as it is where they stand: only how much more or less shut the pixel is than they counts.
     vec2 open = vec2(1.0);
     if (uOcclusionOn == 1) {
-        open = vec2(occlusionSlice(px, p, n, by.x * kPi, by.y, uOcclusionPixels), dot(share, vec4(sNormal[0].a, sNormal[1].a, sNormal[2].a, sNormal[3].a)));
+        vec4 theirs = vec4(sNormal[0].a, sNormal[1].a, sNormal[2].a, sNormal[3].a);
+        open = vec2(occlusionSlice(px, p, n, by.x * kPi, by.y, uOcclusionPixels), dot(share, theirs));
     }
     Had   had    = history(px, p);
     float frames = min(had.frames, changedKept(p.xyz, uKept));
@@ -148,5 +173,6 @@ void main() {
     vec3  before = told ? clamp(had.diffuse, max(now.least - wide, vec3(0.0)), now.most + wide) : had.diffuse;
     float weight = told || had.frames <= 0.0 ? 1.0 / (frames + 1.0) : 0.0;
     open = mix(had.open, open, weight);  // (each kept by itself: the mean of one's share of the other is not the share of their means)
-    leave(px, vec4(mix(before, now.diffuse, weight), clamp(open.x / max(open.y, 0.05), 0.0, 1.0)), mix(had.mirrored, now.mirrored, weight), vec4(p.w, min(frames + 1.0, uKept), open));
+    vec4 diffuse = vec4(mix(before, now.diffuse, weight), clamp(open.x / max(open.y, 0.05), 0.0, 1.0));
+    leave(px, diffuse, mix(had.mirrored, now.mirrored, weight), vec4(p.w, min(frames + 1.0, uKept), open));
 }
