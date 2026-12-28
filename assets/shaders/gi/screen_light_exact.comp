@@ -1,0 +1,31 @@
+// What nine harmonics miss of the light on each probe's own surface: its 64 cells under the cosine, less what the harmonics say. Three
+// (Left half of the texture. Right half: the light itself.) Three
+// bands leave 4 % of it out on the mean (rewrite/gather/kernels.py), most where the light comes from one side.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
+uniform sampler2D uProbeNormal, uLight, uHarmonics;
+uniform int uAcross;  // probes
+const int kPoints = 4;  // a cell's side: its part of the cosine, where the horizon cuts it too
+shared vec3 sLight[64];
+void main() {
+    ivec2 probe = ivec2(gl_WorkGroupID.xy), cell = ivec2(gl_LocalInvocationID.xy);
+    vec3  n = texelFetch(uProbeNormal, probe, 0).xyz;
+    float cosine = 0.0;
+    for (int i = 0; i < kPoints * kPoints; ++i) {
+        vec2 at = (vec2(cell) + (vec2(i % kPoints, i / kPoints) + 0.5) / float(kPoints)) / 8.0;
+        cosine += max(dot(n, octDir(at)), 0.0);
+    }
+    // (The cells are parts of the sphere as large: the cosine's integral over pi is 4 times its mean.)
+    sLight[gl_LocalInvocationIndex] = texelFetch(uLight, probe * 8 + cell, 0).rgb * (cosine * 4.0 / float(64 * kPoints * kPoints));
+    memoryBarrierShared();
+    barrier();
+    if (gl_LocalInvocationIndex != 0u) return;
+    vec3 exact = vec3(0.0), said = vec3(0.0);
+    for (int i = 0; i < 64; ++i) exact += sLight[i];
+    float y[9];
+    shBasis(n, y);
+    for (int k = 0; k < 9; ++k) said += texelFetch(uHarmonics, probe * 3 + ivec2(k % 3, k / 3), 0).rgb * y[k] * (k == 0 ? 1.0 : (k < 4 ? 2.0 / 3.0 : 0.25));
+    if (dot(n, n) < 1e-4) exact = said = vec3(0.0);
+    imageStore(uOut, probe, vec4(exact - max(said, vec3(0.0)), 0.0));
+    imageStore(uOut, probe + ivec2(uAcross, 0), vec4(exact, 0.0));
+}

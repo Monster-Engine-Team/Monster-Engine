@@ -64,6 +64,7 @@ void AskAll(ScreenLightConfig& own, SplitCascadesConfig& split) {
     Ask("PLANE", own.Plane);
     Ask("OCCLUSION", own.OcclusionPixels);
     Ask("ROOM", own.Room);
+    Ask("YOUNG", own.Young);
     Ask("MAX_RAY", own.MaxRay);
     Ask("EVERY", every);
     Ask("CASCADES_KEPT", kept);
@@ -93,16 +94,17 @@ bool ScreenLight::Init() {
     const std::string tile = "#define TILE " + std::to_string(config_.Tile) + "\n";
     placeShader_ = Make(common + occlusion + Source("screen_light_place.comp"), "place");
     traceShader_ = Make(voxels + SplitCascades::RaysGlsl() + Source("screen_light_trace.comp"), "trace");
+    exactShader_ = Make(common + Source("screen_light_exact.comp"), "exact");
     readShader_  = Make(tile + common + occlusion + VoxelLighting::ChangedGlsl() + Source("screen_light_read.comp"), "read");
     if (const char* v = std::getenv("SE_SCREEN_LIGHT_BRUTE"); v && v[0] == '1')
         bruteShader_ = Make(voxels + Source("screen_light_brute.comp"), "brute");
-    made_        = placeShader_ && traceShader_ && readShader_ && cascades_.Init(common);
+    made_        = placeShader_ && traceShader_ && exactShader_ && readShader_ && cascades_.Init(common);
     failed_      = !made_;
     return made_;
 }
 
 void ScreenLight::Destroy() {
-    for (uint32_t* t : {&place_, &normal_, &screen_, &rays_, &moving_, &source_, &light_, &harmonics_,
+    for (uint32_t* t : {&place_, &normal_, &screen_, &rays_, &moving_, &source_, &light_, &harmonics_, &exact_,
                         &diffuse_[0], &diffuse_[1], &mirrored_[0], &mirrored_[1], &memory_[0], &memory_[1]})
         if (*t) glDeleteTextures(1, t), *t = 0;
     width_ = height_ = 0;
@@ -114,6 +116,7 @@ void ScreenLight::Shutdown() {
     cascades_.Shutdown();
     placeShader_.reset();
     traceShader_.reset();
+    exactShader_.reset();
     readShader_.reset();
     bruteShader_.reset();
     made_ = failed_ = false;
@@ -138,6 +141,7 @@ bool ScreenLight::Resize(int width, int height) {
     source_ = Make2D(GL_R8, across_ * kCells, down_ * kCells);
     light_ = Make2D(GL_RGBA16F, across_ * kCells, down_ * kCells, GL_LINEAR);
     harmonics_ = Make2D(GL_RGBA16F, across_ * kHarmonics, down_ * kHarmonics);
+    exact_ = Make2D(GL_RGBA16F, across_ * 2, down_);
     for (int i = 0; i < 2; ++i) {
         diffuse_[i] = Make2D(GL_RGBA16F, width, height, GL_LINEAR);
         mirrored_[i] = Make2D(GL_RGBA16F, width, height, GL_LINEAR);
@@ -234,6 +238,18 @@ void ScreenLight::Trace(const Inputs& in, const VoxelLighting& voxels) {
     Mark("light: rays");
 }
 
+void ScreenLight::Exact() {
+    exactShader_->Bind();
+    BindTexture(*exactShader_, "uProbeNormal", 3, normal_);
+    BindTexture(*exactShader_, "uHarmonics", 4, harmonics_);
+    BindTexture(*exactShader_, "uLight", 5, light_);
+    exactShader_->SetInt("uAcross", across_);
+    BindImage(0, exact_, GL_RGBA16F);
+    exactShader_->Dispatch(static_cast<uint32_t>(across_), static_cast<uint32_t>(down_), 1);
+    glMemoryBarrier(kWrote);
+    Mark("light: exact");
+}
+
 void ScreenLight::Read(const Inputs& in, const VoxelLighting& voxels) {
     const int was = cur_;
     cur_          = 1 - cur_;
@@ -245,6 +261,7 @@ void ScreenLight::Read(const Inputs& in, const VoxelLighting& voxels) {
     BindTexture(shader, "uProbeNormal", 3, normal_);
     BindTexture(shader, "uHarmonics", 4, harmonics_);
     BindTexture(shader, "uLight", 5, light_);
+    BindTexture(shader, "uExact", 11, exact_);
     BindTexture(shader, "uMoved", 6, in.Moved);
     BindTexture(shader, "uHadDiffuse", 7, diffuse_[was]);
     BindTexture(shader, "uHadMirrored", 8, mirrored_[was]);
@@ -261,6 +278,7 @@ void ScreenLight::Read(const Inputs& in, const VoxelLighting& voxels) {
     shader.SetFloat("uKept", std::max(config_.Kept, 0.0f));
     shader.SetFloat("uPlane", config_.Plane);
     shader.SetFloat("uRoom", config_.Room);
+    shader.SetFloat("uYoung", config_.Young);
     BindImage(0, diffuse_[cur_], GL_RGBA16F);
     BindImage(1, mirrored_[cur_], GL_RGBA16F);
     BindImage(2, memory_[cur_], GL_RGBA16F);
@@ -304,6 +322,7 @@ bool ScreenLight::Execute(int width, int height, const Inputs& in, const VoxelLi
     if (!cascades_.Choose(frame)) return false;
     Trace(in, *voxels);
     if (!cascades_.Execute(frame, light_, harmonics_)) return false;
+    Exact();
     Read(in, *voxels);
     if (bruteShader_) Brute(in, *voxels);
     historyValid_ = ready_ = true;

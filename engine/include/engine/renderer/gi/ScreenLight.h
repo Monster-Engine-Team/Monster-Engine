@@ -23,6 +23,7 @@ class VoxelLighting;
 struct ScreenLightConfig {
     int   Tile            = 8;       // pixels from one probe to the next: 6 to 16
     float Kept            = 24.0f;   // frames of a pixel's light kept
+    float Young           = 8.0f;    // frames in which a pixel come into sight goes over from the mean of the probes round it to its own light
     float MaxRay          = 40.0f;   // no ray brighter than this counts for more (pre-exposed)
     float MaxDistance     = 200.0f;  // m a ray goes
     float NearPlanes      = 1.0e6f;  // m of a ray that meets the surfaces in the voxels; past it, the whole voxel
@@ -78,6 +79,7 @@ class ScreenLight {
     void Common(const ComputeShader& shader, const Inputs& in) const;
     void Place(const Inputs& in);
     void Trace(const Inputs& in, const VoxelLighting& voxels);
+    void Exact();
     void Read(const Inputs& in, const VoxelLighting& voxels);
     void Brute(const Inputs& in, const VoxelLighting& voxels);
     SplitCascades::Frame CascadeFrame(const Inputs& in, const VoxelLighting& voxels) const;
@@ -92,9 +94,9 @@ class ScreenLight {
     float             pixelScale_ = 0.001f;  // m a pixel, 1 m before the eye
     bool              made_ = false, failed_ = false, ready_ = false, historyValid_ = false;
     // The probes' (place, normal and openness, pixel), their rays' and the cascades' answer.
-    uint32_t place_ = 0, normal_ = 0, screen_ = 0, rays_ = 0, moving_ = 0, source_ = 0, light_ = 0, harmonics_ = 0;
+    uint32_t place_ = 0, normal_ = 0, screen_ = 0, rays_ = 0, moving_ = 0, source_ = 0, light_ = 0, harmonics_ = 0, exact_ = 0;
     uint32_t diffuse_[2] = {0, 0}, mirrored_[2] = {0, 0}, memory_[2] = {0, 0};
-    std::shared_ptr<ComputeShader> placeShader_, traceShader_, readShader_;
+    std::shared_ptr<ComputeShader> placeShader_, traceShader_, exactShader_, readShader_;
     std::shared_ptr<ComputeShader> bruteShader_;  // SE_SCREEN_LIGHT_BRUTE=1: the right answer in place of the light, for checks
 };
 

@@ -4,14 +4,18 @@ layout(local_size_x = TILE, local_size_y = TILE) in;
 layout(rgba16f, binding = 0) uniform writeonly image2D uOutDiffuse;
 layout(rgba16f, binding = 1) uniform writeonly image2D uOutMirrored;
 layout(rgba16f, binding = 2) uniform writeonly image2D uOutMemory;  // m before the eye, frames kept, how open the pixel is and its probes are
+uniform sampler2D uExact;  // what the harmonics miss of the light on a probe's own surface
 uniform sampler2D uProbePos, uProbeNormal, uHarmonics, uLight, uMoved, uHadDiffuse, uHadMirrored, uHadMemory, uTurn;
 uniform mat4  uPrevViewProj;
 uniform ivec2 uShift, uGrid, uLastShift;
 uniform int   uHasHistory, uTurnOn, uOcclusionOn;
-uniform float uHistoryScale, uKept, uOcclusionPixels, uPlane, uRoom;
+uniform float uHistoryScale, uKept, uOcclusionPixels, uPlane, uRoom, uYoung;
 
 shared vec4 sPlace[4], sNormal[4];
 shared vec4 sPart[4][9];
+shared vec3 sExact[4];
+shared vec4 sWidePlace[16], sWideNormal[16];  // the 4 x 4 probes round the group
+shared vec3 sWideLight[16];
 
 ivec2 probeOf(int i) { return ivec2(gl_WorkGroupID.xy) - 1 + ivec2(i & 1, i >> 1); }
 void loadProbes() {
@@ -21,11 +25,19 @@ void loadProbes() {
         bool  in1 = all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, uGrid));
         sPlace[i]  = in1 ? texelFetch(uProbePos, q, 0) : vec4(0.0);
         sNormal[i] = in1 ? texelFetch(uProbeNormal, q, 0) : vec4(0.0);
+        sExact[i]  = in1 ? texelFetch(uExact, q, 0).rgb : vec3(0.0);
     }
     if (i < 36) {
         ivec2 q = max(probeOf(i / 9), ivec2(0));
         int   k = i % 9;
         sPart[i / 9][k] = texelFetch(uHarmonics, q * 3 + ivec2(k % 3, k / 3), 0);
+    }
+    if (i < 16) {
+        ivec2 q = ivec2(gl_WorkGroupID.xy) - 2 + ivec2(i & 3, i >> 2);
+        bool  in1 = all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, uGrid));
+        sWidePlace[i]  = in1 ? texelFetch(uProbePos, q, 0) : vec4(0.0);
+        sWideNormal[i] = in1 ? texelFetch(uProbeNormal, q, 0) : vec4(0.0);
+        sWideLight[i]  = in1 ? texelFetch(uExact, q + ivec2(uGrid.x, 0), 0).rgb : vec3(0.0);
     }
     memoryBarrierShared();
     barrier();
@@ -80,13 +92,27 @@ Lit gathered(vec4 share, vec3 n, vec3 r, vec2 lobe) {
             b += sPart[i][k].rgb * y[k];
             d += sPart[i][k].rgb * z[k];
         }
-        one = max(one + a * (2.0 / 3.0) + b * 0.25, vec3(0.0));  // (the cosine's bands over pi)
+        // (The cosine's bands over pi. What they miss is known the way the probe faces, and is another's a quarter turn off.)
+        float alike = max(dot(n, sNormal[i].xyz), 0.0);
+        one = max(one + a * (2.0 / 3.0) + b * 0.25 + sExact[i] * alike * alike * alike * alike, vec3(0.0));
         two = max(two + c * lobe.x + d * lobe.y, vec3(0.0));
         l.diffuse += one * share[i];
         l.mirrored += two * share[i];
         if (share[i] > 0.02) l.least = min(l.least, one), l.most = max(l.most, one);
     }
     return l;
+}
+
+// For a pixel that has just come into sight, with no frames to be steadied by: the mean of the sixteen probes round it on its surface.
+vec4 wideLight(vec4 p, vec3 n) {
+    vec4  sum = vec4(0.0);
+    float spacing = uPixelScale * float(TILE) * p.w;
+    for (int i = 0; i < 16; ++i) {
+        if (sWidePlace[i].w <= 0.0) continue;
+        float off = abs(dot(sWidePlace[i].xyz - p.xyz, n)) / (uPlane * spacing), alike = max(dot(n, sWideNormal[i].xyz), 0.0);
+        sum += vec4(sWideLight[i], 1.0) * exp2(-off * off) * alike * alike * alike * alike;
+    }
+    return sum;
 }
 
 // What a surface less rough than the harmonics can tell of mirrors: the light's own cells, of one of the four by chance.
@@ -168,6 +194,10 @@ void main() {
     }
     Had   had    = history(px, p);
     float frames = min(had.frames, changedKept(p.xyz, uKept));
+    if (had.frames < uYoung) {
+        vec4 round1 = wideLight(p, n);
+        if (round1.a > 1e-3) now.diffuse = mix(round1.rgb / round1.a, now.diffuse, had.frames / uYoung);
+    }
     vec3  wide   = (now.most - now.least) * 0.5 + now.diffuse * 0.25;
     bool  told   = dot(share, vec4(1.0)) > 0.5;  // (none of the four stands on anything: what the pixel had is all there is)
     vec3  before = told ? clamp(had.diffuse, max(now.least - wide, vec3(0.0)), now.most + wide) : had.diffuse;
