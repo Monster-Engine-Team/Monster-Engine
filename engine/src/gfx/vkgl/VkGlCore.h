@@ -284,6 +284,11 @@ struct FrameRes {
     uint32_t                           querySlotsUsed[2] = {0, 0};  // timestamp, occlusion
     bool                               submitted = false;  // fence will signal
     uint32_t                           logged    = 0;      // perf::FrameLog's number of this frame
+    struct PassQuery {
+        const char* pass;
+        uint32_t    slot;
+    };
+    std::vector<PassQuery>             passQueries;  // (VkGlTally.cpp)
     uint32_t                           gpuStart = ~0u, gpuEnd = ~0u;  // timestamp slots of the frame's first and last command
 };
 
@@ -362,6 +367,8 @@ struct Ctx {
     VmaAllocation   zeroAlloc = nullptr;
     VkQueryPool     queryPools[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};  // timestamps, occlusion
     static constexpr uint32_t kQueriesPerFrame = 2048;
+    VkQueryPool     passPool       = VK_NULL_HANDLE;  // pipeline statistics, made when first asked for
+    bool            passStatistics = false;           // the device has them
     // last state sent to the command buffer (dynamic state is set again after each scope begin)
     bool            dynDirty = true;
     const Program*  boundGraphics = nullptr;
@@ -473,6 +480,27 @@ void        DestroyProgram(Program& p);
 void        SetUniform(Program& p, GLint location, int components, int count, const float* f, const GLint* i,
                        bool matrix);
 GLint       UniformLocation(Program& p, const char* name);
+
+// --- VkGlTally.cpp: what each pass asked for, and who holds the memory ----------------------------
+struct PassTally {
+    uint32_t draws = 0, indirect = 0, dispatches = 0, targets = 0, copies = 0, barriers = 0;
+    uint64_t triangles = 0, uploaded = 0;  // triangles: of the draws whose count the CPU knows; uploaded: bytes
+    uint32_t width = 0, height = 0;        // the largest target drawn into
+};
+extern PassTally g_tally;
+void TallyDraw(GLenum mode, uint64_t vertices, uint64_t instances);
+void TallyTarget(uint32_t width, uint32_t height);
+void TallyBegin(uint32_t frame);  // PassesBegin and PassEnd, on the worker
+void TallyEnd(const char* pass);
+void TallyMemory(bool last);      // LogMemory, on the worker
+void TallyPause();       // before the command buffer ends
+void TallyResume();      // a new one has begun
+void TallyFrameEnd();    // before the frame's last timestamp
+void TallyCollect(FrameRes& f);  // after its fence
+// `site`: perf::CallSites' number of who asked; `what`: its name when nobody did.
+void MemoryTaken(VmaAllocation a, uint32_t site, const char* what);
+void MemoryGiven(VmaAllocation a);
+extern uint32_t g_site;  // who asked for what is made now
 
 // --- VkGlDraw.cpp -----------------------------------------------------------------------------
 void        EndScope();

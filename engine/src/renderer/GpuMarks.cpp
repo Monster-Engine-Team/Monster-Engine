@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "engine/gfx/VkGl.h"
 #include "engine/perf/FrameLog.h"
 
 namespace se {
@@ -39,6 +40,7 @@ void GpuMarks::Frame() {
     count_[slot]  = 0;
     logged_[slot] = perf::FrameLog::Get().Frame();
     glQueryCounter(queries_[slot][0], GL_TIMESTAMP);
+    if (perf::FrameLog::On()) vkgl::PassesBegin(logged_[slot]);
     slot_ = slot;
     ++frame_;
 }
@@ -51,6 +53,7 @@ void GpuMarks::Mark(const char* name) {
     }
     const int c       = count_[slot_]++;
     names_[slot_][c]  = name;
+    if (perf::FrameLog::On()) vkgl::PassEnd(name);
     glQueryCounter(queries_[slot_][c + 1], GL_TIMESTAMP);
 }
 

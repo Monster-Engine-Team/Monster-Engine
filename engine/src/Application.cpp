@@ -173,7 +173,8 @@ void StartFrameLog(Renderer& renderer) {
     perf::FrameLog::Get().NameThread("main");
     const char* file = std::getenv("SE_FRAME_LOG");
     if (!file || !*file) return;
-    if (perf::FrameLog::Get().Start({.file = file})) renderer.GetSceneRenderer().GiMarks().On = true;
+    const char* detail = std::getenv("SE_FRAME_DETAIL");
+    if (perf::FrameLog::Get().Start({.file = file, .detail = detail && detail[0] == '1'})) renderer.GetSceneRenderer().GiMarks().On = true;
     else SE_LOG_ERROR("SE_FRAME_LOG: cannot write {}", file);
 }
 }  // namespace

@@ -34,6 +34,9 @@ void EndOverlap() {}
 void Present() {}
 void SetSwapInterval(int) {}
 void Shutdown() {}
+void PassesBegin(uint32_t) {}
+void PassEnd(const char*) {}
+void LogMemory(bool) {}
 }  // namespace se::vkgl
 #else
 
@@ -269,6 +272,8 @@ bool CreateDevice() {
     on.depthBiasClamp                          = has.depthBiasClamp;
     on.shaderInt64                             = has.shaderInt64;
     on.shaderFloat64                           = has.shaderFloat64;
+    on.pipelineStatisticsQuery                 = has.pipelineStatisticsQuery;
+    g->passStatistics                          = has.pipelineStatisticsQuery;
     VkPhysicalDeviceVulkan11Features e11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     e11.shaderDrawParameters = f11.shaderDrawParameters;
     VkPhysicalDeviceVulkan12Features e12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -396,6 +401,7 @@ void DestroySwapchainParts() {
 }
 
 bool CreateSwapchain() {
+    SE_FRAME_SCOPE("vk: make swapchain");
     vkDeviceWaitIdle(g->dev);
     VkSurfaceCapabilitiesKHR caps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g->phys, g->surface, &caps);
@@ -536,6 +542,7 @@ VkCommandBuffer Cmd() {
     g->boundGraphics        = nullptr;
     g->boundCompute         = nullptr;
     g->boundVertexInputHash = 0;
+    TallyResume();
     g->pendingBarrier       = true;  // order against whatever the queue ran before
     return g->cmd;
 }
@@ -553,6 +560,7 @@ void Barrier(bool dispatch) {
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers    = &mb;
+    ++g_tally.barriers;
     vkCmdPipelineBarrier2(Cmd(), &di);
     g->pendingBarrier = g->overlapWritten = false;
 }
@@ -564,6 +572,7 @@ void Submit(VkFence fence, VkSemaphore wait, VkSemaphore signal) {
     VkSemaphoreSubmitInfo     si{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     VkSubmitInfo2             sub{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     if (g->cmd) {
+        TallyPause();
         vkEndCommandBuffer(g->cmd);
         cbi.commandBuffer          = g->cmd;
         sub.commandBufferInfoCount = 1;
@@ -624,6 +633,9 @@ Slice RingAlloc(VkDeviceSize size, VkDeviceSize align) {
         VmaAllocationInfo info{};
         if (!Check(vmaCreateBuffer(g->vma, &bi, &ac, &c.buf, &c.alloc, &info), "ring chunk")) return {};
         c.ptr = static_cast<uint8_t*>(info.pMappedData);
+        VkMemoryPropertyFlags where = 0;
+        vmaGetMemoryTypeProperties(g->vma, info.memoryType, &where);
+        MemoryTaken(c.alloc, 0, where & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ? "upload ring" : "upload ring (in system memory)");
         f.ring.push_back(c);
         f.ringCur = f.ring.size() - 1;
     }
@@ -772,6 +784,7 @@ void PresentFrame(int w, int h, bool queued, uint32_t logged) {
         vkCmdPipelineBarrier2(c, &di);
         MarkWritten();
     }
+    TallyFrameEnd();
     FrameTimestamp(true);
     Submit(f.fence, have ? f.acquired : VK_NULL_HANDLE, have ? g->swapDone[idx] : VK_NULL_HANDLE);
     f.submitted = true;
@@ -813,6 +826,7 @@ void PresentFrame(int w, int h, bool queued, uint32_t logged) {
         FrameTimeCollect(n);
     }
     FrameBegin();
+    TallyCollect(n);
     for (auto& fn : n.deletes) fn();
     n.deletes.clear();
     vkResetCommandPool(g->dev, n.pool, 0);
@@ -861,6 +875,7 @@ void Shutdown() {
         for (auto& [k, s] : g->samplers) vkDestroySampler(g->dev, s, nullptr);
         for (VkQueryPool p : g->queryPools)
             if (p) vkDestroyQueryPool(g->dev, p, nullptr);
+        if (g->passPool) vkDestroyQueryPool(g->dev, g->passPool, nullptr);
         if (g->zeroBuf) vmaDestroyBuffer(g->vma, g->zeroBuf, g->zeroAlloc);
         if (g->flushFence) vkDestroyFence(g->dev, g->flushFence, nullptr);
         DestroySwapchainParts();

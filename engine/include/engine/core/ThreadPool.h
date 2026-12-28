@@ -7,13 +7,16 @@
 #include <mutex>
 #include <queue>
 #include <thread>
+#include <string>
 #include <vector>
+
+#include "engine/perf/FrameLog.h"
 
 namespace se {
 
 class ThreadPool {
    public:
-    explicit ThreadPool(size_t num_threads = 0) {
+    explicit ThreadPool(size_t num_threads = 0, const std::string& name = "pool") {
         if (num_threads == 0) {
             num_threads = std::thread::hardware_concurrency();
             if (num_threads == 0) num_threads = 4;
@@ -22,7 +25,8 @@ class ThreadPool {
         running_ = true;
 
         for (size_t i = 0; i < num_threads; ++i) {
-            workers_.emplace_back([this] {
+            workers_.emplace_back([this, name] {
+                perf::FrameLog::Get().NameThread(name);
                 while (true) {
                     std::function<void()> task;
 
@@ -36,7 +40,10 @@ class ThreadPool {
                         tasks_.pop();
                     }
 
-                    task();
+                    {
+                        SE_FRAME_SCOPE("job");
+                        task();
+                    }
                     ++completed_tasks_;
                 }
             });
@@ -99,6 +106,7 @@ class ThreadPool {
         }
 
         // Wait for all chunks to complete
+        SE_FRAME_SCOPE("wait: jobs");
         for (auto& f : futures) { f.get(); }
     }
 
