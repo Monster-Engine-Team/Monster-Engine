@@ -1,5 +1,8 @@
 #include "CodeCompiler.h"
 
+#include <fstream>
+#include <map>
+
 #include "Toolchain.h"
 
 namespace fs = std::filesystem;
@@ -18,6 +21,31 @@ std::string Slashed(const fs::path& path) {
 bool IsError(const std::string& line) {
     return line.find(": error") != std::string::npos ||
            line.find(": fatal error") != std::string::npos || line.starts_with("CMake Error");
+}
+
+// The build folder was made for this project (it may be a copy of another) with these very tools.
+// Then CMake need not run first: the build itself runs it again when a CMakeLists.txt changes, or a
+// source file comes or goes.
+bool Configured(const fs::path& project, const Toolchain& tools) {
+    const fs::path  build = BuildFolder(project);
+    std::error_code ec;
+    if (!fs::exists(build / "CMakeFiles" / "generate.stamp", ec))
+        return false;  // (Visual Studio's)
+    std::map<std::string, std::string> cache;
+    std::ifstream                      in(build / "CMakeCache.txt");
+    for (std::string line; std::getline(in, line);) {
+        const size_t colon = line.find(':'), equals = line.find('=');
+        if (colon < equals && equals != std::string::npos)
+            cache[line.substr(0, colon)] = line.substr(equals + 1);
+    }
+    return fs::equivalent(FromUtf8(cache["CMAKE_HOME_DIRECTORY"]), project, ec) &&
+           cache["CMAKE_GENERATOR"] == MST_GENERATOR &&
+           cache["CMAKE_GENERATOR_PLATFORM"] == MST_PLATFORM &&
+           cache["CMAKE_GENERATOR_TOOLSET"] == MST_TOOLSET &&
+           cache["CMAKE_COMMAND"] == Slashed(tools.cmake) &&
+           cache["MONSTER_ENGINE"] == Slashed(tools.sdk) &&
+           (tools.visualStudio.empty() ||
+            cache["CMAKE_GENERATOR_INSTANCE"] == Slashed(tools.visualStudio));
 }
 
 }  // namespace
@@ -51,6 +79,7 @@ void CodeCompiler::Run(Step step, const Say& say) {
         say(Level::Error, error);
         return;
     }
+    if (step == Step::Configure && Configured(project_, tools)) step = step_ = Step::Compile;
     if (step == Step::Configure) {
         args = {ToUtf8(tools.cmake),
                 "-S",
@@ -61,6 +90,9 @@ void CodeCompiler::Run(Step step, const Say& say) {
                 MST_GENERATOR,
                 "-DMONSTER_ENGINE=" + Slashed(tools.sdk),
                 "-DCMAKE_BUILD_TYPE=" MST_CONFIG};
+        // (A cache that came with a copied project, or of other tools, would be refused.)
+        std::error_code ec;
+        if (fs::exists(BuildFolder(project_) / "CMakeCache.txt", ec)) args.push_back("--fresh");
         if (*MST_PLATFORM) args.insert(args.end(), {"-A", MST_PLATFORM});
         if (*MST_TOOLSET) args.insert(args.end(), {"-T", MST_TOOLSET});
         if (!tools.visualStudio.empty())
