@@ -75,7 +75,7 @@ The Content Browser shows what is in a file, and a folder shows the first files 
 | `.fbx` `.gltf` `.glb` `.obj` | The model, or the skeleton of a file with only animations | Turn it by dragging, zoom with the wheel, double-click to reset; play its animations. Triangles, materials, size, bones |
 | `.png` `.jpg` `.tga` `.bmp` `.psd` `.hdr` | The image | Size, channels |
 | `.mstmat` | A ball of the material | Color, metallic, roughness, textures |
-| `.wav` | The wave | Play it. Length, rate |
+| `.wav` `.ogg` | The wave | Play it. Length, rate |
 | `.mstscene` | The scene, as it was when last saved | Entities, *Open* |
 | `.animgraph` | An icon | Its model, nodes, parameters, *Open* |
 | `.txt` `.md`, code | An icon | The text |
@@ -162,7 +162,8 @@ monster_editor --build C:/Builds/MyGame --project C:/Games/MyGame
 - An earlier build in the folder is replaced whole. A folder with anything else in it is refused.
 - Scenes go in as they are in their files: save first.
 - The code is compiled as the editor was, RelWithDebInfo or Release. A Debug editor does not build games.
-- Everything in `assets/` goes along. `src/` and `saved/` stay out.
+- Everything in `assets/` goes along, used or not. `src/` and `saved/` stay out.
+- A game starts at about 25 MB, the engine. The rest is `assets/`: keep music as `.ogg`, and delete what the game does not use.
 - The player's cache, logs and settings go to `%LOCALAPPDATA%/<name>/`. A game that does not start says why, and `logs/engine.log` there has the rest.
 - Esc and the ` key do nothing of their own. To let the player leave: `se::Application::Get().Close()`.
 - The line with the frame rate is off. `se::perf::PerfOverlay::SetVisible(true)` shows it.

@@ -7,8 +7,13 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
+#include <memory>
 
 #include "engine/audio/AudioSystem.h"
+
+#define STB_VORBIS_HEADER_ONLY
+#include "stb_vorbis.c"
 
 namespace se {
 
@@ -23,6 +28,13 @@ uint32_t U32(const uint8_t* p) {
 bool Fail(std::string* error, const char* why) {
     if (error) *error = why;
     return false;
+}
+
+bool ReadFile(const std::string& path, std::vector<uint8_t>& bytes) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return true;
 }
 
 constexpr uint32_t kFormatPcm        = 1;
@@ -89,10 +101,52 @@ bool DecodeWav(const uint8_t* bytes, size_t size, PcmData& out, std::string* err
 }
 
 bool DecodeWavFile(const std::string& path, PcmData& out, std::string* error) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return Fail(error, "cannot open file");
-    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::vector<uint8_t> bytes;
+    if (!ReadFile(path, bytes)) return Fail(error, "cannot open file");
     return DecodeWav(bytes.data(), bytes.size(), out, error);
+}
+
+bool DecodeOgg(const uint8_t* bytes, size_t size, PcmData& out, std::string* error) {
+    out = PcmData{};
+    if (!bytes || size < 4 || std::memcmp(bytes, "OggS", 4) != 0)
+        return Fail(error, "not an Ogg file");
+    if (size > static_cast<size_t>(std::numeric_limits<int>::max()))
+        return Fail(error, "too large");
+    int                                                      why = 0;
+    std::unique_ptr<stb_vorbis, decltype(&stb_vorbis_close)> ogg(
+        stb_vorbis_open_memory(bytes, static_cast<int>(size), &why, nullptr), &stb_vorbis_close);
+    if (!ogg)
+        return Fail(error, "not Ogg Vorbis (Opus and FLAC in an .ogg are not read), or damaged");
+    const stb_vorbis_info info = stb_vorbis_get_info(ogg.get());
+    if (info.channels < 1 || info.sample_rate < 1000 || info.sample_rate > 384000)
+        return Fail(error, "bad format");
+    out.channels   = info.channels;
+    out.sampleRate = static_cast<int>(info.sample_rate);
+
+    // The samples are added as they come: the length a damaged file gives cannot be trusted.
+    std::vector<int16_t> block(static_cast<size_t>(info.channels) * 4096);
+    while (const int frames = stb_vorbis_get_samples_short_interleaved(
+               ogg.get(), info.channels, block.data(), static_cast<int>(block.size()))) {
+        out.samples.insert(out.samples.end(), block.begin(),
+                           block.begin() + static_cast<ptrdiff_t>(frames) * info.channels);
+    }
+    if (out.samples.empty()) return Fail(error, "no samples");
+    return true;
+}
+
+bool DecodeSound(const uint8_t* bytes, size_t size, PcmData& out, std::string* error) {
+    if (bytes && size >= 4 && std::memcmp(bytes, "OggS", 4) == 0)
+        return DecodeOgg(bytes, size, out, error);
+    if (bytes && size >= 4 && std::memcmp(bytes, "RIFF", 4) == 0)
+        return DecodeWav(bytes, size, out, error);
+    out = PcmData{};
+    return Fail(error, "neither WAV nor Ogg Vorbis");
+}
+
+bool DecodeSoundFile(const std::string& path, PcmData& out, std::string* error) {
+    std::vector<uint8_t> bytes;
+    if (!ReadFile(path, bytes)) return Fail(error, "cannot open file");
+    return DecodeSound(bytes.data(), bytes.size(), out, error);
 }
 
 void MixToMono(PcmData& pcm) {

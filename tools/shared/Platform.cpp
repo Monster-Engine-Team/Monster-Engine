@@ -233,6 +233,25 @@ bool PlayWav(const fs::path& file) {
     return PlaySoundW(file.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT) != 0;
 }
 
+bool PlaySamples(std::span<const int16_t> samples, int channels, int rate) {
+    StopWav();
+    static std::vector<uint8_t> wav;  // (read while it plays)
+    wav.clear();
+    const auto text   = [](const char* four) { wav.insert(wav.end(), four, four + 4); };
+    const auto number = [](size_t value, int bytes) {
+        for (int i = 0; i < bytes; ++i) wav.push_back(static_cast<uint8_t>(value >> (8 * i)));
+    };
+    const size_t size = samples.size_bytes(), frame = sizeof(int16_t) * channels;
+    text("RIFF"), number(36 + size, 4), text("WAVE");
+    text("fmt "), number(16, 4), number(WAVE_FORMAT_PCM, 2), number(channels, 2), number(rate, 4);
+    number(rate * frame, 4), number(frame, 2), number(16, 2);
+    text("data"), number(size, 4);
+    const auto* bytes = reinterpret_cast<const uint8_t*>(samples.data());
+    wav.insert(wav.end(), bytes, bytes + size);
+    return PlaySoundW(reinterpret_cast<const wchar_t*>(wav.data()), nullptr,
+                      SND_MEMORY | SND_ASYNC | SND_NODEFAULT) != 0;
+}
+
 void StopWav() {
     PlaySoundW(nullptr, nullptr, 0);
 }
@@ -376,6 +395,10 @@ fs::path PickSaveFile(const std::string&, const FileKind&, const fs::path&, cons
 }
 void ShowInFolder(const fs::path&) {}
 bool PlayWav(const fs::path&) {
+    return false;
+}
+
+bool PlaySamples(std::span<const int16_t>, int, int) {
     return false;
 }
 

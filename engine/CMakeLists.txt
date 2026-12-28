@@ -56,7 +56,9 @@ set(assimp_DIR ${third_party_dir}/assimp)
 add_library(stb STATIC
         ${stb_DIR}/stb_image.cpp
         ${stb_DIR}/stb_image.h
+        ${stb_DIR}/stb_vorbis.c
 )
+target_compile_definitions(stb PUBLIC STB_VORBIS_NO_STDIO STB_VORBIS_NO_PUSHDATA_API)
 # ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 # ┃                 IMPORT EXTERNAL PROJECTS                ┃
 # ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛

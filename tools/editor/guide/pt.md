@@ -173,6 +173,8 @@ A build do jogo roda sozinha, em um computador sem a engine.
 
 Para mandar a alguém, envie a pasta inteira, não só o `.exe`.
 
+Para diminuir a build, use música em `.ogg` no lugar de `.wav` e apague de `assets/` o que o jogo não usa: tudo o que está lá vai junto.
+
 > Uma build anterior na mesma pasta é substituída. Feche o jogo antes de gerar outra.
 
 Os erros vão para o **Console**.
@@ -235,6 +237,7 @@ O editor não precisa estar aberto: o cliente pode abrir um projeto ou criar um 
 | Imagens dos arquivos | Modelos, texturas, materiais e sons aparecem no **Content Browser**, e tocam no **Inspector**. Página *Editar uma cena*. |
 | Câmera do jogo | Posicione pela **Viewport** e veja por ela. Página *Editar uma cena*. |
 | Código que recarrega | Salve o código do jogo e volte para o editor: ele compila e carrega sozinho. Página *Código do jogo*. |
+| Jogos menores | A build do jogo ocupa menos espaço, e os sons podem ser `.ogg`. Página *Gerar a build do jogo*. |
 | VS Code | Abre o código do jogo pronto para trabalhar, pelo menu ou por um componente. Página *Código do jogo*. |
 | Build do jogo | Uma pasta com o jogo, para um computador sem a engine. Página *Gerar a build do jogo*. |
 | Painéis para fora | Um painel vai para o segundo monitor, e as arrumações têm nome. Página *Seu primeiro projeto*. |

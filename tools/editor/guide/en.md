@@ -173,6 +173,8 @@ A built game runs by itself, on a computer without the engine.
 
 To give it to someone, send the whole folder, not only the `.exe`.
 
+To make it smaller, use `.ogg` music instead of `.wav`, and delete the files of `assets/` that the game does not use: they all go along.
+
 > An earlier build in the same folder is replaced. Close the game before you build again.
 
 Errors go to the **Console**.
@@ -235,6 +237,7 @@ The editor does not have to be open: the client can open a project, or make a ne
 | Pictures of the files | Models, textures, materials and sounds show in the **Content Browser**, and play in the **Inspector**. Page *Edit a scene*. |
 | The game's camera | Place it from the **Viewport**, and look through it. Page *Edit a scene*. |
 | Code that reloads | Save the game's code and go back to the editor: it compiles and loads by itself. Page *Game code*. |
+| Smaller games | A built game takes less space, and sounds can be `.ogg`. Page *Build the game*. |
 | VS Code | Opens the game's code ready to work, from the menu or from a component. Page *Game code*. |
 | Build the game | A folder with the game, for a computer without the engine. Page *Build the game*. |
 | Panels outside | A panel goes to a second monitor, and layouts have names. Page *Your first project*. |

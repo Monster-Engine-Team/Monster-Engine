@@ -198,7 +198,7 @@ void Material(AssetFile& out, const fs::path& path) {
 void Sound(AssetFile& out, const fs::path& path) {
     const auto  bytes = Bytes(path);
     se::PcmData pcm;
-    if (!se::DecodeWav(bytes.data(), bytes.size(), pcm) || pcm.Frames() == 0) return;
+    if (!se::DecodeSound(bytes.data(), bytes.size(), pcm) || pcm.Frames() == 0) return;
     out.seconds = pcm.Seconds();
     out.facts.push_back({"Length", Text("%.2f s", out.seconds)});
     out.facts.push_back({"Rate", Text("%d Hz", pcm.sampleRate)});
@@ -271,7 +271,7 @@ AssetLook LookOf(const fs::path& path, bool folder) {
 bool HasPreview(const fs::path& path) {
     return OneOf(ExtensionOf(path),
                  {".mstscene", ".fbx", ".gltf", ".glb", ".obj", ".mstmat", ".png", ".jpg", ".jpeg",
-                  ".tga", ".hdr", ".psd", ".bmp", ".wav"});
+                  ".tga", ".hdr", ".psd", ".bmp", ".wav", ".ogg"});
 }
 
 AssetFile ReadAsset(const fs::path& path, int longest) {
@@ -284,7 +284,7 @@ AssetFile ReadAsset(const fs::path& path, int longest) {
             Model(out, path);
         } else if (OneOf(e, {".mstmat"})) {
             Material(out, path);
-        } else if (OneOf(e, {".wav"})) {
+        } else if (OneOf(e, {".wav", ".ogg"})) {
             Sound(out, path);
         } else if (OneOf(e, {".mstscene"})) {
             const auto bytes = Bytes(path);
