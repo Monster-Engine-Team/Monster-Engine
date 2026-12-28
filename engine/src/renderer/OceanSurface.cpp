@@ -15,6 +15,7 @@ namespace se {
 namespace {
 
 const glm::vec4 kFoamAgo(0.8f, 1.9f, 3.4f, 0.0f);  // s: where a crest spilled this long ago, foam is still on the water (ocean_waves.glsl's `before`)
+constexpr int kShoreUnit = 46;  // (ocean_waves.glsl's uWaveShore)
 constexpr int kFloorUnit = 32;  // (0..31 are the fragment shader's; this one only the vertex shader reads)
 
 std::shared_ptr<VertexArray> Upload(const std::vector<float>& v, const std::vector<uint32_t>& i, const glm::vec3& lo, const glm::vec3& hi) {
@@ -90,7 +91,7 @@ std::shared_ptr<OceanSurface> OceanSurface::Create(const OceanWaves& waves, floa
 
 OceanSurface::~OceanSurface() {
     if (floorTex_) glDeleteTextures(1, &floorTex_);
-    if (shoreBuf_) glDeleteBuffers(1, &shoreBuf_);
+    if (shoreTex_) glDeleteTextures(1, &shoreTex_);
 }
 
 void OceanSurface::SetWaves(const OceanWaves& waves) {
@@ -103,13 +104,18 @@ void OceanSurface::SetWaves(const OceanWaves& waves) {
 void OceanSurface::UploadShore() {
     shoreUp_ = waves_.shore.get();
     if (!shoreUp_ || shoreUp_->texels.empty()) {
-        if (shoreBuf_) glDeleteBuffers(1, &shoreBuf_), shoreBuf_ = 0;
+        if (shoreTex_) glDeleteTextures(1, &shoreTex_), shoreTex_ = 0;
         return;
     }
-    if (!shoreBuf_) glGenBuffers(1, &shoreBuf_);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, shoreBuf_);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(shoreUp_->texels.size() * sizeof(glm::vec4)), shoreUp_->texels.data(), GL_STATIC_DRAW);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    if (!shoreTex_) glGenTextures(1, &shoreTex_);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, shoreTex_);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA32F, shoreUp_->columns, shoreUp_->rows, shoreUp_->waves + 1, 0, GL_RGBA, GL_FLOAT, shoreUp_->texels.data());
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 }
 
 void OceanSurface::UploadFloor() {
@@ -153,15 +159,18 @@ void OceanSurface::Apply(Shader& shader) const {
     shader.setVec4Array("uWaveAgoCos", agoCos, OceanWaves::kMaxWaves);
     shader.setVec4("uWaveShape", glm::vec4(waves_.level, waves_.chop, waves_.foamFold, sum));
     shader.setVec4("uWaveBounds", glm::vec4(waves_.min.x, waves_.min.y, waves_.max.x, waves_.max.y));
+    shader.setInt("uWaveShore", kShoreUnit);
     shader.setInt("uWaveFloor", kFloorUnit);
     shader.setInt("uWaveFloorOn", floorTex_ ? 1 : 0);
     const OceanShore* sh = waves_.shore.get();
-    const bool shoreOn = shoreBuf_ && sh && sh->waves == n;
+    const bool shoreOn = shoreTex_ && sh && sh->waves == n;
     shader.setInt("uWaveShoreOn", shoreOn ? 1 : 0);
     if (shoreOn) {
         shader.setVec4("uWaveShoreRect", glm::vec4(sh->corner, 1.0f / sh->spacing, static_cast<float>(sh->waves)));
         shader.setVec4("uWaveShoreSize", glm::vec4(static_cast<float>(sh->columns), static_cast<float>(sh->rows), 0.0f, 0.0f));
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kShoreBinding, shoreBuf_);
+        glActiveTexture(GL_TEXTURE0 + kShoreUnit);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, shoreTex_);
+        glActiveTexture(GL_TEXTURE0);
     }
     if (floorTex_) {
         shader.setVec4("uWaveFloorRect", glm::vec4(waves_.floor.corner, waves_.floor.spacing, 0.0f));
@@ -175,6 +184,7 @@ void OceanSurface::Off(Shader& shader) {
     shader.setInt("uWaveCount", 0);
     shader.setInt("uWaveFloorOn", 0);
     shader.setInt("uWaveShoreOn", 0);
+    shader.setInt("uWaveShore", kShoreUnit);
     shader.setInt("uWaveFloor", kFloorUnit);
 }
 

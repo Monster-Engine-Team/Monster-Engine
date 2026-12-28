@@ -2,11 +2,11 @@
 // Swells on open water: a sum of Gerstner waves (engine OceanWaves, the same sums the CPU does
 // for what floats; OceanSurface::Apply sets these). The water at rest at `rest` (x, z) goes round
 // as each wave passes: up and down by its height, to and fro along its way by chop times that.
-// Near a shore (the shore's buffer, OceanWaves::Shape) each wave is as the floor makes it there:
+// Near a shore (the shore's texture, OceanWaves::Shape) each wave is as the floor makes it there:
 // its phase held back (it slows down and turns), its height (grown coming in, cut down where it
 // breaks), its wave vector, the water going to and fro further than it rises in the shallows
 // (1 / tanh(k d)), the crests leaning forward where they break, round a mean level raised over the
-// surf. Without the buffer, over a floor (its texture, read where the mesh is moved: OW_VERTEX) the
+// surf. Without it, over a floor (its texture, read where the mesh is moved: OW_VERTEX) the
 // old cap: a crest at most about 0.4 of the depth (the shoal factor).
 // =============================================================================
 
@@ -18,10 +18,10 @@ uniform vec4 uWaveAgoCos[32];
 uniform vec4 uWaveShape;    // x level (m), y chop, z the fold whitecaps start at, w the heights' sum (m)
 uniform vec4 uWaveBounds;   // xy where the water starts (x, z), zw where it ends
 
-// The shore, grid point by grid point, layer by layer: per wave (phase less the deep water's,
+// The shore, a texel a grid point, a layer a wave: per wave (phase less the deep water's,
 // height over the deep water's, wave vector x, z); then one for all of them (set-up m, breaking
 // 0..1, depth m, significant height m).
-layout(std430, binding = 7) readonly buffer OceanShoreTexels { vec4 owShoreTexel[]; };
+uniform sampler2DArray uWaveShore;
 uniform int  uWaveShoreOn;
 uniform vec4 uWaveShoreRect;  // xy the grid's corner (x, z), z 1 / its spacing, w the layer of all the waves
 uniform vec4 uWaveShoreSize;  // x columns, y rows
@@ -31,12 +31,8 @@ const float kOwOrbitMost = 2.5;
 const float kOwLean      = 0.7;
 
 vec4 owShoreAt(int layer, vec2 p) {
-    ivec2 size = ivec2(uWaveShoreSize.xy);
-    vec2  g    = clamp((p - uWaveShoreRect.xy) * uWaveShoreRect.z, vec2(0.0), vec2(size - 1));
-    ivec2 i    = min(ivec2(g), size - 2);
-    vec2  f    = g - vec2(i);
-    int   at   = (layer * size.y + i.y) * size.x + i.x;
-    return mix(mix(owShoreTexel[at], owShoreTexel[at + 1], f.x), mix(owShoreTexel[at + size.x], owShoreTexel[at + size.x + 1], f.x), f.y);
+    vec2 g = (p - uWaveShoreRect.xy) * uWaveShoreRect.z;  // (off the grid: as at its edge)
+    return textureLod(uWaveShore, vec3((g + 0.5) / uWaveShoreSize.xy, float(layer)), 0.0);
 }
 
 // What is the same for every wave at `rest`: set-up, breaking, depth, significant height (none: 0).
