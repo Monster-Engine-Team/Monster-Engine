@@ -14,6 +14,8 @@
 #include "engine/core/Time.h"
 #include "engine/debug/DebugConfig.h"
 #include "engine/debug/DebugTools.h"
+#include "engine/perf/FrameLog.h"
+#include "engine/renderer/SceneRenderer.h"
 #include "engine/events/Events.h"
 #include "engine/input/InputManager.h"
 #include "engine/perf/PerfOverlay.h"
@@ -165,13 +167,27 @@ Application::~Application() {
     s_Instance = nullptr;
 }
 
+namespace {
+// SE_FRAME_LOG=<file>: every frame's times, the GPU's passes with them.
+void StartFrameLog(Renderer& renderer) {
+    perf::FrameLog::Get().NameThread("main");
+    const char* file = std::getenv("SE_FRAME_LOG");
+    if (!file || !*file) return;
+    const char* detail = std::getenv("SE_FRAME_DETAIL");
+    if (perf::FrameLog::Get().Start({.file = file, .detail = detail && detail[0] == '1'})) renderer.GetSceneRenderer().GiMarks().On = true;
+    else SE_LOG_ERROR("SE_FRAME_LOG: cannot write {}", file);
+}
+}  // namespace
+
 int Application::Run() {
     running_       = true;
     float lastTime = GetTime();
 
     SE_LOG_INFO("Application main loop started");
 
+    StartFrameLog(*renderer_);
     while (running_) {
+        perf::FrameLog::Get().NextFrame();
         // Check for window close
         if (!ConsoleSystem::Get().IsVisible() && InputManager::Get().IsKeyDown(Key::Escape)) {
             window_->RequestClose();
@@ -188,11 +204,14 @@ int Application::Run() {
         // Update Input Manager
         InputManager::Get().Update();
 
-        // Poll events
-        window_->OnUpdate();
+        {
+            SE_FRAME_SCOPE("Window events");
+            // Poll events
+            window_->OnUpdate();
 
-        // Dispatch events from the EventBus
-        event_bus_->dispatch();
+            // Dispatch events from the EventBus
+            event_bus_->dispatch();
+        }
 
         // Skip rendering if minimized
         if (minimized_) continue;
@@ -303,10 +322,16 @@ int Application::Run() {
         SE_DEBUG_TOOLS_FRAME_END();
         
         // Apply FPS limiting if set
-        window_->ApplyFrameRateLimit();
+        {
+            SE_FRAME_SCOPE("Frame rate limit");
+            window_->ApplyFrameRateLimit();
+        }
 
         // Swap buffers
-        window_->SwapBuffers();
+        {
+            SE_FRAME_SCOPE("Present");
+            window_->SwapBuffers();
+        }
 
         if (window_->ShouldClose()) {
             Close();
@@ -314,6 +339,7 @@ int Application::Run() {
         }
     }
 
+    perf::FrameLog::Get().Stop();
     SE_LOG_INFO("Application main loop ended");
     return 0;
 }

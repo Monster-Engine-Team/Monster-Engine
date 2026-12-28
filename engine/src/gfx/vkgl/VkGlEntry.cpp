@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+#include "engine/perf/CallSites.h"
+#include "engine/perf/FrameLog.h"
 #include "VkGlCore.h"
 #include "VkGlQueue.h"
 #include "engine/Log.h"
@@ -319,7 +321,9 @@ void APIENTRY X_glDebugMessageControl(GLenum, GLenum, GLenum, GLsizei, const GLu
 void APIENTRY X_glObjectLabel(GLenum identifier, GLuint name, GLsizei length, const GLchar* label) {
     if (identifier != GL_PROGRAM || !label) return;
     auto it = g->programs.find(name);
-    if (it != g->programs.end()) it->second->label.assign(label, length < 0 ? std::strlen(label) : static_cast<size_t>(length));
+    if (it == g->programs.end()) return;
+    it->second->label.assign(label, length < 0 ? std::strlen(label) : static_cast<size_t>(length));
+    perf::FrameLog::Get().Note("shader made: " + it->second->label);
 }
 void APIENTRY X_glPushDebugGroup(GLenum, GLuint, GLsizei, const GLchar*) {}
 void APIENTRY X_glPopDebugGroup() {}
@@ -431,7 +435,9 @@ void APIENTRY X_glDrawArraysIndirect(GLenum mode, const void* indirect) {
 void APIENTRY X_glDrawElementsIndirect(GLenum mode, GLenum type, const void* indirect) {
     DrawElementsIndirect(mode, type, BoundBuffer(GL_DRAW_INDIRECT_BUFFER), reinterpret_cast<GLintptr>(indirect));
 }
-void APIENTRY X_glMemoryBarrier(GLbitfield) { MarkWritten(); }
+void APIENTRY X_glMemoryBarrier(GLbitfield) {
+    if (!g->overlap) MarkWritten();
+}
 
 // Textures.
 void APIENTRY X_glGenTextures(GLsizei n, GLuint* out) {
@@ -1170,6 +1176,32 @@ void StartQueue() {
     g_queue.Start();
 }
 
+namespace {
+void SetOverlap(bool on) {
+    static const bool allowed = [] { const char* v = std::getenv("SE_VK_OVERLAP"); return !(v && v[0] == '0'); }();
+    g->overlap = on && allowed;
+    if (!g->overlap && g->overlapWritten) MarkWritten();
+}
+void AskOverlap(bool on) {
+    if (!g) return;
+    if (g_queue.On()) *static_cast<bool*>(g_queue.Push([](void* p) { SetOverlap(*static_cast<bool*>(p)); }, sizeof(bool))) = on;
+    else SetOverlap(on);
+}
+}  // namespace
+void BeginOverlap() { AskOverlap(true); }
+void EndOverlap() { AskOverlap(false); }
+
+void PassesBegin(uint32_t frame) {
+    if (g) RunQueued<&TallyBegin>(frame);
+}
+void PassEnd(const char* name) {
+    if (g) RunQueued<&TallyEnd>(name);
+}
+void LogMemory(bool last) {
+    if (g) RunQueued<&TallyMemory>(last);
+    if (last) DrainQueue();
+}
+
 void DrainQueue() {
     if (g_queue.On()) g_queue.Drain();
 }
@@ -1177,22 +1209,25 @@ void DrainQueue() {
 bool QueuePresent(int w, int h) {
     if (!g_queue.On()) return false;
     struct Size {
-        int w, h;
+        int      w, h;
+        uint32_t logged;
     };
     *static_cast<Size*>(g_queue.Push(
         [](void* p) {
             const Size s = *static_cast<Size*>(p);
-            PresentFrame(s.w, s.h, true);
+            PresentFrame(s.w, s.h, true, s.logged);
             g_presentsDone.fetch_add(1);
             g_presentsDone.notify_one();
         },
-        sizeof(Size))) = {w, h};
+        sizeof(Size))) = {w, h, perf::FrameLog::Get().Frame()};
     g_queue.Kick();
     ++g_presentsAsked;
     // One frame ahead of the worker at most: what is seen is no older than it has to be.
     const auto t0 = std::chrono::steady_clock::now();
     for (uint64_t done = g_presentsDone.load(); g_presentsAsked - done > 1; done = g_presentsDone.load()) g_presentsDone.wait(done);
-    g_frameWaitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const auto t1 = std::chrono::steady_clock::now();
+    g_frameWaitMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    perf::FrameLog::Get().Cpu("vk: wait for the frame before", perf::FrameLog::Nanoseconds(t0), perf::FrameLog::Nanoseconds(t1));
     return true;
 }
 

@@ -638,6 +638,10 @@ class SceneRenderer {
     // next frame (0: as they are by default, or by SE_GI_VOXEL and SE_GI_VOXEL_RES).
     void  SetGiVoxels(float finest, int resolution) { giVoxelSize_ = finest, giVoxelRes_ = resolution; }
     float GiVoxelSize() const { return giVoxelSize_; }
+    // The finest size the scene asks for (m, 0: the default), under SE_GI_VOXEL and SetGiVoxels: 0.125 for rooms, whose windows and
+    // doors it has to tell apart; 0.25 for open country, where it reaches twice as far.
+    void  SetSceneGiVoxel(float finest) { giVoxelScene_ = finest; }
+    float SceneGiVoxel() const { return giVoxelScene_; }
     int   GiVoxelRes() const { return giVoxelRes_; }
     
     // Screen size management (needed for GBuffer and RC)
@@ -865,7 +869,7 @@ class SceneRenderer {
     int                   voxelLitSinceSwitch_ = 0;
     std::unique_ptr<gi::FogGiVolume>    fogGi_;
     bool                                fogGiOn_ = true, fogGiReady_ = false;
-    std::unique_ptr<class TemporalResolve> temporalResolve_, temporalResolveSpec_, taaResolve_, viewResolve_;
+    std::unique_ptr<class TemporalResolve> temporalResolve_, taaResolve_, viewResolve_;
     bool                                taaOn_    = false;
     uint32_t                            taaFrame_ = 0;
     Matrix4                             taaPlainProjection_{1.0f};  // this frame's projection without the jitter
@@ -874,6 +878,7 @@ class SceneRenderer {
     uint32_t                            probeGiSpecTexture_ = 0; // ... and as their light along the mirrored way
     uint32_t                            lightProfiles_ = 0;      // SetLightProfile: a 2D array texture, one layer each
     float                               giVoxelSize_ = 0.0f;  // 0: the default
+    float                               giVoxelScene_ = 0.0f;  // the scene's own (SetSceneGiVoxel)
     int                                 giVoxelRes_  = 0;
     std::unique_ptr<class BouncePass> bouncePass_;
     // Which way each still lamp is shut in (LampReach.h); off: SE_LAMP_REACH=0.
