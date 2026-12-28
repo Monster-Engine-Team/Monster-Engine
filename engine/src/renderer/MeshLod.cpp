@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <numeric>
 #include <unordered_map>
@@ -310,6 +311,27 @@ std::vector<MeshThinLevel> MeshLod::ThinUncached(const float* positions, size_t 
         levels.push_back(std::move(level));
     }
     return levels;
+}
+
+void MeshLod::OrderForReuse(std::vector<uint32_t>& indices) {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_MESH_ORDER");
+        return !(v && v[0] == '0');
+    }();
+    if (!on || indices.size() < 3) return;
+    SE_LOAD_SCOPE("MeshLod::OrderForReuse");
+    constexpr size_t kHeld      = 32;    // vertices a card is taken to have at hand, the oldest let go first
+    constexpr float  kPoorOrder = 1.5f;  // times each vertex is run, on average, from which ordering pays
+    const size_t        vertexCount = static_cast<size_t>(*std::max_element(indices.begin(), indices.end())) + 1;
+    std::vector<size_t> ranAt(vertexCount, 0);  // (0: never)
+    size_t              runs = 0, used = 0;
+    for (uint32_t v : indices) {
+        if (ranAt[v] != 0 && runs - ranAt[v] < kHeld) continue;
+        used += ranAt[v] == 0;
+        ranAt[v] = ++runs;
+    }
+    if (static_cast<float>(runs) < kPoorOrder * static_cast<float>(used)) return;
+    meshopt_optimizeVertexCache(indices.data(), indices.data(), indices.size(), vertexCount);
 }
 
 float MeshLod::Pixels(float error, float distance, float fovY, float viewportHeight) {

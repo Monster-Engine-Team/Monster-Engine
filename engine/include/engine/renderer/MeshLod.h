@@ -104,6 +104,10 @@ class MeshLod {
     static std::vector<MeshThinLevel> ThinUncached(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount,
                                                    const std::vector<float>& keeps, float maxGrowth = 2.5f);
 
+    // The same triangles in an order that lets the graphics card use a vertex again while it still has it, if they are
+    // in a poor one now (a file's own often runs each vertex three times). SE_MESH_ORDER=0: left as they are.
+    static void OrderForReuse(std::vector<uint32_t>& indices);
+
     // The share of the mesh's enclosed volume a level keeps (1: all of it), counted over the parts of
     // the mesh that are closed surfaces; 1 where it has none. What MaxVolumeLoss is held to.
     static float VolumeKept(const float* positions, size_t vertexCount, size_t stride, const uint32_t* indices, size_t indexCount, const uint32_t* level, size_t levelCount);

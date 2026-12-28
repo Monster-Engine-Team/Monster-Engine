@@ -1,6 +1,9 @@
 // Surfaces lit once a pixel (SceneRenderer.h, KeepsSurface): drawn whole into the G-buffer, lit after.
 #include <algorithm>
 #include <cstdlib>
+#include <limits>
+#include <utility>
+#include <vector>
 
 #include <glad/glad.h>
 #include <gtc/matrix_transform.hpp>
@@ -126,11 +129,30 @@ void SceneRenderer::BindSurfaceMaps(const Shader& shader, const TextureMaterial&
     shader.setFloat("uNormalScale", 1.0f);
 }
 
+std::vector<std::pair<float, const SceneRenderer::Submission*>> SceneRenderer::KeptNearFirst(const Frustum* view) {
+    static const bool sorted = [] {
+        const char* v = std::getenv("SE_KEPT_NEAR_FIRST");
+        return !(v && v[0] == '0');
+    }();
+    std::vector<std::pair<float, const Submission*>> list;
+    const BatchView&                                 seen = CameraBatches();
+    for (const Submission& s : sceneData_.Submissions) {
+        if (!KeepsSurface(s) || (view && s.BoundsKnown && !view->IsSphereInside(s.Center, s.BoundingRadius + 0.25f))) continue;  // (OffScreen's test)
+        const BatchRun& run = seen.runs[static_cast<size_t>(s.Batch)];
+        if (run.count == 0) continue;
+        float nearest = std::numeric_limits<float>::max();
+        for (uint32_t i = run.first; i < run.first + run.count; ++i) nearest = std::min(nearest, glm::distance(glm::vec3(seen.kept[i][3]), sceneData_.CameraPosition));
+        list.emplace_back(nearest, &s);
+    }
+    if (sorted) std::stable_sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    return list;
+}
+
 void SceneRenderer::DrawKeptSurfaces(const Frustum* view) {
     const Shader*   bound  = nullptr;
     const GLboolean culled = glIsEnabled(GL_CULL_FACE);
-    for (const Submission& s : sceneData_.Submissions) {
-        if (!KeepsSurface(s) || (view && s.BoundsKnown && !view->IsSphereInside(s.Center, s.BoundingRadius + 0.25f))) continue;  // (OffScreen's test)
+    for (const auto& [distance, submission] : KeptNearFirst(view)) {
+        const Submission&      s      = *submission;
         const TextureMaterial& look   = *s.textureMaterial;
         Shader&                shader = *KeptShader(IsCutout(s), IsImpostor(s));
         if (!bound) gbuffer_->SetKeepSurface(true);

@@ -954,6 +954,8 @@ class SceneRenderer {
     bool CanKeepSurfaces() const;
     std::shared_ptr<Shader> KeptShader(bool cutout, bool card) const;  // the G-buffer's for one; card: an impostor's
     bool KeepsSurface(const Submission& s) const;       // a batch's copies of a plain material
+    // Its batches in view, each with its nearest copy's distance (m), nearest first: what they hide is not shaded.
+    std::vector<std::pair<float, const Submission*>> KeptNearFirst(const Frustum* view);
     void DrawKeptSurfaces(const Frustum* view);         // into the G-buffer; view: what is off it is left out
     void LightKeptSurfaces(const Submission& any);      // in the scene pass, its depth taken from the G-buffer
     void DrawKeptLight(const Shader& shader);

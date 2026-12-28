@@ -28,7 +28,8 @@ void Bounds(const std::vector<float>& v, glm::vec3& lo, glm::vec3& hi) {
     }
 }
 
-std::shared_ptr<VertexArray> Mesh(const std::shared_ptr<VertexBuffer>& vb, std::vector<uint32_t>& indices, const glm::vec3& lo, const glm::vec3& hi) {
+std::shared_ptr<VertexArray> Mesh(const std::shared_ptr<VertexBuffer>& vb, std::vector<uint32_t> indices, const glm::vec3& lo, const glm::vec3& hi) {
+    MeshLod::OrderForReuse(indices);
     SE_LOAD_SCOPE("LodModel: gpu buffers");
     auto ib = std::make_shared<IndexBuffer>(indices.data(), static_cast<uint32_t>(indices.size()));
     auto va = std::make_shared<VertexArray>();
