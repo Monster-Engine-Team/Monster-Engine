@@ -33,7 +33,7 @@ constexpr uint32_t kMagic = 0x4C464553, kVersion = 1;  // "SEFL"
 constexpr size_t   kWriteAt    = 4096;                 // events gathered before they go to the writer
 constexpr size_t   kFramesHeld = 12;                   // slowOnly: frames kept back in case the next is slow
 constexpr uint32_t kFramesAfter = 8;                   // ... and written after it, the GPU's times of it among them
-constexpr size_t   kMostEvents  = (size_t{64} << 20) / sizeof(Event);  // slowOnly: the file ends there
+constexpr size_t   kMostEvents  = (size_t{16} << 20) / sizeof(Event);  // slowOnly: the file ends there
 
 uint32_t Took(int64_t from, int64_t to) {
     return static_cast<uint32_t>(std::clamp<int64_t>(to - from, 0, std::numeric_limits<uint32_t>::max()));

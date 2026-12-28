@@ -21,6 +21,7 @@ NAME, THREAD, FRAME, CPU, GPU, GPU_FRAME, COUNT = range(7)
 TIMING_STARTS = "timing starts"  # a count: the frames before it are not measured
 WAIT_FOR_GPU = "vk: wait for the GPU"
 UNNAMED = "(unnamed)"
+LOGS_MB = 300  # raw logs kept in the history: the oldest go first, their numbers stay
 SLOWER_MS, SLOWER_SHARE = 0.3, 0.05  # compare: a rise has to pass both
 
 
@@ -58,7 +59,7 @@ class Log:
             if frame in self.frames: self.frames[frame]["parts"]["gpu", "", self.names[name]] += ms
         for f in self.frames.values():
             named = sum(ms for (side, _, _), ms in f["parts"].items() if side == "gpu")
-            if f["gpu"] is not None: f["parts"]["gpu", "", UNNAMED] = max(0.0, f["gpu"] - named)
+            if f["gpu"] is not None and named > 0.0: f["parts"]["gpu", "", UNNAMED] = max(0.0, f["gpu"] - named)  # (the last frames' passes never came)
 
     def _cpu(self, cpu):
         order = sorted(self.frames)
@@ -154,7 +155,15 @@ def add_run(file, view, tag="", build="", args=""):
                          (now, view, tag, sources_of(build), args, s["frames"], s["frame"]["p50"], s["frame"]["p99"], s["frame"]["max"], gpu["p50"], gpu["p99"],
                           zlib.compress(data, 6))).lastrowid
         db.executemany("INSERT INTO parts VALUES (?,?,?,?,?,?,?,?)", [(run, *k, v["p50"], v["p99"], v["max"], v["mean"]) for k, v in s["parts"].items()])
+        drop_oldest_logs(db)
     return run
+
+
+def drop_oldest_logs(db):
+    room = LOGS_MB * 1e6
+    for run, size in db.execute("SELECT id, length(log) FROM runs WHERE log IS NOT NULL ORDER BY id DESC").fetchall():
+        room -= size
+        if room < 0: db.execute("UPDATE runs SET log = NULL WHERE id = ?", (run,))
 
 
 # --- the commands: each returns what it found and prints it, or its JSON ---
