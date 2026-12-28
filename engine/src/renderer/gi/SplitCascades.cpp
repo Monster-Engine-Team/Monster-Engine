@@ -3,8 +3,10 @@
 #include <glad/glad.h>
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "engine/Log.h"
+#include "engine/ShaderPreprocessor.h"
 #include "engine/renderer/ComputeShader.h"
 #include "engine/renderer/GpuMarks.h"
 #include "engine/renderer/gi/VoxelLighting.h"
@@ -289,7 +291,7 @@ layout(rgba32f, binding = 1) uniform writeonly image2D uOutPlace;
 uniform sampler2D uNow, uHad, uHadPlace, uMovingIn, uMoved, uProbeScreen, uSourceIn, uTurn;
 uniform mat4  uPrevViewProj;
 uniform vec2  uScreen;
-uniform int   uTilePixels, uHasHistory, uKept, uCutSwitched, uTurnOn;
+uniform int   uTilePixels, uHasHistory, uKept, uCutSwitched, uTurnOn, uLetGo;
 uniform float uHistoryScale, uFastFraction, uMaxFast;
 shared uint sTraced, sMoving, sSwitched, sScreen;
 void main() {
@@ -350,7 +352,8 @@ void main() {
     if (ws > 0.05) {
         float rays = float(max(sTraced, 1u));
         float fast = clamp((clamp(float(sMoving) / rays / uFastFraction, 0.0, 1.0) - 0.2) / 0.8, 0.0, uMaxFast);
-        if (uCutSwitched == 1) fast = max(fast, clamp((clamp(float(sSwitched) / rays / uFastFraction, 0.0, 1.0) - 0.2) / 0.8, 0.0, 1.0));
+        if (uLetGo == 1) fast = lightLetGo(rays, float(sMoving), float(sSwitched), uFastFraction, uMaxFast, uCutSwitched == 1);
+        else if (uCutSwitched == 1) fast = max(fast, clamp((clamp(float(sSwitched) / rays / uFastFraction, 0.0, 1.0) - 0.2) / 0.8, 0.0, 1.0));
         // (Half the light come or gone in a frame is another light, not the same one changed: there it begins anew.)
         if (uTurnOn == 1) fast = max(fast, smoothstep(0.3, 1.0, abs(log2(max(spLum(had), 1e-7) / max(before, 1e-7)))));
         had *= uHistoryScale / ws;
@@ -438,6 +441,18 @@ void main() {
 }
 )";
 
+// The share of a probe's rays on changing light that calls for the fastest answer, for light_let_go.glsl.
+constexpr float kLetGoFastShare = 0.05f;
+
+// SE_LIGHT_LETGO=1: what a probe gives up of its stored light comes from light_let_go.glsl.
+bool LetGoOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_LIGHT_LETGO");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+
 std::shared_ptr<ComputeShader> Make(const std::string& body, const char* name) {
     auto shader = std::make_shared<ComputeShader>();
     if (!shader->LoadFromSource("#version 430 core\n" + body)) {
@@ -491,7 +506,7 @@ bool SplitCascades::Init(const std::string& common) {
     choose_  = Make(head + kChoose, "choose");
     stand_   = Make(head + kStand, "stand");
     join_    = Make(head + kJoin, "join");
-    settle_  = Make(head + VoxelLighting::ChangedGlsl() + kSettle, "settle");
+    settle_  = Make(head + VoxelLighting::ChangedGlsl() + ShaderPreprocessor::ProcessFile("assets/shaders/include/light_let_go.glsl") + kSettle, "settle");
     resolve_ = Make(head + kResolve, "resolve");
     return again_ && find_ && choose_ && stand_ && join_ && settle_ && resolve_;
 }
@@ -623,8 +638,8 @@ bool SplitCascades::Execute(const Frame& in, uint32_t lightOut, uint32_t harmoni
     settle_->SetVec2("uScreen", glm::vec2(in.Screen));
     settle_->SetInt("uTilePixels", in.Tile), settle_->SetInt("uKept", std::max(config_.Kept, 0));
     settle_->SetInt("uHasHistory", historyValid_ && in.HistoryValid && config_.Kept > 0 ? 1 : 0);
-    settle_->SetFloat("uHistoryScale", in.HistoryScale), settle_->SetFloat("uFastFraction", in.FastFraction), settle_->SetFloat("uMaxFast", in.MaxFast);
-    settle_->SetInt("uCutSwitched", in.CutSwitched ? 1 : 0);
+    settle_->SetFloat("uHistoryScale", in.HistoryScale), settle_->SetFloat("uFastFraction", LetGoOn() ? kLetGoFastShare : in.FastFraction), settle_->SetFloat("uMaxFast", in.MaxFast);
+    settle_->SetInt("uCutSwitched", in.CutSwitched ? 1 : 0), settle_->SetInt("uLetGo", LetGoOn() ? 1 : 0);
     if (in.Voxels) in.Voxels->BindChanged(*settle_, false);
     else settle_->SetInt("uChangedCount", 0);
     Bind2D(*settle_, "uTurn", 11, turn_), settle_->SetInt("uTurnOn", turned_ ? 1 : 0);
