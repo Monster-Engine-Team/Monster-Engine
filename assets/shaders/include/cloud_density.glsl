@@ -77,6 +77,7 @@ float eaten(float d, vec3 q, float h, float lod, float much) {
 
 // ---- the layer -------------------------------------------------------------------------------
 float layerHeight(vec3 p) { return saturate((p.y - uLayerY.x) / (uLayerY.y - uLayerY.x)); }
+const float kMostLift = 0.17;  // the most a cloud's base is raised by, as a share of the layer: 0.05 its own, 0.12 between its lobes
 float layerBase(vec3 p, float lod) {
     float h = (p.y - uLayerY.x) / (uLayerY.y - uLayerY.x);
     if (uLayer == 0 || h <= 0.0 || h >= 1.0) return 0.0;
@@ -98,6 +99,8 @@ float layerBase(vec3 p, float lod) {
     // is a pixel or two, and the gaps opened under every cloud showed far ones in white specks.)
     float near  = 1.0 - smoothstep(0.5, 2.0, lod);
     float lift  = 0.0;
+    float top   = mix(0.45, 1.0, cover);
+    if (h - kMostLift * near >= top * (1.0 - kMostLift * near)) return 0.0;  // (over the dome wherever its base lies)
     if (near > 0.0) {
         float lobes = smoothstep(0.35, 0.85, textureLod(uShape, vec3(q.xz * 1.6 + 0.19, 0.47), 0.0).g);
         lift = near * (0.05 * saturate((textureLod(uShape, vec3(q.xz * 0.83 + 0.71, 0.63), 0.0).r - 0.50) / 0.30) + 0.12 * (1.0 - lobes));
@@ -106,7 +109,7 @@ float layerBase(vec3 p, float lod) {
     if (hb <= 0.0) return 0.0;
     // Less of the sky is cloud the higher one looks in the layer: a dome, not a slab. Where the
     // sky is more covered the domes stand taller.
-    float dome   = 1.0 - smoothstep(0.06, mix(0.45, 1.0, cover), hb);
+    float dome   = 1.0 - smoothstep(0.06, top, hb);
     float coverH = cover * pow(dome, 0.55);
     if (coverH <= 0.0) return 0.0;
     float core   = near * (1.0 - smoothstep(0.0, 0.15, hb));
