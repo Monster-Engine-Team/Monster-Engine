@@ -1,3 +1,38 @@
+# Read version from ENGINE_VERSION file
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../ENGINE_VERSION" VERSION_CONTENT)
+string(STRIP "${VERSION_CONTENT}" VERSION_STRING)
+string(REPLACE "." ";" VERSION_LIST ${VERSION_STRING})
+list(GET VERSION_LIST 0 VERSION_MAJOR)
+list(GET VERSION_LIST 1 VERSION_MINOR)
+list(GET VERSION_LIST 2 VERSION_PATCH)
+
+# Get git hash
+execute_process(
+    COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    OUTPUT_VARIABLE GIT_HASH
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+)
+if(NOT GIT_HASH)
+    set(GIT_HASH "unknown")
+endif()
+
+# Set build type string
+if(NOT CMAKE_BUILD_TYPE)
+    set(BUILD_TYPE "Debug")
+else()
+    set(BUILD_TYPE ${CMAKE_BUILD_TYPE})
+endif()
+
+# Version.h, made here so that a game that adds only this folder has it too
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/Version.h.in"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/Version.h"
+    @ONLY
+)
+
+message(STATUS "SimpleEngine v${VERSION_STRING} (${GIT_HASH}) - ${BUILD_TYPE}")
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
