@@ -962,10 +962,26 @@ class SceneRenderer {
     // Its batches in view, each with its nearest copy's distance (m), nearest first: what they hide is not shaded.
     std::vector<std::pair<float, const Submission*>> KeptNearFirst(const Frustum* view);
     void DrawKeptSurfaces(const Frustum* view);         // into the G-buffer; view: what is off it is left out
+    // The same for what is large and whole: its depth is laid already, and only its surface is drawn again, where it is
+    // the nearest. SE_KEEP_SOLIDS=0: each of its triangles lit by itself.
+    bool KeepsSolid(const Submission& s, const Submission* others) const;  // others: one that is kept (one shader lights them all)
+    void LaySolidSurfaces();                                               // solids_, into the G-buffer's surface target
+    void BeginSurfaces(Shader& shader) const;                              // what every draw of the G-buffer's SE_MATERIAL shares
+    std::vector<std::pair<const Submission*, int>> solids_;                // with its place in rareSurfaces_
+    // What of a material is one for all of it and seldom set, a line each for model.frag's SE_RESOLVE; the first: none of it.
+    struct RareParts {
+        glm::vec4 Coat{0.0f, 0.0f, 0.5f, 0.0f};  // the clear coat, its roughness, the reflectance, the sheen's roughness
+        glm::vec4 Sheen{0.0f}, Glow{0.0f};       // rgb; the glow exposed
+        bool operator==(const RareParts& o) const { return Coat == o.Coat && Sheen == o.Sheen && Glow == o.Glow; }
+    };
+    std::vector<RareParts> rareSurfaces_;
+    int  RareSurface(const TextureMaterial& m);         // its line, added if new; below 0: no room left
     void LightKeptSurfaces(const Submission& any);      // in the scene pass, its depth taken from the G-buffer
     void DrawKeptLight(const Shader& shader);
     static void BindSurfaceMaps(const Shader& shader, const TextureMaterial& look);  // surface_maps.glsl's maps
-    bool        keepSurfaces_ = false, lightingKept_ = false;
+    bool        keepSurfaces_ = false;
+    enum class KeptLight { None, Plain, Coated };       // which of the kept surfaces the draw under way lights
+    KeptLight   lightingKept_ = KeptLight::None;
     // Whether a submission is laid into the depth before the scene pass shades it (SetCutoutDepthPrepass):
     // cut out, seen, not glass, not moved by the wind (foliage: left to the scene pass, as before
     // the G-buffer's shader swayed it too).

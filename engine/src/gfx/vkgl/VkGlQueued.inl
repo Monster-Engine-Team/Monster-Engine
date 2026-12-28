@@ -173,6 +173,10 @@ struct QueuedMatrix {
 void R_DrawBuffers(const void* d, GLsizei n) { RunTimed<&X_glDrawBuffers>(n, static_cast<const GLenum*>(d)); }
 void APIENTRY Q_glDrawBuffers(GLsizei n, const GLenum* bufs) { PushWith<&R_DrawBuffers>(bufs, sizeof(GLenum) * static_cast<size_t>(std::max(n, 0)), n); }
 void R_ClearBufferfv(const void* d, GLenum b, GLint i) { RunTimed<&X_glClearBufferfv>(b, i, static_cast<const GLfloat*>(d)); }
+void R_ClearBufferuiv(const void* d, GLenum b, GLint i) { RunTimed<&X_glClearBufferuiv>(b, i, static_cast<const GLuint*>(d)); }
+void APIENTRY Q_glClearBufferuiv(GLenum buffer, GLint drawbuffer, const GLuint* value) {
+    PushWith<&R_ClearBufferuiv>(value, sizeof(GLuint) * 4, buffer, drawbuffer);
+}
 void APIENTRY Q_glClearBufferfv(GLenum buffer, GLint drawbuffer, const GLfloat* value) {
     PushWith<&R_ClearBufferfv>(value, sizeof(GLfloat) * (buffer == GL_COLOR ? 4 : 1), buffer, drawbuffer);
 }
@@ -414,7 +418,7 @@ const QueuedEntry kQueued[] = {
     SE_OWN(glUniformMatrix3fv, QueuedMatrix<&X_glUniformMatrix3fv, 9>::Call), SE_OWN(glUniformMatrix4fv, QueuedMatrix<&X_glUniformMatrix4fv, 16>::Call),
     SE_OWN(glGenBuffers, Q_glGenBuffers), SE_OWN(glDeleteBuffers, Q_glDeleteBuffers), SE_OWN(glGenVertexArrays, Q_glGenVertexArrays), SE_OWN(glDeleteVertexArrays, Q_glDeleteVertexArrays),
     SE_OWN(glBufferData, Q_glBufferData), SE_OWN(glBufferSubData, Q_glBufferSubData), SE_OWN(glDrawBuffers, Q_glDrawBuffers),
-    SE_OWN(glClearBufferfv, Q_glClearBufferfv), SE_OWN(glTexImage2D, Q_glTexImage2D), SE_OWN(glTexImage3D, Q_glTexImage3D),
+    SE_OWN(glClearBufferfv, Q_glClearBufferfv), SE_OWN(glClearBufferuiv, Q_glClearBufferuiv), SE_OWN(glTexImage2D, Q_glTexImage2D), SE_OWN(glTexImage3D, Q_glTexImage3D),
     SE_OWN(glGetIntegerv, Q_glGetIntegerv), SE_OWN(glGetFloatv, Q_glGetFloatv), SE_OWN(glGetBooleanv, Q_glGetBooleanv), SE_OWN(glIsEnabled, Q_glIsEnabled),
     SE_OWN(glGetError, X_glGetError), SE_OWN(glPushDebugGroup, X_glPushDebugGroup), SE_OWN(glPopDebugGroup, X_glPopDebugGroup),
     SE_OWN(glGetUniformLocation, Q_glGetUniformLocation), SE_OWN(glLinkProgram, Q_glLinkProgram), SE_OWN(glDeleteProgram, Q_glDeleteProgram),

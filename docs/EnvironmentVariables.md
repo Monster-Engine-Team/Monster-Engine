@@ -37,6 +37,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_AUTO_CLUSTER_THREADS` | 2 | builder threads |
 | `SE_AUTO_CLUSTER_LOG` | off | `1`: print each mesh built or refused |
 | `SE_SKINNED_CLUSTERS` | off | `1`: skinned meshes too (experimental) |
+| `SE_KEEP_SOLIDS` | on | `0`: the same of what is large and whole, clusters and plain meshes (`KeptSurfaces.cpp`) |
 | `SE_KEEP_SURFACES` | on | `0`: each triangle of a batch lit by itself, not each pixel once (`KeptSurfaces.cpp`) |
 | `SE_KEPT_NEAR_FIRST` | on | `0`: those batches drawn as submitted, not nearest first |
 | `SE_MESH_ORDER` | on | `0`: a `LodModel`'s triangles in the file's order, not one that uses vertices again (`MeshLod::OrderForReuse`) |

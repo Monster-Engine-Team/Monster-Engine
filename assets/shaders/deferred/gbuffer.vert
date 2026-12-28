@@ -8,10 +8,15 @@
 layout(location = 0) in vec3 a_Position;
 layout(location = 1) in vec3 a_Normal;
 layout(location = 2) in vec2 a_TexCoord;
+#ifdef SE_SOLID
+layout(location = 3) in vec3 a_Tangent;
+layout(location = 4) in vec3 a_Bitangent;
+#endif
 layout(location = 10) in mat4 a_Instance;  // SceneRenderer::SubmitBatch's copy (model.vert)
 
 // A kept surface (SE_MATERIAL, KeptSurfaces.cpp) hands on only what differs within its batch: with triangles
-// smaller than a pixel, every number handed on costs more than the pixels do.
+// smaller than a pixel, every number handed on costs more than the pixels do. SE_SOLID, with it: a large surface's
+// own, which has tangents.
 out vec3 v_WorldPos;
 out vec3 v_Normal;
 out vec2 v_TexCoord;
@@ -27,6 +32,12 @@ float v_Share2;
 #else
 out vec2 v_Atlas2;        // an impostor: the next picture's place
 flat out float v_Share2;  // ... and its share (model.vert)
+#endif
+#ifdef SE_SOLID
+out mat3 v_TBN;  // zero where the mesh has no tangents
+#ifdef SE_CLUSTERS
+flat out vec3 v_ClusterTint;  // the material's own (model.vert's v_Tint)
+#endif
 #endif
 
 uniform mat4 uModel;
@@ -44,8 +55,12 @@ uniform float uShadingTime;  // s
 uniform mat4  uWasModel;
 uniform int   uMoved;
 uniform float uWasShadingTime;
+#ifdef SE_MATERIAL  // (the clusters' surfaces alone, laid where their depth already is: neither is read)
+#define SE_CLUSTER_TINT
+#else
 #define SE_CLUSTER_MOTION
 #define SE_CLUSTER_SURFACE
+#endif
 
 // The water's surface laid into the depth (SceneRenderer::WriteWaterDepth) as its swells moved it.
 #define OW_VERTEX
@@ -53,7 +68,9 @@ uniform float uWasShadingTime;
 #include "../include/impostor.glsl"
 #ifdef SE_CLUSTERS  // (SceneRenderer::ShaderFor: the variant cluster lists are drawn with)
 #include "../include/cluster_fetch.glsl"
+#ifdef SE_CLUSTER_SURFACE
 flat out vec4 v_SurfaceBase, v_SurfaceGlow;  // (SeClusterSurface)
+#endif
 #endif
 uniform int uShading;  // 5: an impostor's card (model.vert)
 vec3 windSway(vec3 at, vec2 tc, float time) {
@@ -72,6 +89,10 @@ void main() {
     float share = 0.0;  // an impostor's next picture's share (model.vert)
     v_LodFade   = uLodFade;
     v_Moved     = vec3(0.0);
+#ifdef SE_SOLID
+    v_TBN     = mat3(0.0);
+    inTangent = a_Tangent, inBitangent = a_Bitangent;
+#endif
     if (uInstanced == 1) {
         model       = a_Instance;
         v_LodFade   = model[0][3];
@@ -105,7 +126,9 @@ void main() {
 #endif
     vec4 worldPos = model * vec4(inPosition, 1.0);
     if (uMoved == 1) v_Moved = worldPos.xyz - (uWasModel * vec4(inPosition, 1.0)).xyz;
-#ifdef SE_CLUSTERS
+#if defined(SE_CLUSTERS) && defined(SE_SOLID)
+    v_ClusterTint = seClusterTint;
+#elif defined(SE_CLUSTERS) && !defined(SE_MATERIAL)
     if (uClusters >= 1) v_Moved = seClusterMoved(worldPos.xyz);
     if (uClusterSurface == 1) v_SurfaceBase = seClusterSurface.base, v_SurfaceGlow = seClusterSurface.glow;
 #endif
@@ -129,10 +152,14 @@ void main() {
     // (The inverse's transpose but for a scale: a mirrored copy's sign alone is needed of it.)
     vec3 across = cross(model[1].xyz, model[2].xyz);
     mat3 turned = mat3(across, cross(model[2].xyz, model[0].xyz), cross(model[0].xyz, model[1].xyz));
-    v_Normal    = normalize(turned * inNormal) * (dot(across, model[0].xyz) < 0.0 ? -1.0 : 1.0);
+    if (dot(across, model[0].xyz) < 0.0) turned = -turned;
+    v_Normal = normalize(turned * inNormal);
 #else
     mat3 normalMatrix = transpose(inverse(mat3(model)));
     v_Normal = normalize(normalMatrix * inNormal);
+#endif
+#ifdef SE_SOLID
+    if (dot(inTangent, inTangent) > 0.0) v_TBN = mat3(normalize(turned * inTangent), normalize(turned * inBitangent), v_Normal);
 #endif
 
     v_Color = vec3(1.0);

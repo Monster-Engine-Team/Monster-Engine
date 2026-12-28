@@ -518,7 +518,7 @@ void        DrawElementsIndirect(GLenum mode, GLenum indexType, Buffer* commands
 // at byte `offset`, not x, y, z.
 void        Dispatch(GLuint x, GLuint y, GLuint z, Buffer* commands = nullptr, GLintptr offset = 0);
 void        Clear(GLbitfield mask);
-void        ClearBuffer(GLenum buffer, GLint drawbuffer, const GLfloat* value);
+void        ClearBuffer(GLenum buffer, GLint drawbuffer, const void* value);  // a colour: four floats or whole numbers, as the target holds
 void        ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void* dst);
 void        QueryBegin(Query& q);
 void        QueryEnd(Query& q);

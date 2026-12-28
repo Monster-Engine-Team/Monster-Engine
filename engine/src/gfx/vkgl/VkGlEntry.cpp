@@ -411,6 +411,7 @@ void APIENTRY X_glClipControl(GLenum origin, GLenum depth) {
 // Clears, draws, compute.
 void APIENTRY X_glClear(GLbitfield mask) { Clear(mask); }
 void APIENTRY X_glClearBufferfv(GLenum buffer, GLint drawbuffer, const GLfloat* value) { ClearBuffer(buffer, drawbuffer, value); }
+void APIENTRY X_glClearBufferuiv(GLenum buffer, GLint drawbuffer, const GLuint* value) { ClearBuffer(buffer, drawbuffer, value); }
 void APIENTRY X_glDrawArrays(GLenum mode, GLint first, GLsizei count) { Draw(mode, first, count, 0, nullptr, 1, 0, false); }
 void APIENTRY X_glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei n) { Draw(mode, first, count, 0, nullptr, n, 0, false); }
 void APIENTRY X_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void* idx) { Draw(mode, 0, count, type, idx, 1, 0, true); }
@@ -1065,7 +1066,7 @@ const FnEntry kFunctions[] = {
     SE_VKGL_FN(glPolygonOffset), SE_VKGL_FN(glLineWidth), SE_VKGL_FN(glClearColor), SE_VKGL_FN(glClearDepth),
     SE_VKGL_FN(glClearDepthf), SE_VKGL_FN(glClearStencil), SE_VKGL_FN(glStencilMask), SE_VKGL_FN(glStencilFunc),
     SE_VKGL_FN(glStencilOp), SE_VKGL_FN(glPixelStorei), SE_VKGL_FN(glClipControl),
-    SE_VKGL_FN(glClear), SE_VKGL_FN(glClearBufferfv), SE_VKGL_FN(glDrawArrays), SE_VKGL_FN(glDrawArraysInstanced),
+    SE_VKGL_FN(glClear), SE_VKGL_FN(glClearBufferfv), SE_VKGL_FN(glClearBufferuiv), SE_VKGL_FN(glDrawArrays), SE_VKGL_FN(glDrawArraysInstanced),
     SE_VKGL_FN(glDrawElements), SE_VKGL_FN(glDrawElementsInstanced), SE_VKGL_FN(glDrawElementsBaseVertex),
     SE_VKGL_FN(glDrawElementsInstancedBaseVertex), SE_VKGL_FN(glDispatchCompute), SE_VKGL_FN(glDispatchComputeIndirect), SE_VKGL_FN(glMemoryBarrier), SE_VKGL_FN(glDrawArraysIndirect), SE_VKGL_FN(glDrawElementsIndirect),
     SE_VKGL_FN(glGenTextures), SE_VKGL_FN(glDeleteTextures), SE_VKGL_FN(glActiveTexture), SE_VKGL_FN(glBindTexture),

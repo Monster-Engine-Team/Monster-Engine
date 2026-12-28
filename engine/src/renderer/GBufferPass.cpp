@@ -152,23 +152,24 @@ void GBufferPass::Bind() {
     glViewport(0, 0, width_, height_);
     
     // Need to set draw buffers each time we bind (state may have been changed by other FBOs)
-    SetDrawBuffers(false);
+    SetDrawBuffers(Surface::Off);
 }
 
-void GBufferPass::SetDrawBuffers(bool surface) {
+void GBufferPass::SetDrawBuffers(Surface surface) {
+    const bool   rest = surface != Surface::Alone, all = rest && !lean_;
     const GLenum attachments[6] = {
-        lean_ ? GLenum(GL_NONE) : GLenum(GL_COLOR_ATTACHMENT0),
-        GL_COLOR_ATTACHMENT1,
-        GL_COLOR_ATTACHMENT2,
-        lean_ ? GLenum(GL_NONE) : GLenum(GL_COLOR_ATTACHMENT3),
-        GL_COLOR_ATTACHMENT4,
+        all ? GLenum(GL_COLOR_ATTACHMENT0) : GLenum(GL_NONE),
+        rest ? GLenum(GL_COLOR_ATTACHMENT1) : GLenum(GL_NONE),
+        rest ? GLenum(GL_COLOR_ATTACHMENT2) : GLenum(GL_NONE),
+        all ? GLenum(GL_COLOR_ATTACHMENT3) : GLenum(GL_NONE),
+        rest ? GLenum(GL_COLOR_ATTACHMENT4) : GLenum(GL_NONE),
         GL_COLOR_ATTACHMENT5
     };
-    glDrawBuffers(surface ? 6 : 5, attachments);
+    glDrawBuffers(surface == Surface::Off ? 5 : 6, attachments);
 }
 
-void GBufferPass::SetKeepSurface(bool keep) {
-    if (keep && !surfaceTex_) {
+void GBufferPass::SetKeepSurface(Surface keep) {
+    if (keep != Surface::Off && !surfaceTex_) {
         glGenTextures(1, &surfaceTex_);
         glBindTexture(GL_TEXTURE_2D, surfaceTex_);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32UI, width_, height_, 0, GL_RGBA_INTEGER, GL_UNSIGNED_INT, nullptr);
@@ -177,6 +178,10 @@ void GBufferPass::SetKeepSurface(bool keep) {
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT5, GL_TEXTURE_2D, surfaceTex_, 0);
     }
     SetDrawBuffers(keep);
+    if (keep == Surface::Off || !surfaceOld_) return;
+    const GLuint nothing[4] = {0u, 0u, 0u, 0u};  // (a depth of 0: no surface is there)
+    glClearBufferuiv(GL_COLOR, 5, nothing);
+    surfaceOld_ = false;
 }
 
 void GBufferPass::Unbind() {
@@ -186,6 +191,7 @@ void GBufferPass::Unbind() {
 void GBufferPass::Clear() {
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    surfaceOld_ = true;
 }
 
 }  // namespace se

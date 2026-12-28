@@ -274,6 +274,7 @@ layout(binding = 46) uniform usampler2D uKeptSurface;
 layout(binding = 47) uniform sampler2D uKeptNormal;  // the mesh's own
 uniform mat4 uFromScreen;  // the inverse of projection x view
 uniform vec3 uEyePos;
+uniform vec4 uRareSurfaces[64 * 3];  // SceneRenderer::RareParts, a line each
 float seTranslucency;
 
 // The surface kept at this pixel; false where what is seen there is not one of them.
@@ -289,7 +290,17 @@ bool readKeptSurface(out MaterialInputs material, out vec3 normal) {
     v_ViewPos       = uEyePos;
     v_LightSpacePos = uLightSpaceMatrix * vec4(v_FragPos, 1.0);
     material        = getMaterialInputs(v_Normal);
-    unpackSurface(kept, material, normal, seTranslucency);
+    int rare;
+    unpackSurface(kept, material, normal, seTranslucency, rare);
+    vec4 coat = uRareSurfaces[rare * 3];
+#ifdef SE_COAT  // (a pass over the coated ones alone: the others' does without the coat's code)
+    if (coat.x <= 0.0) return false;
+#else
+    if (coat.x > 0.0) return false;
+#endif
+    material.clearCoat = coat.x, material.clearCoatRoughness = coat.y, material.reflectance = coat.z, material.sheenRoughness = coat.w;
+    material.sheenColor   = uRareSurfaces[rare * 3 + 1].rgb;
+    material.emissive.rgb = uRareSurfaces[rare * 3 + 2].rgb;
     return true;
 }
 #endif
@@ -624,14 +635,14 @@ void main() {
     // where it is open, the room's picture, what is on the screen. That is most of what makes
     // paint look like paint: sharp reflections lying on a colour that is itself matt.
 #ifdef SE_COAT
-    if (uClearCoat > 0.0) {
-        float coatF   = (0.04 + 0.96 * pow(1.0 - saturate(shading.NoV), 5.0)) * uClearCoat;
-        vec3  coatSky = uHasIBLCubemaps == 1 ? textureLod(uPrefilteredMap, shading.reflected, uClearCoatRoughness * uMaxPrefilteredLod).rgb * uIBLIntensity * skyOpen : vec3(0.0);
+    if (material.clearCoat > 0.0) {
+        float coatF   = (0.04 + 0.96 * pow(1.0 - saturate(shading.NoV), 5.0)) * material.clearCoat;
+        vec3  coatSky = uHasIBLCubemaps == 1 ? textureLod(uPrefilteredMap, shading.reflected, material.clearCoatRoughness * uMaxPrefilteredLod).rgb * uIBLIntensity * skyOpen : vec3(0.0);
         vec3  coatRoom;
         float coatRef;
-        float coatW = localReflection(v_FragPos, shading.reflected, uClearCoatRoughness, coatRoom, coatRef);
+        float coatW = localReflection(v_FragPos, shading.reflected, material.clearCoatRoughness, coatRoom, coatRef);
         vec3  coat  = coatSky * (1.0 - coatW) + coatRoom;
-        vec4  coatSeen = screenReflection(v_FragPos, normal, shading.reflected, uClearCoatRoughness);
+        vec4  coatSeen = screenReflection(v_FragPos, normal, shading.reflected, material.clearCoatRoughness);
         if (coatSeen.a > 0.0) coat = mix(coat, coatSeen.rgb, coatSeen.a);
 #ifdef SE_BAKED
         if (held.a > 0.5 && uBakedReflections == 0) coatF = 0.0;

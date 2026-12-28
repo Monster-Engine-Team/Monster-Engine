@@ -9,6 +9,7 @@
 #include <gtc/matrix_transform.hpp>
 
 #include "engine/renderer/Buffer.h"
+#include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/Frustum.h"
 #include "engine/renderer/GBufferPass.h"
 #include "engine/renderer/Material.h"
@@ -30,6 +31,11 @@ bool Plain(const TextureMaterial& m) {
     const bool shading = m.Shading == 0 || m.Shading == TextureMaterial::kShadingImpostor;
     const bool glows   = m.HasEmissive() || m.EmissiveColor != glm::vec3(0.0f);
     return shading && m.HasAlbedo() && !glows && !m.Baked && m.Glass <= 0.0f && m.ClearCoat <= 0.0f && m.Anisotropy == 0.0f;
+}
+
+// The same of what is drawn whole: its colour may be one for all of it, and what is one for a whole material goes in RareSurface's table.
+bool PlainSolid(const TextureMaterial& m) {
+    return m.Shading == 0 && !m.HasEmissive() && !m.Baked && m.Glass <= 0.0f && m.Anisotropy == 0.0f;
 }
 
 // Position, normal and texture coordinate alone: gbuffer.vert hands no tangents on.
@@ -60,6 +66,29 @@ bool SceneRenderer::KeepsSurface(const Submission& s) const {
     if (!s.textureMaterial || !Plain(*s.textureMaterial) || !WithoutTangents(*s.vertex_array)) return false;
     const std::shared_ptr<Shader> shader = s.material->GetShader();
     return shader && shader->Variant("SE_RESOLVE");  // (without it there is nothing to light them with)
+}
+
+int SceneRenderer::RareSurface(const TextureMaterial& m) {
+    constexpr size_t kMost = 64;  // (model.frag's uRareSurfaces)
+    const RareParts  parts{glm::vec4(m.ClearCoat, m.ClearCoatRoughness, m.Reflectance > 0.0f ? m.Reflectance : 0.5f, m.SheenRoughness), glm::vec4(m.SheenColor, 0.0f),
+                          glm::vec4(m.EmissiveColor * preExposure_, 0.0f)};
+    if (rareSurfaces_.empty()) rareSurfaces_.push_back(RareParts{});
+    const auto same = std::find(rareSurfaces_.begin(), rareSurfaces_.end(), parts);
+    if (same == rareSurfaces_.end() && rareSurfaces_.size() == kMost) return -1;
+    if (same == rareSurfaces_.end()) return rareSurfaces_.push_back(parts), static_cast<int>(rareSurfaces_.size()) - 1;
+    return static_cast<int>(same - rareSurfaces_.begin());
+}
+
+bool SceneRenderer::KeepsSolid(const Submission& s, const Submission* others) const {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_KEEP_SOLIDS");
+        return !(v && v[0] == '0');
+    }();
+    if (!on || !keepSurfaces_ || s.Batch >= 0 || !s.ReceiveShadows || s.UseCustomPBR || IsCutout(s)) return false;
+    if (!s.textureMaterial || !PlainSolid(*s.textureMaterial)) return false;
+    if (s.Cluster >= 0 && clusters_ && clusters_->View() != 0) return false;  // (the debug view's colours are model.frag's)
+    const std::shared_ptr<Shader> shader = s.material->GetShader();
+    return shader && (others ? shader == others->material->GetShader() : shader->Variant("SE_RESOLVE") != nullptr);
 }
 
 void SceneRenderer::BindSurfaceMaps(const Shader& shader, const TextureMaterial& look) {
@@ -129,6 +158,53 @@ void SceneRenderer::BindSurfaceMaps(const Shader& shader, const TextureMaterial&
     shader.setFloat("uNormalScale", 1.0f);
 }
 
+void SceneRenderer::BeginSurfaces(Shader& shader) const {
+    shader.bind();
+    shader.setMat4("uView", sceneData_.ViewMatrix);
+    shader.setMat4("uProj", sceneData_.ProjectionMatrix);
+    OceanSurface::Off(shader);
+    shader.setInt("uMoved", 0);
+    shader.setInt("uShading", 0);
+    shader.setVec3("uBaseColor", glm::vec3(1.0f));
+    shader.setVec3("uEmissiveColor", glm::vec3(0.0f));
+    shader.setFloat("uEmissiveFactor", 0.0f);
+    shader.setFloat("uBaked", 0.0f);
+    shader.setFloat("uAOStrength", sceneData_.AOStrength);
+    shader.setFloat("uRareSurface", 0.0f);
+}
+
+void SceneRenderer::LaySolidSurfaces() {
+    const std::shared_ptr<Shader> kept  = KeptShader(false, false);
+    const std::shared_ptr<Shader> whole = kept ? kept->Variant("SE_SOLID") : nullptr;
+    if (solids_.empty() || !whole) return;
+    GLint scene = 0, depthFunc = GL_LESS;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &scene);
+    glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
+    const GLboolean blended = glIsEnabled(GL_BLEND);
+    gbuffer_->Bind();
+    gbuffer_->SetKeepSurface(GBufferPass::Surface::Alone);
+    glDisable(GL_BLEND);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    const Shader* bound = nullptr;
+    for (const auto& [s, rare] : solids_) {
+        const TextureMaterial& look   = *s->textureMaterial;
+        Shader&                shader = ShaderFor(*whole, *s);
+        if (&shader != bound) BeginSurfaces(shader), bound = &shader;
+        BindSurfaceMaps(shader, look);
+        shader.setVec3("uBaseColor", glm::vec3(look.BaseColor));
+        shader.setVec3("uTintCut", glm::vec3(1.0f) - look.Tint);
+        shader.setFloat("uRareSurface", static_cast<float>(rare));
+        DrawGeometry(shader, *s, &CameraBatches());
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(static_cast<GLenum>(depthFunc));
+    if (blended) glEnable(GL_BLEND);
+    gbuffer_->SetKeepSurface(GBufferPass::Surface::Off);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(scene));  // (of the G-buffer's size: CopyGBufferDepth)
+}
+
 std::vector<std::pair<float, const SceneRenderer::Submission*>> SceneRenderer::KeptNearFirst(const Frustum* view) {
     static const bool sorted = [] {
         const char* v = std::getenv("SE_KEPT_NEAR_FIRST");
@@ -155,19 +231,10 @@ void SceneRenderer::DrawKeptSurfaces(const Frustum* view) {
         const Submission&      s      = *submission;
         const TextureMaterial& look   = *s.textureMaterial;
         Shader&                shader = *KeptShader(IsCutout(s), IsImpostor(s));
-        if (!bound) gbuffer_->SetKeepSurface(true);
+        if (!bound) gbuffer_->SetKeepSurface(GBufferPass::Surface::WithTheRest);
         if (&shader != bound) {
             bound = &shader;
-            shader.bind();
-            shader.setMat4("uView", sceneData_.ViewMatrix);
-            shader.setMat4("uProj", sceneData_.ProjectionMatrix);
-            OceanSurface::Off(shader);
-            shader.setInt("uMoved", 0);
-            shader.setVec3("uBaseColor", glm::vec3(1.0f));
-            shader.setVec3("uEmissiveColor", glm::vec3(0.0f));
-            shader.setFloat("uEmissiveFactor", 0.0f);
-            shader.setFloat("uBaked", 0.0f);
-            shader.setFloat("uAOStrength", sceneData_.AOStrength);
+            BeginSurfaces(shader);
         }
         BindSurfaceMaps(shader, look);
         BindCutout(shader, s, true);
@@ -183,7 +250,7 @@ void SceneRenderer::DrawKeptSurfaces(const Frustum* view) {
         if (bothFaces) glEnable(GL_CULL_FACE);
     }
     glActiveTexture(GL_TEXTURE0);
-    if (bound) gbuffer_->SetKeepSurface(false);
+    if (bound) gbuffer_->SetKeepSurface(GBufferPass::Surface::Off);
 }
 
 void SceneRenderer::LightKeptSurfaces(const Submission& any) {
@@ -196,12 +263,16 @@ void SceneRenderer::LightKeptSurfaces(const Submission& any) {
     glActiveTexture(GL_TEXTURE0);
     Submission light;  // (no mesh, no maps: DrawSubmission sets the lights and calls DrawKeptLight)
     light.material = any.material;
-    lightingKept_  = true;
+    lightingKept_  = KeptLight::Plain;
     DrawSubmission(light);
-    lightingKept_ = false;
+    const bool coated = std::any_of(rareSurfaces_.begin(), rareSurfaces_.end(), [](const RareParts& r) { return r.Coat.x > 0.0f; });
+    if (coated) lightingKept_ = KeptLight::Coated, DrawSubmission(light);
+    lightingKept_ = KeptLight::None;
 }
 
 void SceneRenderer::DrawKeptLight(const Shader& shader) {
+    if (rareSurfaces_.empty()) rareSurfaces_.push_back(RareParts{});
+    shader.setVec4Array("uRareSurfaces", &rareSurfaces_[0].Coat, static_cast<int>(rareSurfaces_.size() * 3));
     shader.setMat4("uFromScreen", glm::inverse(sceneData_.ProjectionMatrix * sceneData_.ViewMatrix));
     const GLboolean culled = glIsEnabled(GL_CULL_FACE);
     glDisable(GL_CULL_FACE);

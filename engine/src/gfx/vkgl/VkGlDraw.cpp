@@ -952,18 +952,18 @@ void Clear(GLbitfield mask) {
     vkCmdClearAttachments(Cmd(), n, atts, 1, &rect);
 }
 
-void ClearBuffer(GLenum buffer, GLint drawbuffer, const GLfloat* value) {
+void ClearBuffer(GLenum buffer, GLint drawbuffer, const void* value) {
     if (!value || !EnsureScope()) return;
     VkClearAttachment a{};
     if (buffer == GL_COLOR) {
         if (drawbuffer < 0 || drawbuffer >= g->scope.colorCount || !g->scope.colorPresent[drawbuffer]) return;
         a.aspectMask      = VK_IMAGE_ASPECT_COLOR_BIT;
         a.colorAttachment = static_cast<uint32_t>(drawbuffer);
-        std::memcpy(a.clearValue.color.float32, value, 16);
+        std::memcpy(&a.clearValue.color, value, 16);
     } else if (buffer == GL_DEPTH) {
         if (!g->scope.hasDepth) return;
         a.aspectMask              = VK_IMAGE_ASPECT_DEPTH_BIT;
-        a.clearValue.depthStencil = {value[0], 0};
+        a.clearValue.depthStencil = {*static_cast<const GLfloat*>(value), 0};
     } else {
         LogOnce("glClearBuffer of buffer " + std::to_string(buffer));
         return;

@@ -23,7 +23,7 @@ uniform float uBaked;      // 1: its bounced light is baked (BakedLight.h): not 
 uniform float uRoughness;  // 1 where a map has it
 uniform float uMirror;     // how much of a mirror it is (a smooth metal: 1): what it shows depends on where it is seen from
 
-#ifdef SE_CLUSTERS
+#if defined(SE_CLUSTERS) && !defined(SE_MATERIAL)
 uniform int uClusterSurface;  // 1: one draw of many materials, each one's own handed on by gbuffer.vert
 flat in vec4 v_SurfaceBase, v_SurfaceGlow;
 #endif
@@ -31,19 +31,29 @@ flat in vec4 v_SurfaceBase, v_SurfaceGlow;
 #ifdef SE_MATERIAL
 // The surface kept whole, lit once a pixel after (packed_surface.glsl; model.frag's SE_RESOLVE).
 layout(location = 5) out uvec4 gSurface;
-#ifdef SE_CARD  // an impostor's: its frame is told by the way it faces (no other mesh drawn so has tangents)
+#ifdef SE_CARD  // an impostor's: its frame is told by the way it faces (of the others, SE_SOLID's alone have tangents)
 in vec2 v_Atlas2;
 flat in float v_Share2;
 #define v_TBN mat3(v_Normal.z, 0.0, -v_Normal.x, 0.0, 1.0, 0.0, v_Normal)
 #else
 const vec2  v_Atlas2 = vec2(0.0);
 const float v_Share2 = 0.0;
+#ifdef SE_SOLID
+in mat3 v_TBN;
+#else
 #define v_TBN mat3(0.0)
+#endif
 #endif
 uniform vec3  uTintCut;
 uniform float uTranslucency;
+uniform float uRareSurface;  // its line in model.frag's uRareSurfaces
 #define v_FragPos v_WorldPos
+#if defined(SE_CLUSTERS) && defined(SE_SOLID)
+flat in vec3 v_ClusterTint;
+#define v_Tint v_ClusterTint
+#else
 #define v_Tint (vec3(1.0) - uTintCut)
+#endif
 #include "../include/pbr_types.glsl"
 #include "../include/pbr_common.glsl"
 #include "../include/surface_maps.glsl"
@@ -83,7 +93,7 @@ void main() {
 #endif
     vec3  base   = uBaseColor, glowColour = uEmissiveColor;
     float mirror = uMirror, baked = uBaked, rough = uRoughness;
-#ifdef SE_CLUSTERS
+#if defined(SE_CLUSTERS) && !defined(SE_MATERIAL)
     if (uClusterSurface == 1) base = v_SurfaceBase.rgb, mirror = v_SurfaceBase.a, glowColour = v_SurfaceGlow.rgb, baked = step(1.5, v_SurfaceGlow.a), rough = v_SurfaceGlow.a - 2.0 * baked;
 #endif
     gPosition = vec4(v_WorldPos, 1.0);
@@ -109,6 +119,6 @@ void main() {
     through = uTranslucency;
 #endif
     m.roughness = specularAntiAliasing(m.roughness, bent);
-    gSurface    = packSurface(m, bent, through, gl_FragCoord.z);
+    gSurface    = packSurface(m, bent, through, uRareSurface, gl_FragCoord.z);
 #endif
 }

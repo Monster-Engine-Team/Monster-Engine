@@ -4069,10 +4069,10 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         with(kind == TextureMaterial::kShadingWater, "SE_WATER");
         with(kind == TextureMaterial::kShadingTerrain, "SE_TERRAIN");
         with(kind == TextureMaterial::kShadingFoliage, "SE_FOLIAGE");
-        with(coat > 0.0f && !unlit_, "SE_COAT");
+        with((coat > 0.0f || lightingKept_ == KeptLight::Coated) && !unlit_, "SE_COAT");
         with(look && look->Baked && !unlit_, "SE_BAKED");
         with(unlit_, "SE_UNLIT");
-        with(lightingKept_, "SE_RESOLVE");
+        with(lightingKept_ != KeptLight::None, "SE_RESOLVE");
     }
     // A cluster list: the same program's SE_CLUSTERS variant (ShaderFor).
     if (submission.Cluster >= 0)
@@ -4402,7 +4402,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     // HDR exposure control
     if (pass) shader->setFloat("uExposure", sceneData_.Exposure);
 
-    if (lightingKept_) DrawKeptLight(*shader);
+    if (lightingKept_ != KeptLight::None) DrawKeptLight(*shader);
     if (!submission.vertex_array) return;
     const bool      twoSided = cutoutShader && submission.textureMaterial && submission.textureMaterial->TwoSided;
     const GLboolean culled   = twoSided && glIsEnabled(GL_CULL_FACE);
@@ -4479,6 +4479,8 @@ void SceneRenderer::RenderScenePass() {
     const float                    kOccluderThreshold = 5.0f;
 
     glassQueue_.clear();
+    solids_.clear();
+    rareSurfaces_.clear();
     // The whole depth from the G-buffer, if it was drawn this frame (SetDepthFromGBuffer).
     const bool        depthReused = CopyGBufferDepth();
     const Submission* kept        = nullptr;
@@ -4502,6 +4504,13 @@ void SceneRenderer::RenderScenePass() {
         if (depthReused && KeepsSurface(submission)) {  // (lit once a pixel, LightKeptSurfaces)
             if (!kept) kept = &submission;
             continue;
+        }
+        if (depthReused && KeepsSolid(submission, kept)) {
+            if (const int rare = RareSurface(*submission.textureMaterial); rare >= 0) {
+                if (!kept) kept = &submission;
+                solids_.emplace_back(&submission, rare);
+                continue;
+            }
         }
 
         if (submission.BoundingRadius > kOccluderThreshold) {
@@ -4555,6 +4564,8 @@ void SceneRenderer::RenderScenePass() {
     for (const auto* submission : occluders) { renderObject(*submission); }
 
     giMarks_.Mark("scene: large");
+    LaySolidSurfaces();
+    giMarks_.Mark("scene: surfaces");
     if (kept) LightKeptSurfaces(*kept), giMarks_.Mark("scene: kept");
 
     // PHASE 2: Test occludee bounding boxes against depth buffer filled by occluders
