@@ -46,6 +46,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_SPLIT` | on | `0`: screen probes without the split radiance cascades |
 | `SE_GI_SPLIT_TILE` | 10 | pixels between probes |
 | `SE_GI_SPLIT_EVERY` | 2 | `1`: every ray each frame, `2`: half of them |
+| `SE_GI_SPLIT_REST` | on | `0`: a direction whose ray rests this frame is left out of its four, not given the next cascade's light |
 | `SE_GI_SPLIT_FAR` | 2 | `2`: half of those stop where the last cascade begins |
 | `SE_GI_SPLIT_KEPT` | 32 | frames of the first cascade's light kept, `0`: none |
 | `SE_GI_SPLIT_FIRST` | 1.6 | where the first cascade ends, in probe spacings |
@@ -71,9 +72,11 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_HURRY` | 60 | updates that what a changed lamp, a moved glowing thing or a door reaches comes first; `0`: every block in its turn |
 | `SE_GI_HURRY_EVERY` | 1 | updates between two turns of a block in that reach |
 | `SE_GI_HURRY_BUDGET` | 16384 | most block sides in that reach whose bounce is traced an update; an eighth as many blocks are lit |
+| `SE_GI_HURRY_FIRST` | 8 | one in how many of them at the first update of a change, before their number is known. `1`: all |
 | `SE_GI_HURRY_BOUNCES` | 4 | bounces in one update in the first 10 after such a change |
 | `SE_GI_HURRY_STEADY` | 1 | the same where the change goes on: a lamp or a door that moves |
 | `SE_GI_HURRY_FILL` | on | `0`: a level of voxels filled where nothing was lit before does not count as a change |
+| `SE_GI_CARRIED_APART` | 16 | Most lamps on the move whose light in the voxels is worked out each time; 0: kept with that of the lamps that stand, whose shadows are then all sent again where one moves |
 | `SE_GI_PLAIN_PARTS` | 1 | 0: a standing mesh that comes or goes has every voxel level filled again whole, not its own place alone |
 | `SE_GI_ASK_BURIED` | 0 | 1: the sides of voxels inside walls are traced again after each fill of a level |
 | `SE_GI_BY_PLACE` | 1 | 0: a standing mesh is another one to the voxels with each level of detail and each place in its batch: they were filled again without it for half a second |
