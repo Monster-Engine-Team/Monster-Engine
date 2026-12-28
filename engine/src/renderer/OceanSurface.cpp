@@ -14,6 +14,7 @@ namespace se {
 
 namespace {
 
+const glm::vec4 kFoamAgo(0.8f, 1.9f, 3.4f, 0.0f);  // s: where a crest spilled this long ago, foam is still on the water (ocean_waves.glsl's `before`)
 constexpr int kFloorUnit = 32;  // (0..31 are the fragment shader's; this one only the vertex shader reads)
 
 std::shared_ptr<VertexArray> Upload(const std::vector<float>& v, const std::vector<uint32_t>& i, const glm::vec3& lo, const glm::vec3& hi) {
@@ -146,6 +147,10 @@ void OceanSurface::Apply(Shader& shader) const {
     shader.setInt("uWaveCount", n);
     shader.setVec4Array("uWaveA", A, OceanWaves::kMaxWaves);
     shader.setVec4Array("uWaveB", B, OceanWaves::kMaxWaves);
+    glm::vec4 agoSin[OceanWaves::kMaxWaves] = {}, agoCos[OceanWaves::kMaxWaves] = {};
+    for (int i = 0; i < OceanWaves::kMaxWaves; ++i) agoSin[i] = glm::sin(B[i].x * kFoamAgo), agoCos[i] = glm::cos(B[i].x * kFoamAgo);
+    shader.setVec4Array("uWaveAgoSin", agoSin, OceanWaves::kMaxWaves);
+    shader.setVec4Array("uWaveAgoCos", agoCos, OceanWaves::kMaxWaves);
     shader.setVec4("uWaveShape", glm::vec4(waves_.level, waves_.chop, waves_.foamFold, sum));
     shader.setVec4("uWaveBounds", glm::vec4(waves_.min.x, waves_.min.y, waves_.max.x, waves_.max.y));
     shader.setInt("uWaveFloor", kFloorUnit);

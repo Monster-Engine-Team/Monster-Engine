@@ -13,6 +13,8 @@
 uniform int  uWaveCount;    // 0: no swells (a flat surface)
 uniform vec4 uWaveA[32];    // xy its way (unit), z k = 2 pi / length (1/m) over deep water, w height (m)
 uniform vec4 uWaveB[32];    // x omega (rad/s), y phase (rad)
+uniform vec4 uWaveAgoSin[32];  // the sines and cosines of how far each wave turned in OceanSurface.cpp's kFoamAgo
+uniform vec4 uWaveAgoCos[32];
 uniform vec4 uWaveShape;    // x level (m), y chop, z the fold whitecaps start at, w the heights' sum (m)
 uniform vec4 uWaveBounds;   // xy where the water starts (x, z), zw where it ends
 
@@ -105,7 +107,6 @@ vec3 owSwellPoint(vec2 rest, float t, float shoal, float spacing) {
 void owSwellSurface(vec2 rest, float t, float shoal, float fp, out vec3 n, out float fold, out vec3 before, out float lost, out vec4 all) {
     vec3 tx = vec3(1.0, 0.0, 0.0), tz = vec3(0.0, 0.0, 1.0);
     vec3 xx = vec3(1.0), zz = vec3(1.0), xz = vec3(0.0);
-    const vec3 ago = vec3(0.8, 1.9, 3.4);
     lost = 0.0;
     all  = owShoreAll(rest);
     for (int i = 0; i < uWaveCount; ++i) {
@@ -121,8 +122,8 @@ void owSwellSurface(vec2 rest, float t, float shoal, float fp, out vec3 n, out f
         float g = a * (-orbit * S + lean * C);
         tx += vec3(g * u.x * k.x, a * C * k.x, g * u.y * k.x);
         tz += vec3(g * u.x * k.y, a * C * k.y, g * u.y * k.y);
-        vec3 th3 = th + uWaveB[i].x * ago;
-        vec3 g3  = amp * (-orbit * sin(th3) + lean * cos(th3));
+        vec3 sa = uWaveAgoSin[i].xyz, ca = uWaveAgoCos[i].xyz;
+        vec3 g3 = amp * (-orbit * (S * ca + C * sa) + lean * (C * ca - S * sa));  // (the sums of two angles: th and what it turned)
         xx += g3 * (u.x * k.x);
         zz += g3 * (u.y * k.y);
         xz += g3 * (u.x * k.y);
