@@ -169,12 +169,22 @@ float spotCone(int i, vec3 fromLight) {
 // took 2.8 of the scene's 6.0 ms.)
 const float kFaintLamp = 0.08;
 
+// Below this much of the same light a lamp does not count at all. (Six of them make a step of 8-bit black.)
+const float kUnseenLamp = 0.0002;
+
+// How far a surface can lift the light of one lamp: its highlight's peak over a matt face's (GGX's 1 / alpha^2).
+float lampLift(PixelParams pixel) {
+    float a = pixel.roughness + 0.01;  // (0.01: the least a lamp's own size adds)
+    return 1.0 + max(max(pixel.f0.r, pixel.f0.g), pixel.f0.b) / (a * a);
+}
+
 // Inverse-square falloff, windowed to reach zero at the range (Karis 2013), so a
 // light ends without a visible edge and lights beyond their range cost nothing.
 vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, vec3 normal) {
     vec3 sum = vec3(0.0);
     vec3 face = SE_FACE(worldPos);  // the triangle's own, not the normal map's
     int  count = uPointLightCount, first = -1;
+    float unseen = pixel.clearCoat > 0.0 ? 0.0 : kUnseenLamp / lampLift(pixel);
     if (uClusterInfo.x > 0.5) {
         float ahead = SE_AHEAD;  // m in front of the eye
         ivec3 cell  = ivec3(clamp(gl_FragCoord.xy / uClusterScreen * vec2(16.0, 9.0), vec2(0.0), vec2(15.0, 8.0)),
@@ -210,6 +220,7 @@ vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, 
             sum += uPhysical == 1 ? bounced : min(bounced, uPointLightColor[i].rgb * (uPointLightColor[i].w * light.attenuation * 3.0));
             continue;
         }
+        if (light.attenuation * uPointLightColor[i].w * (pixel.subsurfacePower > 0.0 ? 1.0 : light.NoL) < unseen) continue;
 #ifndef SE_FEW_TEXTURES
         // Behind a wall: dark by one reading, with no ray.
         if (uPointLightExtra[i].y < -0.5 && lampReachDark(uLampReach, -uPointLightExtra[i].y - 1.0, -toLight)) continue;
