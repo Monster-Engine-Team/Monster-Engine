@@ -40,6 +40,7 @@ struct SplitCascadesConfig {
     float PlaneShare = 0.25f;
     float NearShare  = 1.0f;   // ... or, on any surface, how far from it (of the same)
     int   Every      = 2;      // frames in which all of a probe's directions are traced: 1 or 2 (half of them a frame)
+    bool  RestShare  = true;   // a direction whose ray rests has the next cascade's light meanwhile
     int   Far        = 2;      // one in how many of those goes past the third cascade (1 or 2)
     int   Kept       = 32;     // frames of the first cascade's light kept (0: none)
     bool  Follow     = true;   // where a door or a lamp moves, the history changes by as much as the voxels' light did

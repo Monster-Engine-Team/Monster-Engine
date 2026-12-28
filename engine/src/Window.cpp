@@ -30,6 +30,8 @@ static void GLFWErrorCallback(int error, const char* description) {
     SE_LOG_ERROR("GLFW Error ({}): {}", error, description);
 }
 
+EventBus* Window::event_bus_ = nullptr;
+
 Window::Window(const WindowSpec& spec) : spec_(spec) {}
 
 Window::~Window() {
@@ -245,6 +247,7 @@ void Window::Init() {
     }
     glfwWindowHint(GLFW_DECORATED, spec_.Decorated);
     glfwWindowHint(GLFW_RESIZABLE, spec_.Resizable);
+    glfwWindowHint(GLFW_VISIBLE, spec_.Visible);
 
 #ifdef __APPLE__
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
@@ -267,9 +270,9 @@ void Window::Init() {
         window_handle_ =
             glfwCreateWindow(spec_.Width, spec_.Height, spec_.Title.c_str(), nullptr, nullptr);
 
-        int          width, height;
-        GLFWmonitor* primary_monitor = glfwGetPrimaryMonitor();
-        glfwGetMonitorWorkarea(primary_monitor, nullptr, nullptr, &width, &height);
+        // None where nobody is signed in at a screen (a run over ssh).
+        int width = 1920, height = 1080;
+        if (GLFWmonitor* primary_monitor = glfwGetPrimaryMonitor()) glfwGetMonitorWorkarea(primary_monitor, nullptr, nullptr, &width, &height);
 
         // to open in the center of screen
         glfwSetWindowPos(window_handle_, width / 2 - spec_.Width / 2,

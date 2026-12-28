@@ -4,6 +4,7 @@
 #include <glad/glad.h>
 
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
@@ -16,7 +17,7 @@ namespace se {
 
 // Helper to load shader source
 static std::string LoadShaderSource(const std::string& filepath) {
-    std::ifstream     stream(filepath);
+    std::ifstream     stream(ResolveAsset(filepath));
     std::stringstream buffer;
     buffer << stream.rdbuf();
     return buffer.str();

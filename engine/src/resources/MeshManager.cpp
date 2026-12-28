@@ -69,6 +69,26 @@ std::shared_ptr<VertexArray> MeshManager::CreateVertexArrayFromMesh(const Mesh& 
     return vertexArray;
 }
 
+const char* MeshManager::PrimitiveName(PrimitiveMeshType type) {
+    switch (type) {
+        case PrimitiveMeshType::Triangle: return "Triangle";
+        case PrimitiveMeshType::Quad: return "Plane";
+        case PrimitiveMeshType::Cube: return "Cube";
+        case PrimitiveMeshType::Sphere: return "Sphere";
+        case PrimitiveMeshType::Capsule: return "Capsule";
+        case PrimitiveMeshType::Cylinder: return "Cylinder";
+    }
+    return "";
+}
+
+std::shared_ptr<VertexArray> MeshManager::GetPrimitive(const std::string& name) {
+    using enum PrimitiveMeshType;
+    for (const auto type : {Triangle, Quad, Cube, Sphere, Capsule, Cylinder})
+        if (name == PrimitiveName(type)) return GetPrimitive(type);
+    SE_LOG_ERROR("MeshManager: no primitive is called '{}'", name);
+    return nullptr;
+}
+
 std::shared_ptr<VertexArray> MeshManager::GetPrimitive(PrimitiveMeshType type) {
     if (!initialized_) {
         SE_LOG_ERROR("MeshManager not initialized!");

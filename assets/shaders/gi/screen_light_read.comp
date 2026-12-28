@@ -1,0 +1,149 @@
+// Each pixel's light from the four probes round it, steadied with what the pixel had. A group is the square between four probes, so that
+// all its pixels read the same four, once.
+layout(local_size_x = TILE, local_size_y = TILE) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOutDiffuse;
+layout(rgba16f, binding = 1) uniform writeonly image2D uOutMirrored;
+layout(rgba16f, binding = 2) uniform writeonly image2D uOutMemory;  // how far before the eye (m), frames kept, how open the pixel is and its probes are
+uniform sampler2D uProbePos, uProbeNormal, uHarmonics, uLight, uMoved, uHadDiffuse, uHadMirrored, uHadMemory, uTurn;
+uniform mat4  uPrevViewProj;
+uniform ivec2 uShift, uGrid, uLastShift;
+uniform int   uHasHistory, uTurnOn, uOcclusionOn;
+uniform float uHistoryScale, uKept, uOcclusionPixels, uPlane, uRoom;
+
+shared vec4 sPlace[4], sNormal[4];
+shared vec4 sPart[4][9];
+
+ivec2 probeOf(int i) { return ivec2(gl_WorkGroupID.xy) - 1 + ivec2(i & 1, i >> 1); }
+void loadProbes() {
+    int i = int(gl_LocalInvocationIndex);
+    if (i < 4) {
+        ivec2 q = probeOf(i);
+        bool  in1 = all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, uGrid));
+        sPlace[i]  = in1 ? texelFetch(uProbePos, q, 0) : vec4(0.0);
+        sNormal[i] = in1 ? texelFetch(uProbeNormal, q, 0) : vec4(0.0);
+    }
+    if (i < 36) {
+        ivec2 q = max(probeOf(i / 9), ivec2(0));
+        int   k = i % 9;
+        sPart[i / 9][k] = texelFetch(uHarmonics, q * 3 + ivec2(k % 3, k / 3), 0);
+    }
+    memoryBarrierShared();
+    barrier();
+}
+
+// How much each of the four says of a surface at p that faces n: by how near it is on the screen, how far off the surface's plane and
+// how alike it faces. Where none is on it: the nearest in space.
+vec4 shares(vec4 p, vec3 n, vec2 f) {
+    vec4  s = vec4(0.0), loose = vec4(0.0);
+    float spacing = uPixelScale * float(TILE) * p.w;
+    for (int i = 0; i < 4; ++i) {
+        if (sPlace[i].w <= 0.0) continue;
+        vec3  d = sPlace[i].xyz - p.xyz;
+        float near = max(((i & 1) == 1 ? f.x : 1.0 - f.x) * ((i >> 1) == 1 ? f.y : 1.0 - f.y), 1e-3);
+        float off = abs(dot(d, n)) / (uPlane * spacing), alike = max(dot(n, sNormal[i].xyz), 0.0);
+        s[i]     = near * exp2(-off * off) * alike * alike * alike * alike;
+        loose[i] = near / (1.0 + dot(d, d) / (spacing * spacing)) * (alike + 0.05);
+    }
+    float all1 = dot(s, vec4(1.0));
+    if (all1 < 1e-3) s = loose, all1 = dot(s, vec4(1.0));
+    return all1 > 0.0 ? s / all1 : vec4(0.0);
+}
+
+// A lobe's own bands, its light's mean over the lobe being band by band the light's times these (Funk-Hecke): GGX from straight above,
+// roughness 0.3 to 1, a cubic through its integrals (rewrite/gather/kernels.py; off by 0.005 and 0.012 at the most).
+vec2 lobeBands(float r) { return ((vec2(0.5815, 0.8291) * r - vec2(0.7173, 0.5210)) * r - vec2(0.3345, 1.4562)) * r + vec2(1.1036, 1.3418); }
+
+struct Lit { vec3 diffuse, mirrored, least, most; };
+Lit gathered(vec4 share, vec3 n, vec3 r, float rough) {
+    float y[9], z[9];
+    shBasis(n, y), shBasis(r, z);
+    vec2 lobe = lobeBands(rough);
+    Lit  l = Lit(vec3(0.0), vec3(0.0), vec3(6e4), vec3(0.0));
+    for (int i = 0; i < 4; ++i) {
+        if (share[i] <= 0.0) continue;
+        vec3 one = sPart[i][0].rgb * y[0], two = sPart[i][0].rgb * z[0], a = vec3(0.0), b = a, c = a, d = a;
+        for (int k = 1; k < 4; ++k) a += sPart[i][k].rgb * y[k], c += sPart[i][k].rgb * z[k];
+        for (int k = 4; k < 9; ++k) b += sPart[i][k].rgb * y[k], d += sPart[i][k].rgb * z[k];
+        one = max(one + a * (2.0 / 3.0) + b * 0.25, vec3(0.0));  // (the cosine's bands over pi)
+        two = max(two + c * lobe.x + d * lobe.y, vec3(0.0));
+        l.diffuse += one * share[i], l.mirrored += two * share[i];
+        if (share[i] > 0.02) l.least = min(l.least, one), l.most = max(l.most, one);
+    }
+    return l;
+}
+
+// What a surface less rough than the harmonics can tell of mirrors: the light's own cells, of one of the four by chance.
+vec3 sharper(vec3 soft, vec4 share, vec3 r, float rough, float chance) {
+    float cells = clamp((0.72 - rough) * 2.0, 0.0, 1.0);  // (least squares of the two: kernels.py)
+    if (cells <= 0.0) return soft;
+    int i = 0;
+    for (; i < 3 && chance >= share[i]; ++i) chance -= share[i];
+    if (share[i] <= 0.0) return soft;
+    vec2 at = clamp(octPlace(r) * 8.0, vec2(0.5), vec2(7.5));
+    return mix(soft, textureLod(uLight, (vec2(max(probeOf(i), ivec2(0)) * 8) + at) / vec2(uGrid * 8), 0.0).rgb, cells);
+}
+
+struct Had { vec3 diffuse, mirrored; float frames; vec2 open; };
+Had history(ivec2 px, vec4 p) {
+    Had h = Had(vec3(0.0), vec3(0.0), 0.0, vec2(0.0));
+    if (uHasHistory == 0) return h;
+    vec4 was = uPrevViewProj * vec4(p.xyz - texelFetch(uMoved, px, 0).xyz, 1.0);
+    vec2 g   = (was.xy / max(was.w, 1e-4) * 0.5 + 0.5) * vec2(uScreen) - 0.5;
+    if (was.w <= 0.01 || any(lessThan(g, vec2(-0.5))) || any(greaterThan(g, vec2(uScreen) - 0.5))) return h;
+    if (all(lessThan(abs(g - round(g)), vec2(0.02)))) g = round(g);  // (an eye that stands still reads the pixel itself)
+    ivec2 b = ivec2(floor(g));
+    vec2  f = g - vec2(b);
+    float ws = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 o = ivec2(i & 1, i >> 1), q = clamp(b + o, ivec2(0), uScreen - 1);
+        float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+        if (w <= 0.0) continue;
+        vec4 m = texelFetch(uHadMemory, q, 0);
+        if (abs(m.x - was.w) > uRoom * was.w) continue;
+        h.diffuse += texelFetch(uHadDiffuse, q, 0).rgb * w, h.mirrored += texelFetch(uHadMirrored, q, 0).rgb * w, h.frames += m.y * w, h.open += m.zw * w, ws += w;
+    }
+    if (ws < 0.05) return Had(vec3(0.0), vec3(0.0), 0.0, vec2(0.0));
+    h.diffuse /= ws, h.mirrored /= ws, h.frames /= ws, h.open /= ws;
+    vec3 turn = vec3(uHistoryScale);
+    if (uTurnOn == 1) {
+        vec2  t = (g + 0.5 - vec2(uLastShift)) / float(2 * TILE) - 0.25;
+        ivec2 c = ivec2(floor(t)), top = uGrid / 2 - 1;
+        vec2  k = t - vec2(c);
+        vec3  by = mix(mix(texelFetch(uTurn, clamp(c, ivec2(0), top), 0).rgb, texelFetch(uTurn, clamp(c + ivec2(1, 0), ivec2(0), top), 0).rgb, k.x),
+                       mix(texelFetch(uTurn, clamp(c + ivec2(0, 1), ivec2(0), top), 0).rgb, texelFetch(uTurn, clamp(c + 1, ivec2(0), top), 0).rgb, k.x), k.y);
+        turn *= 1.0 + by;
+    }
+    h.diffuse *= turn, h.mirrored *= turn;
+    return h;
+}
+void leave(ivec2 px, vec4 diffuse, vec3 mirrored, vec4 memory) {
+    imageStore(uOutDiffuse, px, diffuse), imageStore(uOutMirrored, px, vec4(mirrored, 0.0)), imageStore(uOutMemory, px, memory);
+}
+void main() {
+    loadProbes();
+    ivec2 px = (ivec2(gl_WorkGroupID.xy) - 1) * TILE + uShift + ivec2(gl_LocalInvocationID.xy);
+    if (any(lessThan(px, ivec2(0))) || any(greaterThanEqual(px, uScreen))) return;
+    vec4 p = surfaceAt(px);
+    vec3 n = texelFetch(uNormal, px, 0).xyz;
+    if (p.w <= 0.0 || dot(n, n) < 1e-4 || any(isnan(n))) { leave(px, vec4(0.0, 0.0, 0.0, 1.0), vec3(0.0), vec4(0.0)); return; }
+    n = normalize(n);
+    vec2  by    = rayJitter(px);
+    vec4  share = shares(p, n, (vec2(gl_LocalInvocationID.xy)) / float(TILE));
+    float rough = clamp(texelFetch(uMoved, px, 0).a, 0.3, 1.0);
+    vec3  r     = reflect(normalize(p.xyz - uEye), n);
+    Lit   now   = gathered(share, n, r, rough);
+    now.mirrored = sharper(now.mirrored, share, r, rough, by.x);
+    // The probes' own rays have what is close by as it is where they stand: only how much more or less shut the pixel is than they counts.
+    vec2 open = vec2(1.0);
+    if (uOcclusionOn == 1) {
+        open = vec2(occlusionSlice(px, p, n, by.x * kPi, by.y, uOcclusionPixels), dot(share, vec4(sNormal[0].a, sNormal[1].a, sNormal[2].a, sNormal[3].a)));
+    }
+    Had   had    = history(px, p);
+    float frames = min(had.frames, changedKept(p.xyz, uKept));
+    vec3  wide   = (now.most - now.least) * 0.5 + now.diffuse * 0.25;
+    bool  told   = dot(share, vec4(1.0)) > 0.5;  // (none of the four stands on anything: what the pixel had is all there is)
+    vec3  before = told ? clamp(had.diffuse, max(now.least - wide, vec3(0.0)), now.most + wide) : had.diffuse;
+    float weight = told || had.frames <= 0.0 ? 1.0 / (frames + 1.0) : 0.0;
+    open = mix(had.open, open, weight);  // (each kept by itself: the mean of one's share of the other is not the share of their means)
+    leave(px, vec4(mix(before, now.diffuse, weight), clamp(open.x / max(open.y, 0.05), 0.0, 1.0)), mix(had.mirrored, now.mirrored, weight), vec4(p.w, min(frames + 1.0, uKept), open));
+}

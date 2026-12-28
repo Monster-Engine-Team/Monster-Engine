@@ -486,15 +486,16 @@ Unwrap MakeUnwrap(const Scene& scene, const LayoutAsk& ask, LayoutCost* cost) {
         }
     }
 
-    size_t blocks  = 0;
-    int    longest = 1;
-    for (Chart& chart : charts) {
+    std::vector<std::pair<size_t, size_t>> takes(charts.size());  // texels a filter reads, blocks
+    Parallel(charts.size(), [&](size_t i) {
+        Chart& chart = charts[i];
         Rescale(scene.meshes[chart.mesh], unwrap.meshes[chart.mesh], chart, unwrap.Density(chart.mesh));
         const Footprint f = FootprintOf(unwrap.meshes[chart.mesh], chart, ask.filter);
-        sum.read += f.count;
-        blocks += TakeBlocks(f, ask.block, chart);
-        longest = std::max(longest, std::max(chart.columns, chart.rows));
-    }
+        takes[i]          = {f.count, TakeBlocks(f, ask.block, chart)};
+    }, 1);
+    size_t blocks  = 0;
+    int    longest = 1;
+    for (size_t i = 0; i < charts.size(); ++i) sum.read += takes[i].first, blocks += takes[i].second, longest = std::max({longest, charts[i].columns, charts[i].rows});
     std::vector<int> order(charts.size());
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
@@ -502,13 +503,19 @@ Unwrap MakeUnwrap(const Scene& scene, const LayoutAsk& ask, LayoutCost* cost) {
         return key(a) > key(b);
     });
     // From a square's width to one and a half times it: the smallest map wins.
-    const int          square  = std::max(longest, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(blocks)))));
-    const int          step    = std::max(1, square / (charts.size() > 2000 ? 2 : 32));
-    int                columns = 0, rows = 0;
+    const int square  = std::max(longest, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(blocks)))));
+    const int step    = std::max(1, square / (charts.size() > 2000 ? 2 : 32));
+    int       columns = 0, rows = 0;
+    struct Try {
+        std::vector<Chart> charts;
+        int                rows = 0;
+    };
+    std::vector<Try> tries(static_cast<size_t>((square / 2 + 1) / step + 1));
+    Parallel(tries.size(), [&](size_t i) { tries[i].charts = charts, tries[i].rows = Pack(tries[i].charts, order, square + static_cast<int>(i) * step); }, 1);
     std::vector<Chart> best;
-    for (int wide = square; wide <= square + square / 2 + 1; wide += step) {
-        const int tall = Pack(charts, order, wide);
-        if (best.empty() || static_cast<int64_t>(wide) * tall < static_cast<int64_t>(columns) * rows) best = charts, columns = wide, rows = tall;
+    for (size_t i = 0; i < tries.size(); ++i) {
+        const int wide = square + static_cast<int>(i) * step;
+        if (best.empty() || static_cast<int64_t>(wide) * tries[i].rows < static_cast<int64_t>(columns) * rows) best = std::move(tries[i].charts), columns = wide, rows = tries[i].rows;
     }
     unwrap.width  = (columns * ask.block + 3) / 4 * 4;  // compressed maps come in blocks of 4 whatever `block` is
     unwrap.height = (rows * ask.block + 3) / 4 * 4;

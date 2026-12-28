@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <execution>
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <tuple>
+#include <unordered_map>
 
 #include "engine/lightbake/Parallel.h"
 
@@ -230,73 +233,196 @@ int SideOf(const dvec3& face) {
     return 2 * axis + (face[axis] < 0.0);
 }
 
-Scene CutByLevels(const Scene& scene, const AskNear& near, const AskGlimpse& glimpse, float texelsPerMetre, const LevelAsk& ask, const std::vector<uint8_t>& byVertex, std::vector<float>& density, LevelCount* count) {
-    LevelCount sum;
-    sum.area.assign(static_cast<size_t>(ask.finest) + 1, 0.0);
-    density.assign(scene.meshes.size(), texelsPerMetre);
-    const auto inMap = [&](size_t m) { return m >= byVertex.size() || !byVertex[m]; };
+namespace {
 
-    // Points all over the surfaces, a few across the smallest cell.
-    const double       texel = 1.0 / texelsPerMetre;
-    Octree             tree(ask.leaf * texel, ask.finest);
-    const double       apart = ask.leaf * texel / (1 << ask.finest) / 4.0;
+// Points all over the surfaces in the map, `apart` from each other.
+std::vector<Place> PlacesAllOver(const Scene& scene, const std::vector<uint8_t>& byVertex, double apart) {
     std::vector<Place> places;
     for (size_t m = 0; m < scene.meshes.size(); ++m) {
         const Mesh& mesh = scene.meshes[m];
-        for (size_t i = 0; i + 2 < mesh.index.size() && inMap(m); i += 3) {
+        for (size_t i = 0; i + 2 < mesh.index.size() && !(m < byVertex.size() && byVertex[m]); i += 3) {
             const dvec3  a = mesh.position[mesh.index[i]], ab = dvec3(mesh.position[mesh.index[i + 1]]) - a, ac = dvec3(mesh.position[mesh.index[i + 2]]) - a, n = glm::cross(ab, ac);
             const double twice = glm::length(n);
             if (!(twice > 0.0)) continue;
-            const int many = static_cast<int>(std::ceil(0.5 * twice / (apart * apart)));
-            for (int k = 0; k < many; ++k) {
-                double u = std::fmod(1.0 / 3.0 + k * 0.7548776662466927, 1.0), v = std::fmod(1.0 / 3.0 + k * 0.5698402909980532, 1.0);
+            const size_t many = static_cast<size_t>(std::ceil(0.5 * twice / (apart * apart))), first = places.size();
+            places.resize(first + many);
+            Parallel(many, [&](size_t k) {
+                double u = std::fmod(1.0 / 3.0 + static_cast<double>(k) * 0.7548776662466927, 1.0), v = std::fmod(1.0 / 3.0 + static_cast<double>(k) * 0.5698402909980532, 1.0);
                 if (u + v > 1.0) u = 1.0 - u, v = 1.0 - v;
-                places.push_back({vec3(a + u * ab + v * ac), vec3(n / twice), vec3(n / twice)});
-            }
+                places[first + k] = {vec3(a + u * ab + v * ac), vec3(n / twice), vec3(n / twice)};
+            }, 4096);
         }
     }
-    const std::vector<Nearness> found = near(places);
+    return places;
+}
+
+// How many times a texel has to halve to be `finer` times smaller.
+int Halvings(double finer, int least, int most) {
+    return std::clamp(static_cast<int>(std::ceil(std::log2(std::max(finer, 1e-9)))), least, most);
+}
+
+void AskByNearness(Octree& tree, const std::vector<Place>& places, const std::vector<Nearness>& found, double texel, const LevelAsk& ask) {
     for (size_t i = 0; i < places.size(); ++i) {
-        const Nearness& is = found[i];
-        if (is.open < ask.gap || is.inside > 0.98f) continue;
-        const double finer = std::log2(std::max(texel * ask.part * is.perMetre, 1e-9));
-        tree.Ask(places[i].at, SideOf(places[i].face), std::clamp(static_cast<int>(std::ceil(finer)), 0, ask.finest));
+        const Nearness& is    = found[i];
+        const double    finer = texel * ask.part * is.perMetre;
+        int             level = 0;
+        if (is.open >= ask.gap && is.inside <= 0.98f) level = finer > 1.0 ? Halvings(finer, 0, ask.finest) : Halvings(finer * ask.calm, -ask.coarser, 0);
+        tree.Ask(places[i].at, SideOf(places[i].face), ask.coarser + level);
     }
-    if (glimpse) {
-        // In each of the smallest cells the plane that fits the light best: its slope, less what the
-        // light's noise alone would give it.
-        const std::vector<float>                        light = glimpse(places);
-        std::vector<std::pair<uint64_t, uint32_t>>      order(places.size());
-        double                                          room = 0.0;
-        for (uint32_t i = 0; i < places.size(); ++i) order[i] = {KeyOf(SideOf(places[i].face), tree.Number(places[i].at)), i}, room += light[i] / double(places.size());
-        std::sort(order.begin(), order.end());
-        for (size_t first = 0, last; first < order.size(); first = last) {
-            for (last = first; last < order.size() && order[last].first == order[first].first;) ++last;
-            const int    many = static_cast<int>(last - first), side = SideOf(places[order[first].second].face), axis = side / 2, one = (axis + 1) % 3, other = (axis + 2) % 3;
-            if (many < 6) continue;
-            double l = 0.0, x = 0.0, y = 0.0, xx = 0.0, yy = 0.0, xy = 0.0, lx = 0.0, ly = 0.0, ll = 0.0;
-            for (size_t i = first; i < last; ++i) {
-                const Place& p = places[order[i].second];
-                l += light[order[i].second] / many, x += p.at[one] / double(many), y += p.at[other] / double(many);
-            }
-            for (size_t i = first; i < last; ++i) {
-                const Place& p = places[order[i].second];
-                const double dl = light[order[i].second] - l, dx = p.at[one] - x, dy = p.at[other] - y;
-                xx += dx * dx, yy += dy * dy, xy += dx * dy, lx += dl * dx, ly += dl * dy, ll += dl * dl;
-            }
-            const double whole = xx * yy - xy * xy;
-            if (!(whole > 1e-6 * (xx + yy) * (xx + yy))) continue;  // all in a line
-            const double sx = (lx * yy - ly * xy) / whole, sy = (ly * xx - lx * xy) / whole;
-            const double noise = std::max(0.0, ll - sx * lx - sy * ly) / (many - 3) * (xx + yy) / whole;  // variance of the slope
-            const double slope = std::sqrt(sx * sx + sy * sy);
-            if (slope * slope < 9.0 * noise) continue;
-            const double most  = ask.change * std::max(l, 0.01 * room);
-            const int    level = std::clamp(static_cast<int>(std::ceil(std::log2(std::max(0.25 * slope * texel / most, 1e-9)))), 0, ask.finest);
-            if (level > tree.LevelAt(places[order[first].second].at, side)) ++sum.sloped, tree.Ask(places[order[first].second].at, side, level);
+}
+
+// The light at points of a surface, and the plane that fits it best.
+struct Plane {
+    double n = 0.0, l = 0.0, x = 0.0, y = 0.0, xx = 0.0, yy = 0.0, xy = 0.0, lx = 0.0, ly = 0.0, ll = 0.0;
+    double off = 0.0, free = 0.0;  // of the smallest cells in it: the squares of what is off their own planes, and how many tell
+
+    void Add(double light, double px, double py) {
+        ++n, l += light, x += px, y += py;
+        xx += px * px, yy += py * py, xy += px * py, lx += light * px, ly += light * py, ll += light * light;
+    }
+    void Add(const Plane& o) {
+        n += o.n, l += o.l, x += o.x, y += o.y, off += o.off, free += o.free;
+        xx += o.xx, yy += o.yy, xy += o.xy, lx += o.lx, ly += o.ly, ll += o.ll;
+    }
+};
+struct Slope {
+    double x = 0.0, y = 0.0;
+    double off = 0.0, unsure = 0.0;  // squares off the plane; what times the variance of one point is that of the slope
+};
+// False with too few points, or all in a line.
+bool Fit(const Plane& p, Slope& s) {
+    if (p.n < 6.0) return false;
+    const double xx = p.xx - p.x * p.x / p.n, yy = p.yy - p.y * p.y / p.n, xy = p.xy - p.x * p.y / p.n, lx = p.lx - p.l * p.x / p.n, ly = p.ly - p.l * p.y / p.n, ll = p.ll - p.l * p.l / p.n;
+    const double whole = xx * yy - xy * xy;
+    if (!(whole > 1e-6 * (xx + yy) * (xx + yy))) return false;
+    s.x = (lx * yy - ly * xy) / whole, s.y = (ly * xx - lx * xy) / whole;
+    s.off = std::max(0.0, ll - s.x * lx - s.y * ly), s.unsure = (xx + yy) / whole;
+    return true;
+}
+
+struct SmallCell {
+    ivec3 number{0};
+    int   side = 0;
+    dvec3 at{0.0};  // one of its points
+    Plane plane;
+};
+
+// The points by cells of 2^`across` smallest ones.
+std::vector<SmallCell> LightByCell(const Octree& tree, const std::vector<Place>& places, const std::vector<float>& light, int across) {
+    std::vector<std::pair<uint64_t, uint32_t>> order(places.size());
+    Parallel(order.size(), [&](size_t i) { order[i] = {KeyOf(SideOf(places[i].face), tree.Number(places[i].at) >> across), static_cast<uint32_t>(i)}; }, 4096);
+    std::sort(std::execution::par, order.begin(), order.end());
+    std::vector<SmallCell> cells;
+    for (size_t i = 0; i < order.size(); ++i) {
+        const Place& p = places[order[i].second];
+        if (!i || order[i].first != order[i - 1].first) cells.push_back({tree.Number(p.at), SideOf(p.face), p.at, {}});
+        SmallCell& cell = cells.back();
+        const int  axis = cell.side / 2;
+        cell.plane.Add(light[order[i].second], p.at[(axis + 1) % 3], p.at[(axis + 2) % 3]);
+    }
+    return cells;
+}
+
+// Finer than the map's own where the light changes much within a texel: its slope in each of the smallest
+// cells, less what the light's noise alone would give it.
+size_t AskBySlope(Octree& tree, std::vector<SmallCell>& cells, double least, double texel, const LevelAsk& ask) {
+    size_t sloped = 0;
+    for (SmallCell& cell : cells) {
+        Slope s;
+        if (!Fit(cell.plane, s)) continue;
+        cell.plane.off = s.off, cell.plane.free = cell.plane.n - 3.0;
+        const double slope = std::sqrt(s.x * s.x + s.y * s.y);
+        if (slope * slope < 9.0 * s.unsure * s.off / cell.plane.free) continue;
+        const double most  = ask.change * std::max(cell.plane.l / cell.plane.n, least);
+        const int    finer = Halvings(0.25 * slope * texel / most, 0, ask.finest);
+        if (finer > 0 && ask.coarser + finer > tree.LevelAt(cell.at, cell.side)) ++sloped, tree.Ask(cell.at, cell.side, ask.coarser + finer);
+    }
+    return sloped;
+}
+
+// No coarser than the light allows. A slope does no harm, for the filter reads it back as it is: what a
+// large texel loses is what bends. So the light in each cell of a level, eight texels across, is set against
+// its plane, texel by texel, and the cell is halved where one is off it by more than its noise could be.
+// Only the first `levels` are looked at.
+void AskByBend(Octree& tree, const std::vector<SmallCell>& cells, double least, int levels, const LevelAsk& ask) {
+    using Planes = std::unordered_map<uint64_t, Plane>;
+    std::vector<std::vector<const SmallCell*>> bent(static_cast<size_t>(levels));
+    Parallel(bent.size(), [&](size_t l) {
+        const int  wide = tree.Finest() - static_cast<int>(l), small = wide - 3;  // the cell and the texel are 2^this smallest cells across
+        const auto in   = [](const SmallCell& c, int across) { return KeyOf(c.side, c.number >> across); };
+        Planes     whole, texels;
+        for (const SmallCell& c : cells) whole[in(c, wide)].Add(c.plane), texels[in(c, small)].Add(c.plane);
+        std::unordered_set<uint64_t> done;
+        for (const SmallCell& c : cells) {
+            if (!done.insert(in(c, small)).second) continue;
+            const Plane &all = whole[in(c, wide)], &one = texels[in(c, small)];
+            Slope        s;
+            if (!Fit(all, s) || !(all.free > 0.0)) continue;
+            const double light = one.l / one.n, off = light - (all.l + s.x * (one.x * all.n / one.n - all.x) + s.y * (one.y * all.n / one.n - all.y)) / all.n;
+            if (std::abs(off) > ask.bend * std::max(light, least) && off * off > 16.0 * all.off / all.free / one.n) bent[l].push_back(&c);
         }
+    }, 1);
+    for (size_t l = 0; l < bent.size(); ++l)
+        for (const SmallCell* c : bent[l]) tree.Ask(c->at, c->side, static_cast<int>(l) + 1);
+}
+
+// The tree with every level asked for, and how many cells asked for the light's sake.
+struct AskedLevels {
+    Octree tree;
+    size_t samples = 0, sloped = 0;
+};
+
+// Points are close enough for the smallest cells to tell the slope of the light. Most of a map in the open
+// needs none so close: a few come first, and the rest go only where those found something.
+AskedLevels AskLevels(const Scene& scene, const AskNear& near, const AskGlimpse& glimpse, double texel, const LevelAsk& ask, const std::vector<uint8_t>& byVertex) {
+    constexpr int kLeast = 2;  // the smallest cells tell the light of a texel, whether texels may halve that far or not
+    constexpr int kFew   = 2;  // the first points are 2^this times further apart: still a few in each of the largest texels
+    const bool    few    = ask.coarser > kFew;
+    AskedLevels   out{Octree(ask.leaf * texel * (1 << ask.coarser), ask.coarser + std::max(ask.finest, kLeast))};
+    Octree&       tree  = out.tree;
+    const double  apart = (tree.Plane(0, 1) - tree.Plane(0, 0)) / 4.0;
+    const auto    look  = [&](const std::vector<Place>& places, int across, int levels) {
+        const std::vector<Nearness> found = near(places);
+        AskByNearness(tree, places, found, texel, ask);
+        out.samples += places.size();
+        if (!glimpse || places.empty()) return;
+        const std::vector<float> light = glimpse(places);
+        const double             least = 0.01 * std::accumulate(light.begin(), light.end(), 0.0) / static_cast<double>(light.size());
+        std::vector<SmallCell>   cells = LightByCell(tree, places, light, across);
+        out.sloped += AskBySlope(tree, cells, least, texel, ask);
+        AskByBend(tree, cells, least, levels, ask);
+    };
+    if (few) {
+        look(PlacesAllOver(scene, byVertex, apart * (1 << kFew)), kFew, 1);
+        tree.Balance();
     }
+    std::vector<Place> all = PlacesAllOver(scene, byVertex, apart);
+    if (few) {
+        std::vector<uint8_t> quiet(all.size());
+        Parallel(all.size(), [&](size_t i) { quiet[i] = tree.LevelAt(all[i].at, SideOf(all[i].face)) == 0; }, 4096);
+        size_t kept = 0;
+        for (size_t i = 0; i < all.size(); ++i)
+            if (!quiet[i]) all[kept++] = all[i];
+        all.resize(kept);
+    }
+    look(all, 0, ask.coarser);
     tree.Balance();
-    sum.samples = places.size(), sum.cells = tree.Cells();
+    return out;
+}
+
+}  // namespace
+
+Scene CutByLevels(const Scene& scene, const AskNear& near, const AskGlimpse& glimpse, float texelsPerMetre, const LevelAsk& ask, const std::vector<uint8_t>& byVertex, std::vector<float>& density, LevelCount* count) {
+    LevelCount sum;
+    const int  levels = ask.coarser + ask.finest;
+    sum.area.assign(static_cast<size_t>(levels) + 1, 0.0);
+    density.assign(scene.meshes.size(), texelsPerMetre);
+    const auto inMap     = [&](size_t m) { return m >= byVertex.size() || !byVertex[m]; };
+    const auto densityOf = [&](int level) { return texelsPerMetre * std::exp2(static_cast<float>(level - ask.coarser)); };
+
+    const AskedLevels asked = AskLevels(scene, near, glimpse, 1.0 / texelsPerMetre, ask, byVertex);
+    const Octree&     tree  = asked.tree;
+    sum.samples = asked.samples, sum.sloped = asked.sloped, sum.cells = tree.Cells();
 
     std::vector<std::vector<std::vector<Piece>>> pieces(scene.meshes.size());
     // The corners on each line, for the pieces on its other side: without them a gap could open there.
@@ -336,7 +462,7 @@ Scene CutByLevels(const Scene& scene, const AskNear& near, const AskGlimpse& gli
         if (!inMap(m)) continue;
         // First the pieces with every corner on their edges.
         std::vector<std::vector<Piece>>& mine = pieces[m];
-        std::vector<int>                 used(static_cast<size_t>(ask.finest) + 1, 0);
+        std::vector<int>                 used(static_cast<size_t>(levels) + 1, 0);
         Parallel(mine.size(), [&](size_t t) {
             const Cutter cutter(mesh, tree, static_cast<uint32_t>(t));
             for (Piece& piece : mine[t]) {
@@ -368,17 +494,17 @@ Scene CutByLevels(const Scene& scene, const AskNear& near, const AskGlimpse& gli
         for (const auto& triangle : mine)
             for (const Piece& piece : triangle) ++used[piece.level], same &= triangle.size() == 1 && piece.polygon.size() == 3;
         const int first = static_cast<int>(std::find_if(used.begin(), used.end(), [](int n) { return n > 0; }) - used.begin());
-        if (first > ask.finest) continue;
+        if (first > levels) continue;
         const auto areaOf = [&](size_t i) {
             const dvec3 a = mesh.position[mesh.index[i]];
             return 0.5 * glm::length(glm::cross(dvec3(mesh.position[mesh.index[i + 1]]) - a, dvec3(mesh.position[mesh.index[i + 2]]) - a));
         };
         if (same && std::count_if(used.begin(), used.end(), [](int n) { return n > 0; }) == 1) {
-            density[m] = texelsPerMetre * static_cast<float>(1 << first);
+            density[m] = densityOf(first);
             for (size_t i = 0; i + 2 < mesh.index.size(); i += 3) sum.area[first] += areaOf(i);
             continue;
         }
-        for (int level = first; level <= ask.finest; ++level) {
+        for (int level = first; level <= levels; ++level) {
             if (!used[level]) continue;
             Mesh to{.name = level == first ? mesh.name : mesh.name + " level " + std::to_string(level), .material = mesh.material, .smooth = mesh.smooth, .source = mesh.source};
             std::map<Name, uint32_t> numbers;
@@ -428,9 +554,9 @@ Scene CutByLevels(const Scene& scene, const AskNear& near, const AskGlimpse& gli
                     for (size_t i = 0; i < at.size(); ++i) put(c, at[i], at[(i + 1) % at.size()]);
                 }
             if (level == first)
-                out.meshes[m] = std::move(to), density[m] = texelsPerMetre * static_cast<float>(1 << level);
+                out.meshes[m] = std::move(to), density[m] = densityOf(level);
             else
-                out.meshes.push_back(std::move(to)), density.push_back(texelsPerMetre * static_cast<float>(1 << level));
+                out.meshes.push_back(std::move(to)), density.push_back(densityOf(level));
         }
     }
     for (const Mesh& mesh : out.meshes) sum.after += static_cast<int>(mesh.index.size() / 3);

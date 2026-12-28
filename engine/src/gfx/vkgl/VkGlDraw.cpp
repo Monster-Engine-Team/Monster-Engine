@@ -1,6 +1,7 @@
 // Draws, dispatches, clears, read-backs and queries for the GL-on-Vulkan backend: GL state turned
 // into dynamic state, descriptor sets and render scopes at the moment a command needs them.
 #if SE_HAS_VULKAN
+#include "engine/renderer/GpuMarks.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
@@ -1074,6 +1075,7 @@ void FrameTimeCollect(FrameRes& f) {
     g->statGpuMs += ms;
     perf::FrameLog::Get().GpuFrame(f.logged, ms);
     ++g->statGpuFrames;
+    if (se::JoinFile()) std::fprintf(se::JoinFile(), "G,%d,%.3f,%.3f\n", f.join, t[0] * static_cast<double>(g->props.limits.timestampPeriod) * 1e-6, t[1] * static_cast<double>(g->props.limits.timestampPeriod) * 1e-6);
 }
 
 void PrintFrameStats() {

@@ -20,10 +20,7 @@ class ConsoleSystem;
  */
 class ServiceLocator {
    public:
-    static ServiceLocator& Get() {
-        static ServiceLocator instance;
-        return instance;
-    }
+    static ServiceLocator& Get();
 
     // Service registration (non-owning pointers)
     void ProvideRenderer(Renderer* renderer) {

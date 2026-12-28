@@ -271,6 +271,7 @@ struct RingChunk {
 };
 
 struct FrameRes {
+    int join = 0;
     VkCommandPool                      pool = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer>       cmds;
     size_t                             cmdUsed = 0;
@@ -317,6 +318,7 @@ struct Ctx {
     VkPhysicalDeviceProperties props{};
     float            maxAniso = 1.0f;
     bool             customBorder = false;
+    bool             blockTextures = false;  // the device reads BC1 to BC7 (textureCompressionBC)
     // window
     struct GLFWwindow* window = nullptr;
     VkSurfaceKHR     surface   = VK_NULL_HANDLE;
@@ -327,6 +329,17 @@ struct Ctx {
     std::vector<VkSemaphore> swapDone;  // per swapchain image
     int              swapInterval = 1;
     std::atomic<bool> swapDirty   = true;  // (the worker finds out, the window's thread acts)
+    // The windows beside the main one (PresentTexture), touched by the windows' thread only.
+    struct Other {
+        VkSurfaceKHR             surface   = VK_NULL_HANDLE;
+        VkSwapchainKHR           swapchain = VK_NULL_HANDLE;
+        VkExtent2D               extent{};
+        std::vector<VkImage>     images;
+        std::vector<VkSemaphore> done;                 // per picture
+        VkSemaphore              acquired[kFrames]{};  // per frame in flight
+        bool                     dirty = true, usable = false;
+    };
+    std::unordered_map<struct GLFWwindow*, Other> others;
     // frames
     FrameRes         frames[kFrames];
     uint32_t         frameIndex  = 0;
@@ -440,11 +453,16 @@ void        TexStorage(Texture& t, GLenum target, GLsizei levels, GLenum interna
 void        TexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h,
                         GLsizei d, GLenum format, GLenum type, const void* data);
 void        GenerateMips(Texture& t);
-// Compressed pictures (BC1 to BC5, BC7): the blocks as they are, `size` bytes, one level.
+// Compressed pictures (BC1 to BC5, BC7): the blocks as they are, `size` bytes, one level. Several
+// layers of an array: each one's blocks after the last one's.
+struct BlockRegion {
+    uint32_t level = 0, layer = 0, layers = 1;
+    int32_t  x = 0, y = 0;
+    uint32_t w = 0, h = 0;
+};
 void        CompressedTexImage(Texture& t, GLenum target, GLint level, GLenum internalFormat, GLsizei w, GLsizei h,
                                GLsizei size, const void* data);
-void        CompressedTexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h,
-                                  GLsizei size, const void* data);
+void        CompressedTexSubImage(Texture& t, GLenum target, const BlockRegion& at, GLsizei size, const void* data);
 void        DestroyTexture(GLuint name);
 VkImageView View(Texture& t, VkImageViewType type, uint32_t baseLevel, uint32_t levelCount, uint32_t baseLayer,
                  uint32_t layerCount, VkFormat format = VK_FORMAT_UNDEFINED, VkImageAspectFlags aspect = 0);
@@ -476,6 +494,7 @@ void        AddPresentTime(double ms);    // SE_VK_PROFILE
 void        PrintCallStats();             // "## vk call ..." when SE_VK_PROFILE=1
 void        PrintProgramStatistics();     // "## vk shader stats ..." when SE_VK_SHADER_STATS=1
 void        MeasureProgram(GLuint name, Program& p);  // (SE_VK_SHADER_STATS) before a program goes
+void        PrintMemory();                // "## vk memory: ..." at the frame SE_VK_MEMORY names
 void        PrintDrawSections();          // "## vk draw ..." when SE_VK_PROFILE=1             // "## vk frame: ..."  // "## vk shaders: ..." (programs, cache hits, glslang and driver time)
 void        DestroyProgram(Program& p);
 void        SetUniform(Program& p, GLint location, int components, int count, const float* f, const GLint* i,
@@ -536,6 +555,8 @@ void        TraceFlush();                  // pending "N draws" line
 
 // --- conversions (VkGlResources.cpp) ------------------------------------------------------------
 uint16_t FloatToHalf(float f);
+// Bytes of client memory a picture of `rows` rows (all its layers) is read from, by how `packed` has its rows lie.
+size_t   ClientImageBytes(const State& packed, GLenum format, GLenum type, GLsizei w, size_t rows);
 float    HalfToFloat(uint16_t h);
 VkCompareOp CompareOp(GLenum f);
 

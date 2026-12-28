@@ -64,10 +64,7 @@ class PerformanceProfiler {
         float frameLimiterTimeMs   = 0.0f;
     };
 
-    static PerformanceProfiler& Get() {
-        static PerformanceProfiler instance;
-        return instance;
-    }
+    static PerformanceProfiler& Get();
 
     void BeginFrame() {
         frame_start_ = std::chrono::high_resolution_clock::now();

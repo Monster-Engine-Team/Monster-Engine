@@ -6,7 +6,11 @@
 #include <string>
 #include <vector>
 
+#include <atomic>
+#include <cstdio>
 namespace se {
+extern std::atomic<int> gJoinFrame;
+std::FILE* JoinFile();
 
 class GpuMarks {
 public:
@@ -26,6 +30,9 @@ public:
     std::vector<Mean> Means() const;
     // What each name took in one frame: the one slower than this share of those kept (0.99: a frame in a hundred is worse).
     std::vector<Mean> FrameAt(double share) const;
+    // The frames, numbered from 1 since the marks went on, in which one name took the longest; and what a name took in one.
+    std::vector<uint32_t> Slowest(const std::string& name, size_t most) const;
+    double                Took(const std::string& name, uint32_t frame) const;
     void              Reset();
     void              Release();
     bool              On = false;
@@ -34,12 +41,14 @@ private:
     static constexpr int kMax = 192, kLate = 4;  // (a mark a lamp's shadow map: 96 were not enough)
     uint32_t             queries_[kLate][kMax + 1] = {};
     const char*          names_[kLate][kMax]       = {};
+    int                  join_[kLate] = {};
     int                  count_[kLate]         = {};
     uint32_t             logged_[kLate]        = {};  // the frame log's number of that frame
     uint32_t             frame_                = 0;
     int                  slot_                 = -1;
     int                  read_                 = 0;  // frames read since Reset
     static constexpr int kFramesKept = 256;
+    uint32_t             when_[kFramesKept] = {};  // the frame each of the ring is
     struct Kept {
         std::string        Name;
         std::vector<float> Ms;  // a frame each, in a ring

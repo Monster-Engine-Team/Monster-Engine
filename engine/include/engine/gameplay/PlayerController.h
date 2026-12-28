@@ -41,6 +41,8 @@ struct CameraConfig {
     float gamepadSensitivityY = 9.0f;
 };
 
+// Moves its pawn, and a camera behind it: the scene's (its first active CameraComponent, whose lens
+// it uses and whose entity follows), or one of its own when the scene has none.
 class PlayerController : public Controller {
    public:
     PlayerController()           = default;
@@ -87,10 +89,12 @@ class PlayerController : public Controller {
     void ProcessMovementInput();
     void ProcessCameraInput();
     void UpdateCamera(float dt);
+    void UpdateCameraEntity();
     float CalculateArmLengthWithCollision(const Vector3& targetPos, const Vector3& direction);
 
     // Camera
     Camera*         camera_         = nullptr;
+    Entity          cameraEntity_;  // the scene's, moved along with it
     PhysicsSystem*  physicsSystem_  = nullptr;
     float           currentArmLength_ = 3.0f;
 

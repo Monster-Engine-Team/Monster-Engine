@@ -96,7 +96,7 @@ struct Cutting {
 Scene CutAtWalls(const Scene& scene, const Bvh& bvh, float texelsPerMetre, Filter filter, const std::vector<uint8_t>& byVertex, CutCount* count) {
     CutCount        sum;
     const Unwrap    unwrap = MakeUnwrap(scene, {.texelsPerMetre = texelsPerMetre, .filter = filter, .byVertex = byVertex});
-    const Placement placed = PlaceTexels(scene, unwrap, bvh, filter, {.points = 16});
+    const Placement placed = PlaceTexels(scene, unwrap, bvh, filter, {.points = 16, .nearOnly = true});
     const int       width = unwrap.width, height = unwrap.height, reach = static_cast<int>(Reach(filter));
     const double    shortest = 4.0 / texelsPerMetre;  // of a wall worth a cut
 

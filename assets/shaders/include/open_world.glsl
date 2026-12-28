@@ -21,6 +21,7 @@
 //     [1] rgb colour of what it scatters,   w  how far the waves bend what is under it
 //     [2] x slope of the waves, y longest wavelength (m), z speed, w foam
 //     [3] xy the wind's way (x, z), z choppiness (0..1), w roughness close by
+//     [4] x bounded pool, y rest height, z caustic strength; [5] xy/zw pool bounds in world xz
 //   The game's map over the ground plan (TextureMaterial::ShadingMap, RGBA: height, foam, slope x,
 //   slope z) adds the ripples and the foam of what goes on in the water (a wake, a splash); the
 //   detail picture (ShadingDetail) is the foam's lace of bubbles.
@@ -158,9 +159,8 @@ float owCellEdge(vec2 p) {
     }
     return d2 - d1;
 }
-float owCaustics(vec3 p) {
-    float strength = uShadingParams[5].w;
-    if (strength <= 0.0 || p.y > -0.05) return 1.0;
+float owCausticFocus(vec3 p, float depth, float strength) {
+    if (strength <= 0.0 || depth < 0.05) return 1.0;
     float fp = owFootprint(p);
     float sharp = 1.0 - smoothstep(0.06, 0.35, fp);  // too small to see from far: their mean
     if (sharp <= 0.0) return 1.0;
@@ -168,7 +168,6 @@ float owCaustics(vec3 p) {
     // across (as on sand in the photos, C:/dev/_assets/reference/water): none at the surface,
     // sharpest about a metre and a half under it, then wider and fainter the deeper (the lines
     // overlap, the water spreads them): at 4 to 5 m still plain, at 11 m a faint flicker.
-    float depth = -p.y;
     float focus = smoothstep(0.05, 1.2, depth) * exp(-max(depth - 1.5, 0.0) * 0.12);
     float width = 1.0 + 0.2 * max(depth - 1.5, 0.0);
     vec2  q = p.xz * 1.3;
@@ -181,6 +180,10 @@ float owCaustics(vec3 p) {
     // (measured: 0.19 at width 1, about as the width), the cells' middles at 0.7.
     float mean = 0.19 * pow(width, 0.95);
     return 1.0 + strength * sharp * focus * 0.3 * (c / mean - 1.0);
+}
+
+float owCaustics(vec3 p) {
+    return owCausticFocus(p, -p.y, uShadingParams[5].w);
 }
 
 // ---- Water --------------------------------------------------------------------------------------
@@ -248,11 +251,130 @@ const float kOwRippleSteep = 2.6;
 
 vec4 owWaterMap(vec2 p) {
     if (uHasShadingMap != 1) return vec4(0.0);
+    if (uShadingParams[4].x > 0.5) {
+        vec2 halfCell = 0.5 / (vec2(textureSize(uOwShadingMap, 0)) * uShadingMapRect.zw);
+        p = clamp(p, uShadingParams[5].xy + halfCell, uShadingParams[5].zw - halfCell);
+    }
     vec2 uv = (p - uShadingMapRect.xy) * uShadingMapRect.zw;
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec4(0.0);
     vec2  e    = min(uv, 1.0 - uv);
-    float edge = smoothstep(0.0, 0.12, min(e.x, e.y));
+    float edge = smoothstep(0.0, uShadingParams[4].x > 0.5 ? 0.04 : 0.12, min(e.x, e.y));
     return textureLod(uOwShadingMap, uv, 0.0) * edge;
+}
+
+const float kOwWaterIor = 1.333;
+
+bool owInsidePool(vec2 p) {
+    return all(greaterThanEqual(p, uShadingParams[5].xy)) && all(lessThanEqual(p, uShadingParams[5].zw));
+}
+
+float owWaterFresnel(float cosIn, float cosOut, float eta) {
+    float rs = (eta * cosIn - cosOut) / max(eta * cosIn + cosOut, 1e-4);
+    float rp = (cosIn - eta * cosOut) / max(cosIn + eta * cosOut, 1e-4);
+    return 0.5 * (rs * rs + rp * rp);
+}
+
+// Sub-centimetre standing waves supplement the resolved field. Using cosine modes keeps
+// their normal derivative zero at the pool walls; the same modes also refract sunlight.
+vec3 owPoolFineWaves(vec2 p, float footprint, out float lost) {
+    vec2 extent = uShadingParams[5].zw - uShadingParams[5].xy;
+    vec2 local = p - uShadingParams[5].xy;
+    vec3 kx = PI * vec3(12.0, 21.0, 30.0) / extent.x;
+    vec3 kz = PI * vec3(11.0, 19.0, 24.0) / extent.y;
+    vec3 k = sqrt(kx * kx + kz * kz);
+    vec3 omega = sqrt(9.81 * k);
+    vec3 keep = 1.0 - smoothstep(vec3(1.4), vec3(3.0), k * footprint);
+    vec3 amplitudes = uShadingParams[2].x * vec3(1.0, 0.8, 0.54) / k;
+    vec3 a = amplitudes * keep * cos(omega * uShadingTime + vec3(1.5, 4.2, 2.7));
+    vec3 cx = cos(kx * local.x);
+    vec3 cz = cos(kz * local.y);
+    vec3 unresolved = amplitudes * k * (1.0 - keep);
+    lost = 0.25 * dot(unresolved, unresolved);
+    return vec3(dot(a, cx * cz), -dot(a * kx, sin(kx * local.x) * cz), -dot(a * kz, cx * sin(kz * local.y)));
+}
+
+// Walk the refracted ray to the opaque depth buffer. Keep it inside the pool so a ray near
+// the rim cannot pick up a foreground object or pavement on the other side of the wall.
+bool owPoolRefract(vec3 p, vec3 ray, out vec2 uv, out float path) {
+    if (ray.y > -0.02) return false;
+    vec2 direction = sign(ray.xz);
+    vec2 rim = mix(uShadingParams[5].xy, uShadingParams[5].zw, step(vec2(0.0), direction));
+    vec2 wall = (rim - p.xz) * direction / max(abs(ray.xz), vec2(1e-5));
+    if (abs(ray.x) < 1e-5) wall.x = 20.0;
+    if (abs(ray.z) < 1e-5) wall.y = 20.0;
+    float limit = min(8.0, min(wall.x, wall.y) + 0.012);
+    if (limit <= 0.015) return false;
+    vec4 start = uSsrViewProj * vec4(p, 1.0);
+    vec4 delta = uSsrViewProj * vec4(ray, 0.0);
+    float lo = 0.0;
+    for (int i = 1; i <= 6; ++i) {
+        float f = float(i) / 6.0;
+        float hi = limit * f * f;
+        vec4 clip = start + delta * hi;
+        if (clip.w <= 0.0) return false;
+        vec2 at = clip.xy / clip.w * 0.5 + 0.5;
+        if (any(lessThanEqual(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(1.0)))) return false;
+        float scene = ssrSceneAhead(at);
+        if (scene <= start.w - 0.015) return false;
+        if (clip.w >= scene) {
+            for (int j = 0; j < 3; ++j) {
+                float mid = 0.5 * (lo + hi);
+                vec4 sampleClip = start + delta * mid;
+                vec2 sampleUv = sampleClip.xy / sampleClip.w * 0.5 + 0.5;
+                float sampleDepth = ssrSceneAhead(sampleUv);
+                if (sampleDepth <= start.w - 0.015) return false;
+                if (sampleClip.w >= sampleDepth) {
+                    hi = mid;
+                    at = sampleUv;
+                } else {
+                    lo = mid;
+                }
+            }
+            uv = at;
+            path = hi;
+            return true;
+        }
+        lo = hi;
+    }
+    return false;
+}
+
+vec2 owPoolSunHit(vec2 xz, float receiverY, vec3 incoming) {
+    vec4 wave = owWaterMap(xz);
+    float unused;
+    vec3 fine = owPoolFineWaves(xz, 0.0, unused);
+    vec2 slope = wave.zw + fine.yz;
+    vec3 normal = normalize(vec3(-slope.x, 1.0, -slope.y));
+    vec3 ray = refract(incoming, normal, 1.0 / kOwWaterIor);
+    float depth = max(uShadingParams[4].y + wave.x + fine.x - receiverY, 0.0);
+    return xz + ray.xz * (depth / max(-ray.y, 0.2));
+}
+
+// Estimate concentration from the area change of a patch of refracted sunlight at the receiver.
+// The finite difference resolves only wavelengths present in the simulated field.
+float owPoolCaustic(vec3 receiver, vec3 light, float fp, float strength) {
+    float depth = uShadingParams[4].y - receiver.y;
+    float visible = (1.0 - smoothstep(0.08, 0.32, fp)) * smoothstep(0.03, 0.20, depth);
+    if (strength <= 0.0 || visible <= 0.0 || uHasShadingMap != 1) return 1.0;
+
+    vec3 flatRay = refract(-light, vec3(0.0, 1.0, 0.0), 1.0 / kOwWaterIor);
+    vec2 source = receiver.xz - flatRay.xz * (depth / -flatRay.y);
+    if (!owInsidePool(source)) return 1.0;
+    source += clamp(receiver.xz - owPoolSunHit(source, receiver.y, -light), vec2(-0.35), vec2(0.35));
+    if (!owInsidePool(source)) return 1.0;
+
+    vec2 cell = 1.0 / (vec2(textureSize(uOwShadingMap, 0)) * uShadingMapRect.zw);
+    vec2 span = max(cell, vec2(fp * 0.5));
+    vec2 lo = max(source - span, uShadingParams[5].xy);
+    vec2 hi = min(source + span, uShadingParams[5].zw);
+    vec2 dx = (owPoolSunHit(vec2(hi.x, source.y), receiver.y, -light) -
+               owPoolSunHit(vec2(lo.x, source.y), receiver.y, -light)) / max(hi.x - lo.x, 1e-4);
+    vec2 dz = (owPoolSunHit(vec2(source.x, hi.y), receiver.y, -light) -
+               owPoolSunHit(vec2(source.x, lo.y), receiver.y, -light)) / max(hi.y - lo.y, 1e-4);
+    float area = abs(dx.x * dz.y - dx.y * dz.x);
+    float focus = clamp(1.0 / max(area, 0.24), 0.45, 3.0);
+    float foam = clamp(owWaterMap(source).y, 0.0, 1.0);
+    return mix(1.0, focus, visible * strength * (1.0 - 0.8 * foam));
 }
 
 // How much of the water's face is white for an amount of foam (0 none, 1 a sheet of it): a little
@@ -291,10 +413,15 @@ vec4 owShadeWaterBelow(vec3 p, vec3 v, float dist, float fp) {
     vec2  rest;
     vec3  before;
     vec4  all;
-    vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost) + owSwellSlope(fp, rest, shoal, fold, before, swellLost, all);
-    lost       += swellLost;
+    vec2  slope;
+    if (uShadingParams[4].x > 0.5) {
+        slope = owPoolFineWaves(p.xz, fp, lost).yz;
+    } else {
+        slope = owWaveSlope(p.xz, uShadingTime, fp, lost) + owSwellSlope(fp, rest, shoal, fold, before, swellLost, all);
+        lost += swellLost;
+    }
     vec4  wm    = owWaterMap(p.xz);
-    slope      += wm.zw * kOwRippleSteep;
+    slope      += wm.zw * (uShadingParams[4].x > 0.5 ? 1.0 : kOwRippleSteep);
     vec3  n     = normalize(vec3(-slope.x, 1.0, -slope.y));  // the wave's face, up
     vec3  nd    = -n;                                         // ... from below
     if (dot(nd, v) < 0.02) nd = normalize(nd + v * (0.02 - dot(nd, v)));
@@ -305,16 +432,27 @@ vec4 owShadeWaterBelow(vec3 p, vec3 v, float dist, float fp) {
     vec3  lit      = owSkyIrradiance(vec3(0.0, 1.0, 0.0)) / PI + sunLight * max(l.y, 0.0) / PI;
     // The water under the surface as the mirror shows it: the light it scatters, from the deep.
     vec3  deep = uShadingParams[1].rgb * lit * 0.3;
-    vec3  t    = refract(-v, nd, 1.333);
-    if (dot(t, t) < 1e-6) return vec4(safeRadiance(deep), 1.0);
+    vec3  t    = refract(-v, nd, kOwWaterIor);
+    bool tir   = dot(t, t) < 1e-6;
+    bool pool  = uShadingParams[4].x > 0.5;
+    if (tir && !pool) return vec4(safeRadiance(deep), 1.0);
     // Out through the window: the sky along the bent ray, less what the surface turns back.
-    float cosT = clamp(dot(t, n), 0.0, 1.0);
-    float F    = 0.02 + 0.98 * pow(1.0 - cosT, 5.0);
+    float cosT = clamp(dot(t, pool ? -nd : n), 0.0, 1.0);
+    float F    = pool ? (tir ? 1.0 : owWaterFresnel(clamp(dot(nd, v), 0.0, 1.0), cosT, kOwWaterIor))
+                      : 0.02 + 0.98 * pow(1.0 - cosT, 5.0);
+    if (tir) t = -nd;  // A valid lookup direction; its transmitted contribution is zero.
     vec3  sky  = uHasIBLCubemaps == 1 ? textureLod(uPrefilteredMap, t, sqrt(rough) * uMaxPrefilteredLod).rgb * uIBLIntensity : uSkyColor * uIBLIntensity;
     vec3  sun  = sunLight * (pow(max(dot(t, l), 0.0), 600.0) * 30.0);
+    if (pool && F > 0.025) {
+        vec3 r = reflect(-v, nd);
+        if (r.y < 0.0) {
+            vec4 seen = screenReflection(p, nd, r, rough);
+            if (seen.a > 0.0 && !any(isnan(seen.rgb)) && !any(isinf(seen.rgb))) deep = mix(deep, seen.rgb, seen.a);
+        }
+    }
     vec3  col  = (1.0 - F) * (sky + sun) + F * deep;
     // Foam floating on it: from below, grey-white patches that hold back the light.
-    float cover = owFoamCover(p.xz, wm.y, fp);
+    float cover = owFoamCover(p.xz - (uShadingParams[4].x > 0.5 ? 0.12 * wm.zw : vec2(0.0)), wm.y, fp);
     col         = mix(col, lit * 0.55, cover * 0.85);
     return vec4(safeRadiance(col), 1.0);
 }
@@ -378,17 +516,26 @@ vec4 owShadeWater() {
     float dist  = length(toEye);
     vec3  v     = toEye / max(dist, 1e-4);
     float fp    = owFootprint(p);
-    if (eye.y < p.y) return owShadeWaterBelow(p, v, dist, fp);
+    bool pool = uShadingParams[4].x > 0.5;
+    float restHeight = p.y;
+    if (pool && owInsidePool(eye.xz)) restHeight = uShadingParams[4].y + owWaterMap(eye.xz).x;
+    if (eye.y < restHeight) return owShadeWaterBelow(p, v, dist, fp);
     float lost, swellLost, shoal, fold;
     vec2  rest;
     vec3  before;
     vec4  all;
-    vec2  slope = owWaveSlope(p.xz, uShadingTime, fp, lost) + owSwellSlope(fp, rest, shoal, fold, before, swellLost, all);
-    lost       += swellLost;
+    vec2  slope;
+    if (uShadingParams[4].x > 0.5) {
+        slope = owPoolFineWaves(p.xz, fp, lost).yz;
+    } else {
+        slope = owWaveSlope(p.xz, uShadingTime, fp, lost) + owSwellSlope(fp, rest, shoal, fold, before, swellLost, all);
+        lost += swellLost;
+    }
     vec4  wm    = owWaterMap(p.xz);  // the ripples and foam of what goes on in it
-    slope      += wm.zw * kOwRippleSteep;
+    slope      += wm.zw * (uShadingParams[4].x > 0.5 ? 1.0 : kOwRippleSteep);
     vec3  n     = normalize(vec3(-slope.x, 1.0, -slope.y));
     if (dot(n, v) < 0.02) n = normalize(n + v * (0.02 - dot(n, v)));  // no face of a wave turned from the eye
+    vec3 transmitted = pool ? refract(-v, n, 1.0 / kOwWaterIor) : -v;
     float NoV   = clamp(dot(n, v), 1e-3, 1.0);
     float rough = clamp(uShadingParams[3].w + sqrt(lost) * 1.6 + 0.08 * smoothstep(200.0, 3000.0, dist), 0.02, 0.35);
 
@@ -399,20 +546,36 @@ vec4 owShadeWater() {
     vec2  uv    = gl_FragCoord.xy / size;
     float surfW = 1.0 / gl_FragCoord.w;
     float straightW = ssrSceneAhead(uv);
-    float thick = straightW > surfW ? clamp((straightW - surfW) * dist / max(surfW, 1e-3) * abs(v.y), 0.0, 4.0) : 0.0;
-    if (!(thick == thick)) thick = 4.0;
-    vec2  bent  = uv + n.xz * (uShadingParams[1].w * (0.25 + 0.5 * thick) / max(surfW, 1.0));
-    bent        = clamp(bent, vec2(0.001), vec2(0.999));
-    float behindW = ssrSceneAhead(bent);
-    if (!(behindW > surfW)) {  // what the bent ray finds is in front of the water: look straight
-        bent    = uv;
-        behindW = straightW;
+    vec2 bent = uv;
+    float path = 0.0;
+    vec3 receiver = p;
+    if (pool) {
+        if (uGlassBehindOn == 1) {
+            path = clamp((straightW - surfW) * dist / max(surfW, 1e-3), 0.0, 8.0);
+            if (isnan(path)) path = 0.0;
+            receiver = p - v * path;
+            vec2 refractedUv;
+            float refractedPath;
+            if (owPoolRefract(p, transmitted, refractedUv, refractedPath)) {
+                bent = refractedUv;
+                path = refractedPath;
+                receiver = p + transmitted * path;
+            }
+        }
+    } else {
+        float thick = straightW > surfW ? clamp((straightW - surfW) * dist / max(surfW, 1e-3) * abs(v.y), 0.0, 4.0) : 0.0;
+        if (isnan(thick)) thick = 4.0;
+        bent += n.xz * (uShadingParams[1].w * (0.25 + 0.5 * thick) / max(surfW, 1.0));
+        bent = clamp(bent, vec2(0.001), vec2(0.999));
+        float behindW = ssrSceneAhead(bent);
+        if (!(behindW > surfW)) {
+            bent = uv;
+            behindW = straightW;
+        }
+        path = clamp((behindW - surfW) * dist / max(surfW, 1e-3), 0.0, 400.0);
+        if (isnan(path)) path = 400.0;
     }
-    // Through the water from the surface to what is seen under it, along the ray (m), and how
-    // deep that is: the light went down that far and came back up the ray.
-    float path  = clamp((behindW - surfW) * dist / max(surfW, 1e-3), 0.0, 400.0);
-    if (!(path == path)) path = 400.0;
-    float depth = path * abs(v.y);
+    float depth = pool ? max(p.y - receiver.y, 0.0) : path * abs(v.y);
     vec3  absorb = uShadingParams[0].rgb;
     float scat   = uShadingParams[0].w;
     // The floor comes through as much as the water did not absorb or turn aside its light (a + b),
@@ -431,6 +594,14 @@ vec4 owShadeWater() {
         sunSeen *= 1.0 - CalculateCascadedShadow(p, viewDepth, vec3(0.0, 1.0, 0.0), l) * sunShadowStrength();
     }
     vec3 sunLight = uLightColor * sunSeen;
+    if (pool && uGlassBehindOn == 1 && sunSeen > 0.0 && l.y > 0.0 && owInsidePool(receiver.xz) && depth > 0.05) {
+        float direct = clamp(sunSeen * l.y, 0.0, 1.0);
+        if (uShadowsEnabled > 0.5 && uUseCSM == 1) {
+            float viewDepth = abs((uView * vec4(receiver, 1.0)).z);
+            direct *= 1.0 - CalculateCascadedShadow(receiver, viewDepth, vec3(0.0, 1.0, 0.0), l) * sunShadowStrength();
+        }
+        floorSeen *= owPoolCaustic(receiver, l, fp, direct * uShadingParams[4].z);
+    }
 
     // Light scattered back up out of the water: the sky's and the sun's, in the water's colour,
     // as much more as the path is longer (the deep sea's blue; nothing where it is shallow).
@@ -470,7 +641,8 @@ vec4 owShadeWater() {
     mirrored      = mirrored * skySeen + roundAbout * (1.0 - skySeen);
     vec4 seen     = screenReflection(p, n, r, min(rough, 0.3));
     if (seen.a > 0.0 && !any(isnan(seen.rgb))) mirrored = mix(mirrored, seen.rgb, seen.a);
-    float F = 0.02 + 0.98 * pow(1.0 - NoV, 5.0);
+    float F = pool ? owWaterFresnel(NoV, clamp(dot(-transmitted, n), 0.0, 1.0), 1.0 / kOwWaterIor)
+                   : 0.02 + 0.98 * pow(1.0 - NoV, 5.0);
 
     // The sun's glint.
     vec3  h     = normalize(l + v);
@@ -529,7 +701,7 @@ vec4 owShadeWater() {
         crestShare = 1.0;
     }
     float amount  = foamAmt * (shore * 1.1 * step(0.001, path) + crest * crestShare * (1.0 - smoothstep(300.0, 1200.0, dist))) + wm.y;
-    float foam    = owFoamCover(p.xz, amount, fp);
+    float foam    = owFoamCover(p.xz - (pool ? 0.12 * wm.zw : vec2(0.0)), amount, fp);
     // Foam is white and rough: lit by the sky and the sun as it falls on the wave's face.
     vec3  foamLit = vec3(0.86) * (owSkyIrradiance(vec3(0.0, 1.0, 0.0)) / PI + sunLight * max(dot(n, l), 0.0) / PI);
 

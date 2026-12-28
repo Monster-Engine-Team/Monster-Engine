@@ -516,6 +516,7 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 struct Lamp { vec4 posRange; vec4 color; vec4 dirCone; vec4 extra; };
 layout(std430, binding = 6) readonly buffer VoxH { Lamp hurried[]; };  // the lamps that have just changed
 uniform int uHurried, uHurryEvery, uAskBuried;
+uniform ivec3 uPartFirst, uPartPast;  // (uPass 2)
 void main() {
     int   h = uVoxRes / 2;
     ivec3 b = ivec3(gl_GlobalInvocationID);
@@ -526,6 +527,14 @@ void main() {
         ivec3 was = B - (uWasFirst >> 1);
         if (any(lessThan(was, ivec3(0))) || any(greaterThanEqual(was, ivec3(h))))
             for (int side = 0; side < 6; ++side) imageStore(uBounceOut, ivec3(at.x + side * h, at.y, at.z + uLevel * h), vec4(0.0));
+        return;
+    }
+    if (uPass == 2) {  // filled again there: what was inside a wall may be out of it now
+        if (any(lessThan(b, uPartFirst)) || any(greaterThanEqual(b, uPartPast))) return;
+        for (int side = 0; side < 6; ++side) {
+            ivec3 of = ivec3(at.x + side * h, at.y, at.z + uLevel * h);
+            if (imageLoad(uBounceOut, of).r < 0.0) imageStore(uBounceOut, of, vec4(0.0));
+        }
         return;
     }
     // A share of the blocks in turn, spread evenly along any wall or floor; those with no light yet at
@@ -735,10 +744,11 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 layout(r32ui, binding = 0) uniform uimage3D uMask;
 uniform sampler3D uVoxNormal;
 uniform int uLevel;
+uniform ivec3 uFirstBlock, uPastBlock;
 uint maskAt(int k, ivec3 c) { return imageLoad(uMask, voxTexel(k, c)).r; }
 void main() {
-    ivec3 b = ivec3(gl_GlobalInvocationID) * 2;
-    if (any(greaterThanEqual(b, ivec3(uVoxRes)))) return;
+    ivec3 b = (uFirstBlock + ivec3(gl_GlobalInvocationID)) * 2;
+    if (any(greaterThanEqual(b, uPastBlock * 2))) return;
     uint m[8], other[8], any8 = 0u;
     for (int i = 0; i < 8; ++i) m[i] = maskAt(uLevel, b + ivec3(i & 1, (i >> 1) & 1, i >> 2)), other[i] = m[i] & (1u << 30u), m[i] &= 4095u, any8 |= m[i];
     if (any8 == 0u) return;
@@ -881,7 +891,7 @@ void voxWrite(vec3 p0, vec3 p1, vec3 p2, vec3 nv, vec3 albedo, vec3 glow) {
 const char* kVoxelizeHead = R"(
 layout(local_size_x = 128) in;
 struct Vtx { vec4 posU; vec4 normalV; vec4 tangent; };
-struct Clu { vec4 bounds; vec4 lodBounds; vec4 groupLodBounds; vec2 errors; uint firstIndex; uint packed; };
+struct Clu { vec4 bounds; vec4 lodBounds; vec4 groupLodBounds; vec2 errors; uint firstIndex; uint bits; };
 struct Cpy { mat4 world; uvec4 mesh; vec4 sphere; };
 layout(std430, binding = 0) readonly buffer VoxV { Vtx vtx[]; };
 layout(std430, binding = 1) readonly buffer VoxI { uint idx[]; };
@@ -898,9 +908,9 @@ void main() {
     uvec2 job = work[w];
     Clu   c   = clu[job.y];
     uint  t   = gl_LocalInvocationID.x;
-    if (t >= (c.packed >> 24u)) return;
+    if (t >= (c.bits >> 24u)) return;
     Cpy  cp     = cpy[job.x];
-    uint bucket = cp.mesh.w + (c.packed & 0xFFFFFu);
+    uint bucket = cp.mesh.w + (c.bits & 0xFFFFFu);
     vec4 albedo = mats[2u * bucket];
     if (albedo.a < 0.5) return;
     vec3 glow = mats[2u * bucket + 1u].rgb;
@@ -940,14 +950,15 @@ void main() {
 )";
 
 // Which blocks of 4 voxels of a level are lit: one in uLightShare, by turn, and those a lamp that
-// changed reaches (uChangedCount of them, as they were and as they are, after the lamps); of those,
+// changed reaches (uChangedCount of them, as they were and as they are, after the lamps; extra.x: the
+// shadow rays are sent again too, extra.y: within a budget); of those,
 // the ones with a surface in them. An invocation a block: most of a level is air.
 const char* kShadeSelect = R"(
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 struct Lamp { vec4 posRange; vec4 color; vec4 dirCone; vec4 extra; };
 layout(std430, binding = 6) readonly buffer VoxL { Lamp lamps[]; };
 layout(std430, binding = 5) buffer VoxJ { uint groups[4]; uint jobs[]; };  // groups[3]: how many jobs
-uniform int uLevel, uLampCount, uLightShare, uLightTurn, uChangedCount, uRaysCount, uHurriedFrom, uDirectShare, uDirectAll;
+uniform int uLevel, uLampCount, uLightShare, uLightTurn, uChangedCount, uDirectShare, uDirectAll;
 uniform ivec3 uMoved;  // the voxels the level has just gone: those that were not in it have no light yet
 void main() {
     ivec3 wg = ivec3(gl_GlobalInvocationID);
@@ -962,23 +973,24 @@ void main() {
     if (!again && (!mine || uChangedCount > 0)) {
         vec3  mid = uVoxLevel[uLevel].xyz + (vec3(wg) * 4.0 + 2.0) * uVoxLevel[uLevel].w;
         float out0 = 3.5 * uVoxLevel[uLevel].w;  // (the block's corner)
-        bool  hit = false;
-        int   by  = 0;
-        // (What a change reaches after its first update, within a budget: the last of them.)
-        int   asked = uChangedCount > uHurriedFrom && turn % hurryShare(1) != 0 ? uHurriedFrom : uChangedCount;
-        for (int i = uLampCount; i < uLampCount + asked && !hit; ++i) {
-            by = i - uLampCount;
+        bool  now = false, waited = false, turnNow = turn % hurryShare(1) == 0;
+        for (int i = uLampCount; i < uLampCount + uChangedCount && !again; ++i) {
+            bool budget = lamps[i].extra.y > 0.5;
+            if (budget && !turnNow) continue;
             vec3  to  = mid - lamps[i].posRange.xyz;
             float far = length(to);
-            hit = far < lamps[i].posRange.w + out0;
+            bool  hit = far < lamps[i].posRange.w + out0;
             if (hit && lamps[i].dirCone.w > 0.5) {  // (its cone, against the ball round the block)
                 float cosA = lamps[i].dirCone.w - 2.0, sinA = sqrt(max(1.0 - cosA * cosA, 0.0)), ahead = dot(to, lamps[i].dirCone.xyz);
                 hit = far < out0 || cosA * sqrt(max(far * far - ahead * ahead, 0.0)) - ahead * sinA < out0;
             }
+            if (!hit) continue;
+            again = lamps[i].extra.x > 0.5;
+            if (budget) waited = true;
+            else now = true;
         }
-        if (!hit && !mine) return;
-        again = hit && by < uRaysCount;
-        late  = !mine && by >= uHurriedFrom;
+        if (!now && !waited && !mine) return;
+        late = !mine && !now;
     }
     uint sides[64], count = 0u;
     for (int i = 0; i < 64; ++i) {
@@ -1013,7 +1025,7 @@ layout(r32ui, binding = 3) uniform readonly uimage3D uGlow;
 layout(r32ui, binding = 4) uniform writeonly uimage3D uOut;
 struct Lamp { vec4 posRange; vec4 color; vec4 dirCone; vec4 extra; };
 layout(std430, binding = 6) readonly buffer VoxL { Lamp lamps[]; };
-uniform int   uLevel, uLampCount, uAtSurface;
+uniform int   uLevel, uLampCount, uStanding, uAtSurface;  // (from uStanding on, lamps on the move: not in uDirect)
 uniform vec3  uSunDir, uSunLight;
 uniform float uPre, uKept;
 // The sides to light, a thread each (kShadeSelect): with a block a group, most threads had no surface and
@@ -1104,19 +1116,13 @@ float sunOpen(vec3 surf, vec3 n, int side, float s) {
     }
     return seen / max(all1, 1.0);
 }
-// The sun's and the lamps' light on a place of a voxel's side, each with its shadow.
-vec3 directLight(vec3 centre, vec3 surf, vec3 n, int side, float s) {
-    vec3  from = centre + n * s;  // out of its own voxel (the shadows' rays: the voxels are cubes)
-    vec3  e    = vec3(0.0);
+// The light of the lamps from first on, short of past, each with its shadow.
+vec3 lampsLight(int first, int past, vec3 from, vec3 surf, vec3 n, float s) {
+    vec3  e = vec3(0.0);
     int   lv;
     ivec3 hc;
     float th;
-    float nl = dot(n, uSunDir);
-    if (dot(uSunLight, uSunLight) > 0.0 && nl > 0.0) {
-        float open = uSunWhole == 1 ? (voxMarch(from, uSunDir, 0.0, 1.0e4, lv, hc, th) ? 0.0 : 1.0) : sunOpen(surf, n, side, s);
-        if (open > 0.0) e += uSunLight * nl * open * sunGlass(surf + n * 0.05);
-    }
-    for (int i = 0; i < uLampCount; ++i) {
+    for (int i = first; i < past; ++i) {
         vec3  toL = lamps[i].posRange.xyz - surf;
         float d2  = dot(toL, toL), r = lamps[i].posRange.w;
         if (d2 >= r * r || abs(lamps[i].extra.z - 1.0) < 0.5) continue;  // out of reach, or a bounce's own light
@@ -1135,6 +1141,20 @@ vec3 directLight(vec3 centre, vec3 surf, vec3 n, int side, float s) {
         e += add;
     }
     return e;
+}
+// The sun's and the lamps' light on a place of a voxel's side, each with its shadow.
+vec3 directLight(vec3 centre, vec3 surf, vec3 n, int side, float s) {
+    vec3  from = centre + n * s;  // out of its own voxel (the shadows' rays: the voxels are cubes)
+    vec3  e    = vec3(0.0);
+    int   lv;
+    ivec3 hc;
+    float th;
+    float nl = dot(n, uSunDir);
+    if (dot(uSunLight, uSunLight) > 0.0 && nl > 0.0) {
+        float open = uSunWhole == 1 ? (voxMarch(from, uSunDir, 0.0, 1.0e4, lv, hc, th) ? 0.0 : 1.0) : sunOpen(surf, n, side, s);
+        if (open > 0.0) e += uSunLight * nl * open * sunGlass(surf + n * 0.05);
+    }
+    return e + lampsLight(0, uStanding, from, surf, n, s);
 }
 void main() {
     if (gl_GlobalInvocationID.x >= min(groups[3], uint(jobs.length()))) return;
@@ -1161,6 +1181,7 @@ void main() {
     } else {
         direct = voxUnpack(imageLoad(uDirect, at).r) / uKept;
     }
+    if (uStanding < uLampCount) direct += albedo * (1.0 / 3.14159265) * lampsLight(uStanding, uLampCount, centre + n * s, surf, n, s);
     // (No surface sends back more than 0.95 of what comes round again: in a closed white room the
     // light would grow without end.)
     imageStore(uOut, at, uvec4(voxPack(direct + min(albedo, vec3(0.95)) * arriving(c, centre, surf, n, side) +
@@ -1337,7 +1358,7 @@ bool VoxelLighting::Init(const VoxelLightingConfig& config) {
     for (bool& f : bounceKnown_) f = false;
     for (bool& a : again_) a = false;
     nextBounce_ = 0, bounceTurn_ = 0;
-    hurried_.clear();
+    hurried_.clear(), noted_.clear(), parts_.clear(), plainIn_.clear();
     plainSignature_ = 0, plainAge_ = 1000;
     nextLight_ = fills_ = 0;
     ready_     = true;
@@ -1437,27 +1458,53 @@ void VoxelLighting::FillPart(ClusterRenderer& clusters, int level, const Box& pa
     FillVoxels(clusters, level, from, to, false);
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     BuildDistance(level, from, to);
+    AskAgain(level, from / 2, (to + 1) / 2);
 }
 
 // What has come or gone among the plain meshes since the last fill, each a part to fill again. False where that is too
 // much, or not known: the levels whole. (SE_GI_PLAIN_PARTS=0: always, as before, for checks.)
-bool VoxelLighting::RefreshPlain() {
-    static const bool parts    = NumberAsked("SE_GI_PLAIN_PARTS", 1) != 0;
-    constexpr size_t  kMost    = 12;
-    constexpr float   kWidest  = 12.0f;  // m, the radius of a mesh filled by itself
-    std::unordered_map<uint64_t, glm::vec4> now;
-    if (plain_)
-        for (const PlainMesh& m : *plain_) now[m.Id] = m.Sphere;
+bool VoxelLighting::RefreshPlain(const glm::vec3& eye) {
+    static const bool parts   = NumberAsked("SE_GI_PLAIN_PARTS", 1) != 0;
+    constexpr size_t  kMost   = 96;
+    constexpr float   kWidest = 12.0f;  // m, the radius of a mesh filled by itself
     std::vector<glm::vec4> other;
-    for (const auto& [id, sphere] : now)
-        if (!plainIn_.contains(id)) other.push_back(sphere);
-    for (const auto& [id, sphere] : plainIn_)
-        if (!now.contains(id)) other.push_back(sphere);
-    plainIn_.swap(now);
+    const auto away = [&](const glm::vec4& s) { return glm::distance(glm::vec3(s), eye) - s.w; };
+    const auto note = [&](const glm::vec4& s) {
+        if (std::find(other.begin(), other.end(), s) == other.end()) other.push_back(s);  // (the parts of one tree have its sphere)
+    };
+    for (auto& [id, in] : plainIn_) in.Here = false;
+    if (plain_)
+        for (const PlainMesh& m : *plain_) {
+            const auto [in, fresh] = plainIn_.try_emplace(m.Id, PlainIn{m.Sphere});
+            // (One that comes back may be missing from the voxels a level has gone into meanwhile.)
+            if (fresh || (in->second.Gone >= 0 && in->second.Gone != fills_)) note(m.Sphere);
+            in->second.Here = true, in->second.Gone = -1;
+        }
+    std::erase_if(plainIn_, [&](auto& entry) {
+        PlainIn& in = entry.second;
+        if (in.Here) return false;
+        // (Far off a tree is a picture of itself from here on: it stands where it stood, and the voxels keep it.)
+        const bool stays = parts && in.Sphere.w >= 0.0f && away(in.Sphere) > kPartNear;
+        if (stays && in.Gone < 0) in.Gone = fills_;
+        if (!stays) note(in.Sphere);
+        return !stays;
+    });
     if (!parts || !filled_[0] || other.size() > kMost) return false;
     if (std::any_of(other.begin(), other.end(), [&](const glm::vec4& s) { return s.w < 0.0f || s.w > kWidest; })) return false;
-    for (const glm::vec4& s : other) Refresh(glm::vec3(s) - s.w, glm::vec3(s) + s.w);
+    std::sort(other.begin(), other.end(), [&](const glm::vec4& a, const glm::vec4& b) { return away(a) < away(b); });
+    if (!other.empty() && away(other.front()) < kPartNear) still_ = 0;  // (a door that opened: the light behind it is waited for)
+    for (const glm::vec4& s : other) parts_.push_back({glm::vec3(s) - s.w, glm::vec3(s) + s.w});
     return true;
+}
+
+// Some of those parts at each update: two while the first is near or many wait, else one every other update.
+void VoxelLighting::NextParts(const glm::vec3& eye) {
+    constexpr size_t kMany = 48;
+    if (parts_.empty()) return;
+    const bool   hurry = parts_.size() > kMany || glm::distance(glm::clamp(eye, parts_.front().lo, parts_.front().hi), eye) < kPartNear;
+    const size_t count = std::min(hurry ? size_t{2} : static_cast<size_t>(plainAge_ & 1), parts_.size());
+    for (size_t i = 0; i < count; ++i) Refresh(parts_[i].lo, parts_[i].hi);
+    parts_.erase(parts_.begin(), parts_.begin() + static_cast<std::ptrdiff_t>(count));
 }
 
 void VoxelLighting::FillVoxels(ClusterRenderer& clusters, int level, const glm::ivec3& from, const glm::ivec3& to, bool dark) {
@@ -1537,15 +1584,24 @@ void VoxelLighting::BuildDistance(int level, const glm::ivec3& from0, const glm:
     glBindTexture(GL_TEXTURE_3D, 0);
 }
 
-void VoxelLighting::MarkMixed(int finest) {
-    const int groups = (config_.Resolution / 2 + 3) / 4;
+void VoxelLighting::MarkMixed(int finest, const Box* part) {
     mixed_->Bind();
     BindMarch(*mixed_, 8);
     BindNear(*mixed_, 10);
     glBindImageTexture(0, mask_, 0, GL_TRUE, 0, GL_READ_WRITE, GL_R32UI);
     for (int k = finest; k < config_.Levels; ++k) {
+        glm::ivec3 first(0), past(config_.Resolution / 2);  // (blocks of 2)
+        if (part) {
+            const float block = 2.0f * VoxelSize(k);
+            first = glm::clamp(glm::ivec3(glm::floor((part->lo - lowest_[k]) / block)) - 1, glm::ivec3(0), past);
+            past  = glm::clamp(glm::ivec3(glm::ceil((part->hi - lowest_[k]) / block)) + 1, glm::ivec3(0), past);
+            if (glm::any(glm::lessThanEqual(past, first))) continue;
+        }
+        const glm::ivec3 groups = (past - first + 3) / 4;
         mixed_->SetInt("uLevel", k);
-        mixed_->Dispatch(groups, groups, groups);
+        glUniform3i(glGetUniformLocation(mixed_->GetID(), "uFirstBlock"), first.x, first.y, first.z);
+        glUniform3i(glGetUniformLocation(mixed_->GetID(), "uPastBlock"), past.x, past.y, past.z);
+        mixed_->Dispatch(groups.x, groups.y, groups.z);
         glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     }
 }
@@ -1654,28 +1710,45 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     kept.clear();
     sent = lamps;
     size_t from = 0;  // (both lists keep their order but for a few: the search goes on from the last one found)
+    static thread_local std::vector<uint8_t> apart0, cameAt;
+    static thread_local std::vector<Lamp>    turned;  // came to rest, or began to move: the kept light gains or loses it
+    apart0.clear(), cameAt.clear(), turned.clear();
     std::vector<uint8_t>& found = lampFound_;
     found.assign(was.Lamps.size(), 0);
-    for (const Lamp& l : lamps) {
+    for (size_t n = 0; n < lamps.size(); ++n) {
+        const Lamp&   l     = lamps[n];
+        const uint8_t moves = n >= static_cast<size_t>(standing_) ? 1 : 0;
+        apart0.push_back(moves);
         bool known = false;
         for (size_t k = 0; k < was.Lamps.size() && !known; ++k) {
             const size_t at = (from + k) % was.Lamps.size();
             if (found[at] || !same(was.Lamps[at], l)) continue;
             known = true, found[at] = 1, from = at + 1;
+            if (was.Apart[at] != moves) turned.push_back(was.Lamps[at]);
             kept.push_back(was.Lamps[at]);  // (as it was lit by, so that a slow drift adds up)
         }
+        cameAt.push_back(known ? 0 : 1);
         if (!known) sent.push_back(l), kept.push_back(bare(l));
     }
     const size_t gone = sent.size();
     for (size_t k = 0; k < was.Lamps.size(); ++k)
         if (!found[k]) sent.push_back(was.Lamps[k]);
-    was.Lamps.swap(kept);
     const int changed = static_cast<int>(sent.size() - lamps.size());
     if (changed > 0) still_ = 0;
     if (HurryAsked() != 0 && config_.HurryFor > 0 && config_.Bounce) HurryLamps(sent, lamps.size(), gone);
+    // (Of what follows the lamps, Extra says how it is lit: x, the shadow rays again; y, within the budget.)
+    size_t entry = lamps.size();
+    for (size_t n = 0; n < lamps.size(); ++n)  // (a lamp that has come is the last kept with its own numbers)
+        if (cameAt[n]) sent[entry++].Extra = glm::vec4(apart0[n] ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f);
+    for (size_t k = 0; k < was.Lamps.size(); ++k)
+        if (!found[k]) sent[entry++].Extra = glm::vec4(was.Apart[k] ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f);
+    was.Lamps.swap(kept);
+    was.Apart.swap(apart0);
+    for (Lamp& l : turned) l.Extra = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f), sent.push_back(l);
     for (const glm::vec4& s : stale_[level]) {
         Lamp l{};
         l.PosRange = s;
+        l.Extra    = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
         sent.push_back(l);
     }
     stale_[level].clear();
@@ -1683,9 +1756,8 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     // SE_GI_HURRY_RAYS=0: their shadow rays only in the update they changed in, for checks.)
     static const bool raysAsked = NumberAsked("SE_GI_HURRY_RAYS", 1) != 0;
     const bool        hurryRays = raysAsked && !bouncesOnly_;
-    const int         withRays  = static_cast<int>(sent.size() - lamps.size());
     if (HurryAsked() != 0 && config_.HurryFor > 0 && config_.Bounce)
-        for (const Hurried& h : hurried_) sent.push_back(h.lamp);
+        for (const Hurried& h : hurried_) sent.push_back(h.lamp), sent.back().Extra = glm::vec4(hurryRays && !h.apart ? 1.0f : 0.0f, 1.0f, 0.0f, 0.0f);
     const int count = static_cast<int>(sent.size() - lamps.size());
     if (changed > 64) whole = directAll = true;
     if (was.Kept <= 0.0f || exposure_ > 64.0f * was.Kept || was.Kept > 64.0f * exposure_) whole = directAll = true;
@@ -1694,7 +1766,7 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     if (directAll) {
         was.SunDir = sunDir, was.SunLight = sunLight / exposure_, was.Lamps.clear();
         for (const Lamp& l : lamps) was.Lamps.push_back(bare(l));
-    }
+    }  // (which of them are apart is the same list)
     Store(lampBuf_, lampCapacity_, sent.data(), sent.size() * sizeof(Lamp));  // (the lamps, then those that changed)
     lastShared_ = !whole && share > 1;
     const int blocks = (r + 3) / 4;
@@ -1721,8 +1793,6 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     glUniform3i(glGetUniformLocation(lightSelect_->GetID(), "uMoved"), moved.x, moved.y, moved.z);
     lightSelect_->SetInt("uDirectAll", directAll ? 1 : 0);
     lightSelect_->SetInt("uChangedCount", directAll ? 0 : count);
-    lightSelect_->SetInt("uRaysCount", hurryRays ? count : withRays);
-    lightSelect_->SetInt("uHurriedFrom", withRays);
     lightSelect_->Dispatch((blocks + 3) / 4, (blocks + 3) / 4, (blocks + 3) / 4);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
     if (marks_) marks_->Mark("voxels: light's list");
@@ -1742,6 +1812,7 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, lampBuf_);
     shade_->SetInt("uLevel", level);
     shade_->SetInt("uLampCount", lampCount);
+    shade_->SetInt("uStanding", standing_);
     // (SE_GI_VOXEL_SURFACE=0: the lamps' light at the voxel's centre, as before: for checks.)
     static const bool atSurface = [] { const char* v = std::getenv("SE_GI_VOXEL_SURFACE"); return !(v && v[0] == '0'); }();
     shade_->SetInt("uAtSurface", atSurface ? 1 : 0);
@@ -1883,7 +1954,7 @@ void VoxelLighting::HurryLamps(const std::vector<Lamp>& sent, size_t come, size_
     static const bool swayAsked = NumberAsked("SE_GI_SWAY", 1) != 0;
     constexpr float   kSameLamp = 1.0f, kMoved = 0.25f, kTurned = 0.174f, kBrighter = 0.1f;  // m, m, radians (10 degrees), a share
     // (All round it: what a lamp lights sends the light everywhere.)
-    const auto rush = [&](const Lamp& l, bool carriedOn) { Hurry(glm::vec3(l.PosRange), std::min(l.PosRange.w, config_.MoverReach), carriedOn); };
+    const auto rush = [&](const Lamp& l, bool carriedOn) { Hurry(glm::vec3(l.PosRange), std::min(l.PosRange.w, config_.MoverReach), carriedOn, carriedOn && Apart(l)); };
     const auto alike = [](const Lamp& a, const Lamp& b, float reach) {
         return a.PosRange.w == b.PosRange.w && a.DirCone.w == b.DirCone.w && glm::distance(glm::vec3(a.PosRange), glm::vec3(b.PosRange)) < reach;
     };
@@ -1920,7 +1991,46 @@ void VoxelLighting::HurryLamps(const std::vector<Lamp>& sent, size_t come, size_
         if (!paired[k]) rush(sent[k], false);
 }
 
-void VoxelLighting::Hurry(const glm::vec3& at, float reach, bool carried) {
+bool VoxelLighting::Apart(const Lamp& lamp) const {
+    return std::any_of(lampsNow_.begin() + standing_, lampsNow_.end(), [&](const Lamp& l) { return l.PosRange == lamp.PosRange && l.DirCone == lamp.DirCone; });
+}
+
+// Which lamps are on the move: the voxels keep the light of those that stand, and work out that of the others each time.
+// With all of them kept, a torch that swung had every lamp's shadow sent again wherever it reached.
+void VoxelLighting::NoteLamps(const std::vector<Lamp>& lamps) {
+    // (SE_GI_CARRIED_APART=0: none apart, as before, for checks.)
+    static const int most = NumberAsked("SE_GI_CARRIED_APART", config_.CarriedApart);
+    constexpr float  kSame = 1.0f, kMoved = 0.05f, kTurned = 0.026f;  // m, m, radians (1.5 degrees): as Light tells a lamp has changed
+    constexpr int    kRests = 60;                                     // updates
+    static thread_local std::vector<Lamp> moving;
+    moving.clear(), lampsNow_.clear();
+    for (Noted& n : noted_) n.seen = false;
+    size_t from = 0;
+    for (const Lamp& l : lamps) {
+        const size_t count = noted_.size();
+        size_t       at    = count;
+        for (size_t k = 0; k < count && at == count; ++k) {
+            const Noted& n = noted_[(from + k) % count];
+            if (!n.seen && n.lamp.PosRange.w == l.PosRange.w && n.lamp.DirCone.w == l.DirCone.w && glm::distance(glm::vec3(n.lamp.PosRange), glm::vec3(l.PosRange)) < kSame)
+                at = (from + k) % count;
+        }
+        if (at == count) noted_.push_back({l});
+        Noted& n = noted_[at];
+        n.seen = true, from = at + 1;
+        ++n.rest;
+        const bool moved = glm::distance(glm::vec3(n.lamp.PosRange), glm::vec3(l.PosRange)) > kMoved || glm::distance(glm::vec3(n.lamp.DirCone), glm::vec3(l.DirCone)) > kTurned;
+        if (moved) n.lamp = l, n.rest = 0, n.moves = true;
+        else if (n.rest > kRests) n.moves = false;
+        const bool bounce = std::abs(l.Extra.z - 1.0f) < 0.5f;  // (light a surface sends back: no lamp of the voxels')
+        if (n.moves && !bounce && static_cast<int>(moving.size()) < most) moving.push_back(l);
+        else lampsNow_.push_back(l);
+    }
+    std::erase_if(noted_, [](const Noted& n) { return !n.seen; });
+    standing_ = static_cast<int>(lampsNow_.size());
+    lampsNow_.insert(lampsNow_.end(), moving.begin(), moving.end());
+}
+
+void VoxelLighting::Hurry(const glm::vec3& at, float reach, bool carried, bool apart) {
     ++rushes_;
     std::erase_if(changed_, [&](const Changed& c) { return glm::distance(glm::vec3(c.Ball), at) < 0.5f; });
     if (changed_.size() >= 8) changed_.erase(changed_.begin());
@@ -1930,7 +2040,7 @@ void VoxelLighting::Hurry(const glm::vec3& at, float reach, bool carried) {
     auto same  = std::find_if(hurried_.begin(), hurried_.end(), [&](const Hurried& h) { return glm::distance(glm::vec3(h.lamp.PosRange), at) < 0.5f; });
     if (same != hurried_.end()) hurried_.erase(same);
     else if (hurried_.size() >= 8) hurried_.erase(hurried_.begin());
-    hurried_.push_back({l, HurryAsked() > 1 ? HurryAsked() : config_.HurryFor, carried});
+    hurried_.push_back({l, HurryAsked() > 1 ? HurryAsked() : config_.HurryFor, carried, apart});
 }
 
 void VoxelLighting::BindBounceJobs(ComputeShader& shader, int level, uint32_t turn) const {
@@ -1940,6 +2050,21 @@ void VoxelLighting::BindBounceJobs(ComputeShader& shader, int level, uint32_t tu
     shader.SetInt("uLevel", level);
     glUniform1ui(glGetUniformLocation(shader.GetID(), "uTurn"), turn);
     glUniform3i(glGetUniformLocation(shader.GetID(), "uFirst"), first.x, first.y, first.z);
+}
+
+// The level's blocks from first on, short of past, have been filled again: their next two turns look at those without light.
+void VoxelLighting::AskAgain(int level, const glm::ivec3& first, const glm::ivec3& past) {
+    if (!config_.Bounce || !jobBuf_) return;
+    bounceFresh_[level] = 2;
+    select_->Bind();
+    BindMarch(*select_, 8);
+    BindBounceJobs(*select_, level, bounceLevelTurn_[level]);
+    select_->SetInt("uPass", 2);
+    glUniform3i(glGetUniformLocation(select_->GetID(), "uPartFirst"), first.x, first.y, first.z);
+    glUniform3i(glGetUniformLocation(select_->GetID(), "uPartPast"), past.x, past.y, past.z);
+    const int groups = (config_.Resolution / 2 + 3) / 4;
+    select_->Dispatch(groups, groups, groups);
+    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
 }
 
 void VoxelLighting::RunBounce(int level, int pass, const glm::ivec3& wasFirst) {
@@ -2075,6 +2200,7 @@ int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (
             if (moved[a] != 0) BuildDistance(k, NewFrom(moved, a), NewTo(moved, a));
         if (marks_) marks_->Mark("voxels: distances");
         if (config_.Bounce) RunBounce(k, 1, bounceKnown_[k] ? was - config_.Resolution / 2 : glm::ivec3(1 << 24));
+        if (!keeps) AskAgain(k, glm::ivec3(0), r / 2);
         bounceKnown_[k]   = true;
         bounceFresh_[k]   = 2;  // (its next two turns: the list may have had no room at the first)
         carried[refills]  = keeps ? moved : kNotCarried;
@@ -2085,7 +2211,7 @@ int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (
     return refills;
 }
 
-void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps,
+void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& given,
                            float preExposure) {
     if (!ready_) return;
     exposureWas_ = exposureWas_ > 0.0f ? exposure_ : preExposure, exposure_ = preExposure;
@@ -2107,18 +2233,22 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     // often than every 30 updates (a door swinging does not fill them each frame).
     if (++plainAge_ >= 30 && plainWanted_ != plainSignature_) {
         plainSignature_ = plainWanted_, plainAge_ = 0;
-        still_ = 0;  // (a door opened: the light behind it comes through)
-        if (!RefreshPlain())
+        if (!RefreshPlain(eye)) {
+            still_ = 0, parts_.clear();
             for (bool& a : again_) a = true;
+        }
     }
+    NextParts(eye);
+    NoteLamps(given);
+    const std::vector<Lamp>& lamps = lampsNow_;
     int        refilled[kMaxLevels];
     glm::ivec3 carried[kMaxLevels];
     const int  refills = Follow(clusters, eye, refilled, carried);
     for (const Box& b : refresh_) Stale(0.5f * (b.lo + b.hi), 0.5f * glm::distance(b.lo, b.hi) + kShadowReach);
     for (const Box& b : refresh_)
         for (int k = 0; k < config_.Levels; ++k) FillPart(clusters, k, b);
-    if (!refresh_.empty()) MarkMixed(0);
-    else if (refills > 0) MarkMixed(refilled[0]);
+    if (refills > 0) MarkMixed(refilled[0]);
+    for (const Box& b : refresh_) MarkMixed(0, &b);
     if (marks_ && (refills > 0 || !refresh_.empty())) marks_->Mark("voxels: filled");
     refresh_.clear();
     shade_->Bind();

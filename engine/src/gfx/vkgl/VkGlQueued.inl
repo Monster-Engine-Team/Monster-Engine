@@ -192,6 +192,16 @@ void APIENTRY Q_glTexImage3D(GLenum target, GLint level, GLint ifmt, GLsizei w, 
     else Queued<&X_glTexImage3D>::Call(target, level, ifmt, w, h, d, border, format, type, data);
 }
 
+void R_TexSubImage2D(const void* d, GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum k) {
+    RunTimed<&X_glTexSubImage2D>(t, l, x, y, w, h, f, k, d);
+}
+void APIENTRY Q_glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* data) {
+    if (!data || w <= 0 || h <= 0) return;
+    const size_t bytes = ClientImageBytes(g_made, format, type, w, static_cast<size_t>(h));
+    if (!PushWith<&R_TexSubImage2D>(data, bytes, target, level, x, y, w, h, format, type))
+        Synced<&X_glTexSubImage2D>::Call(target, level, x, y, w, h, format, type, data);
+}
+
 GLuint BoundOf(const State& s, GLenum target) {
     const State::Unit& u = s.units[s.activeUnit];
     if (target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z) return u.texCube;
@@ -419,6 +429,7 @@ const QueuedEntry kQueued[] = {
     SE_OWN(glGenBuffers, Q_glGenBuffers), SE_OWN(glDeleteBuffers, Q_glDeleteBuffers), SE_OWN(glGenVertexArrays, Q_glGenVertexArrays), SE_OWN(glDeleteVertexArrays, Q_glDeleteVertexArrays),
     SE_OWN(glBufferData, Q_glBufferData), SE_OWN(glBufferSubData, Q_glBufferSubData), SE_OWN(glDrawBuffers, Q_glDrawBuffers),
     SE_OWN(glClearBufferfv, Q_glClearBufferfv), SE_OWN(glClearBufferuiv, Q_glClearBufferuiv), SE_OWN(glTexImage2D, Q_glTexImage2D), SE_OWN(glTexImage3D, Q_glTexImage3D),
+    SE_OWN(glTexSubImage2D, Q_glTexSubImage2D),
     SE_OWN(glGetIntegerv, Q_glGetIntegerv), SE_OWN(glGetFloatv, Q_glGetFloatv), SE_OWN(glGetBooleanv, Q_glGetBooleanv), SE_OWN(glIsEnabled, Q_glIsEnabled),
     SE_OWN(glGetError, X_glGetError), SE_OWN(glPushDebugGroup, X_glPushDebugGroup), SE_OWN(glPopDebugGroup, X_glPopDebugGroup),
     SE_OWN(glGetUniformLocation, Q_glGetUniformLocation), SE_OWN(glLinkProgram, Q_glLinkProgram), SE_OWN(glDeleteProgram, Q_glDeleteProgram),

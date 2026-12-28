@@ -37,10 +37,7 @@ struct ShapeKeyHash {
 
 class ShapeCache {
    public:
-    static ShapeCache& Instance() {
-        static ShapeCache instance;
-        return instance;
-    }
+    static ShapeCache& Instance();
 
     // Get or create a box shape (half-extents)
     btCollisionShape* GetBoxShape(const glm::vec3& halfExtents) {

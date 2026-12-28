@@ -12,7 +12,9 @@ spec.WindowHeight   = 900;
 spec.VSync          = true;
 spec.StartMaximized = false;
 spec.Fullscreen     = false;
-spec.EnableImGui    = true;
+spec.EnableImGui    = true;        // default: Debug builds only
+spec.CloseOnEscape  = false;       // default: true
+spec.DeveloperConsole = false;     // default: true, the ` key opens it
 se::Application app(spec);
 ```
 
@@ -28,7 +30,7 @@ public:
     void OnDetach() override {}            // removed: free things
     void OnUpdate(float dt) override {}    // every frame, dt in seconds
     void OnRender() override {}            // every frame, after all updates
-    void OnImGuiRender() override {}       // debug windows
+    void OnImGuiRender() override {}       // ImGui windows, with EnableImGui
 };
 
 app.PushLayer<GameLayer>();     // below overlays
@@ -48,6 +50,16 @@ auto& bus      = app.GetEventBus();                        // see Events page
 app.Close();                                               // quit after this frame
 ```
 
+To ask before the window closes, in a tool with unsaved work:
+
+```cpp
+app.SetCloseGuard([this] {
+    if (!unsaved_) return true;
+    ask_ = true;           // show the question; its answer calls app.Close()
+    return false;
+});
+```
+
 ## Time
 
 ```cpp
@@ -57,9 +69,12 @@ float dt   = se::Time::DeltaTime();        // scaled
 float now  = se::Time::GetTime();          // seconds since start, scaled
 se::Time::SetTimeScale(0.5f);              // slow motion; 0 = paused
 uint64_t f = se::Time::FrameCount();
+float real = se::Time::UnscaledDeltaTime();   // as the clock
 ```
 
-`Time::FixedDeltaTime()` is 1/60 s (physics step).
+`Time::FixedDeltaTime()` is 1/60 s (physics step). The time scale is that of the scene: physics, animation and `Component::Update` follow it, the game interface does not, so a pause menu still moves.
+
+For a test, `spec.FixedTimestep = 1.0f / 60.0f` makes every frame that long, whatever the clock says, and `spec.Visible = false` hides the window.
 
 ## Threads
 
@@ -80,7 +95,7 @@ A job on `LoadJobs()` must not wait for another job on it: the pool fills with w
 
 ## Disk cache
 
-Work done once from a source file (decoded textures, mesh LODs, shader programs) goes to `cache/derived`.
+Work done once from a source file (decoded textures, mesh LODs, shader programs) goes to `cache/derived`, or `saved/cache` in an open [project](Project.md).
 Key = hash of everything the result depends on. Change the source, get a new key.
 
 ```cpp

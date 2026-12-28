@@ -11,6 +11,7 @@ using namespace se;
 auto& in = InputManager::Get();
 if (in.IsKeyDown(Key::W))               { /* held */ }
 if (in.IsKeyJustPressed(Key::Space))     { /* this frame only */ }
+if (in.IsKeyPressedOrRepeated(Key::Backspace)) { /* again and again while held, for text */ }
 if (in.IsMouseButtonDown(Mouse::ButtonLeft)) { /* firing */ }
 
 Vector2 look = in.GetMouseDelta();       // pixels moved this frame

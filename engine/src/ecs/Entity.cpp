@@ -7,6 +7,29 @@
 
 namespace se {
 
+void Entity::AttachComponent(const std::shared_ptr<Component>& component) {
+    if (!IsValid() || !component) {
+        SE_LOG_WARN("Cannot add a component to an invalid entity");
+        return;
+    }
+    component->Bind(GetID(), scene_);
+    ComponentSystem* system = scene_->GetComponentSystem();
+    if (system) component->Awake();
+    // (After Awake, which may add components of its own.)
+    scene_->registry_.get_or_emplace<ScriptComponent>(entityHandle_).components.push_back(component);
+    if (system) system->RegisterComponent(component.get());
+}
+
+void Entity::DetachComponent(Component* component) {
+    if (!component || !HasComponent<ScriptComponent>()) return;
+    auto&      components = GetComponent<ScriptComponent>().components;
+    const auto it = std::find_if(components.begin(), components.end(), [component](const auto& c) { return c.get() == component; });
+    if (it == components.end()) return;
+    const std::shared_ptr<Component> removed = *it;
+    components.erase(it);
+    if (auto* system = scene_->GetComponentSystem()) system->UnregisterComponent(removed);
+}
+
 void Entity::SetParent(Entity parent) {
     if (!IsValid()) {
         SE_LOG_WARN("Cannot SetParent on invalid entity");
@@ -43,6 +66,7 @@ void Entity::SetParent(Entity parent) {
 
     // 2. Set new parent
     rel.Parent = (entt::entity)parent;
+    if (HasComponent<RootPlaceComponent>()) RemoveComponent<RootPlaceComponent>();
 
     // 3. Link to new parent
     if (parent) {
@@ -58,6 +82,33 @@ Entity Entity::GetParent() const {
         return Entity();
     }
     return Entity(GetComponent<RelationshipComponent>().Parent, scene_);
+}
+
+size_t Entity::GetSiblingIndex() const {
+    if (!IsValid()) return 0;
+    if (!HasParent()) {
+        const auto roots = scene_->GetRootEntities();
+        return static_cast<size_t>(std::find(roots.begin(), roots.end(), *this) - roots.begin());
+    }
+    const auto& all = GetParent().GetComponent<RelationshipComponent>().Children;
+    return static_cast<size_t>(std::find(all.begin(), all.end(), entityHandle_) - all.begin());
+}
+
+void Entity::SetSiblingIndex(size_t index) {
+    if (!IsValid()) return;
+    if (!HasParent()) {
+        auto roots = scene_->GetRootEntities();
+        std::erase(roots, *this);
+        roots.insert(roots.begin() + static_cast<std::ptrdiff_t>(std::min(index, roots.size())),
+                     *this);
+        for (size_t i = 0; i < roots.size(); ++i)
+            scene_->registry_.emplace_or_replace<RootPlaceComponent>(roots[i].GetHandle(),
+                                                                     static_cast<uint32_t>(i));
+        return;
+    }
+    auto& all = GetParent().GetComponent<RelationshipComponent>().Children;
+    all.erase(std::remove(all.begin(), all.end(), entityHandle_), all.end());
+    all.insert(all.begin() + static_cast<std::ptrdiff_t>(std::min(index, all.size())), entityHandle_);
 }
 
 std::vector<Entity> Entity::GetChildren() const {

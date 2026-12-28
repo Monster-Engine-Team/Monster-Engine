@@ -1,5 +1,7 @@
 # Getting Started
 
+This page builds the engine. To make a game in the editor, open *Getting started* in the hub, or press F1 in the [editor](Editor.md). With pictures: [Your first game](FirstGame.md).
+
 ## Need
 
 - Windows 10/11, Visual Studio 2022 (C++ workload), CMake 3.16+.
@@ -18,7 +20,29 @@ cmake --build build --config RelWithDebInfo --target third_person_game
 
 `-T v143,version=14.44` picks the toolset Vulkan needs. Drop it for an OpenGL-only build.
 
-Other targets: `animation_test`, `ssgi_test`, `crowd_sample`, `sponza_sample`, `map_editor`, `ui_editor`, `animation_editor`, `se_lod_tool`.
+Other targets: `animation_test`, `ssgi_test`, `crowd_sample`, `sponza_sample`, `monster_hub`, `monster_editor`, `map_editor`, `ui_editor`, `se_lod_tool`.
+
+Ninja comes with Visual Studio and is faster for small changes (one game file: 3 s instead of 9). It needs the compiler in the environment, so use `cmd`:
+
+```bat
+call "%ProgramFiles%\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44
+cmake -S . -B build/ninja -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build/ninja --target third_person_game
+```
+
+The folder after `2022` is your edition: `Community`, `Professional` or `Enterprise`.
+
+## Engine as a DLL
+
+The engine is a static library. To build it as a DLL, so a program and the DLLs it loads share one engine, use a build folder of its own:
+
+```powershell
+cmake -S . -B build/dll -G "Visual Studio 17 2022" -A x64 -T v143,version=14.44 -DSE_ENGINE_SHARED=ON
+cmake --build build/dll --config RelWithDebInfo --target third_person_game
+```
+
+- Each program's `CMakeLists.txt` calls `se_copy_engine_dlls(<target>)`: it puts the DLLs beside the program, and does nothing in a static build.
+- Shared state goes in a `.cpp`. A static in a header gets one copy per module. Data that inline code in a header reads is marked `SE_API` (`engine/core/Api.h`).
 
 ## Run
 
@@ -39,8 +63,8 @@ Wrong folder = no shaders = blank window. `SE_GFX=gl` forces OpenGL.
 add_executable(hello src/main.cpp)
 target_link_libraries(hello PUBLIC simple_engine)
 set_property(TARGET hello PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-add_custom_command(TARGET hello POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets" "${CMAKE_CURRENT_BINARY_DIR}/assets")
+se_copy_engine_dlls(hello)
+se_copy_assets(hello ${CMAKE_SOURCE_DIR}/assets)
 ```
 
 Add `add_subdirectory(apps/hello)` to the root `CMakeLists.txt`.

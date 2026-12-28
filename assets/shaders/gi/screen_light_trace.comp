@@ -1,0 +1,65 @@
+// The probes' rays, one a lane from the cascades' list, through the voxels.
+layout(local_size_x = 64) in;
+layout(std430, binding = 5) readonly buffer SplitRays { uvec4 args, count; uint list[]; };
+layout(rgba16f, binding = 0) uniform writeonly image2D uRays;
+layout(r8, binding = 1) uniform writeonly image2D uMovingOut;
+layout(r8, binding = 2) uniform writeonly image2D uSourceOut;
+layout(rg32ui, binding = 3) uniform writeonly uimage2D uReadOut;
+uniform sampler2D   uProbePos, uProbeNormal;
+uniform samplerCube uSky;
+uniform float uSkyLod, uSkyScale, uMaxDistance, uMaxRay;
+uniform float uNearPlanes;
+uniform int   uHasSky;
+uniform int   uLampCount;
+uniform vec4  uLampAt[8], uLampWay[8], uLampChange[8];  // place and range; way and the cone's cosine; moved by, turned by, a door's
+const float kSky      = 60000.0;  // m: what met nothing, under SplitCascades' mark for a ray that was stopped (62000)
+const float kSwitched = 9999.0;   // m: a lamp that moved further than this has come or gone
+const int   kNoSide   = 7;
+
+// Whether the light at p comes in part from a lamp that changed: 0.5, and 1 from one that was switched.
+float changing(vec3 p) {
+    float most = 0.0;
+    for (int i = 0; i < uLampCount; ++i) {
+        if (uLampChange[i].z > 0.5) continue;  // (a door's: the cascades read the voxels again for it)
+        vec3  d = p - uLampAt[i].xyz;
+        float l = length(d);
+        if (l > uLampAt[i].w || (uLampWay[i].w > -1.5 && dot(d, uLampWay[i].xyz) < uLampWay[i].w * l)) continue;
+        most = max(most, uLampChange[i].x > kSwitched ? 1.0 : 0.5);
+    }
+    return most;
+}
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= count.x || index >= uint(list.length())) return;
+    uint  ray   = list[index], c1 = ray >> 20u;
+    ivec2 probe = ivec2(int(ray & 1023u), int(ray >> 10u & 1023u)), cell = ivec2(int(c1 & 7u), int(c1 >> 3u)), at = probe * 8 + cell;
+    vec4  me    = texelFetch(uProbePos, probe, 0);
+    vec3  n     = texelFetch(uProbeNormal, probe, 0).xyz, d = splitDir(probe, cell);
+    vec3  o     = me.xyz + n * max(2.0 * me.w * uPixelScale, 0.005);
+    bool  stops = splitStops(probe, cell);
+    float ends  = stops ? min(splitEnds(2, me.w), uMaxDistance) : uMaxDistance, t;
+    int   level;
+    ivec3 voxel;
+    voxBack    = false;
+    bool  met  = voxMarchNear(o, d, uNearPlanes, 0.0, ends, level, voxel, t);
+    vec3  light = vec3(0.0);
+    float away  = met ? t : (stops ? kSplitStopped : kSky), change = 0.0;
+    int   side  = kNoSide;
+    uint  kept  = 0u;
+    if (met) {
+        light = voxRadiance(level, voxel, d);
+        if (level >= 0 && voxMet >= 0) side = voxMet, kept = texelFetch(uVoxLight, voxSideTexel(level, voxel, side), 0).r;
+        if (uLampCount > 0) change = changing(o + d * t);
+    } else if (!stops && !voxBack && uHasSky == 1) light = textureLod(uSky, d, uSkyLod).rgb * uSkyScale;
+    if (any(isnan(light)) || any(isinf(light))) light = vec3(0.0);
+    // (One ray's worst is the same wherever it met its light: in cascade c 4^c probes share what it brings.)
+    float most = uMaxRay * exp2(2.0 * float(splitCascade(away, me.w)));
+    light *= min(most / max(max(light.r, max(light.g, light.b)), 1e-6), 1.0);
+    if (side == kNoSide) kept = voxPack(light), voxel = ivec3(0), level = 0;
+    uint square = clamp(uint(dot(n, d) * 31.0 + 0.5), 1u, 31u);
+    uint note   = uint(voxel.x) | uint(voxel.y) << 7u | uint(voxel.z) << 14u | uint(side) << 21u | uint(level) << 24u | (away > splitEnds(0, me.w) ? 1u << 26u : 0u) | square << 27u;
+    imageStore(uRays, at, vec4(light, max(away, 1e-3)));
+    imageStore(uMovingOut, at, vec4(change));
+    imageStore(uSourceOut, at, vec4(met ? 1.0 : 0.75));
+    imageStore(uReadOut, at, uvec4(note, kept, 0u, 0u));
+}

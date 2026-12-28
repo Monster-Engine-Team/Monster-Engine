@@ -4,6 +4,8 @@
 
 #include <imgui.h>
 
+#include <functional>
+
 namespace ued {
 
 struct UIWidgetNode;
@@ -15,6 +17,8 @@ public:
 
 private:
     void RenderNode(UIEditorContext& ctx, UIWidgetNode* node);
+
+    std::function<void()> next_;  // a change of the tree, for after it is drawn
 };
 
 }  // namespace ued

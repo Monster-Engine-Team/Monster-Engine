@@ -4,11 +4,18 @@
 
 #include <algorithm>
 #include <cstring>
+#include <numeric>
 
 #include "engine/gfx/VkGl.h"
 #include "engine/perf/FrameLog.h"
 
+#include <cstdlib>
 namespace se {
+std::atomic<int> gJoinFrame{1};
+std::FILE* JoinFile() {
+    static std::FILE* file = std::getenv("SE_JOIN") ? std::fopen(std::getenv("SE_JOIN"), "w") : nullptr;
+    return file;
+}
 
 void GpuMarks::Frame() {
     slot_ = -1;
@@ -27,18 +34,22 @@ void GpuMarks::Frame() {
             for (int i = 0; i < n; ++i) {
                 const double ms = at[i + 1] > at[i] ? static_cast<double>(at[i + 1] - at[i]) * 1e-6 : 0.0;
                 size_t       k  = 0;
+                if (JoinFile()) std::fprintf(JoinFile(), "P,%d,%s,%.4f\n", join_[slot], names_[slot][i], ms);
                 while (k < kept_.size() && kept_[k].Name != names_[slot][i]) ++k;
                 if (k == kept_.size()) kept_.push_back({names_[slot][i], std::vector<float>(kFramesKept, 0.0f)});
                 kept_[k].Ms[read_ % kFramesKept] += static_cast<float>(ms);
                 perf::FrameLog::Get().Gpu(logged_[slot], names_[slot][i], ms);
             }
+            when_[read_ % kFramesKept] = frame_ - kLate + 1;
             ++read_;
         } else {
             perf::FrameLog::Get().Count("GPU marks not ready", 1.0);
+            if (JoinFile()) std::fprintf(JoinFile(), "L,%d\n", join_[slot]);
         }
     }
     count_[slot]  = 0;
     logged_[slot] = perf::FrameLog::Get().Frame();
+    join_[slot] = gJoinFrame.load();
     glQueryCounter(queries_[slot][0], GL_TIMESTAMP);
     if (perf::FrameLog::On()) vkgl::PassesBegin(logged_[slot]);
     slot_ = slot;
@@ -80,6 +91,24 @@ std::vector<GpuMarks::Mean> GpuMarks::FrameAt(double share) const {
     const int at = whole[std::min(static_cast<size_t>(share * static_cast<double>(whole.size())), whole.size() - 1)].second;
     for (const Kept& k : kept_) out.push_back({k.Name, k.Ms[at], 1, k.Ms[at]});
     return out;
+}
+
+std::vector<uint32_t> GpuMarks::Slowest(const std::string& name, size_t most) const {
+    std::vector<uint32_t> out;
+    const auto            k = std::find_if(kept_.begin(), kept_.end(), [&](const Kept& a) { return a.Name == name; });
+    if (k == kept_.end()) return out;
+    std::vector<int> order(static_cast<size_t>(std::min(read_, kFramesKept)));
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return k->Ms[a] > k->Ms[b]; });
+    for (size_t i = 0; i < std::min(most, order.size()); ++i) out.push_back(when_[order[i]]);
+    return out;
+}
+
+double GpuMarks::Took(const std::string& name, uint32_t frame) const {
+    for (const Kept& k : kept_)
+        for (int i = 0; i < std::min(read_, kFramesKept) && k.Name == name; ++i)
+            if (when_[i] == frame) return k.Ms[i];
+    return 0.0;
 }
 
 void GpuMarks::Reset() { kept_.clear(), read_ = 0; }

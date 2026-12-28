@@ -161,6 +161,9 @@ float CalculateCascadedShadow(vec3 worldPos, float viewDepth, vec3 normal, vec3 
 // between the sun and a point let through (multiplied pane by pane) and the nearest pane's depth
 // in the map. The light that reaches a point behind glass is coloured and dimmed by it; nothing
 // changes in front of the glass. (Our own: Unreal's raster shadows leave translucent glass out.)
+#ifdef SE_FEW_TEXTURES
+vec3 SunThroughGlass(vec3 worldPos, vec3 normal) { return vec3(1.0); }
+#else
 uniform int uGlassShadowOn;
 layout(binding = 38) uniform sampler2DArray uGlassShadowColour;
 layout(binding = 39) uniform sampler2DArray uGlassShadowDepth;
@@ -179,5 +182,6 @@ vec3 SunThroughGlass(vec3 worldPos, vec3 normal) {
     }
     return vec3(1.0);
 }
+#endif
 
 #endif

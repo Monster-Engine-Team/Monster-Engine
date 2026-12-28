@@ -3,13 +3,13 @@
 #include <GLFW/glfw3.h>
 
 #include <cstdlib>
-
 #include <glm.hpp>
 
 #include "Engine.h"
 #include "engine/Log.h"
 #include "engine/console/ConsoleSystem.h"
 #include "engine/console/DeveloperConsoleLayer.h"
+#include "engine/core/Build.h"
 #include "engine/core/ServiceLocator.h"
 #include "engine/core/Time.h"
 #include "engine/debug/DebugConfig.h"
@@ -22,11 +22,12 @@
 #include "engine/ui/native/NativeUiLayer.h"
 #include "engine/ui/native/NativeUiRenderer.h"
 #include "engine/ui/native/retained/RetainedUi.h"
+#include "engine/ui/scene/SceneUI.h"
 
 namespace se {
 Application* Application::s_Instance = nullptr;
 
-Application::Application(const ApplicationSpecification& specification) {
+Application::Application(const ApplicationSpecification& specification) : specification_(specification) {
     if (s_Instance) {
         SE_LOG_ERROR("Application already exists!");
         return;
@@ -37,7 +38,7 @@ Application::Application(const ApplicationSpecification& specification) {
     LogInit(true);
 #endif
 
-    SE_LOG_INFO("Starting Simple Engine");
+    if (Logger()) Logger()->info("Monster Engine {}", BuildName());
 
     InputManager::Get().Init(event_bus_.get());
 
@@ -49,6 +50,7 @@ Application::Application(const ApplicationSpecification& specification) {
     windowSpec.Fullscreen = specification.Fullscreen;
     windowSpec.VSync      = specification.VSync;
     windowSpec.Resizable  = specification.Resizable;
+    windowSpec.Visible     = specification.Visible;
     windowSpec.IconPath   = specification.IconPath;
     windowSpec.event_bus   = event_bus_.get();
 
@@ -85,12 +87,12 @@ Application::Application(const ApplicationSpecification& specification) {
                                                            static_cast<float>(winH));
     }
 
-    // Create and attach ImGui layer with app name for per-app ini file (Debug only)
-#if SE_DEBUG
-    imguiLayer_ = std::make_shared<ImGuiLayer>(specification.Name);
-    imguiLayer_->SetWindow(window_->GetNativeWindow());
-    imguiLayer_->OnAttach();
-#endif
+    // One layout file per app name
+    if (specification.EnableImGui) {
+        imguiLayer_ = std::make_shared<ImGuiLayer>(specification.Name);
+        imguiLayer_->SetWindow(window_->GetNativeWindow());
+        imguiLayer_->OnAttach();
+    }
 
     // Register event listeners with the new EventBus
     event_bus_->AddListener<WindowResizeEvent>(SE_BIND_EVENT_FN(OnWindowResize));
@@ -121,9 +123,11 @@ Application::Application(const ApplicationSpecification& specification) {
     ConsoleSystem::Get().Init();
     ServiceLocator::Get().ProvideConsoleSystem(&ConsoleSystem::Get());
     PushOverlay<ui::NativeUiLayer>();
-    PushOverlay<DeveloperConsoleLayer>();
-    if (const char* open = std::getenv("SE_CONSOLE_OPEN"); open && open[0] == '1') {
-        ConsoleSystem::Get().SetVisible(true);
+    if (specification.DeveloperConsole) {
+        PushOverlay<DeveloperConsoleLayer>();
+        if (const char* open = std::getenv("SE_CONSOLE_OPEN"); open && open[0] == '1') {
+            ConsoleSystem::Get().SetVisible(true);
+        }
     }
 
     SE_LOG_INFO("Application initialized successfully");
@@ -132,10 +136,7 @@ Application::Application(const ApplicationSpecification& specification) {
 Application::~Application() {
     SE_LOG_INFO("Shutting down Simple Engine");
 
-    // Detach ImGui (Debug only)
-#if SE_DEBUG
     if (imguiLayer_) { imguiLayer_->OnDetach(); }
-#endif
     
     // Shutdown console before input, because it persists bindings through InputManager.
     ConsoleSystem::Get().Shutdown();
@@ -153,6 +154,7 @@ Application::~Application() {
     // Cleanup systems (the GL context is still alive here)
     ui::retained::RetainedUiContext::Get().Shutdown();
     ui::NativeUiRenderer::Get().Shutdown();
+    SceneUI::Shutdown();
     if (render_settings_system_) render_settings_system_->Shutdown();
     render_settings_system_.reset();
     renderer_.reset();
@@ -180,8 +182,8 @@ void StartFrameLog(Renderer& renderer) {
 }  // namespace
 
 int Application::Run() {
-    running_       = true;
-    float lastTime = GetTime();
+    running_        = true;
+    double lastTime = glfwGetTime();
 
     SE_LOG_INFO("Application main loop started");
 
@@ -189,14 +191,17 @@ int Application::Run() {
     while (running_) {
         perf::FrameLog::Get().NextFrame();
         // Check for window close
-        if (!ConsoleSystem::Get().IsVisible() && InputManager::Get().IsKeyDown(Key::Escape)) {
+        if (specification_.CloseOnEscape && !ConsoleSystem::Get().IsVisible() && InputManager::Get().IsKeyDown(Key::Escape)) {
             window_->RequestClose();
         }
 
         // Calculate timestep
-        float currentTime = GetTime();
-        float timestep    = glm::clamp(currentTime - lastTime, 0.001f, 0.1f);
-        lastTime          = currentTime;
+        const double currentTime = glfwGetTime();
+        const float  frameTime   = static_cast<float>(currentTime - lastTime);
+        const float  timestep    = specification_.FixedTimestep > 0.0f
+                                       ? specification_.FixedTimestep
+                                       : glm::clamp(frameTime, 0.0f, 0.1f);
+        lastTime                 = currentTime;
 
         // Update global time
         Time::Update(timestep);
@@ -280,7 +285,7 @@ int Application::Run() {
         }
         
         // Update and render performance overlay (works in both Debug and Release)
-        perf::PerfOverlay::Update(timestep);
+        perf::PerfOverlay::Update(frameTime);
         perf::PerfOverlay::Render();
 
         {
@@ -291,9 +296,7 @@ int Application::Run() {
         // Native UI (console, retained widgets) over the finished frame, under ImGui.
         ui::NativeUiRenderer::Get().Render();
 
-        // ImGui rendering (Debug only)
-#if SE_DEBUG
-        {
+        if (imguiLayer_) {
             SE_PROFILE_SCOPE_COLOR("ImGui", ProfilerColors::SunFlower);
             
             {
@@ -316,7 +319,6 @@ int Application::Run() {
                 imguiLayer_->End();
             }
         }
-#endif
         
         // End debug profiling frame
         SE_DEBUG_TOOLS_FRAME_END();
@@ -334,8 +336,11 @@ int Application::Run() {
         }
 
         if (window_->ShouldClose()) {
-            Close();
-            break;
+            if (!may_close_ || may_close_()) {
+                Close();
+                break;
+            }
+            glfwSetWindowShouldClose(window_->GetNativeWindow(), GLFW_FALSE);
         }
     }
 
@@ -371,7 +376,7 @@ bool Application::OnWindowMinimize(const WindowMinimizeEvent& e) {
 }
 
 bool Application::OnWindowClose(const WindowCloseEvent& e) {
-    Close();
+    if (!may_close_) Close();  // (else the main loop asks, at the end of the frame)
     return false;
 }
 

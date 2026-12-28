@@ -23,6 +23,7 @@ struct WindowSpec {
     bool                  VSync      = true;
     EventBus*             event_bus   = nullptr;
     bool                  Resizable  = true;
+    bool                  Visible     = true;
     std::filesystem::path IconPath;
 };
 
@@ -91,7 +92,7 @@ class Window {
     int target_fps_ = 0;  // 0 = unlimited
     std::chrono::high_resolution_clock::time_point last_frame_time_;
 
-    inline static EventBus* event_bus_ = nullptr;
+    static EventBus* event_bus_;
 };
 
 }  // namespace se

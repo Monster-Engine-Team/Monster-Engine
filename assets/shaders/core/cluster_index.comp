@@ -82,7 +82,7 @@ void main() {
     uint          ci   = sePairs[uint(uBase) + 2u * p];
     SeClusterCopy copy = seClusterCopies[ci];
     SeCluster     c    = seClusters[sePairs[uint(uBase) + 2u * p + 1u]];
-    uint          tris = c.packed >> 24u, list = copy.mesh.w + (c.packed & 0xFFFFFu);
+    uint          tris = c.bits >> 24u, list = copy.mesh.w + (c.bits & 0xFFFFFu);
     uint          b    = uLists == 0 ? 0u : seGroup[list];
     uint          from = uLists == 0 ? 0u : (sePairs[b] - uint(uBase)) / 2u;
     uint          room = from;  // where its list's indices start, in clusters

@@ -10,6 +10,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_VK_VALIDATION` | off | `1`: Vulkan validation layers |
 | `SE_VK_PROFILE` | off | `1`: GPU time per draw section |
 | `SE_VK_TRACE` | off | `<frame>`: print that frame's commands. `read`: frame after the first screen read-back |
+| `SE_VK_MEMORY` | off | `<frame>`: print what holds the card's memory at that frame, the most first |
 | `SE_VK_SKIP` | none | `<program id>`: skip draws with that shader |
 | `SE_VK_NO_D24` | off | `1`: draw as on a GPU without 24-bit depth (AMD) |
 | `SE_VK_OVERLAP` | on | `0`: compute passes that may run at the same time (`vkgl::Overlap`) wait for each other |
@@ -110,5 +111,8 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | Variable | Default | Values |
 |----------|---------|--------|
 | `SE_CACHE` | on | `0`/`off`: no disk cache. `refresh`: rebuild all |
-| `SE_CACHE_DIR` | `cache/derived` | folder |
+| `SE_CACHE_DIR` | `cache/derived`, or `saved/cache` in a [project](core/Project.md) | folder |
+| `SE_USER_DIR` | `%APPDATA%\MonsterEngine` | folder of the hub's project list |
+| `SE_TEXTURE_BC` | on | `0`: PNG, JPG and TGA textures stay uncompressed |
+| `SE_TEXTURE_BC_SKINNED` | on | skinned models' textures compressed with the encoder's best effort, normal maps as BC5 with z worked out in the shader. `maps`: normal maps left exact; `0`: all left exact |
 | `SE_CONSOLE_OPEN` | off | `1`: console open at start |

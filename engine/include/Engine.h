@@ -1,5 +1,7 @@
 #pragma once
 
+#include <typeinfo>
+
 #include <mmath/Luma.h>
 #include "LinearMath/btVector3.h"
 
@@ -47,14 +49,13 @@ using EventTypeId = std::size_t;
 }
 
 namespace detail {
-inline EventTypeId GenerateTypeId() {
-    static EventTypeId counter = 0;
-    return counter++;
-}
+// One number for a type in every module: the engine, the program and the DLLs it loads each have
+// their own GetTypeId<T>.
+EventTypeId TypeIdOf(const std::type_info& type);
 
 template <typename T>
 EventTypeId GetTypeId() {
-    static EventTypeId id = GenerateTypeId();
+    static const EventTypeId id = TypeIdOf(typeid(T));
     return id;
 }
 } // namespace detail

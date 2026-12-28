@@ -4,6 +4,8 @@
 
 #include "engine/Application.h"
 #include "engine/Log.h"
+#include "engine/core/ServiceLocator.h"
+#include "engine/renderer/SceneRenderer.h"
 
 using namespace se;
 
@@ -43,7 +45,10 @@ void ViewportRenderer::RenderGrid(const EditorCamera& camera) {
     se::Matrix4 view = camera.GetCamera().getViewMatrix();
     se::Matrix4 projection = camera.GetCamera().getProjectionMatrix(aspectRatio);
     
-    grid_->Render(view, projection);
+    // Over the finished picture, which covers what was drawn before it.
+    const uint32_t depth = se::ServiceLocator::Get().GetSceneRenderer().GetSceneDepthTexture();
+    framebuffer_->Bind();
+    grid_->RenderOver(view, projection, depth, {width_, height_});
 }
 
 void ViewportRenderer::RenderColliderDebug(const EditorCamera& camera, se::Scene& scene) {

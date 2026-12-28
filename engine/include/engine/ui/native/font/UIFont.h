@@ -11,6 +11,10 @@ typedef struct FT_FaceRec_* FT_Face;
 
 namespace se::ui {
 
+// The code point of the UTF-8 text at byte `at`, which moves past it. A byte that is not UTF-8 is
+// taken as the character with that number.
+uint32_t NextCodepoint(const std::string& text, size_t& at);
+
 /**
  * @class UIFont
  * @brief A loaded font at a specific size with cached glyphs
@@ -43,6 +47,8 @@ public:
     
     // Text measurement (loads glyphs on demand)
     glm::vec2 MeasureText(const std::string& text);
+    // Not rounded to pixels: UIGlyph::exactAdvance.
+    float MeasureWidth(const std::string& text);
     
 private:
     bool RasterizeGlyph(uint32_t codepoint, UIGlyph& outGlyph);

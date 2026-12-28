@@ -21,7 +21,7 @@ void BlendSpace1D::AddSample(std::shared_ptr<AnimationClip> clip, float position
     samples_.push_back(BlendSample(clip, position));
     SortSamples();
     
-    SE_LOG_INFO("[BlendSpace1D] Added sample '{}' at position {:.2f}", clip->GetName(), position);
+    SE_LOG_DEBUG("[BlendSpace1D] Added sample '{}' at position {:.2f}", clip->GetName(), position);
 }
 
 void BlendSpace1D::RemoveSample(size_t index) {
@@ -125,7 +125,7 @@ void BlendSpace2D::AddSample(std::shared_ptr<AnimationClip> clip, glm::vec2 posi
     samples_.push_back(BlendSample(clip, position));
     Triangulate();
     
-    SE_LOG_INFO("[BlendSpace2D] Added sample '{}' at ({:.2f}, {:.2f})", 
+    SE_LOG_DEBUG("[BlendSpace2D] Added sample '{}' at ({:.2f}, {:.2f})", 
                 clip->GetName(), position.x, position.y);
 }
 
@@ -197,7 +197,7 @@ void BlendSpace2D::Triangulate() {
     
     // Check if samples form a complete grid
     if (cols >= 2 && rows >= 2 && cols * rows == samples_.size()) {
-        SE_LOG_INFO("[BlendSpace2D] Detected {}x{} grid, using grid triangulation", cols, rows);
+        SE_LOG_DEBUG("[BlendSpace2D] Detected {}x{} grid, using grid triangulation", cols, rows);
         
         // Build a lookup table: grid[row][col] = sample index
         std::vector<std::vector<int>> grid(rows, std::vector<int>(cols, -1));
@@ -245,12 +245,12 @@ void BlendSpace2D::Triangulate() {
             }
         }
         
-        SE_LOG_INFO("[BlendSpace2D] Created {} triangles for grid", triangles_.size());
+        SE_LOG_DEBUG("[BlendSpace2D] Created {} triangles for grid", triangles_.size());
         return;
     }
     
     // Fallback: center fan triangulation for non-grid layouts
-    SE_LOG_INFO("[BlendSpace2D] Using fan triangulation (samples don't form a complete grid)");
+    SE_LOG_DEBUG("[BlendSpace2D] Using fan triangulation (samples don't form a complete grid)");
     
     glm::vec2 center{0.0f};
     for (const auto& sample : samples_) {
@@ -297,7 +297,7 @@ void BlendSpace2D::Triangulate() {
         }
     }
     
-    SE_LOG_INFO("[BlendSpace2D] Triangulated {} samples into {} triangles", 
+    SE_LOG_DEBUG("[BlendSpace2D] Triangulated {} samples into {} triangles", 
                 samples_.size(), triangles_.size());
 }
 

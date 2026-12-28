@@ -25,8 +25,13 @@ Mapping, short:
 - Render targets hold the same bytes as on GL: no Y flip in your shaders, no matrix change.
 - Buffers updated every frame use a per-frame ring. Buffers nobody writes for 3 frames move to GPU memory.
 - 2 frames in flight.
+- An ImGui panel dragged out of the window is drawn in a texture and shown with `vkgl::PresentTexture`: each such window has a swapchain of its own.
 
 A GL function vkgl does not implement logs its name once. Add it in `engine/src/gfx/vkgl/VkGlEntry.cpp`.
+
+## Textures on OpenGL
+
+OpenGL promises a shader 32 textures here, and the scene's shaders read up to 42. Some drivers link them anyway. Where one refuses, the shader is built again with `SE_FEW_TEXTURES`: no local GI, no screen reflections and no light through glass. The log has a warning. A new texture in `model.frag` or its includes goes inside `#ifndef SE_FEW_TEXTURES` if the picture can do without it.
 
 ## Build needs
 

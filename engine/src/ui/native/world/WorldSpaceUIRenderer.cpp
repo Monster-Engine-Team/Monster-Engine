@@ -7,6 +7,7 @@
 #include "engine/Camera.h"
 #include "engine/Shader.h"
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 #include "Engine.h"
 
 #include <glad/glad.h>
@@ -49,8 +50,8 @@ void WorldSpaceUIRenderer::InitializeResources() {
     std::string vertPath = "assets/shaders/debug/debug_text.vert";
     std::string fragPath = "assets/shaders/debug/debug_text.frag";
     
-    std::ifstream vertFile(vertPath);
-    std::ifstream fragFile(fragPath);
+    std::ifstream vertFile(ResolveAsset(vertPath));
+    std::ifstream fragFile(ResolveAsset(fragPath));
     
     if (!vertFile.is_open() || !fragFile.is_open()) {
         SE_LOG_ERROR("[WorldSpaceUIRenderer] Failed to load text shader files");

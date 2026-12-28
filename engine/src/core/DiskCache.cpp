@@ -1,4 +1,5 @@
 #include "engine/core/DiskCache.h"
+#include "engine/core/Project.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -183,7 +184,7 @@ fs::path DiskCache::Dir() {
     std::lock_guard<std::mutex> g(s.lock);
     if (!s.dirRead) {
         const std::string d = Env("SE_CACHE_DIR");
-        s.dir               = d.empty() ? fs::path("cache") / "derived" : fs::path(d);
+        s.dir               = !d.empty() ? fs::path(d) : Project::IsOpen() ? Project::SavedDir() / "cache" : fs::path("cache") / "derived";
         s.dirRead           = true;
     }
     return s.dir;

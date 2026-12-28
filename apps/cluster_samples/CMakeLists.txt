@@ -8,6 +8,7 @@ foreach (sample crowd_sample sponza_sample)
     target_link_libraries(${sample} PRIVATE simple_engine ImGui)
     set_property(TARGET ${sample} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
     add_dependencies(${sample} copy_cluster_samples_assets)
+    se_copy_engine_dlls(${sample})
 endforeach ()
 
 # Only what the two read: the whole of assets/ is several hundred MB.

@@ -1,6 +1,7 @@
 #include "engine/ui/native/font/UIFont.h"
 #include "engine/ui/native/font/UIFontManager.h"
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -11,8 +12,24 @@
 
 namespace se::ui {
 
+uint32_t NextCodepoint(const std::string& text, size_t& at) {
+    const auto     byte  = [&](size_t i) { return static_cast<unsigned char>(text[i]); };
+    const uint32_t first = byte(at++);
+    const int      more  = first >= 0xF0 && first < 0xF8 ? 3 : first >= 0xE0 ? 2 : first >= 0xC2 ? 1 : 0;
+    if (first < 0x80 || first >= 0xF8 || more == 0 || at + more > text.size()) return first;
+    uint32_t code = first & (0x3Fu >> more);
+    for (int i = 0; i < more; ++i) {
+        if ((byte(at + i) & 0xC0) != 0x80) return first;
+        code = code << 6 | (byte(at + i) & 0x3Fu);
+    }
+    at += more;
+    return code;
+}
+
 UIFont::UIFont(const std::string& path, float fontSize)
     : fontPath_(path), fontSize_(fontSize) {
+    // Room for the letters of a western language at this size.
+    if (fontSize > 32.0f) atlasWidth_ = atlasHeight_ = fontSize > 72.0f ? 2048 : 1024;
 }
 
 UIFont::~UIFont() {
@@ -30,7 +47,7 @@ bool UIFont::Load() {
         return false;
     }
     
-    FT_Error error = FT_New_Face(ftLib, fontPath_.c_str(), 0, &ftFace_);
+    FT_Error error = FT_New_Face(ftLib, ResolveAsset(fontPath_).string().c_str(), 0, &ftFace_);
     if (error == FT_Err_Unknown_File_Format) {
         SE_LOG_ERROR("[UIFont] Unsupported font format: {}", fontPath_);
         return false;
@@ -56,8 +73,8 @@ bool UIFont::Load() {
     // Create texture atlas
     CreateAtlasTexture();
     
-    // Pre-load ASCII characters (32-126)
-    for (uint32_t c = 32; c < 127; ++c) {
+    // Pre-load ASCII characters (32-126); big letters are made when they are used.
+    for (uint32_t c = 32; c < 127 && fontSize_ <= 72.0f; ++c) {
         GetGlyph(c);
     }
     
@@ -122,6 +139,7 @@ const UIGlyph& UIFont::GetGlyph(uint32_t codepoint) {
         return glyphCache_[codepoint];
     }
     
+    glyphCache_[codepoint] = invalidGlyph_;  // (not tried again every frame)
     return invalidGlyph_;
 }
 
@@ -144,6 +162,7 @@ bool UIFont::RasterizeGlyph(uint32_t codepoint, UIGlyph& outGlyph) {
     outGlyph.bearingX = slot->bitmap_left;
     outGlyph.bearingY = slot->bitmap_top;
     outGlyph.advance = static_cast<int>(slot->advance.x >> 6);
+    outGlyph.exactAdvance = static_cast<float>(slot->linearHoriAdvance) / 65536.0f;
     
     // Check if glyph fits in current row (2px padding to prevent texture bleeding)
     if (atlasCursorX_ + outGlyph.width + 2 >= atlasWidth_) {
@@ -197,13 +216,19 @@ void UIFont::UploadGlyphToAtlas(const UIGlyph& glyph, const unsigned char* bitma
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+float UIFont::MeasureWidth(const std::string& text) {
+    float width = 0.0f;
+    for (size_t i = 0; i < text.size();) width += GetGlyph(NextCodepoint(text, i)).exactAdvance;
+    return width;
+}
+
 glm::vec2 UIFont::MeasureText(const std::string& text) {
     float width = 0.0f;
     float height = lineHeight_;
     
-    for (char c : text) {
+    for (size_t i = 0; i < text.size();) {
         // Use GetGlyph to ensure glyphs are loaded on demand
-        const UIGlyph& glyph = GetGlyph(static_cast<uint32_t>(c));
+        const UIGlyph& glyph = GetGlyph(NextCodepoint(text, i));
         width += glyph.advance;
     }
     
