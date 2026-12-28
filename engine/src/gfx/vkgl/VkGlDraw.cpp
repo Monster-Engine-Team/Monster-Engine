@@ -9,6 +9,7 @@
 #include <limits>
 #include <set>
 
+#include "engine/perf/FrameLog.h"
 #include "VkGlCore.h"
 #include "engine/Log.h"
 
@@ -1065,7 +1066,9 @@ void FrameTimeCollect(FrameRes& f) {
     if (vkGetQueryPoolResults(g->dev, g->queryPools[0], a, 1, 8, &t[0], 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS ||
         vkGetQueryPoolResults(g->dev, g->queryPools[0], b, 1, 8, &t[1], 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || t[1] <= t[0])
         return;
-    g->statGpuMs += static_cast<double>(t[1] - t[0]) * g->props.limits.timestampPeriod * 1e-6;
+    const double ms = static_cast<double>(t[1] - t[0]) * g->props.limits.timestampPeriod * 1e-6;
+    g->statGpuMs += ms;
+    perf::FrameLog::Get().GpuFrame(f.logged, ms);
     ++g->statGpuFrames;
 }
 

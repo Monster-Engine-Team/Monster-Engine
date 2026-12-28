@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DebugConfig.h"
+#include "engine/perf/FrameLog.h"
 #include <cstdint>
 
 #if SE_ENABLE_PROFILER
@@ -125,10 +126,10 @@ namespace ProfilerColors {
 
 #else // SE_ENABLE_PROFILER
 
-// Release build - all macros expand to nothing (zero overhead)
-#define SE_PROFILE_FUNCTION()
-#define SE_PROFILE_SCOPE(name)
-#define SE_PROFILE_SCOPE_COLOR(name, color)
+// Release build: the CPU scopes go to the frame log (one read of a flag while it is off)
+#define SE_PROFILE_FUNCTION() SE_FRAME_SCOPE(__FUNCTION__)
+#define SE_PROFILE_SCOPE(name) SE_FRAME_SCOPE(name)
+#define SE_PROFILE_SCOPE_COLOR(name, color) SE_FRAME_SCOPE(name)
 #define SE_PROFILE_GPU(name)
 #define SE_PROFILE_GPU_COLOR(name, color)
 

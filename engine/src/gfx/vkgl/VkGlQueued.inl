@@ -29,7 +29,9 @@ struct Synced<F> {
     static R APIENTRY Call(A... a) {
         const auto t0 = std::chrono::steady_clock::now();
         g_queue.Drain();
-        g_syncMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const auto t1 = std::chrono::steady_clock::now();
+        g_syncMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        if (t1 - t0 > std::chrono::microseconds(20)) perf::FrameLog::Get().Cpu("vk: wait for an answer", perf::FrameLog::Nanoseconds(t0), perf::FrameLog::Nanoseconds(t1));
         ++g_syncs[&Timed<F>::slot].second;
         struct Same {  // (it may have changed the state, as a deleted texture's bindings)
             ~Same() { g_made = g->st, g_facts.clear(); }

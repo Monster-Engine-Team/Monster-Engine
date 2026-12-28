@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "engine/perf/FrameLog.h"
 #include "VkGlCore.h"
 #include "VkGlQueue.h"
 #include "engine/Log.h"
@@ -1194,22 +1195,25 @@ void DrainQueue() {
 bool QueuePresent(int w, int h) {
     if (!g_queue.On()) return false;
     struct Size {
-        int w, h;
+        int      w, h;
+        uint32_t logged;
     };
     *static_cast<Size*>(g_queue.Push(
         [](void* p) {
             const Size s = *static_cast<Size*>(p);
-            PresentFrame(s.w, s.h, true);
+            PresentFrame(s.w, s.h, true, s.logged);
             g_presentsDone.fetch_add(1);
             g_presentsDone.notify_one();
         },
-        sizeof(Size))) = {w, h};
+        sizeof(Size))) = {w, h, perf::FrameLog::Get().Frame()};
     g_queue.Kick();
     ++g_presentsAsked;
     // One frame ahead of the worker at most: what is seen is no older than it has to be.
     const auto t0 = std::chrono::steady_clock::now();
     for (uint64_t done = g_presentsDone.load(); g_presentsAsked - done > 1; done = g_presentsDone.load()) g_presentsDone.wait(done);
-    g_frameWaitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const auto t1 = std::chrono::steady_clock::now();
+    g_frameWaitMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    perf::FrameLog::Get().Cpu("vk: wait for the frame before", perf::FrameLog::Nanoseconds(t0), perf::FrameLog::Nanoseconds(t1));
     return true;
 }
 

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "engine/perf/FrameLog.h"
+
 namespace se {
 
 void GpuMarks::Frame() {
@@ -27,18 +29,26 @@ void GpuMarks::Frame() {
                 while (k < kept_.size() && kept_[k].Name != names_[slot][i]) ++k;
                 if (k == kept_.size()) kept_.push_back({names_[slot][i], std::vector<float>(kFramesKept, 0.0f)});
                 kept_[k].Ms[read_ % kFramesKept] += static_cast<float>(ms);
+                perf::FrameLog::Get().Gpu(logged_[slot], names_[slot][i], ms);
             }
             ++read_;
+        } else {
+            perf::FrameLog::Get().Count("GPU marks not ready", 1.0);
         }
     }
-    count_[slot] = 0;
+    count_[slot]  = 0;
+    logged_[slot] = perf::FrameLog::Get().Frame();
     glQueryCounter(queries_[slot][0], GL_TIMESTAMP);
     slot_ = slot;
     ++frame_;
 }
 
 void GpuMarks::Mark(const char* name) {
-    if (!On || slot_ < 0 || count_[slot_] >= kMax) return;
+    if (!On || slot_ < 0) return;
+    if (count_[slot_] >= kMax) {
+        perf::FrameLog::Get().Count("GPU marks dropped", 1.0);
+        return;
+    }
     const int c       = count_[slot_]++;
     names_[slot_][c]  = name;
     glQueryCounter(queries_[slot_][c + 1], GL_TIMESTAMP);

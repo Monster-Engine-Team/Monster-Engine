@@ -15,6 +15,12 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_VK_OVERLAP` | on | `0`: compute passes that may run at the same time (`vkgl::Overlap`) wait for each other |
 | `SE_TEXTURE_ASYNC` | on | `0`: decode textures in place |
 
+## Timing
+
+| Variable | Default | Values |
+|----------|---------|--------|
+| `SE_FRAME_LOG` | off | `<file>`: each frame's times on every thread and the GPU's passes, read by `tools/frame_log.py` ([Frame log](FrameLog.md)) |
+
 ## Level of detail and clusters
 
 | Variable | Default | Values |

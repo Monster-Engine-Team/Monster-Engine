@@ -283,6 +283,7 @@ struct FrameRes {
     std::vector<std::function<void()>> deletes;
     uint32_t                           querySlotsUsed[2] = {0, 0};  // timestamp, occlusion
     bool                               submitted = false;  // fence will signal
+    uint32_t                           logged    = 0;      // perf::FrameLog's number of this frame
     uint32_t                           gpuStart = ~0u, gpuEnd = ~0u;  // timestamp slots of the frame's first and last command
 };
 
@@ -411,7 +412,7 @@ void            DeferDelete(std::function<void()> fn);
 void            LogOnce(const std::string& what);
 void            BackbufferResize(uint32_t w, uint32_t h);
 FrameRes&       Frame();
-void            PresentFrame(int w, int h, bool queued);  // the window's size; queued: on the worker
+void            PresentFrame(int w, int h, bool queued, uint32_t logged);  // the window's size; queued: on the worker; the frame log's number
 
 // --- VkGlEntry.cpp: the GL calls' own thread (VkGlQueue.h) --------------------------------------
 void StartQueue();
