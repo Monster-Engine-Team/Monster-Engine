@@ -47,6 +47,7 @@ void  DestroyAll();               // VkGlEntry.cpp: GL objects still alive at sh
 namespace {
 
 constexpr VkDeviceSize kRingChunk = 32ull << 20;
+constexpr int          kRingIdle  = 2;   // turns of a frame without use before a chunk is given back
 
 bool Check(VkResult r, const char* what) {
     if (r == VK_SUCCESS) return true;
@@ -733,6 +734,16 @@ void Present() {
     PresentFrame(w, h, false, perf::FrameLog::Get().Frame());
 }
 
+// Loading takes chunks by the dozen. Kept, they fill the card, and what is drawn may then lie in the system's memory.
+static void GiveBackRing(FrameRes& f) {
+    for (size_t i = 0; i < f.ring.size(); ++i) f.ring[i].idle = i <= f.ringCur ? 0 : f.ring[i].idle + 1;
+    while (!f.ring.empty() && f.ring.back().idle > kRingIdle) {
+        MemoryGiven(f.ring.back().alloc);
+        vmaDestroyBuffer(g->vma, f.ring.back().buf, f.ring.back().alloc);
+        f.ring.pop_back();
+    }
+}
+
 void PresentFrame(int w, int h, bool queued, uint32_t logged) {
     const auto presentStart = std::chrono::steady_clock::now();
     EndScope();
@@ -831,6 +842,7 @@ void PresentFrame(int w, int h, bool queued, uint32_t logged) {
     n.deletes.clear();
     vkResetCommandPool(g->dev, n.pool, 0);
     n.cmdUsed = 0;
+    GiveBackRing(n);
     for (RingChunk& rc : n.ring) rc.used = 0;
     n.ringCur = 0;
     for (VkDescriptorPool p : n.descPools) vkResetDescriptorPool(g->dev, p, 0);

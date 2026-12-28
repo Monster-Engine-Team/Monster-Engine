@@ -267,6 +267,7 @@ struct RingChunk {
     VmaAllocation alloc = nullptr;
     uint8_t*      ptr   = nullptr;
     VkDeviceSize  size = 0, used = 0;
+    int           idle = 0;  // turns of its frame it was not needed in
 };
 
 struct FrameRes {
