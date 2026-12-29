@@ -21,7 +21,7 @@ namespace {
 
 constexpr int    kBins = 256, kChannels = 4, kGroup = 8;
 constexpr int    kStride    = 2;     // one pixel in four is counted
-constexpr double kReadEvery = 0.25;  // s: each read waits for the GPU
+constexpr double kReadEvery = 0.5;   // s: each read waits for the GPU, a longer frame
 constexpr GLuint kBinsSlot = 0, kSummarySlot = 1, kScopesSlot = 2;
 constexpr float  kStopStep = 2.0f, kCodeStep = 51.0f;  // from one line of a scale to the next
 constexpr float  kGreyCode = 118.0f;                   // 18 % in sRGB
