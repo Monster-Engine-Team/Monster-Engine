@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 
+#include "DebugViews.h"
 #include "Document.h"
 #include "Extensions.h"
 #include "GameBuild.h"
@@ -24,6 +25,7 @@ struct Editor {
     GameCode   game;
     GameBuild  build;  // (one of the two at a time: both compile the game's code)
     Extensions extensions{*this};
+    DebugViews debug;  // what the viewport shows in place of the final picture
 
     Tool  tool       = Tool::Move;
     bool  worldSpace = true;

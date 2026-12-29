@@ -730,6 +730,8 @@ class SceneRenderer {
     // Debug visualization modes: 0=off, 1=AO, 2=Normals, 3=Roughness, 4=Metallic
     void SetDebugMode(int mode) { debugMode_ = mode; }
     int GetDebugMode() const { return debugMode_; }
+    // A debug view that model.frag alone draws is on: plain meshes are then drawn with it one by one, not in batches.
+    bool DebugAsksModelShader() const { return debugMode_ > 6 || visualizeCascades_; }
 
     // The picture without light, for runs that are not about how it looks: every surface in its own
     // colour (unlit.glsl) under a flat sky. No shadow map, G-buffer, GI, occlusion, air, clouds,

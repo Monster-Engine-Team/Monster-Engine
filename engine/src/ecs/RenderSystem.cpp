@@ -41,6 +41,7 @@ uint32_t                         RenderSystem::lastBatchCount_       = 0;
 uint32_t                         RenderSystem::lastInstancedObjects_ = 0;
 std::shared_ptr<Material>        RenderSystem::instancedMaterial_    = nullptr;
 std::shared_ptr<Material>        RenderSystem::modelMaterial_        = nullptr;
+std::unordered_map<uint32_t, std::shared_ptr<TextureMaterial>> RenderSystem::debugLooks_;
 std::shared_ptr<Material>        RenderSystem::skinnedMaterial_      = nullptr;
 std::array<int, RenderSystem::MAX_BONES> RenderSystem::boneUniformLocations_ = {};
 bool                             RenderSystem::boneLocationsInitialized_ = false;
@@ -149,6 +150,19 @@ void RenderSystem::EnsureSkinnedMaterial() {
     
     SE_LOG_INFO("Created skinned model material with shader: {}", vertPath.string());
 }
+
+void RenderSystem::SubmitForDebug(SceneRenderer& renderer, const MeshRenderComponent& mesh, const glm::mat4& world) {
+    EnsureModelMaterial();
+    if (!modelMaterial_) return;
+    const auto& c    = mesh.Color;
+    auto&       look = debugLooks_[glm::packUnorm4x8(glm::vec4(c.r, c.g, c.b, c.a))];
+    if (!look) {
+        look            = std::make_shared<TextureMaterial>();
+        look->BaseColor = glm::vec4(c.r, c.g, c.b, c.a);
+    }
+    renderer.Submit(mesh.vertex_array, modelMaterial_, world, mesh.CastShadows, mesh.ReceiveShadows, 1.0f, look, mesh.EmissiveColor, mesh.EmissiveFactor);
+}
+
 void RenderSystem::Init() {
     if (initialized_) {
         SE_LOG_WARN("RenderSystem already initialized");
@@ -168,6 +182,7 @@ void RenderSystem::Shutdown() {
     instancedMeshCache_.clear();
     instancedMaterial_.reset();
     modelMaterial_.reset();
+    debugLooks_.clear();
     initialized_ = false;
 }
 
@@ -286,6 +301,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         MeshRenderComponent* meshRender;
     };
     std::vector<TexturedMeshData> texturedMeshes;
+    const bool modelShaderAsked = sceneRenderer.DebugAsksModelShader();
     
     for (auto entity : view) {
         auto& transform  = view.get<TransformComponent>(entity);
@@ -304,6 +320,11 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         // Check if this mesh has custom textures - render individually instead of batching
         if (meshRender.customTextureMaterial && meshRender.customTextureMaterial->HasAnyTexture()) {
             texturedMeshes.push_back({&transform, &meshRender});
+            continue;
+        }
+
+        if (modelShaderAsked) {
+            SubmitForDebug(sceneRenderer, meshRender, transform.WorldMatrix);
             continue;
         }
 

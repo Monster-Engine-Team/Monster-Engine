@@ -1,0 +1,264 @@
+#include "DebugViews.h"
+
+#include <imgui.h>
+
+#include "engine/console/ConsoleSystem.h"
+#include "engine/renderer/ClusterRenderer.h"
+#include "engine/renderer/SceneRenderer.h"
+#include "engine/renderer/ScreenProbeGather.h"
+#include "ui/Widgets.h"
+
+namespace mst {
+namespace {
+
+using Source = DebugView::Source;
+using Stages = se::gi::StageViews;
+
+const DebugCategory kMeshClusters{
+    "Mesh clusters",
+    {{"triangles", "Triangles", "A colour for each triangle. What has no clusters keeps its look.",
+      Source::Clusters, se::ClusterRenderer::kViewTriangles},
+     {"clusters", "Clusters", "A colour for each cluster. What has no clusters keeps its look.",
+      Source::Clusters, se::ClusterRenderer::kViewClusters},
+     {"groups", "Groups", "A colour for each group of clusters simplified together.",
+      Source::Clusters, se::ClusterRenderer::kViewGroups},
+     {"levels", "Levels of detail", "Blue: full detail. Then cyan, green, yellow, red: coarser.",
+      Source::Clusters, se::ClusterRenderer::kViewLevels}}};
+
+const DebugCategory kSurfaces{
+    "Surfaces",
+    {{"unlit", "Colours without light", "Each surface in its own colour.", Source::Unlit, 1},
+     {"normals", "Normals", "The way a surface faces, as a colour.", Source::Surface, 2},
+     {"roughness", "Roughness", "Black: smooth. White: rough.", Source::Surface, 3},
+     {"metallic", "Metallic", "White: metal.", Source::Surface, 4},
+     {"emissive", "Emissive", "The light a surface gives off. Animated models keep their look.",
+      Source::Surface, 15}}};
+
+const DebugCategory kLight{
+    "Light and shadow",
+    {{"ao", "Ambient occlusion", "White: open. Black: shut in.", Source::Surface, 1},
+     {"sun", "Sun alone", "The sun's light with its shadow. Animated models keep their look.",
+      Source::Surface, 11},
+     {"lamps", "Lamps alone", "Point and spot lights. Animated models keep their look.",
+      Source::Surface, 12},
+     {"sky", "Diffuse light of the sky", "Animated models keep their look.", Source::Surface, 8},
+     {"reflections", "Reflected light", "Animated models keep their look.", Source::Surface, 7},
+     {"baked", "Baked light", "On white. Animated models keep their look.", Source::Surface, 13},
+     {"baked_texels", "Baked light: texels",
+      "Orange lines: the map's texels. Blue: lit by the light probes.", Source::Surface, 14},
+     {"cascades", "Shadow cascades", "A tint for each of the sun's shadow maps.", Source::Cascades,
+      1}}};
+
+const DebugCategory kVoxels{
+    "Voxels",
+    {{"voxel_light", "Light",
+      "Red: no voxel, still (a gap). Yellow: no voxel, moves (meant). Dark grey: out of reach.",
+      Source::Gi, 2},
+     {"voxel_color", "Colour",
+      "Red: no voxel, still (a gap). Yellow: no voxel, moves (meant). Dark grey: out of reach.",
+      Source::Gi, 3},
+     {"voxel_levels", "Levels and gaps",
+      "Green, cyan, blue, violet: level 0 to 3. Red: no voxel, still. Yellow: no voxel, moves.",
+      Source::Gi, 6},
+     {"voxel_seen", "Seen from the camera: light", "The voxels as a ray of the GI meets them.",
+      Source::Gi, Stages::kRaysSee},
+     {"voxel_shape", "Seen from the camera: shape",
+      "Red, green, blue: a side along x, y, z. Magenta: a surface's back.", Source::Gi,
+      Stages::kRaysMeet},
+     {"voxel_bounce", "Light from other surfaces", "As each voxel is given it, between blocks.",
+      Source::Gi, Stages::kBounceRead},
+     {"voxel_block", "Light from other surfaces: blocks", "As each block of voxels holds it.",
+      Source::Gi, Stages::kBounceBlock},
+     {"voxel_received", "All light received", "What a voxel sends back, over its colour.",
+      Source::Gi, Stages::kVoxelLight},
+     {"voxel_state", "State of the blocks",
+      "Green: updates so far. Blue: holds two surfaces. Red: no light yet.", Source::Gi,
+      Stages::kBlockState},
+     {"voxel_uneven", "Uneven blocks", "Red: brighter than its neighbours. Blue: darker.",
+      Source::Gi, Stages::kBlockUneven}}};
+
+const DebugCategory kGi{
+    "Global illumination",
+    {{"gi", "GI alone", "The light from round about, on white.", Source::Gi, 1},
+     {"gi_ao", "GI and short range occlusion", "The two multiplied.", Source::Gi, 5},
+     {"short_ao", "Short range occlusion", "White: open. Black: shut in.", Source::Gi, 4},
+     {"gi_source", "Where the light comes from",
+      "Red: the screen. Green: voxels and world probes. Blue: the sky.", Source::Gi, 7},
+     {"gi_surfaces", "Surfaces the GI is given",
+      "The normal as a colour. Black: none there. Magenta or red: a bad normal.", Source::Gi, 10},
+     {"gi_gathered", "Light before the history", "This frame's light alone.", Source::Gi, 15},
+     {"gi_history", "History kept", "Green: frames kept. Blue: fast update. Red: history lost.",
+      Source::Gi, 9},
+     {"gi_change", "Change since the last frame", "Black: none. Red: 10 %. Yellow: 20 % and over.",
+      Source::Gi, 8},
+     {"gi_trail", "Trail behind what moves",
+      "What was uncovered lately. Red: brighter than beside it. Blue: darker.", Source::Gi, 11},
+     {"gi_uncovered", "Uncovered and moving",
+      "Orange: uncovered now. Red: from nothing. Yellow to black: a few frames ago. Blue: moves.",
+      Source::Gi, 12}}};
+
+const DebugCategory kProbes{
+    "Screen probes",
+    {{"rays_traced", "Rays as traced", "The nearest probe's light, before the filter.", Source::Gi,
+      13},
+     {"rays_filtered", "Rays as filtered", "The nearest probe's light, after the filter.",
+      Source::Gi, 14},
+     {"rays_uneven", "Uneven rays",
+      "The brightest ray over the mean. Black: 1. Blue: 4. Green: 16. Red: 64.", Source::Gi, 16},
+     {"gi_steps", "Six steps at once",
+      "Above: voxels' light, rays as traced, filtered. Below: gathered, GI, GI and occlusion.",
+      Source::Gi, 17}}};
+
+const DebugCategory kWorldProbes{
+    "World probes",
+    {{"world_light", "Light", "What they hold for each surface. Dim magenta: no probe there.",
+      Source::Gi, 18},
+     {"world_age", "Age of the light",
+      "Green: this frame. Yellow: a round ago. Red: two and over. Magenta stripes: missing.",
+      Source::Gi, 19},
+     {"world_atlas", "Atlas", "A tile for each probe. Black: free. Dark blue: nothing seen.",
+      Source::Gi, 20}}};
+
+const DebugCategory kCascades{
+    "Radiance cascades",
+    {{"cascade1", "From the first cascade on", "This frame's rays.", Source::Gi, Stages::kCascade1},
+     {"cascade2", "From the second", "This frame's rays.", Source::Gi, Stages::kCascade2},
+     {"cascade3", "From the third", "This frame's rays.", Source::Gi, Stages::kCascade3},
+     {"cascade1_kept", "First, with its history", "", Source::Gi, Stages::kCascade1Kept},
+     {"cascade_cover", "Directions with light",
+      "Green: their share. Blue: frames kept. Red: a probe no block answers for.", Source::Gi,
+      Stages::kCoverage},
+     {"cascade_distance", "How far the light comes from",
+      "Red: before the first cascade. Green: up to the third. Blue: beyond.", Source::Gi,
+      Stages::kFromHowFar}}};
+
+// Why the views of a category have nothing to show; null: they have. The GI's rays end in the
+// cascades or in the world probes, never in both.
+const char* WhyEmpty(const std::string& category, se::SceneRenderer& renderer) {
+    const bool cascades = renderer.ScreenProbes().Config().Split;
+    if (category == kWorldProbes.name && cascades)
+        return "Not in use: the radiance cascades take their place. SE_GI_SPLIT=0 brings them "
+               "back.";
+    if (category == kCascades.name && !cascades) return "Not in use: SE_GI_SPLIT is 0.";
+    return nullptr;
+}
+
+}  // namespace
+
+const std::vector<DebugCategory>& DebugCategories() {
+    static const std::vector<DebugCategory> all{kMeshClusters, kSurfaces, kLight,       kVoxels,
+                                                kGi,           kProbes,   kWorldProbes, kCascades};
+    return all;
+}
+
+const DebugView* DebugViews::Find(const std::string& id) {
+    for (const DebugCategory& category : DebugCategories())
+        for (const DebugView& view : category.views)
+            if (id == view.id) return &view;
+    return nullptr;
+}
+
+void DebugViews::Set(se::SceneRenderer& renderer, const DebugView& view, bool on) {
+    switch (view.source) {
+        case Source::Surface:
+            renderer.SetDebugMode(on ? view.number : 0);
+            break;
+        case Source::Unlit:
+            renderer.SetUnlit(on);
+            break;
+        case Source::Cascades:
+            renderer.SetVisualizeCascades(on);
+            break;
+        case Source::Clusters:
+            se::ClusterRenderer::View() = on ? view.number : 0;
+            break;
+        case Source::Gi:
+            renderer.ScreenProbes().Config().DebugView = on ? view.number : 0;
+            break;
+    }
+}
+
+void DebugViews::Begin(se::SceneRenderer& renderer) const {
+    if (chosen_) Set(renderer, *chosen_, true);
+}
+
+void DebugViews::End(se::SceneRenderer& renderer) const {
+    if (chosen_) Set(renderer, *chosen_, false);
+}
+
+void DebugViews::Menu(se::SceneRenderer& renderer) {
+    if (ImGui::MenuItem("Final picture", nullptr, !chosen_)) chosen_ = nullptr;
+    ImGui::Separator();
+    for (const DebugCategory& category : DebugCategories()) {
+        const char* empty = WhyEmpty(category.name, renderer);
+        const bool  open  = ImGui::BeginMenu(category.name, !empty);
+        if (empty && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", empty);
+        if (!open) continue;
+        for (const DebugView& view : category.views) {
+            if (ImGui::MenuItem(view.name, nullptr, chosen_ == &view)) chosen_ = &view;
+            if (view.legend[0]) ui::Tip(view.legend);
+        }
+        ImGui::EndMenu();
+    }
+    ImGui::Separator();
+    if (ImGui::BeginMenu("Detail")) {
+        DetailMenu(renderer);
+        ImGui::EndMenu();
+    }
+    if (se::gi::VoxelLighting* voxels = renderer.GetVoxelLighting()) {
+        if (ImGui::MenuItem("Freeze the voxels", nullptr, voxels->Frozen()))
+            voxels->SetFrozen(!voxels->Frozen());
+        ui::Tip("The voxels and their light stay as they are.");
+    }
+}
+
+// By what the clusters and the GI's voxels are chosen: these change the final picture too, until
+// reset.
+void DebugViews::DetailMenu(se::SceneRenderer& renderer) {
+    constexpr auto kSlider = ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp;
+    ImGui::SetNextItemWidth(ui::Em(12));
+    ImGui::SliderFloat("Cluster error, pixels", &se::ClusterRenderer::Pixels(), 0.25f, 64.0f,
+                       "%.2f", kSlider);
+    ui::Tip(
+        "How far a coarser cluster may be from the full mesh on the screen. Higher: coarser "
+        "clusters nearer to the camera.");
+    if (const se::gi::VoxelLighting* voxels = renderer.GetVoxelLighting()) {
+        ImGui::SetNextItemWidth(ui::Em(12));
+        ImGui::SliderFloat("Finest GI voxel, m", &voxel_, 0.05f, 2.0f, "%.3f", kSlider);
+        if (ImGui::IsItemDeactivatedAfterEdit())  // (all the voxels are made again)
+            renderer.SetGiVoxels(voxel_, renderer.GiVoxelRes());
+        else if (!ImGui::IsItemActive())
+            voxel_ = renderer.GiVoxelSize() > 0.0f ? renderer.GiVoxelSize() : voxels->VoxelSize(0);
+        ui::Tip(
+            "Each further level has voxels twice as large. Larger: the finest level reaches "
+            "further.");
+    }
+    if (ImGui::Button("Reset")) {
+        se::ClusterRenderer::Pixels() = 1.0f;
+        renderer.SetGiVoxels(0.0f, renderer.GiVoxelRes());
+    }
+}
+
+void DebugViews::AddCommand() {
+    se::ConsoleSystem::Get().RegisterCommand(
+        "debug_view", "Shows one of the renderer's debug views in the viewport",
+        "debug_view [id|off]", [this](const std::vector<std::string>& args) {
+            auto& console = se::ConsoleSystem::Get();
+            if (args.empty()) {
+                for (const DebugCategory& category : DebugCategories())
+                    for (const DebugView& view : category.views)
+                        console.AddOutput(std::string(view.id) + ": " + category.name + ", " +
+                                          view.name);
+                return;
+            }
+            const DebugView* found = Find(args[0]);
+            if (!found && args[0] != "off") {
+                console.AddOutput("No such view: debug_view lists them");
+                return;
+            }
+            Choose(found);
+        });
+}
+
+}  // namespace mst

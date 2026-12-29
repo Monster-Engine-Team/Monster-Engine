@@ -157,9 +157,12 @@ void ViewportPanel::Render(Editor& editor) {
                static_cast<GLsizei>(height));  // (the scene renderer reads its size from it)
     glClearColor(0.08f, 0.08f, 0.09f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    auto& renderer = se::ServiceLocator::Get().GetSceneRenderer();
+    editor.debug.Begin(renderer);
     scene.OnRender(*camera, aspect);
+    editor.debug.End(renderer);
     if (showGrid_ && !editor.document.Playing()) {
-        const uint32_t depth = se::ServiceLocator::Get().GetSceneRenderer().GetSceneDepthTexture();
+        const uint32_t depth = renderer.GetSceneDepthTexture();
         target_->Bind();
         grid_->RenderOver(view_, projection_, depth, {width, height});
     }
@@ -519,9 +522,10 @@ void ViewportPanel::Controls(Editor& editor) {
         std::snprintf(text, sizeof(text), "Snap %g m, %g°###snap", editor.snapMove,
                       editor.snapAngle);
         const float more = ImGui::GetFrameHeight() * 1.15f;
-        ImGui::SetCursorScreenPos(
-            {roomAt_.x + room_.x - ui::ButtonWidth(text, ui::Icon::Magnet) - more - ui::Em(0.8f),
-             corner.y});
+        const float snap =
+            roomAt_.x + room_.x - ui::ButtonWidth(text, ui::Icon::Magnet) - more - ui::Em(0.8f);
+        DebugMenu(editor, snap - ui::Em(0.35f));
+        ImGui::SetCursorScreenPos({snap, corner.y});
         if (ui::TextButton(text, ui::Icon::Magnet, editor.snap)) editor.snap = !editor.snap;
         ui::Tip("Move, rotate and scale by steps. Hold Ctrl for the other way.");
         ui::Space(0.2f);
@@ -535,8 +539,37 @@ void ViewportPanel::Controls(Editor& editor) {
             ImGui::DragFloat("Scale", &editor.snapScale, 0.01f, 0.01f, 10, "%g");
             ImGui::EndPopup();
         }
+    } else {
+        DebugMenu(editor, roomAt_.x + room_.x - ui::Em(0.6f));
     }
     ImGui::PopStyleVar();
+}
+
+void ViewportPanel::DebugMenu(Editor& editor, float right) {
+    const DebugView*  chosen = editor.debug.Chosen();
+    const std::string label =
+        (chosen ? "Debug: " + std::string(chosen->name) : "Debug") + "###debug";
+    ImGui::SetCursorScreenPos(
+        {right - ui::ButtonWidth(label.c_str(), ui::Icon::Eye), roomAt_.y + ui::Em(0.6f)});
+    if (ui::TextButton(label.c_str(), ui::Icon::Eye, chosen != nullptr)) ImGui::OpenPopup("debug");
+    if (!ImGui::BeginPopup("debug")) return;
+    editor.debug.Menu(se::ServiceLocator::Get().GetSceneRenderer());
+    ImGui::EndPopup();
+}
+
+// What the colours of the view mean, at the bottom of the picture.
+void ViewportPanel::DebugLegend(const Editor& editor) const {
+    const DebugView* chosen = editor.debug.Chosen();
+    if (!chosen || !chosen->legend[0]) return;
+    const float  wrap = std::max(ui::Em(8), size_.x - ui::Em(2.6f));
+    const ImVec2 size = ImGui::CalcTextSize(chosen->legend, nullptr, false, wrap);
+    const ImVec2 from{at_.x + ui::Em(1.3f), at_.y + size_.y - size.y - ui::Em(0.9f)};
+    ImDrawList*  list = ImGui::GetWindowDrawList();
+    list->AddRectFilled({from.x - ui::Em(0.7f), from.y - ui::Em(0.3f)},
+                        {from.x + size.x + ui::Em(0.7f), from.y + size.y + ui::Em(0.3f)},
+                        ImGui::GetColorU32(se::theme::Fade(se::theme::Bar, 0.85f)), ui::Em(0.4f));
+    list->AddText(nullptr, 0.0f, from, ImGui::GetColorU32(ImGuiCol_Text), chosen->legend, nullptr,
+                  wrap);
 }
 
 bool ViewportPanel::Pixels(std::vector<uint8_t>& rgba, int& width, int& height) const {
@@ -629,6 +662,7 @@ void ViewportPanel::Draw(Editor& editor) {
             list->AddText(from, ImGui::GetColorU32(se::theme::Accent), text);
         }
     }
+    DebugLegend(editor);
     list->PopClipRect();
     list->ChannelsMerge();
     ImGui::End();

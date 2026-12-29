@@ -17,6 +17,9 @@ class Scene;
 class VertexArray;
 class Material;
 class Shader;
+class SceneRenderer;
+struct MeshRenderComponent;
+struct TextureMaterial;
 
 // Key for grouping instances by mesh+material
 struct InstanceBatchKey {
@@ -81,6 +84,9 @@ class RenderSystem {
     // Model rendering material (uses model.vert/frag shader)
     static std::shared_ptr<Material> modelMaterial_;
     static void                      EnsureModelMaterial();
+    // A mesh drawn by itself with the model shader (SceneRenderer::DebugAsksModelShader), a look for each colour.
+    static void SubmitForDebug(SceneRenderer& renderer, const MeshRenderComponent& mesh, const glm::mat4& world);
+    static std::unordered_map<uint32_t, std::shared_ptr<TextureMaterial>> debugLooks_;
 
     // Skinned model rendering material (uses skinned_model.vert/frag shader)
     static std::shared_ptr<Material> skinnedMaterial_;

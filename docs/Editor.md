@@ -129,6 +129,14 @@ Its menu, *Perspective*, has the field of view, the speed, and what is drawn: *D
 
 The grid is on the ground and has no end. Its cells grow with the distance: 1 m, 10 m, 100 m...
 
+### Debug views
+
+*Debug*, beside *Snap*, shows one of the renderer's inner pictures in place of the final one, while editing and while playing: mesh clusters, surfaces, light and shadow, voxels, global illumination and its probes. The button has the name of the view, and the bottom of the viewport says what its colours mean. *Final picture* goes back. A category that is grey is not in use; its tip says why.
+
+*Detail* has what decides how fine they are, for the final picture too until *Reset* or the editor closes: how many pixels of the screen a cluster may stray from the full mesh, which sets the distance where coarser ones come in, and the size of the finest GI voxel.
+
+*Freeze the voxels* keeps them and their light as they are, to look at them from elsewhere. A view is not kept with the project. In the console, `debug_view` lists the views, `debug_view clusters` shows one and `debug_view off` goes back.
+
 ## The game's camera
 
 An entity with a `Camera` component: the first active one, tagged *Game camera* in the Hierarchy. To place it:

@@ -90,6 +90,8 @@ class ViewportPanel {
 
    private:
     void Controls(Editor& editor);
+    void DebugMenu(Editor& editor, float right);  // its button, ending at `right`
+    void DebugLegend(const Editor& editor) const;
     void CameraMenu(Editor& editor);
     void MoveCamera(Editor& editor);
     // The one looked through instead of the editor's: the selected camera, else the game's.

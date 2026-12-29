@@ -102,6 +102,7 @@ void EditorLayer::OnAttach() {
         return SaveTo(path, error);
     };
 
+    editor_->debug.AddCommand();
     editor_->screen         = KeptScreen();
     const std::string start = se::Project::Info().startScene;
     std::error_code   ec;
@@ -179,6 +180,7 @@ void EditorLayer::Title() {
 }
 
 void EditorLayer::KeepPicture() {
+    if (editor_->debug.Chosen()) return;
     std::vector<uint8_t> rgba;
     int                  width = 0, height = 0;
     if (viewport_.Pixels(rgba, width, height))
@@ -218,7 +220,7 @@ bool EditorLayer::SaveTo(const fs::path& path, std::string* error) {
     std::string why;
     if (se::Project::Info().startScene.empty() && !se::Project::SetStartScene(ToUtf8(path), &why))
         SE_LOG_ERROR("{}", why);
-    viewport_.SavePicture(ThumbnailOf(se::Project::Root()));
+    if (!editor_->debug.Chosen()) viewport_.SavePicture(ThumbnailOf(se::Project::Root()));
     KeepPicture();
     se::Logger()->info("Saved {}", ToUtf8(path));
     return true;
