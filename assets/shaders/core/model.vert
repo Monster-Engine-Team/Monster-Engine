@@ -32,7 +32,6 @@ uniform mat4 uProj;
 uniform mat4 uLightSpaceMatrix;
 uniform int   uShading;      // 2: water, moved by its swells; 3: foliage (open_world.glsl), moved by the wind
 uniform float uShadingTime;  // s
-uniform vec4 uShadingParams[6];
 uniform int uHasShadingMap;
 uniform vec4 uShadingMapRect;
 layout(binding = 21) uniform sampler2D uOwShadingMap;
