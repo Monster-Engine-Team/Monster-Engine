@@ -29,27 +29,27 @@ def plate(shade=True):
 class Score(unittest.TestCase):
     def test_the_reference_itself_is_right(self):
         report, _ = score.score(plate().picture, plate())
-        self.assertEqual((report["nota"], report["completa"], report["reprovada_por_e_sol"]), (0, True, False))
+        self.assertEqual((report["score"], report["complete"], report["failed_by_sun_error"]), (0, True, False))
 
     def test_shade_one_stop_too_bright(self):
         r = plate()
         drawn = score.Picture(r.picture.sun, np.where(r.share[..., None] > 0, 1, 2) * r.picture.sky)
         report, _ = score.score(drawn, r)
-        self.assertAlmostEqual(report["contraste_aberta"], -1, 1)
-        self.assertAlmostEqual(report["contato"], 1, 1)
-        self.assertEqual(report["e_sol"], 0)
+        self.assertAlmostEqual(report["open_shade_contrast"], -1, 1)
+        self.assertAlmostEqual(report["contact_error"], 1, 1)
+        self.assertEqual(report["sun_error"], 0)
 
     def test_a_region_with_few_pixels_is_null(self):
         r = plate(shade=False)
         report, _ = score.score(r.picture, r)
-        self.assertIsNone(report["contraste_funda"])
-        self.assertFalse(report["completa"])
+        self.assertIsNone(report["deep_shade_contrast"])
+        self.assertFalse(report["complete"])
 
     def test_black_shade_stays_finite(self):
         r = plate()
         report, _ = score.score(score.Picture(r.picture.sun, 0 * r.picture.sky), r)
-        self.assertTrue(np.isfinite(report["nota"]))
-        self.assertIsNone(report["cor_sombra"])
+        self.assertTrue(np.isfinite(report["score"]))
+        self.assertIsNone(report["shade_colour"])
 
     def test_blocks_across_an_edge_are_left_out(self):
         r = plate()
@@ -68,8 +68,8 @@ class Score(unittest.TestCase):
         report, errors = score.score(r.picture, r)
         with tempfile.TemporaryDirectory() as folder:
             score.write(folder, report, errors, r)
-            self.assertEqual(json.loads((Path(folder) / "nota.json").read_text(encoding="utf-8")), report)
-            self.assertEqual(len(list(Path(folder).glob("mapa_*.png"))), 3)
+            self.assertEqual(json.loads((Path(folder) / "score.json").read_text(encoding="utf-8")), report)
+            self.assertEqual(len(list(Path(folder).glob("map_*.png"))), 3)
 
     def test_a_ceiling_on_the_light_breaks_the_sum(self):
         r = plate()
@@ -85,7 +85,7 @@ class Score(unittest.TestCase):
     def test_the_map_is_red_for_too_much_light(self):
         r = plate()
         _, errors = score.score(score.Picture(r.picture.sun, np.where(r.share[..., None] > 0, 1, 4) * r.picture.sky), r)
-        red, _, blue = np.asarray(score.error_map(errors["soma"], r))[30, 54]
+        red, _, blue = np.asarray(score.error_map(errors["sum"], r))[30, 54]
         self.assertGreater(red, blue)
 
 

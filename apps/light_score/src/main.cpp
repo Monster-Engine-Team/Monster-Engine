@@ -2,7 +2,7 @@
 //
 //   light_reference check
 //   light_reference export <file.gltf> [bench|black|plate]
-//   light_reference trace <folder> [--camera sol|sombra] [--size 960x540] [--paths 4096] [--seed 0]
+//   light_reference trace <folder> [--camera sun|shade] [--size 960x540] [--paths 4096] [--seed 0]
 //
 // `check`: places whose light is known on paper, each within 1 %. `export`: meshes for a renderer
 // to draw: the bench's, the bench's with every albedo 0, or a bare grey plate. `trace` writes a
@@ -41,7 +41,7 @@ constexpr double   kContactFrom = 0.01, kContactTo = 0.45,
 constexpr int kFormat = 1;       // of the folder: another number makes every reference again
 
 struct Options {
-    std::string folder, camera = "sol";
+    std::string folder, camera = "sun";
     int         width = 960, height = 540;
     uint32_t    paths = 4096, seed = 0;
 };
@@ -335,7 +335,7 @@ int main(int count, char** words) try {
         return Export(words[2], count > 3 ? words[3] : "bench");
     std::fprintf(stderr,
                  "light_reference check | export <file.gltf> [bench|black|plate] | trace <folder> "
-                 "[--camera sol|sombra] [--size WxH] [--paths N] [--seed N]\n");
+                 "[--camera sun|shade] [--size WxH] [--paths N] [--seed N]\n");
     return 2;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "light_reference: %s\n", error.what());

@@ -5,7 +5,7 @@
 
 A <drawn> folder has the frames of one view, each a folder with the layer scene_hdr.bin (se::StageDump), and
 lighting.json: "sun" (irradiance) and "sky" (radiance) as they were set, "pre_exposure", and whatever goes in the
-report's "opcoes". Colour by colour the light is brought to the reference's own: that needs a renderer with no ceiling.
+report's "options". Colour by colour the light is brought to the reference's own: that needs a renderer with no ceiling.
 
 The proof takes the reference for the renderer's own picture and breaks one part of its light at a time: every fault
 has to land on the number made for it. A <reference> is a folder light_reference wrote.
@@ -20,7 +20,7 @@ import numpy as np
 from PIL import Image
 
 LUMA = np.array([0.2126, 0.7152, 0.0722])
-LIMITS = {"contraste_aberta": 0.2, "contraste_funda": 0.2, "contato": 0.3, "cor_sombra": 0.2, "local_p95": 0.43}
+LIMITS = {"open_shade_contrast": 0.2, "deep_shade_contrast": 0.2, "contact_error": 0.3, "shade_colour": 0.2, "local_p95": 0.43}
 SUN_LIMIT = 0.2  # stops the sunlit surfaces may be off by, whatever the score
 FLOOR = 1 / 1024  # of the sunlit mean: keeps the logarithm of what is black finite
 BLOCK = 4  # pixels a side
@@ -28,7 +28,7 @@ FEWEST = 200  # pixels a region needs to be measured
 FLAT = 0.9  # least cosine between a block's normals and their mean: under it there is an edge
 MOST_NOISE = 0.02  # standard error of a region's mean, as a share of it
 MOST_LEFT = 0.05  # stops between a picture under both lights and the sum of the two
-REGIONS = ("sol", "aberta", "funda", "contato")
+REGIONS = ("sunlit", "open_shade", "deep_shade", "contact")
 
 
 def read_layer(path):
@@ -87,10 +87,10 @@ class Reference:
 
     def _regions(self):
         dark = self.seen & (self.share < 0.02)
-        return {"sol": self.seen & (self.share > 0.9) & (self.facing > 0.2),
-                "aberta": dark & (self.open >= 0.25),
-                "funda": dark & (self.open < 0.25),
-                "contato": self.seen & (self.share < 0.5) & (self.facing > 0.05) & (self.near > 0)}
+        return {"sunlit": self.seen & (self.share > 0.9) & (self.facing > 0.2),
+                "open_shade": dark & (self.open >= 0.25),
+                "deep_shade": dark & (self.open < 0.25),
+                "contact": self.seen & (self.share < 0.5) & (self.facing > 0.05) & (self.near > 0)}
 
     def _smooth_blocks(self):
         mesh, normal = blocks(self.mesh)[..., 0], blocks(self.normal)
@@ -122,15 +122,15 @@ class Errors:
 
     def __init__(self, drawn, truth, reference):
         regions = reference.regions
-        self.sunlit = region_mean(truth, regions["sol"])
+        self.sunlit = region_mean(truth, regions["sunlit"])
         self.floor = None if self.sunlit is None else luminance(self.sunlit) * FLOOR
         self.region = {name: self._stops(region_mean(drawn, mask), region_mean(truth, mask)) for name, mask in regions.items()}
         self.blocks = None
-        if self.region["sol"] is not None:
-            of_blocks = self._stops(blocks(drawn).mean(2), blocks(truth).mean(2)) - self.region["sol"]
+        if self.region["sunlit"] is not None:
+            of_blocks = self._stops(blocks(drawn).mean(2), blocks(truth).mean(2)) - self.region["sunlit"]
             self.blocks = np.where(reference.smooth, of_blocks, np.nan)
-        shade = regions["aberta"] | regions["funda"]
-        self.blue = self._blue(*(region_mean(p, mask) for p in (drawn, truth) for mask in (shade, regions["sol"])))
+        shade = regions["open_shade"] | regions["deep_shade"]
+        self.blue = self._blue(*(region_mean(p, mask) for p in (drawn, truth) for mask in (shade, regions["sunlit"])))
 
     def _stops(self, drawn, truth):
         if drawn is None or truth is None or self.floor is None: return None
@@ -144,11 +144,11 @@ class Errors:
         return np.log2((ratio[0] / ratio[1]) / (ratio[2] / ratio[3]))
 
     def terms(self):
-        sun, region = self.region["sol"], self.region
+        sun, region = self.region["sunlit"], self.region
         apart = lambda a, b: None if a is None or b is None else float(a - b)
         local = None if self.blocks is None or np.isnan(self.blocks).all() else float(np.nanpercentile(np.abs(self.blocks), 95))
-        return {"contraste_aberta": apart(sun, region["aberta"]), "contraste_funda": apart(sun, region["funda"]),
-                "contato": apart(region["contato"], sun), "cor_sombra": None if self.blue is None else float(self.blue), "local_p95": local}
+        return {"open_shade_contrast": apart(sun, region["open_shade"]), "deep_shade_contrast": apart(sun, region["deep_shade"]),
+                "contact_error": apart(region["contact"], sun), "shade_colour": None if self.blue is None else float(self.blue), "local_p95": local}
 
 
 def rounded(value):
@@ -157,21 +157,21 @@ def rounded(value):
 
 def score(drawn, reference, about=None):
     """The report of `drawn` (a Picture), and the Errors its maps are drawn from."""
-    errors = {"soma": Errors(drawn.both, reference.picture.both, reference), "so_sol": Errors(drawn.sun, reference.picture.sun, reference),
-              "so_ceu": Errors(drawn.sky, reference.picture.sky, reference)}
-    terms, sun = errors["soma"].terms(), errors["soma"].region["sol"]
+    errors = {"sum": Errors(drawn.both, reference.picture.both, reference), "sun_only": Errors(drawn.sun, reference.picture.sun, reference),
+              "sky_only": Errors(drawn.sky, reference.picture.sky, reference)}
+    terms, sun = errors["sum"].terms(), errors["sum"].region["sunlit"]
     shares = {name: abs(value) / LIMITS[name] for name, value in terms.items() if value is not None}
-    alone = lambda e: {"e_sol": rounded(e.region["sol"]), **{name: rounded(value) for name, value in e.terms().items()}}
+    alone = lambda e: {"sun_error": rounded(e.region["sunlit"]), **{name: rounded(value) for name, value in e.terms().items()}}
     truth = reference.about
     report = {
-        "versao": 1, "commit_engine": None, "commit_jogo": None, "cena": truth["scene"], "camera": truth["camera"], "opcoes": None,
-        "referencia": {"hash": truth["hash"], "caminhos": truth["paths"], "segundos": truth["card_seconds"], "erro_padrao_max": round(reference.noise(), 5)},
-        "e_sol": rounded(sun), **{name: rounded(value) for name, value in terms.items()}, "limites": {"e_sol": SUN_LIMIT, **LIMITS},
+        "version": 1, "engine_commit": None, "game_commit": None, "scene": truth["scene"], "camera": truth["camera"], "options": None,
+        "reference": {"hash": truth["hash"], "paths": truth["paths"], "seconds": truth["card_seconds"], "max_standard_error": round(reference.noise(), 5)},
+        "sun_error": rounded(sun), **{name: rounded(value) for name, value in terms.items()}, "limits": {"sun_error": SUN_LIMIT, **LIMITS},
         "pixels": {name: int(reference.regions[name].sum()) for name in REGIONS},
-        "so_sol": alone(errors["so_sol"]), "so_ceu": alone(errors["so_ceu"]), "ruido_quadros_ev": None,
-        "nota": rounded(max(shares.values())) if shares else None, "pior": max(shares, key=shares.get) if shares else None,
-        "completa": bool(len(shares) == len(LIMITS) and sun is not None and reference.noise() <= MOST_NOISE),
-        "reprovada_por_e_sol": bool(sun is None or abs(sun) > SUN_LIMIT)}
+        "sun_only": alone(errors["sun_only"]), "sky_only": alone(errors["sky_only"]), "frame_noise_ev": None,
+        "score": rounded(max(shares.values())) if shares else None, "worst": max(shares, key=shares.get) if shares else None,
+        "complete": bool(len(shares) == len(LIMITS) and sun is not None and reference.noise() <= MOST_NOISE),
+        "failed_by_sun_error": bool(sun is None or abs(sun) > SUN_LIMIT)}
     return {**report, **(about or {})}, errors
 
 
@@ -184,7 +184,7 @@ def error_map(errors, reference):
         known, amount = ~np.isnan(full), np.clip(np.nan_to_num(full), -1, 1)
         colour = np.stack([1 - np.maximum(-amount, 0), 1 - np.abs(amount), 1 - np.maximum(amount, 0)], -1)
         picture[: full.shape[0], : full.shape[1]][known] = colour[known]
-    for name, line in {"sol": (0.85, 0.6, 0.0), "aberta": (0.0, 0.45, 0.2), "funda": (0.3, 0.0, 0.4), "contato": (0.0, 0.0, 0.0)}.items():
+    for name, line in {"sunlit": (0.85, 0.6, 0.0), "open_shade": (0.0, 0.45, 0.2), "deep_shade": (0.3, 0.0, 0.4), "contact": (0.0, 0.0, 0.0)}.items():
         picture[reference.regions[name] & ~eroded(reference.regions[name])] = line
     return Image.fromarray((picture * 255 + 0.5).astype(np.uint8))
 
@@ -192,8 +192,8 @@ def error_map(errors, reference):
 def write(folder, report, errors, reference):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "nota.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="")
-    for name, of in errors.items(): error_map(of, reference).save(folder / f"mapa_{name}.png")
+    (folder / "score.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="")
+    for name, of in errors.items(): error_map(of, reference).save(folder / f"map_{name}.png")
 
 
 # --- a renderer's pictures
@@ -229,14 +229,14 @@ def measure(options):
     reference, sun, sky = Reference(options.reference), Drawn(options.sun), Drawn(options.sky)
     if sun.mean.shape != reference.albedo.shape: raise SystemExit(f"the pictures are {sun.mean.shape}, the reference {reference.albedo.shape}")
     drawn = Picture(sun.mean * sun.scale("sun", reference.about["sun"]), sky.mean * sky.scale("sky", reference.about["sky"]))
-    options_of = {k: v for k, v in sun.about.items() if k not in ("sun", "sky", "commit_engine", "commit_jogo")}
-    about = {"commit_engine": sun.about.get("commit_engine"), "commit_jogo": sun.about.get("commit_jogo"), "opcoes": options_of,
-             "ruido_quadros_ev": rounded(max(frame_noise(sun.frames, reference), frame_noise(sky.frames, reference)))}
-    if options.both: about["linearidade_ev"] = rounded(linearity(sun.mean, sky.mean, Drawn(options.both).mean, reference))
+    options_of = {k: v for k, v in sun.about.items() if k not in ("sun", "sky", "engine_commit", "game_commit")}
+    about = {"engine_commit": sun.about.get("engine_commit"), "game_commit": sun.about.get("game_commit"), "options": options_of,
+             "frame_noise_ev": rounded(max(frame_noise(sun.frames, reference), frame_noise(sky.frames, reference)))}
+    if options.both: about["linearity_ev"] = rounded(linearity(sun.mean, sky.mean, Drawn(options.both).mean, reference))
     report, errors = score(drawn, reference, about)
     write(options.out, report, errors, reference)
     print(json.dumps(report, indent=2))
-    return 0 if about.get("linearidade_ev", 0) <= MOST_LEFT else 1
+    return 0 if about.get("linearity_ev", 0) <= MOST_LEFT else 1
 
 
 # --- the proof
@@ -261,14 +261,14 @@ def faults(reference, other):
 def expected(name, r):
     """What the fault `name` has to show in its report `r`."""
     terms = {k: r[k] for k in LIMITS}
-    if name == "another seed": return r["nota"] < 0.5
-    if name == "all x 2^0.5": return r["reprovada_por_e_sol"] and abs(r["e_sol"] - 0.5) < 0.01 and all(abs(v) < 0.01 for v in terms.values() if v is not None)
+    if name == "another seed": return r["score"] < 0.5
+    if name == "all x 2^0.5": return r["failed_by_sun_error"] and abs(r["sun_error"] - 0.5) < 0.01 and all(abs(v) < 0.01 for v in terms.values() if v is not None)
     fails = lambda key: r[key] is not None and abs(r[key]) > LIMITS[key]
-    if name == "sky x 2": return fails("contraste_aberta") and r["contraste_aberta"] < 0
-    if name == "blue of the sky x 1.5": return r["pior"] == "cor_sombra" and r["cor_sombra"] > 0
-    if name == "sky not blocked": return fails("contraste_funda") and r["contraste_funda"] < 0
-    if name == "no bounce": return fails("contraste_funda") and r["contraste_funda"] > 0
-    if name == "contact shadow lost": return r["pior"] == "contato" and fails("contato") and r["contato"] > 0
+    if name == "sky x 2": return fails("open_shade_contrast") and r["open_shade_contrast"] < 0
+    if name == "blue of the sky x 1.5": return r["worst"] == "shade_colour" and r["shade_colour"] > 0
+    if name == "sky not blocked": return fails("deep_shade_contrast") and r["deep_shade_contrast"] < 0
+    if name == "no bounce": return fails("deep_shade_contrast") and r["deep_shade_contrast"] > 0
+    if name == "contact shadow lost": return r["worst"] == "contact_error" and fails("contact_error") and r["contact_error"] > 0
     return True  # (a moved picture has no one number of its own)
 
 
@@ -276,14 +276,14 @@ def proof(options):
     reference, other = Reference(options.reference), Reference(options.other)
     if reference.about["hash"] == other.about["hash"]: raise SystemExit("the two references are the same one")
     print(f"{reference.about['camera']}: {reference.about['paths']} paths, noise {reference.noise():.4f}, pixels {({n: int(m.sum()) for n, m in reference.regions.items()})}")
-    print(f"{'':24}{'e_sol':>8}{'aberta':>8}{'funda':>8}{'contato':>8}{'cor':>8}{'p95':>8}{'nota':>8}  worst")
+    print(f"{'':24}{'sun':>8}{'open':>8}{'deep':>8}{'contact':>8}{'colour':>8}{'p95':>8}{'score':>8}  worst")
     right = True
     for name, drawn in faults(reference, other).items():
         report, errors = score(drawn, reference)
         good = bool(expected(name, report))
         right &= good
-        numbers = "".join("    null" if report[k] is None else f"{report[k]:8.2f}" for k in ("e_sol", *LIMITS, "nota"))
-        print(f"{name:24}{numbers}  {report['pior']}{'' if report['completa'] else ', incomplete'}{'' if good else '   BAD'}")
+        numbers = "".join("    null" if report[k] is None else f"{report[k]:8.2f}" for k in ("sun_error", *LIMITS, "score"))
+        print(f"{name:24}{numbers}  {report['worst']}{'' if report['complete'] else ', incomplete'}{'' if good else '   BAD'}")
         if options.out: write(Path(options.out) / name.replace(" ", "_").replace("^", ""), report, errors, reference)
     return 0 if right else 1
 
