@@ -142,7 +142,8 @@ bool voxMarch(vec3 o, vec3 d, float tMin, float tMax, out int level, out ivec3 c
             // (The mask only where the distance is 0: four bytes a voxel, and most voxels are empty.)
             ivec3 at = voxRound(c + turn) + slab;
             int   e  = uVoxSkip == 1 ? int(texelFetch(uVoxDist, at, 0).r) : 0;
-            if (e == 0 && texelFetch(uVoxMask, at, 0).r != 0u) {
+            uint  held = e == 0 ? texelFetch(uVoxMask, at, 0).r : 0u;
+            if (held != 0u) {
                 level = k, cell = c, tHit = t;
                 return true;
             }
@@ -265,9 +266,8 @@ uniform sampler3D uVoxNormal;
 uniform float uVoxClump;  // m from the ray's start: past it voxClump holds. 0: never
 // Surfaces that face five ways or six in one voxel, none of them glowing: leaves, a branch, a small thing. Their mean
 // planes say little of where a ray meets them, and cost the most: from afar such a voxel stops the ray as it is.
-bool voxClump(int k, ivec3 c, float t) {
+bool voxClump(uint m, float t) {
     if (uVoxClump <= 0.0 || t < uVoxClump) return false;
-    uint m = texelFetch(uVoxMask, voxTexel(k, c), 0).r;
     return bitCount(m & 63u) >= 5 && (m & 4032u) == 0u;
 }
 uint voxSides(int k, ivec3 c) {
@@ -285,9 +285,9 @@ vec4 voxPlane(int k, ivec3 c, int side) { return voxPlaneAt(voxTexel(k, c), side
 // through a thing with a single side. It goes on, as if nothing were there.)
 bool voxBack = false;
 ivec3 voxAxis(int a) { return ivec3(a == 0 ? 1 : 0, a == 1 ? 1 : 0, a == 2 ? 1 : 0); }
-bool voxFront(int k, ivec3 c, vec3 o, vec3 d) {
-    ivec3 texel = voxTexel(k, c);
-    uint m = texelFetch(uVoxMask, texel, 0).r & 63u;
+// (texel, m: the voxel's own, which the march has at hand.)
+bool voxFront(int k, ivec3 c, ivec3 texel, uint m, vec3 o, vec3 d) {
+    m &= 63u;
     vec3 p = (o - uVoxLevel[k].xyz) / uVoxLevel[k].w - vec3(c) - 0.5;
     // (The nearest of its surfaces: past an outer corner's near face the ray would come out through the
     // back of the other, and what it met counted as seen from inside the wall.)
@@ -331,7 +331,7 @@ bool voxFront(int k, ivec3 c, vec3 o, vec3 d) {
 // voxMarch under another name, stopped where `stops` says.
 std::string MarchThat(const char* as, const char* stops) {
     std::string       march(kMarchGlsl);
-    const std::string name = "bool voxMarch(vec3 o, vec3 d, float tMin,", hit = ", 0).r != 0u) {", skip = "uVoxSkip == 1";
+    const std::string name = "bool voxMarch(vec3 o, vec3 d, float tMin,", hit = "held != 0u) {", skip = "uVoxSkip == 1";
     march = march.substr(march.find(name));
     march.replace(0, name.size(), as);
     march.replace(march.find(hit), hit.size(), stops);
@@ -341,7 +341,7 @@ std::string MarchThat(const char* as, const char* stops) {
 
 const std::string& NearSource() {
     static const std::string s = std::string(kFrontGlsl) + "uniform int uVoxSkipNear;\n" +
-                                 MarchThat("bool voxMarchNear(vec3 o, vec3 d, float tNear, float tMin,", ", 0).r != 0u && (t >= tNear || voxClump(k, c, t) || voxFront(k, c, o, d))) {");
+                                 MarchThat("bool voxMarchNear(vec3 o, vec3 d, float tNear, float tMin,", "held != 0u && (t >= tNear || voxClump(held, t) || voxFront(k, c, at, held, o, d))) {");
     return s;
 }
 
@@ -406,7 +406,7 @@ bool voxHeldAt(vec3 p, vec3 n, out vec3 light) {
 )";
 
 const std::string& ShapesSource() {
-    static const std::string s = TreeSource() + kKnownGlsl + MarchThat("bool voxMarchElse(vec3 o, vec3 d, float tMin,", ", 0).r >= 1u << 30u && voxFront(k, c, o, d)) {") +
+    static const std::string s = TreeSource() + kKnownGlsl + MarchThat("bool voxMarchElse(vec3 o, vec3 d, float tMin,", "held >= 1u << 30u && voxFront(k, c, at, held, o, d)) {") +
                                  kHeldGlsl;
     return s;
 }
@@ -1313,8 +1313,9 @@ const std::string& VoxelLighting::ShapesGlsl() { return ShapesSource(); }
 void VoxelLighting::SetShapes(const Shapes& shapes) {
     const bool same = shapes.Stamp == shapes_.Stamp && shapes.Count == shapes_.Count;
     shapes_ = shapes;
-    if (!same)
-        for (bool& a : again_) a = true;
+    if (same) return;
+    for (bool& a : again_) a = true;
+    for (bool& k : knownStale_) k = false;
 }
 
 void VoxelLighting::BindTree(ComputeShader& shader, const Shapes& shapes) {
@@ -1464,6 +1465,9 @@ void VoxelLighting::FillPart(ClusterRenderer& clusters, int level, const Box& pa
     AskAgain(level, from / 2, (to + 1) / 2);
 }
 
+// m round what moves or was filled again: as far as its shadow is followed at once (further off, within DirectShare turns).
+constexpr float kShadowReach = 3.0f;
+
 // What has come or gone among the plain meshes since the last fill, each a part to fill again. False where that is too
 // much, or not known: the levels whole. (SE_GI_PLAIN_PARTS=0: always, as before, for checks.)
 bool VoxelLighting::RefreshPlain(const glm::vec3& eye) {
@@ -1492,8 +1496,16 @@ bool VoxelLighting::RefreshPlain(const glm::vec3& eye) {
         if (!stays) note(in.Sphere);
         return !stays;
     });
-    if (!parts || !filled_[0] || other.size() > kMost) return false;
-    if (std::any_of(other.begin(), other.end(), [&](const glm::vec4& s) { return s.w < 0.0f || s.w > kWidest; })) return false;
+    if (!parts || !filled_[0]) return false;
+    if (std::any_of(other.begin(), other.end(), [](const glm::vec4& s) { return s.w < 0.0f; })) return false;
+    if (other.size() > kMost || std::any_of(other.begin(), other.end(), [](const glm::vec4& s) { return s.w > kWidest; })) {
+        // (Filled whole, and lit again only near what changed, unless that is nearly everywhere.)
+        constexpr size_t kMostStale = 32;
+        if (other.size() > kMostStale) return false;
+        for (const glm::vec4& s : other) Stale(glm::vec3(s), s.w + kShadowReach);
+        for (int k = 0; k < kMaxLevels; ++k) knownStale_[k] = knownStale_[k] || !again_[k];
+        return false;
+    }
     std::sort(other.begin(), other.end(), [&](const glm::vec4& a, const glm::vec4& b) { return away(a) < away(b); });
     if (!other.empty() && away(other.front()) < kPartNear) still_ = 0;  // (a door that opened: the light behind it is waited for)
     for (const glm::vec4& s : other) parts_.push_back({glm::vec3(s) - s.w, glm::vec3(s) + s.w});
@@ -1673,8 +1685,6 @@ glm::vec3 VoxelLighting::MeanColour(uint32_t texture) {
     return means_[texture] = glm::any(glm::isnan(mean)) ? glm::vec3(0.5f) : mean;
 }
 
-// m round what moves or was filled again: as far as its shadow is followed at once (further off, within DirectShare turns).
-constexpr float kShadowReach = 3.0f;
 const glm::ivec3 kNotCarried{1 << 24};
 constexpr int   kMostShare   = 64;  // (as kShareGlsl)
 
@@ -2197,7 +2207,8 @@ int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (
         if (hurryFill && !known && k == 0) still_ = 0, freshFor_ = config_.FillFresh, Hurry(eye, config_.MoverReach), changed_.back().Unlit = true;
         centre_[k] = at;
         lowest_[k] = (glm::vec3(at) - static_cast<float>(config_.Resolution / 2)) * s;
-        filled_[k] = true, again_[k] = false;
+        const bool lit = known && most == 0 && knownStale_[k];
+        filled_[k] = true, again_[k] = knownStale_[k] = false;
         ++fills_;
         const glm::ivec3 r(config_.Resolution);
         if (!keeps) FillVoxels(clusters, k, glm::ivec3(0), r, false);
@@ -2212,7 +2223,7 @@ int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (
         if (!keeps) AskAgain(k, glm::ivec3(0), r / 2);
         bounceKnown_[k]   = true;
         bounceFresh_[k]   = 2;  // (its next two turns: the list may have had no room at the first)
-        carried[refills]  = keeps ? moved : kNotCarried;
+        carried[refills]  = keeps || lit ? moved : kNotCarried;
         refilled[refills] = k;
         ++refills;
         lastRefilled_ |= 1 << k;

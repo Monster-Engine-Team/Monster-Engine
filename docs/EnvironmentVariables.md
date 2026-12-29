@@ -92,6 +92,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_BY_PLACE` | 1 | 0: a standing mesh is another one to the voxels with each level of detail and each place in its batch: they were filled again without it for half a second |
 | `SE_GI_SWAY` | 1 | 0: a lamp that sways (under 0.25 m, 10 degrees and a tenth of its light since the last rush), or is carried about past the second level, sets the voxels' rush off too, as one switched does |
 | `SE_GI_ROUND` | 4 | frames that this frame's light on the same surface round about counts as, where a pixel has just come into view. 0: it begins from its own light alone |
+| `SE_GI_ALONE` | on | `0`: a leaf or a branch that comes into view looks for its surface's light round about in every frame, like a wall |
 | `SE_GI_ROUND_REACH` | 160 | pixels round about that light is taken from; past the picture's edge it is turned back into it. 0: 72, and what falls past the edge is left out |
 | `SE_GI_CLUMP` | 2 | m along a probe's ray from where a voxel full of leaves or small things stops it whole, without a look at each surface in it. 0: never |
 | `SE_GI_SINCE`, `SE_GI_SINCE_LAST` | 2, 1 | fewest frames the probes' and the pixels' histories keep near such a change; they grow to half the frames since. `SE_GI_SINCE=0`: the histories do not look at it |

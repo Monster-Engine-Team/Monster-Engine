@@ -1534,6 +1534,7 @@ layout(rgba16f, binding = 3) uniform writeonly image2D uOutSpec;
 layout(rgba16f, binding = 4) uniform writeonly image2D uOutDebug;
 uniform sampler2D uNow, uHistory, uHistoryGeo, uDepth, uNormal, uAo, uFrames, uNowSpec, uHistorySpec, uMoved, uTurn, uTurnPlace;
 uniform int   uStill;      // the light needs no history here
+uniform int   uAlone;      // 0: a leaf come into view looks for its surface's light round about like a wall
 uniform int   uTurnOn;     // by how much the last frame's light has changed is known (SplitCascades::TurnTexture)
 uniform float uTurnTile;   // pixels a texel of it
 uniform mat4  uInvViewProj, uPrevViewProj, uPrevInvViewProj;
@@ -1547,6 +1548,7 @@ uniform int   uMaxFrames, uHistoryValid;
 uniform float uRound, uYoung;  // the frames roundNow counts as, and the most a pixel begins with
 uniform float uRoundReach;     // px roundNow looks round; 0: kRoundNear, and what falls off the picture is left out
 const float kRoundNear = 72.0;  // px
+const float kAlone     = 1024.0;  // in the frames kept: nothing of this surface was round about when it came into view
 bool onSurface(ivec2 q, vec3 p, vec3 n, float ahead) {
     if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uScreen))) return false;
     if (dot(texelFetch(uNormal, q, 0).xyz, n) < 0.95) return false;
@@ -1608,7 +1610,7 @@ void main() {
     float fastNow = fast;
     bool  lost = false, borrowed = false;
     vec3  turn = vec3(0.0);
-    float noise = 0.0;
+    float noise = 0.0, alone = 0.0;
     if (uHistoryValid == 1) {
         // (where the surface was: what moved by itself is followed)
         vec4 was = uPrevViewProj * vec4(p - texelFetch(uMoved, px, 0).xyz, 1.0);
@@ -1626,8 +1628,10 @@ void main() {
                     if (g.w <= 0.0 || dot(g.xyz, n) < 0.7071 || abs(g.w - was.w) >= limit * was.w) continue;
                     float k = (i == 1 ? f.x : 1.0 - f.x) * (j == 1 ? f.y : 1.0 - f.y);
                     vec4  h = texelFetch(uHistory, q, 0);
-                    // (frames kept, and 32 x the fast update amount in fifteenths)
-                    float v = texelFetch(uFrames, q, 0).r, fa = floor(v / 32.0);
+                    // (frames kept, 32 x the fast update amount in fifteenths, and kAlone)
+                    float v = texelFetch(uFrames, q, 0).r;
+                    if (v >= kAlone) v -= kAlone, alone += k;
+                    float fa = floor(v / 32.0);
                     hadS += texelFetch(uHistorySpec, q, 0).rgb * k;
                     had += h.rgb * k, aoHad += h.a * k, frames += (v - 32.0 * fa) * k, fastHad += fa / 15.0 * k, ws += k;
                 }
@@ -1650,7 +1654,8 @@ void main() {
         lost = ws <= 1e-3;
         vec3  told = now, toldS = nowS;
         float share = lost && uRound > 0.0 ? roundNow(px, p, n, ahead, noise, told, toldS) : 0.0;
-        if (lost && uBorrow == 1 && was.w > 0.05) {
+        // (Where none of this surface is round about, a leaf or a branch, the last frame had none either.)
+        if (lost && uBorrow == 1 && was.w > 0.05 && (share > 0.0 || uRound <= 0.0 || uAlone == 0)) {
             // Something stood in front of it, or it was off the screen: there is no history of it, and one
             // frame's light is off by a third in patches. Begun from that alone, each strip a moving body
             // uncovered stood out beside the wall it belongs to: its outline, again and again behind it.
@@ -1685,6 +1690,7 @@ void main() {
                 frames = min(frames / sum, uYoung) * (1.0 - smoothstep(0.3, 0.6, off));
             }
         }
+        if (lost && uRound > 0.0 && share <= 0.0 && !borrowed) alone = float(uAlone);
         if (share > 0.0) {
             if (!borrowed) had = hadS = vec3(0.0), frames = 0.0, turn = vec3(0.0);
             float more = uRound * share, by = more / ((frames + more) * max(uHistoryScale, 1e-12));
@@ -1714,7 +1720,9 @@ void main() {
         kept = min(kept, (1.0 - gone) * float(uMaxFrames));
         kept = min(kept, changedKept(p, float(uMaxFrames)));
         // (What came into view a moment ago, not what is short of history because its light changes.)
-        if (!lost && uRound > 0.0 && kept < float(uMaxFrames) - 0.5 && fast <= 0.0 && gone <= 0.0 && changedKept(p, float(uMaxFrames)) >= float(uMaxFrames)) {
+        // (Not where nothing of its surface was round about as it came: a leaf, a branch.)
+        bool young = !lost && uRound > 0.0 && alone < 0.5 * ws && kept < float(uMaxFrames) - 0.5;
+        if (young && fast <= 0.0 && gone <= 0.0 && changedKept(p, float(uMaxFrames)) >= float(uMaxFrames)) {
             vec3  about = now, aboutS = nowS;
             float part = roundNow(px, p, n, ahead, noise, about, aboutS) * (1.0 - kept / float(uMaxFrames));
             now = mix(now, about, part), nowS = mix(nowS, aboutS, part);
@@ -1726,13 +1734,12 @@ void main() {
         nowS   = mix(hadS / ws * uHistoryScale, nowS, part);
         // (the AO's history held within one deviation of the new AO round the pixel, as Lumen's
         // ShortRangeAO.Temporal.NeighborhoodClampScale 1)
-        float m1 = 0.0, m2 = 0.0;
-        for (int j = -1; j <= 1; ++j)
-            for (int i = -1; i <= 1; ++i) {
-                float a = texelFetch(uAo, clamp(px + ivec2(i, j), ivec2(0), uScreen - 1), 0).r;
-                m1 += a, m2 += a * a;
-            }
-        m1 /= 9.0, m2 /= 9.0;
+        // (nine texels in four reads: each gathers the four round a corner of this one, w its lowest)
+        vec2 texel = 1.0 / vec2(uScreen), low = vec2(px) * texel, high = low + texel;
+        vec4 g0 = textureGather(uAo, low), g1 = textureGather(uAo, vec2(high.x, low.y)), g2 = textureGather(uAo, vec2(low.x, high.y));
+        vec3 far = vec3(g1.yz, textureGather(uAo, high).y);
+        float m1 = (dot(g0, vec4(1.0)) + dot(vec4(far, g2.x), vec4(1.0)) + g2.y) / 9.0;
+        float m2 = (dot(g0, g0) + dot(vec4(far, g2.x), vec4(far, g2.x)) + g2.y * g2.y) / 9.0;
         float dev = sqrt(max(m2 - m1 * m1, 0.0));
         if (!borrowed) ao = mix(clamp(aoHad / ws, m1 - dev, m1 + dev), aoNow, 1.0 / (1.0 + kept));
         if (uStatsOn == 1) {
@@ -1756,7 +1763,9 @@ void main() {
     imageStore(uOut, px, vec4(result, ao));
     imageStore(uOutSpec, px, vec4(nowS, uStill == 1 ? nowSM.a : 0.0));  // (a: 1 where a ray told it, kWorldMirror)
     imageStore(uOutGeo, px, vec4(n, ahead));
-    imageStore(uOutFrames, px, vec4(floor(min(kept + 1.0, float(uMaxFrames)) + 0.5) + 32.0 * ceil(fastNow * 15.0)));
+    float then = floor(min(kept + 1.0, float(uMaxFrames)) + 0.5);
+    bool  stays = then < float(uMaxFrames) && alone > 0.0 && alone >= 0.5 * ws;
+    imageStore(uOutFrames, px, vec4(then + 32.0 * ceil(fastNow * 15.0) + (stays ? kAlone : 0.0)));
 }
 )";
 
@@ -2728,6 +2737,9 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     temporal_->SetFloat("uHistoryScale", in.HistoryScale);
     temporal_->SetInt("uMaxFrames", std::max(1, config_.MaxFrames));
     temporal_->SetInt("uHistoryValid", historyValid_ ? 1 : 0);
+    // (SE_GI_ALONE=0: a leaf come into view looks for its surface's light round about, as before, for checks.)
+    static const bool alone = [] { const char* v = std::getenv("SE_GI_ALONE"); return !(v && v[0] == '0'); }();
+    temporal_->SetInt("uAlone", alone ? 1 : 0);
     temporal_->SetInt("uStatsOn", config_.Stats ? 1 : 0);
     temporal_->SetFloat("uHistoryDistance", config_.HistoryDistance);
     temporal_->SetFloat("uFastFraction", config_.FastFraction);

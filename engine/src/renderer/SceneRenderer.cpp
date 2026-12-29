@@ -1039,6 +1039,11 @@ void SceneRenderer::RenderLightPasses() {
                     m.Albedo = glm::dot(albedo, albedo) < 1e-4f ? glm::vec3(0.5f) : glm::min(albedo, glm::vec3(1.0f));
                     m.Glow   = glow;
                     m.Sphere = sphere;
+                    if (sphere.w < 0.0f && va->HasLocalBounds()) {  // (not known, every level would be filled again for it)
+                        const glm::vec3 lo = va->LocalBoundsMin(), hi = va->LocalBoundsMax();
+                        const float     most = std::max({glm::length(glm::vec3(world[0])), glm::length(glm::vec3(world[1])), glm::length(glm::vec3(world[2]))});
+                        m.Sphere = glm::vec4(glm::vec3(world * glm::vec4(0.5f * (lo + hi), 1.0f)), 0.5f * glm::distance(lo, hi) * most);
+                    }
                     // (and its colour and glow: changed in place, the voxels kept sending the old light)
                     const uint64_t h = mix(mix(place, &m.Albedo[0], 3), &m.Glow[0], 3);
                     m.Id = h;

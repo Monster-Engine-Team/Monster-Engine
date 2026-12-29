@@ -367,6 +367,7 @@ class VoxelLighting {
     glm::vec3           lowest_[kMaxLevels]{};  // each level's lowest corner
     bool                filled_[kMaxLevels]{};
     bool                again_[kMaxLevels]{};  // what stands in it is not what it was filled with
+    bool                knownStale_[kMaxLevels]{};  // ... and stale_ says where: the rest keeps its light
     int                 nextLight_ = 0, fills_ = 0;
     uint32_t            bounceTex_ = 0, jobBuf_ = 0, lightJobBuf_ = 0, sky_ = 0, bounceTurn_ = 0;
     uint32_t            sunGlassColour_ = 0, sunGlassDepth_ = 0;
