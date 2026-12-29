@@ -25,6 +25,7 @@
 #include <glm.hpp>
 
 #include "engine/renderer/GpuMarks.h"
+#include "engine/renderer/gi/MirrorRays.h"
 #include "engine/renderer/gi/ReferenceViews.h"
 #include "engine/renderer/gi/StageViews.h"
 
@@ -293,6 +294,7 @@ class ScreenProbeGather {
     std::unique_ptr<gi::WorldCascades> world_;
     const gi::VoxelLighting*           worldVoxels_ = nullptr;  // this frame's, while the probes ask what stands between them
     float                              worldScale_ = 1.0f;
+    gi::MirrorRays                     mirrors_;  // for the probes on the screen (those in the world: worldMirror_)
     std::shared_ptr<ComputeShader>     worldRays_, worldStarts_, worldPixels_, worldNear_, worldOn_, worldMirror_;
     bool                               worldKnown_ = false;  // the grid holds a frame's light
     int  nearCur_ = 0;

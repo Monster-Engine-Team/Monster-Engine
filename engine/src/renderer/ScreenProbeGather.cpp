@@ -2731,6 +2731,10 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     temporal_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     if (Marks) Marks->Mark("probes: temporal");
     glMemoryBarrier(wrote | GL_BUFFER_UPDATE_BARRIER_BIT);
+    if (config_.WorldMirror && !world && config_.Voxels && voxels) {
+        mirrors_.Trace({width, height, in.Depth, in.Normal, in.Moved, in.Sky, in.SkyMips, in.SkyScale, config_.MaxDistance, in.View, in.Projection}, *voxels, spec_[cur_]);
+        if (Marks) Marks->Mark("probes: mirrors");
+    }
     if (config_.Reference && reference_ && voxels && voxels->Ready()) DrawReference(in, *voxels);
     // The voxel views (2, 3, 6) and, with the counts on, how many surfaces have a voxel.
     const int  view       = config_.DebugView == kViewGrid ? 2 : config_.DebugView;

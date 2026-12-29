@@ -72,7 +72,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_WORLD_LIFE` | 60 | frames a probe out of sight is remembered |
 | `SE_GI_WORLD_BOUNCE` | on | `0`: no second grid where the rays land; the voxels keep their own light of the further bounces |
 | `SE_GI_WORLD_SECOND` | 2 | how many times a cell is doubled in that second grid |
-| `SE_GI_WORLD_MIRROR` | on | `0`: no ray a pixel for what smooth surfaces mirror; they show the whole sky |
+| `SE_GI_WORLD_MIRROR` | on | `0`: no ray a pixel for what smooth surfaces mirror; they show the whole sky (the probes on the screen: `gi::MirrorRays`) |
 | `SE_CLOUD_SKY` | on | `0`: the sky's light is that of the clear air, and a cloud's shade keeps some of the sun's light (`CloudySky.h`) |
 | `SE_GI_SHAPES` | on | `0`: the rays of the voxels' bounce and of the grid meet what stands still as the voxels have it, not its exact shapes (`SceneRenderer::SetStaticOccluders`) |
 | `SE_GI_DIRECT_SHARE` | 32 | the sun's and lamps' shadow rays of a voxel block are sent again in one of this many of its turns (and where something changed); `1`: every turn |
