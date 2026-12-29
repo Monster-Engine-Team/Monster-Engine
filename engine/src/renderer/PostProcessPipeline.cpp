@@ -2,9 +2,13 @@
 #include "engine/renderer/GpuMarks.h"
 #include "engine/renderer/StageDump.h"
 
+#include <algorithm>
 #include <string>
 #include "engine/renderer/BloomPass.h"
 #include "engine/renderer/ColorGradingPass.h"
+#include "engine/renderer/FXAAPass.h"
+#include "engine/renderer/LensFlare.h"
+#include "engine/renderer/ScreenBlurPass.h"
 #include "engine/renderer/TonemappingPass.h"
 #include "engine/Log.h"
 
@@ -47,6 +51,7 @@ void PostProcessPipeline::Shutdown() {
         pass->Shutdown();
     }
     passes_.clear();
+    lensFlare_.reset();
 
     DestroyFramebuffers();
 
@@ -104,6 +109,7 @@ void PostProcessPipeline::Execute(GLuint sceneTexture, GLuint sceneDepth, GLuint
             auto*       grade = GetPass<ColorGradingPass>();
             const float g     = grade && grade->IsEnabled() ? grade->Exposure() : 1.0f;
             bloom->SetFlareExposure(a.scale * g, a.adapted, a.key, a.minExposure, a.maxExposure);
+            flareExposure_ = a, flareExposure_.scale *= g;
         }
 
     int processedPasses = 0;
@@ -124,7 +130,13 @@ void PostProcessPipeline::Execute(GLuint sceneTexture, GLuint sceneDepth, GLuint
             glViewport(0, 0, width_, height_);
         }
         
-        pass->Execute(currentInput, outputFBO);
+        auto* bloom = LensFlare::Wanted() ? dynamic_cast<BloomPass*>(pass.get()) : nullptr;
+        if (bloom) {
+            const bool toTarget = isLastPass && targetWidth > 0 && targetHeight > 0;
+            ExecuteBloomWithLens(*bloom, currentInput, outputFBO, toTarget ? glm::ivec2(targetWidth, targetHeight) : glm::ivec2(width_, height_));
+        } else {
+            pass->Execute(currentInput, outputFBO);
+        }
         if (Marks) Marks->Mark(pass->GetName());
         if (!isLastPass && StageDump::Active() && pass->GetName() == std::string("Clouds")) StageDump::Write("clouds", pingPongTextures_[pingPongIndex], GL_TEXTURE_2D, 0, 3);
 
@@ -134,6 +146,45 @@ void PostProcessPipeline::Execute(GLuint sceneTexture, GLuint sceneDepth, GLuint
             pingPongIndex = 1 - pingPongIndex;
         }
     }
+}
+
+void PostProcessPipeline::ExecuteBloomWithLens(BloomPass& bloom, GLuint picture, GLuint target, glm::ivec2 targetSize) {
+    auto&      settings = bloom.GetFlares();
+    const bool on       = settings.on;
+    settings.on         = false;
+    bloom.Execute(picture, target);
+    settings.on = on;
+    if (!on) return;
+    if (!lensFlare_) lensFlare_ = std::make_shared<LensFlare>();
+    LensFlare::Inputs in;
+    in.sun     = flareSun_;
+    in.picture = picture, in.size = {width_, height_};
+    in.target = target, in.targetSize = targetSize;
+    in.exposure = {flareExposure_.scale, flareExposure_.adapted, flareExposure_.key, flareExposure_.minExposure, flareExposure_.maxExposure};
+    in.blades   = std::max(0, bloom.GetFlareAperture());
+    in.iris = settings.size, in.intensity = settings.intensity, in.threshold = settings.threshold;
+    lensFlare_->Execute(in);
+}
+
+void PostProcessPipeline::ExecutePlain(GLuint sceneTexture, GLuint targetFBO, uint32_t targetWidth, uint32_t targetHeight) {
+    auto* tone = GetPass<TonemappingPass>();
+    if (!tone) return;
+    std::vector<bool> enabled;
+    for (const auto& pass : passes_) {
+        enabled.push_back(pass->IsEnabled());
+        const bool kept = dynamic_cast<FXAAPass*>(pass.get()) || dynamic_cast<ScreenBlurPass*>(pass.get());
+        pass->SetEnabled(pass.get() == tone || (kept && pass->IsEnabled()));
+    }
+    const TonemapOperator curve = tone->GetOperator();
+    const bool            srgb  = tone->IsOutputSrgb();
+    tone->SetOperator(TonemapOperator::PbrNeutral);
+    tone->SetOutputSrgb(true);
+    tone->SetFixedExposure(1.0f);
+    Execute(sceneTexture, 0, targetFBO, targetWidth, targetHeight);
+    tone->SetOperator(curve);
+    tone->SetOutputSrgb(srgb);
+    tone->SetFixedExposure(0.0f);
+    for (size_t i = 0; i < passes_.size(); ++i) passes_[i]->SetEnabled(enabled[i]);
 }
 
 void PostProcessPipeline::RenderUI() {

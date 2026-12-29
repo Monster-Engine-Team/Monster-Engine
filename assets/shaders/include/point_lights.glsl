@@ -1,5 +1,6 @@
 #ifndef POINT_LIGHTS_GLSL
 #define POINT_LIGHTS_GLSL
+#include "fragment_place.glsl"
 // =============================================================================
 // Point and spot lights without shadows (SceneRenderer::SetPointLights).
 // =============================================================================
@@ -163,14 +164,19 @@ float spotCone(int i, vec3 fromLight) {
     return s;
 }
 
+// Below this much light (pre-exposed, 1 about white on a white wall) no ray is followed to a lamp: its
+// shadow's edge is then as fine as its map, not as the shapes. (In Meridian's hall the rays of such lamps
+// took 2.8 of the scene's 6.0 ms.)
+const float kFaintLamp = 0.08;
+
 // Inverse-square falloff, windowed to reach zero at the range (Karis 2013), so a
 // light ends without a visible edge and lights beyond their range cost nothing.
 vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, vec3 normal) {
     vec3 sum = vec3(0.0);
-    vec3 face = normalize(cross(dFdx(worldPos), dFdy(worldPos)));  // the triangle's own, not the normal map's
+    vec3 face = SE_FACE(worldPos);  // the triangle's own, not the normal map's
     int  count = uPointLightCount, first = -1;
     if (uClusterInfo.x > 0.5) {
-        float ahead = 1.0 / gl_FragCoord.w;  // m in front of the eye
+        float ahead = SE_AHEAD;  // m in front of the eye
         ivec3 cell  = ivec3(clamp(gl_FragCoord.xy / uClusterScreen * vec2(16.0, 9.0), vec2(0.0), vec2(15.0, 8.0)),
                             clamp(log(max(ahead, 1e-3) / uClusterInfo.y) * uClusterInfo.z * 16.0, 0.0, 15.0));
         int   at    = 2 * (cell.x + 16 * (cell.y + 9 * cell.z));
@@ -217,6 +223,16 @@ vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, 
         // In plain view of a lamp with no map: lit by four readings, with no ray.
         if (!sure && uPointLightExtra[i].y < -0.5 && lampReachLit(uLampReach, -uPointLightExtra[i].y - 1.0, -toLight, face)) sure = true;
 #endif
+        // A lamp that gives the point next to nothing: its map's reading is enough.
+        if (!sure && light.attenuation * uPointLightColor[i].w * light.NoL < kFaintLamp) {
+            float map  = uPointLightExtra[i].x + uPointLightExtra[i].y;
+            float seen = map > 0.5 && shadowFade(map) > 0.999 ? 1.0 : -1.0;  // (one that fades leaves what stands still to the ray)
+#ifndef SE_FEW_TEXTURES
+            if (uPointLightExtra[i].y < -0.5) seen = lampReachSoft(uLampReach, -uPointLightExtra[i].y - 1.0, -toLight, face);
+#endif
+            if (seen >= 0.0) visible *= seen, sure = true;
+        }
+        if (visible <= 0.0) continue;
         if (!sure && occludedStatic(worldPos + normal * 0.004, uPointLightPosRange[i].xyz - l * 0.05)) continue;
         if (visible <= 0.0) continue;
         // And past what touches the surface there (a foot, a cup: contact_shadow.glsl), where the

@@ -1,0 +1,36 @@
+// The truth of gi::AirLightCheck: the integral itself by brute force, a group of rays of each place's many. For
+// something facing each way along each axis the irradiance over pi, what the air there sends to the eye, and last the
+// light's mean, that of light times direction (x, y, z), and that of light times the second band (xx, yy, xy, xz, yz,
+// a third off the squares).
+layout(local_size_x = 64) in;
+layout(std430, binding = 13) buffer Places { vec4 places[]; };
+layout(std430, binding = 14) buffer Sums { vec4 sums[]; };  // kColours a group
+#include "air_directions.glsl"
+#include "air_ray.glsl"
+
+uniform int   uBatches;
+uniform float uForward;
+uniform vec3  uEye;
+
+const int kColours = 16;
+shared vec3 sLight[64];
+shared vec3 sWay[64];
+
+float secondBand(vec3 d, int i) { return i < 2 ? d[i] * d[i] - 1.0 / 3.0 : i == 2 ? d.x * d.y : i == 3 ? d.x * d.z : d.y * d.z; }
+
+void main() {
+    int place = int(gl_WorkGroupID.x), batch = int(gl_WorkGroupID.y), i = int(gl_LocalInvocationIndex);
+    vec3 p = places[place].xyz, d = airTurned(airTurn(place, 0), airSpiral(batch + i * uBatches, 64 * uBatches));
+    sWay[i] = d, sLight[i] = airAlong(p, d, 0.0);
+    barrier();
+    if (i >= kColours) return;
+    vec3 sum = vec3(0.0), way = normalize(p - uEye);
+    vec3 n   = i < 6 ? vec3(i / 2 == 0, i / 2 == 1, i / 2 == 2) * (i % 2 == 0 ? 1.0 : -1.0) : way;
+    for (int k = 0; k < 64; ++k) {
+        float c = dot(sWay[k], n), hg = 1.0 + uForward * uForward - 2.0 * uForward * c;
+        float weight = i < 6 ? 4.0 * max(c, 0.0) : (1.0 - uForward * uForward) / (hg * sqrt(hg));
+        if (i >= 7) weight = i == 7 ? 1.0 : i < 11 ? sWay[k][i - 8] : secondBand(sWay[k], i - 11);
+        sum += sLight[k] * weight;
+    }
+    sums[(place * uBatches + batch) * kColours + i] = vec4(sum / 64.0, 1.0);
+}

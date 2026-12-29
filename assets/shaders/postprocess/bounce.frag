@@ -6,7 +6,7 @@
 // resolution: from each point a few rays through the picture's own depth, a
 // couple of metres at most; where one meets such a surface, the light that
 // surface sent out in the last frame comes back along it. What is baked is not
-// taken again (its bounce is in the lightmap and the probes already: the
+// taken again (its bounce is in the baked map and the probes already: the
 // G-buffer's albedo says in its alpha which is which).
 // The result is grainy, a few rays to the point: bounce_blur.frag smooths it.
 // =============================================================================

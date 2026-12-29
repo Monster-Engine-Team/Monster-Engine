@@ -82,7 +82,7 @@ class Rope {
 
    private:
     void Reset();
-    void Collide(glm::vec3& p, glm::vec3& prev, const std::vector<RopeCapsule>& colliders, bool friction);
+    void Collide(glm::vec3& p, glm::vec3& prev, const RopeCapsule& c, bool friction);
 
     struct HookAt {
         glm::vec3 at;

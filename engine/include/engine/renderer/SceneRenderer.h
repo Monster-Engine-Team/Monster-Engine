@@ -35,12 +35,18 @@
 namespace se {
 namespace gi {
 class FogGiVolume;
+class AirLight;
+class AirLightCheck;
+
+class ScreenLight;
 }
 
 // Forward declaration
 struct TextureMaterial;
+class RoughGlass;
 class ClusterRenderer;
 class AutoClusters;
+class SkinnedMesh;
 
 struct RenderStats {
     uint32_t DrawCalls        = 0;
@@ -138,13 +144,17 @@ class SceneRenderer {
                          const Vector3& emissiveColor = Vector3(0.0f), float emissiveFactor = 0.0f);
 
     // Submit skinned model for shadow casting only (uses raw VAO since SkinnedMesh doesn't use VertexArray)
-    void SubmitSkinnedForShadow(
-        uint32_t vaoId,
-        uint32_t indexCount,
-        const Matrix4& transform,
-        const std::vector<Matrix4>& boneMatrices,
-        bool hasBones,
-        int command = -1);
+    struct SkinnedSubmission {
+        const SkinnedMesh*          mesh       = nullptr;
+        float                       unit       = 1.0f;  // m: one unit of its bind pose
+        uint32_t                    vaoId      = 0;
+        uint32_t                    indexCount = 0;
+        Matrix4                     transform{1.0f};
+        const std::vector<Matrix4>* bones    = nullptr;  // never null once submitted; read until the frame ends
+        bool                        hasBones = false;
+        int                         command  = -1;  // AddFigure's
+    };
+    void SubmitSkinnedForShadow(const SkinnedSubmission& submission);
     // A character's mesh this frame, before it is drawn: a draw for each of its levels of detail
     // (`counts`: their indices), the first one's number returned. DrawFigure draws one (number + level),
     // or nothing where the character stands behind what the G-buffer holds (SE_FIGURE_OCCLUSION=0: always).
@@ -244,7 +254,9 @@ class SceneRenderer {
     // tell a lamp that turned from one that did not.
     static float LampTurn(const Vector3& a, const Vector3& b);
     // The same sorting for any spheres (xyz: the middle, w: the radius): the decals use it.
-    static bool ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data);
+    // With `cones` (one a sphere, from its middle: xyz the unit way it points, w the cosine of its half
+    // angle, -1 for all round), a cell that the cone does not reach goes without it.
+    static bool ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data, const std::vector<Vector4>* cones = nullptr);
     // The shadow maps, the picture's depth and the rest that what is drawn in colour reads: done by
     // EndScene, or here, earlier, by whoever draws something of its own before EndScene (after
     // everything that casts a shadow has been submitted).
@@ -279,8 +291,13 @@ class SceneRenderer {
         Vector4   Color{0.02f, 0.02f, 0.02f, 1.0f};
         int       Kind      = 0;  // 0 a bullet's hole, 1 a stain, 2 a tyre's skid, 3 blood, 4 soot
         float     Roughness = 0.9f;
+        int       Picture   = -1;  // which of the loaded pictures gives its shape, colour and relief (Color's a: how much of it at most); -1, or none loaded: drawn from noise, by its kind
     };
     static constexpr int kMaxDecals = 1024;
+    // The pictures marks are drawn with: two sheets of `columns` x `rows` square pictures, counted
+    // as one reads. `colour`: sRGB, its alpha how much of the surface the mark covers. `normal`: x
+    // to the picture's right, y up. false: a sheet could not be read, or is not made of squares.
+    bool LoadDecalPictures(const std::string& colour, const std::string& normal, int columns, int rows);
     // Particles: smoke, fire, sparks, chips, drops, glass, a muzzle's flash (effects/particle.frag
     // draws each kind from noise and lights it as the scene is lit). Drawn after the glass,
     // blended, the farthest first; soft where they meet what is behind them. Given each frame.
@@ -336,6 +353,8 @@ class SceneRenderer {
         glm::quat Rotation{1.0f, 0.0f, 0.0f, 0.0f};
         int       Kind = 0;                       // 0 a box, 1 a ball, 2 a cylinder along its own y
         Vector3   Color{0.0f};                    // the share of each colour it sends back (linear; for LocalGiPass's feedback; 0: none)
+        Vector3   Glow{0.0f};                     // the light it sends of its own (linear): it is there for the indirect light alone, no lamp's shadow
+        bool      ColorDrawn = false;             // Color is what is drawn of it all over (no picture on it): the indirect light goes by it
     };
     void SetStaticOccluders(const std::vector<Occluder>& shapes);
     // The bounce of light that moves (LocalGiPass.h): what such light falls on this frame, as
@@ -410,12 +429,6 @@ class SceneRenderer {
         // (scene_light.glsl). Empty: Red, Green, Blue are all the light there, sky and all.
         std::vector<float> Sky;
         Vector4            SkyOpen{0.0f};
-        // Finer probes in some cells (BrickSide > 1): a brick of BrickSide^3 probes, corner to
-        // corner of the cell, x fastest. Cells: for each cell ((CountX - 1) * (CountY - 1) *
-        // (CountZ - 1), x fastest) the brick it holds, -1 none. The bricks' probes come after the
-        // grid's in Red, Green, Blue, Sky and the reach picture.
-        int                  BrickSide = 0;
-        std::vector<int32_t> Cells;
     };
     void SetLightProbes(const LightProbeVolume& volume);
     void ClearLightProbes();
@@ -435,14 +448,15 @@ class SceneRenderer {
     // The light the ground in the open sends back up: what falls on it (sun and sky), times its
     // colour. Added, where no baked light covers a point, to what faces the ground (scene_light.glsl).
     void SetGroundBounce(const Vector3& light) { groundBounce_ = light; }
-    // The baked light (lightmap, probes) times `scale` (on), or as baked (off): light baked under
+    // The baked light (surfaces, probes) times `scale` (on), or as baked (off): light baked under
     // one sun, as the day turns past it.
     void SetBakedLightScale(const Vector3& scale, bool on) { bakedScale_ = on ? Vector4(scale, 1.0f) : Vector4(0.0f); }
     // Stars over a sky the game makes (IBLData::SkyOpen above 0): a star's peak light (0: none).
     void SetStars(float light) { stars_ = light; }
     // A lens in focus `focus` m away, sharp `range` m either side, the rest a blur up to
     // `maxBlur` of the picture's height wide (0: none; a portrait lens 0.012). For filmed scenes.
-    void SetDepthOfField(float focus, float range, float maxBlur) { dofFocus_ = focus, dofRange_ = range, dofMaxBlur_ = maxBlur; }
+    // nearShare: how much of that blur what is nearer than the focus gets (a player's own body, kept clear in play).
+    void SetDepthOfField(float focus, float range, float maxBlur, float nearShare = 1.0f) { dofFocus_ = focus, dofRange_ = range, dofMaxBlur_ = maxBlur, dofNearShare_ = nearShare; }
     // What is behind glass bent by it (the distortion passes); off: seen straight through.
     void SetGlassRefraction(bool on) { glassRefraction_ = on; }
     // The sun's light through glass coloured and dimmed by it; off: the glass casts nothing.
@@ -460,8 +474,6 @@ class SceneRenderer {
     void SetMotionBlur(float shutter, float keepCentre = 0.0f) { motionShutter_ = shutter, motionKeepCentre_ = keepCentre; }
     bool GetScreenReflections() const { return screenReflections_; }
 
-    // A texture of baked light for TextureMaterial::Lightmap: width * height RGB floats (irradiance).
-    static uint32_t CreateLightmapTexture(const float* rgb, int width, int height);
     // A texture the caller rewrites as often as it likes (TextureMaterial::ShadingMap): width *
     // height RGBA floats, kept as half floats, read linear and clamped at its edges.
     static uint32_t CreateShadingMap(int width, int height);
@@ -587,7 +599,9 @@ class SceneRenderer {
     SSGIPass* GetSSGIPass() { return ssgiPass_.get(); }
     // The diffuse GI of screen probes traced on the screen and through lit voxels (Lumen's Screen
     // Probe Gather: ScreenProbeGather.h, gi/VoxelLighting.h). When on it takes the place of the
-    // sky's diffuse light and the fills (its rays that meet nothing see the sky), and of SSGI.
+    // sky's diffuse light and the fills (its rays that meet nothing see the sky), and of SSGI. On unless
+    // turned off: the engine's own GI, its probes sharing their rays as split radiance cascades
+    // (gi/SplitCascades.h; ScreenProbeConfig::Split).
     void SetScreenProbeGi(bool on) { screenProbeGi_ = on; }
     bool IsScreenProbeGi() const { return screenProbeGi_; }
     // The screen probes' light on every surface times this (1: as gathered). Above 1 their rays leave
@@ -603,6 +617,17 @@ class SceneRenderer {
         return *screenProbes_;
     }
     gi::VoxelLighting*  GetVoxelLighting() { return voxelLighting_.get(); }
+    // The screen probes' GI as it is in a game just begun: the voxels made anew round the eye at the next frame,
+    // no history. (Moved with the eye instead, a level stays where it was filled until the eye has gone
+    // some voxels: what a place reads then depends, by some 3 %, on where the eye came from.)
+    void ResetGi();
+    // The frame just drawn, once more in each of these views of the screen probes (ScreenProbeConfig::
+    // DebugView's numbers): `shown` gets each finished picture as it would have been with that view on (RGB
+    // rows from the bottom, w x h). Called between two frames, the frame's textures still as it left them;
+    // nothing of it reaches the next one. With StageDump active each view's light goes there too, linear and
+    // pre-exposed (view_NN), and view 16's number (spread). Views 13, 16 and 17 need KeepTraced set
+    // before the frame. Not steadied with TAA on. Reads the GPU back: for captures. False: nothing to draw.
+    bool DrawProbeViews(const std::vector<int>& views, const std::function<void(int view, std::vector<uint8_t> pixels, int w, int h)>& shown);
     // The screen probes' light steadied from frame to frame before it is used (TemporalResolve.h):
     // what hides the noise they leave where they cut their history short.
     void SetTemporalResolve(bool on) { temporalResolveOn_ = on; }
@@ -622,6 +647,10 @@ class SceneRenderer {
     // next frame (0: as they are by default, or by SE_GI_VOXEL and SE_GI_VOXEL_RES).
     void  SetGiVoxels(float finest, int resolution) { giVoxelSize_ = finest, giVoxelRes_ = resolution; }
     float GiVoxelSize() const { return giVoxelSize_; }
+    // The finest size the scene asks for (m, 0: the default), under SE_GI_VOXEL and SetGiVoxels: 0.125 for rooms, whose windows and
+    // doors it has to tell apart; 0.25 for open country, where it reaches twice as far.
+    void  SetSceneGiVoxel(float finest) { giVoxelScene_ = finest; }
+    float SceneGiVoxel() const { return giVoxelScene_; }
     int   GiVoxelRes() const { return giVoxelRes_; }
     
     // Screen size management (needed for GBuffer and RC)
@@ -702,6 +731,14 @@ class SceneRenderer {
     void SetDebugMode(int mode) { debugMode_ = mode; }
     int GetDebugMode() const { return debugMode_; }
 
+    // The picture without light, for runs that are not about how it looks: every surface in its own
+    // colour (unlit.glsl) under a flat sky. No shadow map, G-buffer, GI, occlusion, air, clouds,
+    // history or lens is drawn. Taken at the next BeginFrame.
+    void SetUnlit(bool on) { unlitAsked_ = on; }
+    bool IsUnlit() const { return unlit_; }
+    // The shader to draw with: its SE_UNLIT variant while the picture is unlit, else itself.
+    std::shared_ptr<Shader> UnlitOr(const std::shared_ptr<Shader>& shader) const;
+
    private:
     struct Submission {
         std::shared_ptr<VertexArray> vertex_array;
@@ -741,8 +778,9 @@ class SceneRenderer {
     void DrawShadowClusters(int view, const Matrix4& lightSpace);
     std::shared_ptr<Shader> ClusterVariant(const Shader& shader) const;
 
-    bool TrackMover(VertexArray& mesh, const glm::mat4& world);
+    bool TrackMover(VertexArray& mesh, const glm::mat4& world, const TextureMaterial* look, const glm::vec3& glow);
     std::vector<gi::VoxelLighting::Mover>       moversNow_;     // this frame's
+    std::vector<glm::mat4>                       moverYields_;   // boxes at rest that go back to the voxels, others needing their place
     std::vector<std::pair<glm::vec3, glm::vec3>> moverRefresh_;  // boxes of the voxels to fill again
     uint64_t                                    placeFrame_ = 1;
     std::vector<glm::vec3>                      panelsMoved_;  // doors that moved this frame, for the screen probes
@@ -799,12 +837,6 @@ class SceneRenderer {
     Vector3  probeMin_{0.0f}, probeInvSpan_{0.0f}, probeCount_{1.0f};
     float    probeNormalOffset_ = 0.3f, probeSkyRef_ = 0.0f;
     uint32_t probeReachTexture_ = 0;   // unit 24
-    // The finer bricks of some cells: their probes in one 3D texture (unit 16), bricks side by
-    // side, the blocks one after the other along z as in probeTexture_; which brick each cell
-    // holds (unit 17, -1 none). probeBrickInfo_: x the brick's side in probes (0: no bricks), yzw
-    // bricks along x, y, z of the atlas.
-    uint32_t probeBrickTexture_ = 0, probeCellTexture_ = 0;
-    Vector4  probeBrickInfo_{0.0f};
     // The last frame's picture before the lens (unit 26), and how the world was seen then.
     bool     screenReflections_ = true, historyValid_ = false;
     float    contactShadow_ = 0.0f, bounceReach_ = 0.0f;
@@ -814,13 +846,15 @@ class SceneRenderer {
     void     BuildLightClusters();
     void     BuildDecalBuffers();  // the marks and their cells, once a frame
     uint32_t decalBuffer_ = 0, decalCellBuffer_ = 0;
+    uint32_t decalPictures_ = 0;  // a texture array, two layers a picture (unit 45)
+    int      decalPictureCount_ = 0;
     bool     decalCells_ = false;
     bool     lightClusters_ = true, clusterReady_ = false, reflectionBlur_ = true;
     bool     lightPassesDone_ = false;
     int      clusterFrom_ = 24;
     uint32_t clusterBuffer_ = 0;
     Vector4  clusterInfo_{0.0f};
-    float    dofFocus_ = 4.0f, dofRange_ = 1.0f, dofMaxBlur_ = 0.0f, motionShutter_ = 0.0f, motionKeepCentre_ = 0.0f;
+    float    dofFocus_ = 4.0f, dofRange_ = 1.0f, dofMaxBlur_ = 0.0f, dofNearShare_ = 1.0f, motionShutter_ = 0.0f, motionKeepCentre_ = 0.0f;
     UnderwaterSettings underwater_;
     Matrix4  lensPrevViewProj_{1.0f};
     bool     lensPrevValid_ = false;
@@ -828,9 +862,13 @@ class SceneRenderer {
     bool     bounceReady_ = false;
     bool     ssgiReady_   = false;  // SSGI traced this frame (it needs last frame's picture)
     float    screenProbeIntensity_ = 1.0f;
-    bool     screenProbeGi_ = false, screenProbeReady_ = false, screenProbeGlow_ = true;
+    bool     screenProbeGi_ = true, screenProbeReady_ = false, screenProbeGlow_ = true;
     float    historyPreExposure_ = 1.0f;  // the pre-exposure the history picture was drawn at
     std::unique_ptr<ScreenProbeGather>  screenProbes_;
+    std::unique_ptr<gi::ScreenLight>    screenLight_;  // SE_SCREEN_LIGHT=1: in place of the probes' two textures
+    bool RunScreenLight(const ScreenProbeGather::Inputs& from);
+    // The post passes over hdrColorTexture_ into a framebuffer, set for a view of the probes (0: the picture).
+    void RunPost(int giView, uint32_t framebuffer, int width, int height);
     std::unique_ptr<gi::VoxelLighting>  voxelLighting_;
     // The lamps as the GI last saw them, in the order given (the same lamp at the same place in the
     // list: else it moved), and the voxel levels lit since a lamp was last switched on or off.
@@ -841,8 +879,15 @@ class SceneRenderer {
     std::vector<LampPose> lampPoses_;
     int                   voxelLitSinceSwitch_ = 0;
     std::unique_ptr<gi::FogGiVolume>    fogGi_;
+    // The same by gi::AirLight, with SE_AIR_LIGHT=1; both, held to the truth, with SE_AIR_CHECK.
+    std::unique_ptr<gi::AirLight>       airLight_;
+    std::unique_ptr<gi::AirLightCheck>  airCheck_;
+    bool                                airLightReady_ = false;
+    void                                BeginAirLight(bool on, uint32_t sky, const glm::vec3& skyMipsScaleHistory);
+    void                                FinishAirLight(bool on);
+    void                                BindAirLight(const Shader& shader) const;
     bool                                fogGiOn_ = true, fogGiReady_ = false;
-    std::unique_ptr<class TemporalResolve> temporalResolve_, temporalResolveSpec_, taaResolve_, viewResolve_;
+    std::unique_ptr<class TemporalResolve> temporalResolve_, taaResolve_, viewResolve_;
     bool                                taaOn_    = false;
     uint32_t                            taaFrame_ = 0;
     Matrix4                             taaPlainProjection_{1.0f};  // this frame's projection without the jitter
@@ -851,6 +896,7 @@ class SceneRenderer {
     uint32_t                            probeGiSpecTexture_ = 0; // ... and as their light along the mirrored way
     uint32_t                            lightProfiles_ = 0;      // SetLightProfile: a 2D array texture, one layer each
     float                               giVoxelSize_ = 0.0f;  // 0: the default
+    float                               giVoxelScene_ = 0.0f;  // the scene's own (SetSceneGiVoxel)
     int                                 giVoxelRes_  = 0;
     std::unique_ptr<class BouncePass> bouncePass_;
     // Which way each still lamp is shut in (LampReach.h); off: SE_LAMP_REACH=0.
@@ -876,6 +922,7 @@ class SceneRenderer {
     // What stands still, for the lamps' traced shadows: a tree of boxes (SSBO binding 4) over the
     // shapes (binding 5).
     uint32_t occluderNodes_ = 0, occluderShapes_ = 0, occluderStamp_ = 0;
+    std::vector<gi::VoxelLighting::Glowing> occluderGlows_;  // those that glow
     std::unique_ptr<LocalGiPass> localGi_;
     std::unique_ptr<ClusterRenderer> clusters_;
     std::unique_ptr<AutoClusters>    autoClusters_;
@@ -914,6 +961,13 @@ class SceneRenderer {
     bool PassesSun(const Submission& s) const;
     void        DrawSubmission(const Submission& submission);
     void        RenderGlassPass();
+    // SceneRendererGlass.cpp: the glass, with what is seen through it by RoughGlass where SE_GLASS=1.
+    void                        RenderGlass();
+    void                        RenderSeenThroughGlass();
+    void                        DrawGlassFacts(bool solidsOnly);
+    static bool                 Spreads(const Submission& s);
+    glm::ivec4                  PixelsOf(const Submission& s, glm::ivec2 size) const;
+    std::shared_ptr<RoughGlass> roughGlass_;
     std::vector<const Submission*> glassQueue_;
     // Open water (TextureMaterial::Shading water): drawn with the glass, then laid into the
     // G-buffer's depth so that the air, the occlusion and the lens see its surface, not the floor.
@@ -924,6 +978,16 @@ class SceneRenderer {
     static bool IsCutout(const Submission& s);
     // An impostor's card (TextureMaterial::kShadingImpostor): placed by the vertex shader.
     static bool IsImpostor(const Submission& s);
+    // Surfaces lit once a pixel (KeptSurfaces.cpp): a wood's triangles are smaller than a pixel, and shading each
+    // of them lit most pixels several times over. The G-buffer keeps such a surface whole (packed_surface.glsl), and one
+    // triangle over the screen lights them all, with the same model.frag. SE_KEEP_SURFACES=0: off.
+    bool CanKeepSurfaces() const;
+    bool KeepsSurface(const Submission& s) const;       // a batch's copies of a plain material
+    void DrawKeptSurfaces(const Frustum* view);         // into the G-buffer; view: what is off it is left out
+    void LightKeptSurfaces(const Submission& any);      // in the scene pass, its depth taken from the G-buffer
+    void DrawKeptLight(const Shader& shader);
+    static void BindSurfaceMaps(const Shader& shader, const TextureMaterial& look);  // surface_maps.glsl's maps
+    bool        keepSurfaces_ = false, lightingKept_ = false;
     // Whether a submission is laid into the depth before the scene pass shades it (SetCutoutDepthPrepass):
     // cut out, seen, not glass, not moved by the wind (foliage: left to the scene pass, as before
     // the G-buffer's shader swayed it too).
@@ -974,6 +1038,7 @@ class SceneRenderer {
     uint32_t                  particleVao_ = 0, particleVbo_ = 0;
     size_t                    particleCapacity_ = 0;
     void                      RenderParticlePass();
+    bool                      ParticlesTakeLight() const;
     int      glassBehindW_ = 0, glassBehindH_ = 0, glassBehindFormat_ = 0;
     bool     glassBehindOn_ = false;
     int      glassPass_     = 0;  // what a pane's draw writes (model.frag uGlassPass): 1 its let-through, 2 its own light, 3 its offsets
@@ -1061,14 +1126,8 @@ class SceneRenderer {
     bool SkinnedInView(const Matrix4& world) const;
 
    private:
-    struct SkinnedSubmission {
-        uint32_t                     vaoId = 0;
-        uint32_t                     indexCount = 0;
-        Matrix4                      transform{1.0f};
-        std::vector<Matrix4>         boneMatrices;
-        bool                         hasBones = false;
-        int                          command  = -1;  // AddFigure's
-    };
+    // The characters a lamp reaches, into one view of its map: `fov` radians wide, `size` texels.
+    void DrawLampFigures(const Matrix4& lightSpace, const Frustum& inView, const PointLightData& l, float fov, int size);
     std::vector<SkinnedSubmission> skinnedSubmissions_;
     std::vector<uint32_t>          figureCommands_;  // glDrawElementsIndirect's five numbers each
     std::vector<Vector4>           figureBoxes_;     // centre, half size, for each command
@@ -1157,6 +1216,10 @@ class SceneRenderer {
     uint32_t shadowTimerFrames_ = 0;
     bool visualizeCascades_ = false;
     int debugMode_ = 0;  // 0=off, 1=AO, 2=Normals, 3=Roughness, 4=Metallic
+    bool unlitAsked_ = false, unlit_ = false;  // SetUnlit; as this frame is drawn
+    bool Lit() const { return debugMode_ == 0 && !unlit_; }
+    void TakeUnlit();
+    void FinishUnlitFrame();
     bool RenderCSMPass();  // false: the cascades were not drawn this frame
     // The sun's cascades kept from frame to frame, as Unreal's r.Shadow.CSMCaching keeps them: each
     // cascade's map of what stays put (the level's meshes, the batches' copies) is kept in the
@@ -1213,6 +1276,7 @@ class SceneRenderer {
     // HDR Scene Framebuffer (for post-processing input)
     GLuint hdrFBO_ = 0;
     GLuint hdrColorTexture_ = 0;
+    int hdrWidth_ = 0, hdrHeight_ = 0;  // as it was made
     GLuint hdrDepthRBO_ = 0;
     void InitHDRFramebuffer();
     void DestroyHDRFramebuffer();

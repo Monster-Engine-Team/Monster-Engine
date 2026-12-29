@@ -4,10 +4,20 @@
 #include <string>
 #include <unordered_map>
 
+#include "engine/renderer/Texture.h"
+
 namespace se {
 
 class SkinnedModel;
 struct SkinnedModelData;
+
+// How a figure's pictures are kept: its normal maps, and all its others.
+struct SkinnedTextureUses {
+    TextureUse maps, normals;
+};
+
+// `asked`: what SE_TEXTURE_BC_SKINNED holds, null when unset. Compressed unless it says 0.
+SkinnedTextureUses SkinnedTextureUsesFor(const char* asked);
 
 // Manages loading and caching of skinned models
 class SkinnedModelManager {
@@ -30,9 +40,10 @@ public:
     // Clear all cached models
     static void ClearCache();
     
-private:
+    // A model from data already loaded (and changed: engine/animation/SkinFit.h), not cached.
     static std::shared_ptr<SkinnedModel> CreateFromData(std::shared_ptr<SkinnedModelData> data);
     
+private:
     static std::unordered_map<std::string, std::shared_ptr<SkinnedModel>> cache_;
     static bool initialized_;
 };

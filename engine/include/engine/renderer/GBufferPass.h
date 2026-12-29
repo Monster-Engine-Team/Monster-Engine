@@ -25,6 +25,9 @@ public:
     // Two 16-bit RGBA targets fewer to write and clear at every pixel.
     void SetLean(bool lean) { lean_ = lean; }
     bool IsLean() const { return lean_; }
+    // The surface target (packed_surface.glsl) drawn into as well, from here on (made at its first use).
+    // Only shaders that write it are drawn then: another would leave its pixels undefined.
+    void SetKeepSurface(bool keep);
     
     // Get textures for reading
     uint32_t GetPositionTexture() const { return positionTex_; }
@@ -34,6 +37,7 @@ public:
     uint32_t GetEmissiveTexture() const { return emissiveTex_; }
     // How far each pixel's surface went since the last frame (m, in the world; 0: it stood still).
     uint32_t GetMovedTexture() const { return movedTex_; }
+    uint32_t GetSurfaceTexture() const { return surfaceTex_; }  // 0: never kept
     
     int GetWidth() const { return width_; }
     int GetHeight() const { return height_; }
@@ -43,6 +47,7 @@ public:
 private:
     void CreateResources();
     void DestroyResources();
+    void SetDrawBuffers(bool surface);
     
     uint32_t fbo_ = 0;
     bool     lean_ = false;
@@ -51,6 +56,7 @@ private:
     uint32_t albedoTex_ = 0;      // RGBA: albedo + alpha
     uint32_t emissiveTex_ = 0;    // RGB: emissive color
     uint32_t movedTex_ = 0;       // RGB: how far the surface went since the last frame (world space)
+    uint32_t surfaceTex_ = 0;     // RGBA32UI: a surface kept whole
     uint32_t depthTex_ = 0;       // Depth buffer
     
     int width_ = 0;

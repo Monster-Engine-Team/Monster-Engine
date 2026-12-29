@@ -45,7 +45,10 @@ class RadianceCache {
     // probeNormal: the normals of the surfaces they lie on (0: they stand in the air).
     // voxels ready; sky a cube (0: none). Marks, keeps and traces the probes this frame needs.
     bool Update(uint32_t probePos, uint32_t probeNormal, int probesX, int probesY, const glm::vec3& eye, const VoxelLighting& voxels, uint32_t sky, float skyLod,
-                float skyScale, float preExposure);
+                float skyScale);
+    // The same in two halves: which probes this frame needs, and their rays (nothing waits for those here: vkgl::Overlap).
+    bool Choose(uint32_t probePos, uint32_t probeNormal, int probesX, int probesY, const glm::vec3& eye, const VoxelLighting& voxels);
+    void Trace(const VoxelLighting& voxels, uint32_t sky, float skyLod, float skyScale);
     void Shutdown();
     void Reset() { reset_ = true; }
 
@@ -65,8 +68,15 @@ class RadianceCache {
     GpuMarks* Marks = nullptr;  // (each pass's GPU time, when set)
     uint32_t ProbesKept() const { return kept_; }
     uint32_t ProbesTraced() const { return traced_; }
+    // For a view of the cache (ScreenProbeGather's 18 to 20): whether there is one to read, the frame of
+    // the last Update (a probe's state.y is the frame it was last traced at), and the frames a probe
+    // waits for its turn when nothing has changed.
+    bool     Live() const { return ready_ && atlas_ != 0 && capacity_ > 0; }
+    uint32_t Frame() const { return frame_; }
+    int      Round() const { return config_.TraceBudget > 0 && capacity_ > config_.TraceBudget ? capacity_ / config_.TraceBudget : 1; }
 
    private:
+    void BindAll(ComputeShader& s) const;
     bool Init();
     void Destroy();
 

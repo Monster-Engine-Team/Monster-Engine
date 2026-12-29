@@ -1,5 +1,7 @@
 // Vulkan device, window swapchain, frames in flight, per-frame ring memory, submission and present
 // for the GL-on-Vulkan backend.
+#include "engine/renderer/GpuMarks.h"
+#include "engine/perf/FrameLog.h"
 #include "engine/gfx/VkGl.h"
 
 #include <algorithm>
@@ -28,11 +30,16 @@ bool Requested() { return false; }
 void SetWindowHints() {}
 bool Install(GLFWwindow*) { return false; }
 bool Active() { return false; }
+void BeginOverlap() {}
+void EndOverlap() {}
 void Present() {}
 void PresentTexture(GLFWwindow*, unsigned) {}
 void ForgetWindow(GLFWwindow*) {}
 void SetSwapInterval(int) {}
 void Shutdown() {}
+void PassesBegin(uint32_t) {}
+void PassEnd(const char*) {}
+void LogMemory(bool) {}
 }  // namespace se::vkgl
 #else
 
@@ -43,6 +50,7 @@ void  DestroyAll();               // VkGlEntry.cpp: GL objects still alive at sh
 namespace {
 
 constexpr VkDeviceSize kRingChunk = 32ull << 20;
+constexpr int          kRingIdle  = 2;   // turns of a frame without use before a chunk is given back
 
 bool Check(VkResult r, const char* what) {
     if (r == VK_SUCCESS) return true;
@@ -265,9 +273,12 @@ bool CreateDevice() {
     on.shaderClipDistance                      = has.shaderClipDistance;
     on.shaderImageGatherExtended               = has.shaderImageGatherExtended;
     on.textureCompressionBC                    = has.textureCompressionBC;
+    g->blockTextures                           = has.textureCompressionBC == VK_TRUE;
     on.depthBiasClamp                          = has.depthBiasClamp;
     on.shaderInt64                             = has.shaderInt64;
     on.shaderFloat64                           = has.shaderFloat64;
+    on.pipelineStatisticsQuery                 = has.pipelineStatisticsQuery;
+    g->passStatistics                          = has.pipelineStatisticsQuery;
     VkPhysicalDeviceVulkan11Features e11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     e11.shaderDrawParameters = f11.shaderDrawParameters;
     VkPhysicalDeviceVulkan12Features e12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -460,6 +471,7 @@ void SwapchainParts(VkSwapchainKHR sc, std::vector<VkImage>& images, std::vector
 }
 
 bool CreateSwapchain() {
+    SE_FRAME_SCOPE("vk: make swapchain");
     vkDeviceWaitIdle(g->dev);
     VkSwapchainKHR sc     = VK_NULL_HANDLE;
     VkFormat       format = g->swapFormat;
@@ -549,13 +561,15 @@ VkCommandBuffer Cmd() {
     g->boundGraphics        = nullptr;
     g->boundCompute         = nullptr;
     g->boundVertexInputHash = 0;
+    TallyResume();
     g->pendingBarrier       = true;  // order against whatever the queue ran before
     return g->cmd;
 }
 
 void MarkWritten() { g->pendingBarrier = true; }
 
-void Barrier() {
+void Barrier(bool dispatch) {
+    if (g->overlapWritten && !dispatch) g->pendingBarrier = true;  // (a copy or a draw waits for them)
     if (!g->pendingBarrier) return;
     VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     mb.srcStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -565,8 +579,9 @@ void Barrier() {
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers    = &mb;
+    ++g_tally.barriers;
     vkCmdPipelineBarrier2(Cmd(), &di);
-    g->pendingBarrier = false;
+    g->pendingBarrier = g->overlapWritten = false;
 }
 
 namespace {
@@ -576,6 +591,7 @@ void Submit(VkFence fence, VkSemaphore wait, VkSemaphore signal) {
     VkSemaphoreSubmitInfo     si{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     VkSubmitInfo2             sub{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     if (g->cmd) {
+        TallyPause();
         vkEndCommandBuffer(g->cmd);
         cbi.commandBuffer          = g->cmd;
         sub.commandBufferInfoCount = 1;
@@ -636,6 +652,9 @@ Slice RingAlloc(VkDeviceSize size, VkDeviceSize align) {
         VmaAllocationInfo info{};
         if (!Check(vmaCreateBuffer(g->vma, &bi, &ac, &c.buf, &c.alloc, &info), "ring chunk")) return {};
         c.ptr = static_cast<uint8_t*>(info.pMappedData);
+        VkMemoryPropertyFlags where = 0;
+        vmaGetMemoryTypeProperties(g->vma, info.memoryType, &where);
+        MemoryTaken(c.alloc, 0, where & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ? "upload ring" : "upload ring (in system memory)");
         f.ring.push_back(c);
         f.ringCur = f.ring.size() - 1;
     }
@@ -728,9 +747,13 @@ void Present() {
     static int lastW = -1, lastH = -1;
     const bool same = w == lastW && h == lastH && !g->swapDirty;
     lastW = w, lastH = h;
-    if (same && QueuePresent(w, h)) return;
+    if (same && QueuePresent(w, h)) {
+        ++se::gJoinFrame;
+        return;
+    }
     DrainQueue();
-    PresentFrame(w, h, false);
+    PresentFrame(w, h, false, perf::FrameLog::Get().Frame());
+    ++se::gJoinFrame;
 }
 
 namespace {
@@ -841,8 +864,22 @@ void ForgetWindow(GLFWwindow* window) {
     g->others.erase(it);
 }
 
-void PresentFrame(int w, int h, bool queued) {
+// Loading takes chunks by the dozen. Kept, they fill the card, and what is drawn may then lie in the system's memory.
+static void GiveBackRing(FrameRes& f) {
+    for (size_t i = 0; i < f.ring.size(); ++i) f.ring[i].idle = i <= f.ringCur ? 0 : f.ring[i].idle + 1;
+    while (!f.ring.empty() && f.ring.back().idle > kRingIdle) {
+        MemoryGiven(f.ring.back().alloc);
+        vmaDestroyBuffer(g->vma, f.ring.back().buf, f.ring.back().alloc);
+        f.ring.pop_back();
+    }
+}
+
+void PresentFrame(int w, int h, bool queued, uint32_t logged) {
     const auto presentStart = std::chrono::steady_clock::now();
+    static int  presented    = 0;
+    const auto  since        = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStart).count(); };
+    double      acquired = 0.0, submitted = 0.0, shown = 0.0;
+    ++presented;
     EndScope();
     if (g->swapDirty || static_cast<uint32_t>(w) != g->swapExtent.width || static_cast<uint32_t>(h) != g->swapExtent.height) {
         if (queued) g->swapDirty = true;  // (the next Present makes it)
@@ -852,18 +889,23 @@ void PresentFrame(int w, int h, bool queued) {
     uint32_t  idx    = 0;
     bool      have   = false;
     if (g->swapchain && g->swapExtent.width && g->swapExtent.height && !(queued && g->swapDirty)) {
+        SE_FRAME_SCOPE("vk: acquire image");
         VkResult r = vkAcquireNextImageKHR(g->dev, g->swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &idx);
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) have = true;
         if (r != VK_SUCCESS) g->swapDirty = true;
     }
+    acquired = since();
     VkCommandBuffer c = Cmd();
     if (have) {
         Barrier();
         BlitToWindow(c, *Tex(g->backColor), g->swapImages[idx], g->swapExtent);
     }
+    TallyFrameEnd();
     FrameTimestamp(true);
     Submit(f.fence, have ? f.acquired : VK_NULL_HANDLE, have ? g->swapDone[idx] : VK_NULL_HANDLE);
     f.submitted = true;
+    submitted = since();
+    f.logged    = logged;
     // Double buffering as GL has it: the picture just shown is GL_FRONT, the other one is drawn next.
     std::swap(g->backColor, g->frontColor);
     g->defaultFb.color[0].tex = g->backColor;
@@ -875,9 +917,11 @@ void PresentFrame(int w, int h, bool queued) {
         pi.swapchainCount     = 1;
         pi.pSwapchains        = &g->swapchain;
         pi.pImageIndices      = &idx;
+        SE_FRAME_SCOPE("vk: queue present");
         VkResult r            = vkQueuePresentKHR(g->queue, &pi);
         if (r != VK_SUCCESS) g->swapDirty = true;
     }
+    shown = since();
     // The next frame reuses the oldest slot: wait for its commands, then free what it held.
     g->frameIndex = (g->frameIndex + 1) % kFrames;
     if (g->tracing) {
@@ -885,23 +929,30 @@ void PresentFrame(int w, int h, bool queued) {
         Trace("end of frame %llu", static_cast<unsigned long long>(g->frameSerial));
     }
     ++g->frameSerial;
+    PrintMemory();
     g->tracing = g->traceFrame && g->frameSerial == g->traceFrame;
     if (g->tracing) Trace("frame %llu (backbuffer t%u, front t%u)", static_cast<unsigned long long>(g->frameSerial), g->backColor, g->frontColor);
     FrameRes& n = Frame();
     if (n.submitted) {
         const auto t0 = std::chrono::steady_clock::now();
         vkWaitForFences(g->dev, 1, &n.fence, VK_TRUE, UINT64_MAX);
-        g->statWaitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const auto t1 = std::chrono::steady_clock::now();
+        g->statWaitMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
         ++g->statWaitFrames;
+        if (se::JoinFile()) std::fprintf(se::JoinFile(), "W,%d,%.3f,%.3f,%.3f,%.3f\n", presented, acquired, submitted - acquired, shown - submitted, since() - shown);
+        n.join = presented + 1 - kFrames;
+        perf::FrameLog::Get().CpuOf(n.logged, "vk: wait for the GPU", perf::FrameLog::Nanoseconds(t0), perf::FrameLog::Nanoseconds(t1));
         vkResetFences(g->dev, 1, &n.fence);
         n.submitted = false;
         FrameTimeCollect(n);
     }
     FrameBegin();
+    TallyCollect(n);
     for (auto& fn : n.deletes) fn();
     n.deletes.clear();
     vkResetCommandPool(g->dev, n.pool, 0);
     n.cmdUsed = 0;
+    GiveBackRing(n);
     for (RingChunk& rc : n.ring) rc.used = 0;
     n.ringCur = 0;
     for (VkDescriptorPool p : n.descPools) vkResetDescriptorPool(g->dev, p, 0);
@@ -946,6 +997,7 @@ void Shutdown() {
         for (auto& [k, s] : g->samplers) vkDestroySampler(g->dev, s, nullptr);
         for (VkQueryPool p : g->queryPools)
             if (p) vkDestroyQueryPool(g->dev, p, nullptr);
+        if (g->passPool) vkDestroyQueryPool(g->dev, g->passPool, nullptr);
         if (g->zeroBuf) vmaDestroyBuffer(g->vma, g->zeroBuf, g->zeroAlloc);
         if (g->flushFence) vkDestroyFence(g->dev, g->flushFence, nullptr);
         for (auto& [window, o] : g->others) DropWindow(o);

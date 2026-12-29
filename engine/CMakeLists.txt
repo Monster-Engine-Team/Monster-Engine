@@ -1,3 +1,38 @@
+# Read version from ENGINE_VERSION file
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../ENGINE_VERSION" VERSION_CONTENT)
+string(STRIP "${VERSION_CONTENT}" VERSION_STRING)
+string(REPLACE "." ";" VERSION_LIST ${VERSION_STRING})
+list(GET VERSION_LIST 0 VERSION_MAJOR)
+list(GET VERSION_LIST 1 VERSION_MINOR)
+list(GET VERSION_LIST 2 VERSION_PATCH)
+
+# Get git hash
+execute_process(
+    COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    OUTPUT_VARIABLE GIT_HASH
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+)
+if(NOT GIT_HASH)
+    set(GIT_HASH "unknown")
+endif()
+
+# Set build type string
+if(NOT CMAKE_BUILD_TYPE)
+    set(BUILD_TYPE "Debug")
+else()
+    set(BUILD_TYPE ${CMAKE_BUILD_TYPE})
+endif()
+
+# Version.h, made here so that a game that adds only this folder has it too
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/Version.h.in"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/Version.h"
+    @ONLY
+)
+
+message(STATUS "SimpleEngine v${VERSION_STRING} (${GIT_HASH}) - ${BUILD_TYPE}")
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
@@ -139,10 +174,19 @@ find_package(OpenGL REQUIRED)
 file(GLOB_RECURSE PROJECT_SRCS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
 )
+# The light bake is a library of its own, so that a program can use it without the engine.
+list(FILTER PROJECT_SRCS EXCLUDE REGEX "/src/lightbake/")
+if (NOT TARGET se_lightbake)
+    add_subdirectory(src/lightbake)
+endif ()
 
 # meshoptimizer (MIT): mesh simplification for the levels of detail (renderer/MeshLod.h).
 set(meshoptimizer_DIR ${third_party_dir}/meshoptimizer)
 file(GLOB MESHOPTIMIZER_SRCS "${CMAKE_CURRENT_SOURCE_DIR}/${meshoptimizer_DIR}/*.cpp")
+
+# bc7enc_rdo's BC7 encoder and decoder (MIT or public domain, third_party/bc7enc/LICENSE): textures
+# compressed as they are loaded (renderer/BlockTexture.h).
+set(bc7enc_DIR ${third_party_dir}/bc7enc)
 
 if (SE_ENGINE_SHARED)
     set(SE_ENGINE_LIBRARY SHARED)
@@ -152,6 +196,8 @@ endif ()
 add_library(simple_engine ${SE_ENGINE_LIBRARY}
         ${PROJECT_SRCS}
         ${MESHOPTIMIZER_SRCS}
+        ${bc7enc_DIR}/bc7enc.cpp
+        ${bc7enc_DIR}/bc7decomp.cpp
 )
 if (SE_ENGINE_SHARED)
     # Every function is exported; data programs reach through the headers is marked SE_API (core/Api.h).
@@ -171,7 +217,7 @@ endif ()
 # partitioning for the cluster geometry's clusters and groups (renderer/ClusterMesh.h). Prebuilt
 # release libraries (/MD).
 set(metis_DIR ${CMAKE_CURRENT_SOURCE_DIR}/${third_party_dir}/metis)
-target_include_directories(simple_engine PRIVATE ${metis_DIR}/include)
+target_include_directories(simple_engine PRIVATE ${metis_DIR}/include ${bc7enc_DIR})
 target_link_libraries(simple_engine PRIVATE ${metis_DIR}/lib/metis.lib ${metis_DIR}/lib/GKlib.lib)
 
 target_include_directories(simple_engine PUBLIC
@@ -215,6 +261,7 @@ target_link_libraries(simple_engine PUBLIC
         LinearMath
         assimp
         OpenAL
+        se_lightbake
 )
 
 # OpenAL32.dll is loaded the first time audio is used, so programs without sound run without it.

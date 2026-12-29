@@ -13,13 +13,14 @@ uniform vec4  uProj;     // x, y: the projection's [2][2] and [3][2]
 uniform float uFocus;    // m to what is in focus
 uniform float uRange;    // m either side of it that are sharp
 uniform float uMaxBlur;  // the widest disc, as a share of the picture's height (0.012 is a portrait lens)
+uniform float uNearShare;  // of the widest disc, for what is nearer than the focus (1: as a lens does)
 
 float ahead(vec2 uv) { return uProj.y / (textureLod(uDepth, uv, 0.0).r * 2.0 - 1.0 + uProj.x); }
 
 // The disc of a point this far ahead, 0..1 of the widest.
 float disc(float d) {
     float off = abs(d - uFocus) - uRange;
-    return clamp(off / max(uFocus * 0.75, 0.5), 0.0, 1.0);
+    return clamp(off / max(uFocus * 0.75, 0.5), 0.0, 1.0) * (d < uFocus ? uNearShare : 1.0);
 }
 
 void main() {

@@ -1,0 +1,13 @@
+// Beside what each tile shows (air_deep.comp), the farthest depth of it and the tiles round it: which cells a reader's blend can touch.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba32f, binding = 0) uniform writeonly image2D uTo;
+uniform sampler2D uFrom;
+
+void main() {
+    ivec2 tiles = imageSize(uTo), tile = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(tile, tiles))) return;
+    vec4  own   = texelFetch(uFrom, tile, 0);
+    float round = 0.0;
+    for (int i = 0; i < 9; ++i) round = max(round, texelFetch(uFrom, clamp(tile + ivec2(i % 3, i / 3) - 1, ivec2(0), tiles - 1), 0).r);
+    imageStore(uTo, tile, vec4(own.x, round, own.zw));
+}

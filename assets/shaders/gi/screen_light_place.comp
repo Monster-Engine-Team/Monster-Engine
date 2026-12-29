@@ -1,0 +1,25 @@
+// The probes: one a tile of the screen, all on the same pixel of their tiles, another each frame.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba32f, binding = 0) uniform writeonly image2D uOutPlace;
+layout(rgba16f, binding = 1) uniform writeonly image2D uOutNormal;  // a: how open it is close by
+layout(rg32f, binding = 2) uniform writeonly image2D uOutScreen;
+uniform ivec2 uShift;
+uniform int   uTile;
+uniform float uOcclusionPixels;
+const int kSlices = 4;
+void main() {
+    ivec2 probe = ivec2(gl_GlobalInvocationID.xy), px = probe * uTile + uShift;
+    vec4  at = vec4(0.0);
+    vec3  n  = vec3(0.0);
+    if (all(lessThan(px, uScreen))) at = surfaceAt(px), n = texelFetch(uNormal, px, 0).xyz;
+    if (dot(n, n) < 1e-4 || any(isnan(n))) at = vec4(0.0);
+    float open = 0.0;
+    if (at.w > 0.0) {
+        n = normalize(n);
+        vec2 r = rayJitter(probe);
+        for (int i = 0; i < kSlices; ++i) open += occlusionSlice(px, at, n, (float(i) + r.x) * kPi / float(kSlices), fract(r.y + float(i) * kGolden), uOcclusionPixels);
+    }
+    imageStore(uOutPlace, probe, at);
+    imageStore(uOutNormal, probe, vec4(n, open / float(kSlices)));
+    imageStore(uOutScreen, probe, vec4(vec2(px), 0.0, 0.0));
+}

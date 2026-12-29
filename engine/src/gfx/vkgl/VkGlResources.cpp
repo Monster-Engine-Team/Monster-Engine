@@ -7,6 +7,7 @@
 
 #include "VkGlCore.h"
 #include "engine/Log.h"
+#include "engine/perf/FrameLog.h"
 
 namespace se::vkgl {
 
@@ -322,6 +323,14 @@ void ConvertIn(const uint8_t* src, GLenum format, GLenum type, GLint align, uint
         for (size_t r = 0; r < rows; ++r) std::memcpy(dst + r * w * tb, src + r * stride, w * tb);
         return;
     }
+    if (fmt.vk == VK_FORMAT_R16G16B16A16_SFLOAT && format == GL_RGBA && type == GL_FLOAT) {
+        for (size_t r = 0; r < rows; ++r) {
+            const auto* s = reinterpret_cast<const float*>(src + r * stride);
+            auto*       o = reinterpret_cast<uint16_t*>(dst + r * w * tb);
+            for (uint32_t c = 0; c < w * 4; ++c) o[c] = FloatToHalf(s[c]);
+        }
+        return;
+    }
     for (size_t r = 0; r < rows; ++r)
         for (uint32_t x = 0; x < w; ++x) {
             double v[4];
@@ -363,6 +372,7 @@ void ReleaseImage(Texture& t) {
     t.alloc = nullptr;
     DeferDelete([img, alloc, views]() {
         for (auto& [k, v] : views) vkDestroyImageView(g->dev, v, nullptr);
+        MemoryGiven(alloc);
         vmaDestroyImage(g->vma, img, alloc);
     });
 }
@@ -375,8 +385,13 @@ GLenum BaseTarget(GLenum target) {
 // A new image for `t` (the old one, if any, copied into it where both have the level and layer).
 bool CreateImage(Texture& t, GLenum target, const FormatInfo& fmt, uint32_t w, uint32_t h, uint32_t d, uint32_t layers,
                  uint32_t levels) {
+    SE_FRAME_PART("vk: make texture");
     if (fmt.vk == VK_FORMAT_UNDEFINED) {
         LogOnce("texture format " + std::to_string(t.internalFormat) + " not supported");
+        return false;
+    }
+    if (fmt.block && !g->blockTextures) {
+        LogOnce("compressed texture on a device without textureCompressionBC");
         return false;
     }
     const bool cube = target == GL_TEXTURE_CUBE_MAP || target == GL_TEXTURE_CUBE_MAP_ARRAY;
@@ -412,6 +427,7 @@ bool CreateImage(Texture& t, GLenum target, const FormatInfo& fmt, uint32_t w, u
         SE_LOG_ERROR("[vkgl] image {}x{}x{} format {} failed: {}", w, h, d, static_cast<int>(fmt.vk), static_cast<int>(r));
         return false;
     }
+    MemoryTaken(alloc, g_site, "backbuffer");
     if (g->SetDebugUtilsObjectNameEXT && !t.name.empty()) {
         VkDebugUtilsObjectNameInfoEXT ni{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
         ni.objectType   = VK_OBJECT_TYPE_IMAGE;
@@ -473,6 +489,7 @@ void Upload(Texture& t, uint32_t level, uint32_t layer, int32_t x, int32_t y, in
     const size_t   bytes = static_cast<size_t>(w) * rows * t.fmt.texelBytes;
     Slice          s     = RingAlloc(bytes, 16);
     if (!s.ptr) return;
+    g_tally.uploaded += bytes, ++g_tally.copies;
     ConvertIn(static_cast<const uint8_t*>(data), format, type, g->st.unpackAlignment, w, h, d * layerCount, t.fmt, s.ptr);
     EndScope();
     Barrier();
@@ -486,6 +503,14 @@ void Upload(Texture& t, uint32_t level, uint32_t layer, int32_t x, int32_t y, in
 }
 
 }  // namespace
+
+size_t ClientImageBytes(const State& packed, GLenum format, GLenum type, GLsizei w, size_t rows) {
+    if (w <= 0 || rows == 0) return 0;
+    const auto   pixel = static_cast<size_t>(ClientPixelBytes(format, type)), align = static_cast<size_t>(packed.unpackAlignment);
+    const auto   wide   = static_cast<size_t>(packed.unpackRowLength > 0 ? packed.unpackRowLength : w);
+    const size_t stride = (wide * pixel + align - 1) / align * align;
+    return stride * (rows - 1) + static_cast<size_t>(w) * pixel;  // (no padding is read after the last row)
+}
 
 uint16_t FloatToHalf(float f) {
     uint32_t x;
@@ -646,23 +671,28 @@ void TexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLint
 namespace {
 
 // The blocks of one level as they are, into the image (rows of blocks packed, as GL's).
-void UploadBlocks(Texture& t, uint32_t level, int32_t x, int32_t y, uint32_t w, uint32_t h, size_t size, const void* data) {
-    if (!data || !t.image || w == 0 || h == 0 || size == 0) return;
-    const size_t need = static_cast<size_t>((w + 3) / 4) * ((h + 3) / 4) * t.fmt.block;
+void UploadBlocks(Texture& t, const BlockRegion& at, size_t size, const void* data) {
+    if (!data || !t.image || at.w == 0 || at.h == 0 || at.layers == 0 || size == 0) return;
+    if (at.level >= t.levels || at.layer >= t.layers || at.layers > t.layers - at.layer) {
+        LogOnce("compressed upload outside its texture's levels or layers skipped");
+        return;
+    }
+    const size_t need = static_cast<size_t>((at.w + 3) / 4) * ((at.h + 3) / 4) * t.fmt.block * at.layers;
     if (size < need) {
         LogOnce("compressed upload smaller than its blocks skipped");
         return;
     }
     Slice s = RingAlloc(need, 16);
     if (!s.ptr) return;
+    g_tally.uploaded += need, ++g_tally.copies;
     std::memcpy(s.ptr, data, need);
     EndScope();
     Barrier();
     VkBufferImageCopy bc{};
     bc.bufferOffset     = s.offset;
-    bc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
-    bc.imageOffset      = {x, y, 0};
-    bc.imageExtent      = {w, h, 1};
+    bc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, at.level, at.layer, at.layers};
+    bc.imageOffset      = {at.x, at.y, 0};
+    bc.imageExtent      = {at.w, at.h, 1};
     vkCmdCopyBufferToImage(Cmd(), s.buf, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &bc);
     MarkWritten();
 }
@@ -693,14 +723,20 @@ void CompressedTexImage(Texture& t, GLenum target, GLint level, GLenum internalF
         if (!CreateImage(t, base, fmt, bw, bh, 1, 1, levels)) return;
     }
     t.target = base;
-    UploadBlocks(t, static_cast<uint32_t>(level), 0, 0, std::max(t.width >> level, 1u), std::max(t.height >> level, 1u),
-                 static_cast<size_t>(size), data);
+    BlockRegion whole;
+    whole.level = static_cast<uint32_t>(level);
+    whole.w     = std::max(t.width >> level, 1u);
+    whole.h     = std::max(t.height >> level, 1u);
+    UploadBlocks(t, whole, static_cast<size_t>(size), data);
 }
 
-void CompressedTexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLsizei size,
-                           const void* data) {
-    if (BaseTarget(target) != GL_TEXTURE_2D || !t.image || !t.fmt.block || static_cast<uint32_t>(level) >= t.levels) return;
-    UploadBlocks(t, static_cast<uint32_t>(level), x, y, static_cast<uint32_t>(w), static_cast<uint32_t>(h), static_cast<size_t>(size), data);
+void CompressedTexSubImage(Texture& t, GLenum target, const BlockRegion& at, GLsizei size, const void* data) {
+    if (target != GL_TEXTURE_2D && target != GL_TEXTURE_2D_ARRAY) {
+        LogOnce("compressed texture target " + std::to_string(target) + " not supported");
+        return;
+    }
+    if (!t.image || !t.fmt.block || size <= 0) return;
+    UploadBlocks(t, at, static_cast<size_t>(size), data);
 }
 
 void GenerateMips(Texture& t) {
@@ -910,8 +946,13 @@ GLuint Dummy(VkImageViewType type, bool shadow) {
 
 void ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, int w, int h, GLenum format, GLenum type,
                void* dst, GLint packAlignment) {
+    SE_FRAME_SCOPE("wait: picture read back");
     if (g->tracing) Trace("read %s level %u layer %u %dx%d", TexDesc(NameOf(t)).c_str(), level, layer, w, h);
     if (!t.image || w <= 0 || h <= 0 || !dst) return;
+    if (t.fmt.block) {
+        LogOnce("reading back a compressed texture skipped");
+        return;
+    }
     const VkDeviceSize bytes = static_cast<VkDeviceSize>(w) * h * t.fmt.texelBytes;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size  = bytes;
@@ -958,6 +999,7 @@ void ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, int w, 
 }
 
 void ReadBuffer(Buffer& b, GLintptr offset, GLsizeiptr size, void* dst) {
+    SE_FRAME_SCOPE("wait: buffer read back");
     if (!b.cur.buf || size <= 0 || !dst) return;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size  = static_cast<VkDeviceSize>(size);
@@ -1023,10 +1065,11 @@ void ReleaseOwn(Buffer& b) {
     VmaAllocation alloc = b.ownAlloc;
     b.own               = VK_NULL_HANDLE;
     b.ownAlloc          = nullptr;
-    DeferDelete([buf, alloc]() { vmaDestroyBuffer(g->vma, buf, alloc); });
+    DeferDelete([buf, alloc]() { MemoryGiven(alloc), vmaDestroyBuffer(g->vma, buf, alloc); });
 }
 
 bool MakeOwn(Buffer& b, VkDeviceSize size) {
+    SE_FRAME_PART("vk: make buffer");
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size  = std::max<VkDeviceSize>(size, 16);
     bi.usage = kBufUsage;
@@ -1036,12 +1079,14 @@ bool MakeOwn(Buffer& b, VkDeviceSize size) {
         SE_LOG_ERROR("[vkgl] buffer of {} bytes failed", size);
         return false;
     }
+    MemoryTaken(b.ownAlloc, g_site, "small changing buffers");
     return true;
 }
 
 // Bytes into the device-local buffer, in command order.
 void CopyIntoOwn(Buffer& b, VkDeviceSize offset, VkDeviceSize size, const void* data) {
     if (!size || !data) return;
+    g_tally.uploaded += size, ++g_tally.copies;
     EndScope();
     Barrier();
     if (size <= 65536 && (offset % 4) == 0 && (size % 4) == 0) {
@@ -1059,6 +1104,7 @@ void CopyIntoOwn(Buffer& b, VkDeviceSize offset, VkDeviceSize size, const void* 
 void Rename(Buffer& b, int cause) {
     Slice s = RingAlloc(std::max<VkDeviceSize>(b.size, 16), 256);
     if (!b.shadow.empty()) std::memcpy(s.ptr, b.shadow.data(), b.shadow.size());
+    g_tally.uploaded += b.shadow.size();
     ++g->statRenames[cause];
     g->statRenameBytes[cause] += b.shadow.size();
     b.cur            = s;

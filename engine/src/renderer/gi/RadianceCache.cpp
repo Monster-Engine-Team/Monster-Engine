@@ -120,7 +120,7 @@ bool rcSample(vec3 p, vec3 d, uint seen, out vec3 light, out float reach) {
 // Clear: no probes, every one free.
 const char* kInit = R"(
 layout(local_size_x = 64) in;
-layout(std430, binding = 6) buffer RcCounters { uint freeCount, traceCount, kept, pad, lists[]; };
+layout(std430, binding = 6) buffer RcCounters { uint freeCount, traceCount, traceTiles, traceOne, kept, lists[]; };
 uniform int uCapacity, uSlots;
 void main() {
     uint i = gl_GlobalInvocationID.x;
@@ -137,7 +137,7 @@ void main() {
 // Each probe no screen probe has needed for KeepFrames, or whose cell its grid has left, set free.
 const char* kFree = R"(
 layout(local_size_x = 64) in;
-layout(std430, binding = 6) buffer RcCounters { uint freeCount, traceCount, kept, pad, lists[]; };
+layout(std430, binding = 6) buffer RcCounters { uint freeCount, traceCount, traceTiles, traceOne, kept, lists[]; };
 uniform int  uCapacity, uKeep;
 uniform uint uFrameNo;
 void main() {
@@ -158,7 +158,7 @@ void main() {
 // screen probe sends): kept if they are there, else given a free one.
 const char* kMark = R"(
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(std430, binding = 6) buffer RcCounters { uint freeCount, traceCount, kept, pad, lists[]; };
+layout(std430, binding = 6) buffer RcCounters { uint freeCount, traceCount, traceTiles, traceOne, kept, lists[]; };
 layout(std430, binding = 7) writeonly buffer RcSeen { uint rcSeenBits[]; };
 uniform sampler2D uProbePos, uProbeNormal;
 uniform int   uOnSurface;  // the screen probes lie on surfaces, whose normals are given
@@ -216,7 +216,7 @@ void main() {
 // every uEvery frames (1).
 const char* kSchedule = R"(
 layout(local_size_x = 64) in;
-layout(std430, binding = 6) buffer RcCounters { uint freeCount, traceCount, kept, pad, lists[]; };
+layout(std430, binding = 6) buffer RcCounters { uint freeCount, traceCount, traceTiles, traceOne, kept, lists[]; };
 uniform int  uCapacity, uPhase, uEvery;
 uniform uint uFrameNo;
 void main() {
@@ -233,7 +233,7 @@ void main() {
 // the voxels (their light over each ray's cone where it meets them), else the sky.
 const char* kTrace = R"(
 layout(local_size_x = 16, local_size_y = 16) in;
-layout(std430, binding = 6) buffer RcCounters { uint freeCount, traceCount, kept, pad, lists[]; };
+layout(std430, binding = 6) buffer RcCounters { uint freeCount, traceCount, traceTiles, traceOne, kept, lists[]; };
 layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
 uniform samplerCube uSky;
 uniform int   uCapacity, uHasSky, uTiles;  // uTiles: tiles of 16 x 16 rays a side of a probe
@@ -350,7 +350,15 @@ void RadianceCache::Bind(ComputeShader& shader, int unit) const {
 }
 
 bool RadianceCache::Update(uint32_t probePos, uint32_t probeNormal, int probesX, int probesY, const glm::vec3& eye, const VoxelLighting& voxels, uint32_t sky, float skyLod,
-                           float skyScale, float /*preExposure*/) {
+                           float skyScale) {
+    if (!Choose(probePos, probeNormal, probesX, probesY, eye, voxels)) return false;
+    Trace(voxels, sky, skyLod, skyScale);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    if (Marks) Marks->Mark("radiance cache: trace");
+    return true;
+}
+
+bool RadianceCache::Choose(uint32_t probePos, uint32_t probeNormal, int probesX, int probesY, const glm::vec3& eye, const VoxelLighting& voxels) {
     if (!ready_ && !Init()) return false;
     const int atlasSide = std::max(1, config_.AtlasProbes);
     const int capacity  = atlasSide * atlasSide;
@@ -369,7 +377,7 @@ bool RadianceCache::Update(uint32_t probePos, uint32_t probeNormal, int probesX,
         glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(capacity) * 32, nullptr, GL_DYNAMIC_DRAW);
         glGenBuffers(1, &counters_);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, counters_);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>((4 + 2 * static_cast<size_t>(capacity)) * sizeof(uint32_t)), nullptr, GL_DYNAMIC_DRAW);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>((5 + 2 * static_cast<size_t>(capacity)) * sizeof(uint32_t)), nullptr, GL_DYNAMIC_DRAW);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         glGenTextures(1, &atlas_);
         glBindTexture(GL_TEXTURE_2D, atlas_);
@@ -391,13 +399,7 @@ bool RadianceCache::Update(uint32_t probePos, uint32_t probeNormal, int probesX,
     for (int c = 0; c < clipmaps; ++c) corner_[c] = glm::ivec3(glm::floor(eye / CellSize(c))) - glm::ivec3(grid / 2);
 
     const GLbitfield wrote = GL_SHADER_STORAGE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT;
-    auto bindAll = [&](ComputeShader& s) {
-        s.Bind();
-        Bind(s, 7);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, counters_);
-        s.SetInt("uCapacity", capacity);
-        glUniform1ui(glGetUniformLocation(s.GetID(), "uFrameNo"), frame_);
-    };
+    auto bindAll = [this](ComputeShader& s) { BindAll(s); };
     if (reset_) {
         const int slots = clipmaps * grid * grid * grid;
         bindAll(*init_);
@@ -407,7 +409,8 @@ bool RadianceCache::Update(uint32_t probePos, uint32_t probeNormal, int probesX,
         reset_ = false;
     }
     {
-        const uint32_t zero[2] = {0, 0};  // (the trace count, and the kept count)
+        const uint32_t side    = static_cast<uint32_t>((res + 15) / 16);
+        const uint32_t zero[4] = {0, side * side, 1, 0};  // (the trace's work groups: its count, tiles a probe, 1; and the kept count)
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, counters_);
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, sizeof(uint32_t), sizeof zero, zero);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
@@ -443,7 +446,26 @@ bool RadianceCache::Update(uint32_t probePos, uint32_t probeNormal, int probesX,
     }
     if (Marks) Marks->Mark("radiance cache: schedule");
 
-    bindAll(*trace_);
+    if (count_) {
+        uint32_t c[5] = {};
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, counters_);
+        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof c, c);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        traced_ = c[1], kept_ = c[4];
+    }
+    return true;
+}
+
+void RadianceCache::BindAll(ComputeShader& s) const {
+    s.Bind();
+    Bind(s, 7);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, counters_);
+    s.SetInt("uCapacity", capacity_);
+    glUniform1ui(glGetUniformLocation(s.GetID(), "uFrameNo"), frame_);
+}
+
+void RadianceCache::Trace(const VoxelLighting& voxels, uint32_t sky, float skyLod, float skyScale) {
+    BindAll(*trace_);
     voxels.Bind(*trace_, 8);
     voxels.BindNear(*trace_, 11);
     glBindImageTexture(0, atlas_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
@@ -455,23 +477,12 @@ bool RadianceCache::Update(uint32_t probePos, uint32_t probeNormal, int probesX,
     trace_->SetFloat("uSkyScale", skyScale);
     trace_->SetFloat("uMaxDistance", 200.0f);
     glActiveTexture(GL_TEXTURE0);
-    // (a work group a tile of 16 x 16 rays, a ray a thread, of each probe the list may hold: those past
-    // its count do nothing. As Lumen's trace tiles: with four rays one after another on a thread, the
-    // few probes of a still frame waited for the longest four.)
-    const int tiles = (res + 15) / 16;
-    trace_->SetInt("uTiles", tiles);
-    trace_->Dispatch(static_cast<uint32_t>(capacity), static_cast<uint32_t>(tiles * tiles), 1);
-    glMemoryBarrier(wrote);
-    if (Marks) Marks->Mark("radiance cache: trace");
-
-    if (count_) {
-        uint32_t c[3] = {};
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, counters_);
-        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof c, c);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        traced_ = c[1], kept_ = c[2];
-    }
-    return true;
+    // (a work group a tile of 16 x 16 rays, a ray a thread, of each probe of the list. As Lumen's trace tiles: with
+    // four rays one after another on a thread, the few probes of a still frame waited for the longest four.)
+    trace_->SetInt("uTiles", (res_ + 15) / 16);
+    glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, counters_);
+    glDispatchComputeIndirect(static_cast<GLintptr>(sizeof(uint32_t)));
+    glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
 }
 
 }  // namespace se::gi

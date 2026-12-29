@@ -13,6 +13,7 @@
 #include "../include/point_lights.glsl"
 #include "../include/scene_light.glsl"
 #include "../include/sun_shadow.glsl"
+#include "../include/unlit.glsl"
 
 // 0 keeps the engine's fills under the indirect light (a floor of 8% of the diffuse colour, an
 // all-round ambient, a rim light); 1 removes them: only light that is there.
@@ -58,6 +59,7 @@ uniform int uDebugMode;
 // PBR Material Textures
 uniform sampler2D uAlbedoMap;
 uniform sampler2D uNormalMap;
+uniform int uNormalFormat;  // 1: the map holds x and y alone, z is worked out
 uniform sampler2D uSpecularMap;
 uniform sampler2D uAOMap;
 uniform sampler2D uMetallicMap;
@@ -202,6 +204,7 @@ void main() {
     vec3 normal;
     if (uHasNormal == 1) {
         vec3 normalMapValue = texture(uNormalMap, v_TexCoord).rgb * 2.0 - 1.0;
+        if ((uNormalFormat & 1) != 0) normalMapValue.z = sqrt(max(1.0 - dot(normalMapValue.xy, normalMapValue.xy), 0.0));
         normalMapValue.xy *= uNormalScale;
         // A mesh without tangents has none to turn the map by: its own normal then.
         vec3 mapped = v_TBN * normalMapValue;
@@ -212,6 +215,10 @@ void main() {
     
     // Build material and shading data
     MaterialInputs material = getMaterialInputs(normal);
+#ifdef SE_UNLIT
+    FragColor = vec4(unlitSurface(material.baseColor.rgb, normal, material.emissive.rgb), material.baseColor.a);
+    return;
+#endif
     material.roughness = specularAntiAliasing(material.roughness, normal);
     ShadingData shading = initShadingData(v_FragPos, normal, v_ViewPos);
     

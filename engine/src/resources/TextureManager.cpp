@@ -29,7 +29,7 @@ void TextureManager::Shutdown() {
     initialized_ = false;
 }
 
-std::shared_ptr<Texture> TextureManager::Load(const std::string& path) {
+std::shared_ptr<Texture> TextureManager::Load(const std::string& path, TextureUse use) {
     if (!initialized_) {
         SE_LOG_ERROR("TextureManager not initialized!");
         return nullptr;
@@ -55,7 +55,7 @@ std::shared_ptr<Texture> TextureManager::Load(const std::string& path) {
 
     SE_LOG_INFO("TextureManager: Loading texture from '{}'", path);
 
-    auto texture = Texture::Create(path);
+    auto texture = Texture::Create(path, use);
     if (!texture) {
         SE_LOG_ERROR("TextureManager: Failed to create texture from '{}'", path);
         return nullptr;

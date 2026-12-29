@@ -389,7 +389,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
 
             // Bind textures from TextureMaterial if present
             auto texMat = submesh.GetTextureMaterial();
-            auto shader = material->GetShader();
+            auto shader = sceneRenderer.UnlitOr(material->GetShader());
             
             // Debug logging for texture/material status (once per frame at start)
             static int debugFrameCount = 0;
@@ -559,7 +559,14 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
             for (int i = 0; i < levels; ++i) counts[i] = mesh.GetIndexCount(i);
             const int command                   = sceneRenderer.AddFigure(transform.WorldMatrix, counts, levels);
             skinnedComp.Commands[meshIndex - 1] = command;
-            sceneRenderer.SubmitSkinnedForShadow(mesh.GetVaoId(level), mesh.GetIndexCount(level), transform.WorldMatrix, bones, hasBones, command + std::min(level, levels - 1));
+            sceneRenderer.SubmitSkinnedForShadow({.mesh       = &mesh,
+                                                  .unit       = LodUnit(transform.WorldMatrix, animComp),
+                                                  .vaoId      = mesh.GetVaoId(level),
+                                                  .indexCount = mesh.GetIndexCount(level),
+                                                  .transform  = transform.WorldMatrix,
+                                                  .bones      = &bones,
+                                                  .hasBones   = hasBones,
+                                                  .command    = command + std::min(level, levels - 1)});
         }
         // The first figure on a shared pose hands its bones over; the others on it reuse them.
         if (shared && pose != 0 && known == sharedPoses.end()) sharedPoses[shared] = {pose, rootPose};
@@ -686,7 +693,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         EnsureSkinnedMaterial();
         if (!skinnedMaterial_) continue;
 
-        auto shader = skinnedMaterial_->GetShader();
+        auto shader = sceneRenderer.UnlitOr(skinnedMaterial_->GetShader());
         if (!shader) continue;
 
         shader->bind();
@@ -884,7 +891,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
                 // Set texture presence flags
                 shader->setInt("uHasAlbedo", hasAlbedo);
                 shader->setInt("uHasNormal", hasNormal);
-                shader->setInt("uNormalFormat", 0);
+                shader->setInt("uNormalFormat", hasNormal ? texMat->NormalFormat : 0);
                 shader->setInt("uHasSpecular", hasSpecular);
                 shader->setInt("uHasAO", hasAO);
                 shader->setInt("uHasRoughness", hasRoughness);

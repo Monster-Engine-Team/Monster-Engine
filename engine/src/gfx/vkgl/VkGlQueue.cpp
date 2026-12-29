@@ -1,6 +1,8 @@
 #if SE_HAS_VULKAN
 #include "VkGlQueue.h"
 
+#include "engine/perf/FrameLog.h"
+
 #include <immintrin.h>
 
 namespace se::vkgl {
@@ -51,6 +53,7 @@ void CommandQueue::WaitRoom(size_t size) {
 }
 
 void CommandQueue::Work() {
+    perf::FrameLog::Get().NameThread("vulkan");
     uint64_t at = done_.load(std::memory_order_relaxed);
     while (!stop_) {
         uint64_t end = published_.load(std::memory_order_acquire);
@@ -60,7 +63,10 @@ void CommandQueue::Work() {
         }
         if (end == at) {
             asleep_.store(true, std::memory_order_seq_cst);
-            if (published_.load(std::memory_order_seq_cst) == at) published_.wait(at, std::memory_order_seq_cst);
+            if (published_.load(std::memory_order_seq_cst) == at) {
+                SE_FRAME_SCOPE("vk: nothing to do");
+                published_.wait(at, std::memory_order_seq_cst);
+            }
             asleep_.store(false, std::memory_order_seq_cst);
             continue;
         }

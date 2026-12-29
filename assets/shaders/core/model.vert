@@ -1,4 +1,7 @@
 #version 430 core
+#ifdef SE_RESOLVE  // one triangle over the screen: model.frag reads the surfaces from the G-buffer
+void main() { gl_Position = vec4(vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0, 0.0, 1.0); }
+#else
 
 // Vertex layout for loaded models (Position, Normal, TexCoord, Tangent, Bitangent)
 layout(location = 0) in vec3 a_Position;
@@ -6,7 +9,17 @@ layout(location = 1) in vec3 a_Normal;
 layout(location = 2) in vec2 a_TexCoord;
 layout(location = 3) in vec3 a_Tangent;
 layout(location = 4) in vec3 a_Bitangent;
-layout(location = 5) in vec2 a_LightUV;   // where the mesh has baked light: its place in the lightmap (negative: none)
+layout(location = 5) in vec2 a_LightUV;   // where the mesh has baked light: its place in the map (negative: none)
+#ifdef SE_BAKED  // (a mesh that keeps its baked light at its vertices, a_LightUV -2: BakedLight.h)
+layout(location = 6) in vec4 a_BakedLight;
+layout(location = 7) in vec4 a_BakedLean0;
+layout(location = 8) in vec4 a_BakedLean1;
+layout(location = 9) in vec4 a_BakedLean2;
+out vec4 v_BakedLight;
+out vec4 v_BakedLean0;
+out vec4 v_BakedLean1;
+out vec4 v_BakedLean2;
+#endif
 // SceneRenderer::SubmitBatch: this copy's transform, its share of the pixels (SubmitFaded's) in [0][3].
 layout(location = 10) in mat4 a_Instance;
 
@@ -19,6 +32,10 @@ uniform mat4 uProj;
 uniform mat4 uLightSpaceMatrix;
 uniform int   uShading;      // 2: water, moved by its swells; 3: foliage (open_world.glsl), moved by the wind
 uniform float uShadingTime;  // s
+uniform vec4 uShadingParams[6];
+uniform int uHasShadingMap;
+uniform vec4 uShadingMapRect;
+layout(binding = 21) uniform sampler2D uOwShadingMap;
 
 #define OW_VERTEX
 #include "../include/ocean_waves.glsl"
@@ -75,6 +92,9 @@ void main() {
     }
 #endif
 
+#ifdef SE_BAKED
+    v_BakedLight = a_BakedLight, v_BakedLean0 = a_BakedLean0, v_BakedLean1 = a_BakedLean1, v_BakedLean2 = a_BakedLean2;
+#endif
     v_Atlas2  = vec2(0.0);
     v_Share2  = 0.0;
     v_ViewPos = uEyePos;
@@ -115,6 +135,12 @@ void main() {
         rest          = clamp(worldPosition.xz, uWaveBounds.xy, uWaveBounds.zw);
         shoal         = owSwellShoal(rest);
         worldPosition = vec4(owSwellPoint(rest, uShadingTime, shoal, inTexCoord.x), 1.0);
+    } else if (uShading == 2 && uShadingParams[4].x > 0.5 && uHasShadingMap == 1) {
+        vec2 halfCell = 0.5 / (vec2(textureSize(uOwShadingMap, 0)) * uShadingMapRect.zw);
+        vec2 wet = clamp(rest, uShadingParams[5].xy + halfCell, uShadingParams[5].zw - halfCell);
+        vec2 uv = (wet - uShadingMapRect.xy) * uShadingMapRect.zw;
+        vec2 edge = min(uv, 1.0 - uv);
+        worldPosition.y += textureLod(uOwShadingMap, uv, 0.0).r * smoothstep(0.0, 0.04, min(edge.x, edge.y));
     }
     v_FragPos = worldPosition.xyz;
     
@@ -134,3 +160,4 @@ void main() {
     
     gl_Position = uProj * uView * worldPosition;
 }
+#endif

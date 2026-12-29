@@ -5,7 +5,7 @@
  *
  * SceneRenderer::Submit hands each mesh it is given here first. The first time a mesh is seen, its
  * vertices and indices (the copies its buffers kept: VertexBuffer::CpuCopy) are read as model.vert
- * reads them, location by location (position, normal, uv, tangent, bitangent, lightmap uv), and its
+ * reads them, location by location (position, normal, uv, tangent, bitangent, baked light's uv), and its
  * clusters are built on a worker thread (ClusterMesh::Build, kept in the DiskCache). Until they are
  * ready the mesh is drawn as before. From then on each copy is placed in the ClusterRenderer with
  * the look it was submitted with, and drawn in every pass with its detail chosen cluster by
@@ -124,9 +124,10 @@ class AutoClusters {
         std::future<Built>         result;
         uint64_t                   triangles = 0;
     };
-    void Start(const std::shared_ptr<VertexArray>& mesh, const std::shared_ptr<Material>& shading);
+    void Start(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look);
     void StartSkinned(const std::shared_ptr<SkinnedClusterSource>& mesh, const std::shared_ptr<Material>& shading);
-    void Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> vertices, std::shared_ptr<std::vector<glm::vec2>> lightUVs,
+    // `keepCharts`: no coarser triangle reaches over the edge of a chart of `lightUVs`.
+    void Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> vertices, std::shared_ptr<std::vector<glm::vec2>> lightUVs, bool keepCharts,
                 std::shared_ptr<std::vector<glm::uvec2>> skin, std::shared_ptr<std::vector<uint32_t>> indices);
     void Refuse(VertexArray::ClusterSlot& slot, AutoClusterStats::Reason why, uint64_t triangles);
     bool LookFits(const ClusterRenderer::Look& look);

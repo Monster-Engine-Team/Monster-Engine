@@ -3,6 +3,7 @@
 #include "engine/Shader.h"
 #include "engine/Log.h"
 
+#include <algorithm>
 #include <imgui.h>
 #include <string>
 
@@ -21,7 +22,7 @@ void VolumetricPass::Init(uint32_t width, uint32_t height) {
         "assets/shaders/postprocess/volumetric_composite.frag"
     );
     dustShader_ = Shader::CreateFromFiles(
-        "assets/shaders/postprocess/fullscreen_quad.vert",
+        "assets/shaders/postprocess/dust.vert",
         "assets/shaders/postprocess/dust.frag"
     );
     if (!shader_ || shader_->getID() == 0 || !compositeShader_ || compositeShader_->getID() == 0) {
@@ -68,6 +69,8 @@ void VolumetricPass::Shutdown() {
         glDeleteVertexArrays(1, &quadVAO_);
         quadVAO_ = 0;
     }
+    if (dustVAO_ != 0) glDeleteVertexArrays(1, &dustVAO_);
+    dustVAO_ = 0;
     if (quadVBO_ != 0) {
         glDeleteBuffers(1, &quadVBO_);
         quadVBO_ = 0;
@@ -82,6 +85,7 @@ void VolumetricPass::Shutdown() {
     }
     keptValid_ = false;
     shader_.reset();
+    scatterShader_.reset();
     compositeShader_.reset();
     dustShader_.reset();
     resolveShader_.reset();
@@ -116,6 +120,25 @@ void VolumetricPass::EnsureTarget() {
     keptValid_ = false;
     airWidth_  = w;
     airHeight_ = h;
+}
+
+// The pass that works out the air: volumetric.frag, or with gi::AirLight volumetric_scatter.frag, made when first asked for.
+Shader& VolumetricPass::AirShader() {
+    if (!frame_.NewAir) return *shader_;
+    if (!scatterShader_) scatterShader_ = Shader::CreateFromFiles("assets/shaders/postprocess/fullscreen_quad.vert", "assets/shaders/postprocess/volumetric_scatter.frag");
+    return scatterShader_ && scatterShader_->getID() != 0 ? *scatterShader_ : *shader_;
+}
+
+void VolumetricPass::SetScatterUniforms(Shader& shader) const {
+    constexpr int kUnit = 6, kLampSteps = 8;
+    shader.setInt("uAirToEye", kUnit);
+    shader.setInt("uAirLightOn", frame_.Air.ToEye ? 1 : 0);
+    shader.setVec3("uAirSlices", frame_.Air.Slices);
+    shader.setVec3("uAirAxis", -glm::vec3(glm::transpose(frame_.View)[2]));
+    shader.setInt("uLampSteps", kLampSteps);
+    glActiveTexture(GL_TEXTURE0 + kUnit);
+    glBindTexture(GL_TEXTURE_3D, frame_.Air.ToEye);
+    glActiveTexture(GL_TEXTURE0);
 }
 
 // What the air pass and the dust share: the frame's matrices, the sun and its cascades, the lamps.
@@ -196,7 +219,10 @@ void VolumetricPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D_ARRAY, spots > 0 ? frame_.SpotShadowArray : 0);
     if (air) {
-        SetAirUniforms(*shader_, csm, lights, spots);
+        CheckScatter(csm, lights, spots);
+        Shader& shader = AirShader();
+        SetAirUniforms(shader, csm, lights, spots);
+        if (frame_.NewAir) SetScatterUniforms(shader);
         RenderQuad();
     } else {
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -255,19 +281,7 @@ void VolumetricPass::Execute(GLuint inputTexture, GLuint outputFBO) {
         glBindTexture(GL_TEXTURE_2D, 0);
         glBindTexture(GL_TEXTURE_2D_ARRAY, csm ? frame_.CascadeArray : 0);
         SetAirUniforms(*dustShader_, csm, lights, spots);
-        dustShader_->setFloat("uDust", dust_);
-        dustShader_->setVec2("uScreen", glm::vec2(static_cast<float>(viewport[2] > 0 ? viewport[2] : 1), static_cast<float>(viewport[3] > 0 ? viewport[3] : 1)));
-        const bool traced = frame_.OccluderNodes != 0 && frame_.OccluderShapes != 0;
-        dustShader_->setInt("uOccluderCount", traced ? frame_.OccluderCount : 0);
-        if (traced) {
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, frame_.OccluderNodes);
-            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, frame_.OccluderShapes);
-        }
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_ONE, GL_ONE);
-        RenderQuad();
-        glDisable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        DrawDust(glm::vec2(static_cast<float>(viewport[2] > 0 ? viewport[2] : 1), static_cast<float>(viewport[3] > 0 ? viewport[3] : 1)));
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     }
@@ -278,6 +292,43 @@ void VolumetricPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0);
     glEnable(GL_DEPTH_TEST);
+}
+
+// A triangle for each cell of air (dust.vert) in the box round what the eye sees of the first metres.
+void VolumetricPass::DrawDust(const glm::vec2& screen) {
+    constexpr float kCell = 0.12f, kReach = 3.5f;  // (dust.glsl's kDustCell and kDustReach)
+    const glm::vec3 ahead = -glm::vec3(glm::transpose(frame_.View)[2]);
+    glm::vec3       lo = frame_.CameraPos, hi = lo;
+    for (const glm::vec2 corner : {glm::vec2(-1.0f, -1.0f), glm::vec2(1.0f, -1.0f), glm::vec2(-1.0f, 1.0f), glm::vec2(1.0f, 1.0f)}) {
+        const glm::vec4 p   = frame_.InvViewProj * glm::vec4(corner, 1.0f, 1.0f);
+        const glm::vec3 way = glm::vec3(p) / p.w - frame_.CameraPos;
+        const glm::vec3 at  = frame_.CameraPos + way * (kReach / std::max(glm::dot(way, ahead), 1e-4f));
+        lo = glm::min(lo, at), hi = glm::max(hi, at);
+    }
+    const glm::ivec3 from  = glm::ivec3(glm::floor(lo / kCell));
+    const glm::ivec3 cells = glm::min(glm::ivec3(glm::floor(hi / kCell)) - from + 1, glm::ivec3(256));
+    dustShader_->setFloat("uDust", dust_);
+    dustShader_->setVec2("uScreen", screen);
+    dustShader_->setMat4("uViewProj", glm::inverse(frame_.InvViewProj));
+    glUniform3i(glGetUniformLocation(dustShader_->getID(), "uCellsFrom"), from.x, from.y, from.z);
+    glUniform3i(glGetUniformLocation(dustShader_->getID(), "uCells"), cells.x, cells.y, cells.z);
+    const bool traced = frame_.OccluderNodes != 0 && frame_.OccluderShapes != 0;
+    dustShader_->setInt("uOccluderCount", traced ? frame_.OccluderCount : 0);
+    if (traced) {
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, frame_.OccluderNodes);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, frame_.OccluderShapes);
+    }
+    const GLboolean culled = glIsEnabled(GL_CULL_FACE);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    if (!dustVAO_) glGenVertexArrays(1, &dustVAO_);
+    glBindVertexArray(dustVAO_);
+    glDrawArrays(GL_TRIANGLES, 0, 3 * cells.x * cells.y * cells.z);
+    glBindVertexArray(0);
+    glDisable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (culled) glEnable(GL_CULL_FACE);
 }
 
 void VolumetricPass::RenderUI() {

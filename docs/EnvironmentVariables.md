@@ -10,9 +10,19 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_VK_VALIDATION` | off | `1`: Vulkan validation layers |
 | `SE_VK_PROFILE` | off | `1`: GPU time per draw section |
 | `SE_VK_TRACE` | off | `<frame>`: print that frame's commands. `read`: frame after the first screen read-back |
+| `SE_VK_MEMORY` | off | `<frame>`: print what holds the card's memory at that frame, the most first |
 | `SE_VK_SKIP` | none | `<program id>`: skip draws with that shader |
 | `SE_VK_NO_D24` | off | `1`: draw as on a GPU without 24-bit depth (AMD) |
+| `SE_VK_OVERLAP` | on | `0`: compute passes that may run at the same time (`vkgl::Overlap`) wait for each other |
 | `SE_TEXTURE_ASYNC` | on | `0`: decode textures in place |
+
+## Timing
+
+| Variable | Default | Values |
+|----------|---------|--------|
+| `SE_FRAME_LOG` | off | `<file>`: each frame's times on every thread and the GPU's passes, read by `tools/frame_log.py` ([Frame log](FrameLog.md)) |
+| `SE_FRAME_DETAIL` | off | `1`: with `SE_FRAME_LOG`, every small part, its allocations and what the GPU ran in each pass (slower) |
+| `SE_MEMORY_LOG` | off | `1`: with `SE_FRAME_LOG`, which function holds the RAM at the end (much slower to load) |
 
 ## Level of detail and clusters
 
@@ -28,6 +38,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_AUTO_CLUSTER_THREADS` | 2 | builder threads |
 | `SE_AUTO_CLUSTER_LOG` | off | `1`: print each mesh built or refused |
 | `SE_SKINNED_CLUSTERS` | off | `1`: skinned meshes too (experimental) |
+| `SE_KEEP_SURFACES` | on | `0`: each triangle of a batch lit by itself, not each pixel once (`KeptSurfaces.cpp`) |
 | `SE_CLUSTER_VIEW` | off | `triangles`, `clusters`, `groups`, `levels` |
 | `SE_CLUSTER_CAPACITY` | per mesh | test: shorter cluster list |
 | `SE_CLUSTER_SHADOW_PIXELS` | same as view | test: other error for shadows |
@@ -37,9 +48,52 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | Variable | Default | Values |
 |----------|---------|--------|
 | `SE_GI_BOUNCE` | on | `0`: no light from surface to surface in the voxels |
-| `SE_GI_VOXEL` | 0.25 m | finest voxel's size |
+| `SE_GI_BOUNCE_STEADY` | on | `0`: the bounce's rays change each time while the light changes too |
+| `SE_GI_SUN_WHOLE` | off | `1`: whole voxels stop the sun, one ray a side |
+| `SE_GI_VOXEL` | 0.25 m, or what the scene asks for (`SetSceneGiVoxel`) | finest voxel's size |
 | `SE_GI_VOXEL_RES` | 128 | voxels along a level's side, 16 to 256 |
 | `SE_GI_VOXEL_SURFACE` | on | `0`: light voxels at their centre, not at the surface |
+| `SE_GI_SPLIT` | on | `0`: screen probes without the split radiance cascades |
+| `SE_GI_SPLIT_TILE` | 10 | pixels between probes |
+| `SE_GI_SPLIT_EVERY` | 2 | `1`: every ray each frame, `2`: half of them |
+| `SE_GI_SPLIT_FAR` | 2 | `2`: half of those stop where the last cascade begins |
+| `SE_GI_SPLIT_KEPT` | 32 | frames of the first cascade's light kept, `0`: none |
+| `SE_GI_SPLIT_FIRST` | 1.6 | where the first cascade ends, in probe spacings |
+| `SE_GI_SPLIT_PLANE` | 0.25 | how far off a probe's plane another still counts, a share of the distance where its stretch begins |
+| `SE_GI_SPLIT_NEAR` | 1.0 | how near one counts whatever its plane, a share of the same distance |
+| `SE_GI_SPLIT_FOLLOW` | on | `0`: light that changes is not read again to correct what was kept |
+| `SE_GI_WORLD` | off | `1`: the cascades' probes stand in the world (`gi::WorldCascades`), not on the screen |
+| `SE_GI_WORLD_CELL` | 14 | pixels across a cell, at the most |
+| `SE_GI_WORLD_SMALLEST` | 0.04 | the smallest cell, m |
+| `SE_GI_WORLD_FIRST` | 3.2 | where the first cascade ends, in cells |
+| `SE_GI_WORLD_APART` | 2 | pixels between rays |
+| `SE_GI_WORLD_KEPT` | 32 | frames of a probe's light kept |
+| `SE_GI_WORLD_TURNING` | 8 | the same while the light changes |
+| `SE_GI_WORLD_LIFE` | 60 | frames a probe out of sight is remembered |
+| `SE_GI_WORLD_BOUNCE` | on | `0`: no second grid where the rays land; the voxels keep their own light of the further bounces |
+| `SE_GI_WORLD_SECOND` | 2 | how many times a cell is doubled in that second grid |
+| `SE_GI_WORLD_MIRROR` | on | `0`: no ray a pixel for what smooth surfaces mirror; they show the whole sky |
+| `SE_GI_SHAPES` | on | `0`: the rays of the voxels' bounce and of the grid meet what stands still as the voxels have it, not its exact shapes (`SceneRenderer::SetStaticOccluders`) |
+| `SE_GI_DIRECT_SHARE` | 32 | the sun's and lamps' shadow rays of a voxel block are sent again in one of this many of its turns (and where something changed); `1`: every turn |
+| `SE_GI_LIGHT_BUDGET`, `SE_GI_BOUNCE_BUDGET` | 256, 2048 | most blocks of voxels lit, and block sides whose bounce is traced, an update |
+| `SE_GI_CARRY` | on | `0`: a level of voxels that goes after the eye is filled and lit anew, all of it at once |
+| `SE_GI_HURRY` | 60 | updates that what a changed lamp, a moved glowing thing or a door reaches comes first; `0`: every block in its turn |
+| `SE_GI_HURRY_EVERY` | 1 | updates between two turns of a block in that reach |
+| `SE_GI_HURRY_BUDGET` | 16384 | most block sides in that reach whose bounce is traced an update; an eighth as many blocks are lit |
+| `SE_GI_HURRY_BOUNCES` | 4 | bounces in one update in the first 10 after such a change |
+| `SE_GI_HURRY_STEADY` | 1 | the same where the change goes on: a lamp or a door that moves |
+| `SE_GI_HURRY_FILL` | on | `0`: a level of voxels filled where nothing was lit before does not count as a change |
+| `SE_GI_PLAIN_PARTS` | 1 | 0: a standing mesh that comes or goes has every voxel level filled again whole, not its own place alone |
+| `SE_GI_ASK_BURIED` | 0 | 1: the sides of voxels inside walls are traced again after each fill of a level |
+| `SE_GI_BY_PLACE` | 1 | 0: a standing mesh is another one to the voxels with each level of detail and each place in its batch: they were filled again without it for half a second |
+| `SE_GI_SWAY` | 1 | 0: a lamp that sways (under 0.25 m, 10 degrees and a tenth of its light since the last rush), or is carried about past the second level, sets the voxels' rush off too, as one switched does |
+| `SE_GI_ROUND` | 4 | frames that this frame's light on the same surface round about counts as, where a pixel has just come into view. 0: it begins from its own light alone |
+| `SE_GI_CLUMP` | 2 | m along a probe's ray from where a voxel full of leaves or small things stops it whole, without a look at each surface in it. 0: never |
+| `SE_GI_SINCE`, `SE_GI_SINCE_LAST` | 2, 1 | fewest frames the probes' and the pixels' histories keep near such a change; they grow to half the frames since. `SE_GI_SINCE=0`: the histories do not look at it |
+| `SE_GI_UNLIT` | 16 | updates no history is kept after a level was lit from nothing |
+| `SE_FOG_GI_CACHE` | off | `1`: the rays of the fog's light go on in a radiance cache of its own |
+| `SE_GI_VOXEL_SKIP_NEAR` | on | `0`: the rays that start on a surface go through empty voxels one by one |
+| `SE_GI_REFERENCE` | off | `1`: each pixel's light from rays of its own, gathered over frames (slow, to compare with) |
 
 ## Sky
 
@@ -57,4 +111,6 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_CACHE_DIR` | `cache/derived`, or `saved/cache` in a [project](core/Project.md) | folder |
 | `SE_USER_DIR` | `%APPDATA%\MonsterEngine` | folder of the hub's project list |
 | `SE_UPDATE_URL` | the last release on GitHub | address the hub asks for [updates](Editor.md#updates), for tests: `https`, or `http://127.0.0.1` |
+| `SE_TEXTURE_BC` | on | `0`: PNG, JPG and TGA textures stay uncompressed |
+| `SE_TEXTURE_BC_SKINNED` | on | skinned models' textures compressed with the encoder's best effort, normal maps as BC5 with z worked out in the shader. `maps`: normal maps left exact; `0`: all left exact |
 | `SE_CONSOLE_OPEN` | off | `1`: console open at start |
