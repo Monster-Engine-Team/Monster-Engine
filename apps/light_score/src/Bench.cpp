@@ -266,6 +266,12 @@ std::optional<se::bake::Camera> BenchCamera(const std::string& name, int width, 
                                 .fov    = 46.69f,
                                 .width  = width,
                                 .height = height};
+    if (name == "close")
+        return se::bake::Camera{.from   = {0.2f, 0.45f, 3.3f},
+                                .at     = {0.9f, 0.06f, 2.5f},
+                                .fov    = 35.0f,
+                                .width  = width,
+                                .height = height};
     return std::nullopt;
 }
 
