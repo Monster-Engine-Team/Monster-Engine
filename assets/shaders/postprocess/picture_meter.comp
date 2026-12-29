@@ -1,0 +1,81 @@
+#version 430 core
+// PictureMeter: counts a picture into the bins its scopes are drawn from. uStep: 0 empties them, 1 counts, 2 sums up.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+const int kBins = 256;
+
+uniform int       uStep;
+uniform sampler2D uPicture;
+uniform vec2      uSize;     // of the picture, in pixels
+uniform int       uStride;   // one pixel in so many is counted, each way
+uniform int       uIsLight;  // 1: linear light, in stops about middle grey; 0: the picture as shown, 0 to 1
+uniform vec2      uStops;    // the first bin's and the last's
+uniform float     uExposure; // what that light is multiplied by before the tone curve, but for the auto exposure:
+uniform sampler2D uAdapted;  // the luminance that one is adapted to
+uniform vec4      uAuto;     // its key, least and most; w 1: it is on
+
+layout(std430, binding = 0) buffer Bins { uint bins[4 * kBins]; };  // luminance, red, green, blue
+layout(std430, binding = 1) buffer Summary {
+    uint  total, under, over;  // pixels counted; with every channel at the bottom, with any at the top
+    float adapted;
+    uint  peak;                // of the bins between the first and the last
+    float low, middle, high;   // where 1 %, half and 99 % of the pixels' luminance lie under, 0 to 1 along the scale
+};
+
+float Exposure() {
+    float seen = max(texelFetch(uAdapted, ivec2(0), 0).r, 1e-3);
+    return uExposure * (uAuto.w > 0.5 ? clamp(uAuto.x / seen, uAuto.y, uAuto.z) : 1.0);
+}
+
+const vec3 kLuminance = vec3(0.2126, 0.7152, 0.0722);
+
+vec3 AlongScale(vec3 value, float exposure) {
+    if (uIsLight == 0) return clamp(value, 0.0, 1.0);
+    return clamp((log2(max(value * exposure, 1e-9) / 0.18) - uStops.x) / (uStops.y - uStops.x), 0.0, 1.0);
+}
+
+int BinOf(float along) { return int(along * float(kBins - 1) + 0.5); }
+
+void Empty() {
+    uint i = gl_GlobalInvocationID.y * 8u * gl_NumWorkGroups.x + gl_GlobalInvocationID.x;
+    if (i < uint(4 * kBins)) bins[i] = 0u;
+    if (i == 0u) total = under = over = peak = 0u;
+}
+
+void Count() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy) * uStride;
+    if (any(greaterThanEqual(at, ivec2(uSize)))) return;
+    vec3 c = texelFetch(uPicture, at, 0).rgb;
+    if (any(isnan(c)) || any(isinf(c))) return;
+    float exposure = Exposure();
+    vec3  along    = AlongScale(c, exposure);
+    float luma     = AlongScale(vec3(dot(c, kLuminance)), exposure).x;
+    atomicAdd(bins[BinOf(luma)], 1u);
+    for (int k = 0; k < 3; ++k) atomicAdd(bins[(k + 1) * kBins + BinOf(along[k])], 1u);
+    atomicAdd(total, 1u);
+    if (BinOf(max(along.r, max(along.g, along.b))) == 0) atomicAdd(under, 1u);
+    if (BinOf(max(along.r, max(along.g, along.b))) == kBins - 1) atomicAdd(over, 1u);
+}
+
+void SumUp() {
+    if (gl_GlobalInvocationID != uvec3(0u)) return;
+    uint most = 1u, sum = 0u;
+    low = middle = high = 1.0;
+    bool below1 = true, below50 = true, below99 = true;
+    for (int i = 0; i < kBins; ++i) {
+        if (i > 0 && i < kBins - 1) most = max(most, max(max(bins[i], bins[kBins + i]), max(bins[2 * kBins + i], bins[3 * kBins + i])));
+        sum += bins[i];
+        float share = float(sum) / float(max(total, 1u)), along = float(i) / float(kBins - 1);
+        if (below1 && share >= 0.01) low = along, below1 = false;
+        if (below50 && share >= 0.5) middle = along, below50 = false;
+        if (below99 && share >= 0.99) high = along, below99 = false;
+    }
+    peak    = most;
+    adapted = uAuto.w > 0.5 ? texelFetch(uAdapted, ivec2(0), 0).r : 0.0;
+}
+
+void main() {
+    if (uStep == 0) Empty();
+    else if (uStep == 1) Count();
+    else SumUp();
+}
