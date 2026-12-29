@@ -50,6 +50,7 @@ meter->SetSource(se::PictureMeter::Source::Light);
 meter->Shows().waveform = true;     // only what is shown is counted
 meter->RenderUI();                  // the scopes, inside an ImGui window of yours
 float ev = std::log2(meter->Last().exposure);
+meter->Patches().Set(quads);        // the mean colour of some quads on the screen, at both points
 ```
 
 ## Write your own pass

@@ -195,6 +195,7 @@ void PictureMeter::Shutdown() {
     }
     for (Target& drawing : drawings_) DeleteTarget(drawing.texture, drawing.fbo);
     DeleteTarget(map_.texture, map_.fbo);
+    patches_.Release();
     mapSize_ = glm::uvec2(0);
     quad_    = 0;
     count_.reset();
@@ -209,7 +210,9 @@ void PictureMeter::SetExposure(const TonemappingPass::Applied& tone, float gradi
 }
 
 void PictureMeter::MeasureLight(GLuint light) {
-    if (source_ != Source::Light || !Ready()) return;
+    if (!Ready()) return;
+    patches_.Measure(light, {width_, height_}, PatchReader::Point::Light);
+    if (source_ != Source::Light) return;
     const DrawState state;
     Count(light, true);
     if (!shown_.falseColour) return;
@@ -307,6 +310,7 @@ void PictureMeter::DrawFalseColour(GLuint picture, GLuint target, bool light) {
 void PictureMeter::Execute(GLuint picture, GLuint outputFBO) {
     if (!Ready()) return;
     const bool light = source_ == Source::Light;
+    patches_.Measure(picture, {width_, height_}, PatchReader::Point::Picture);
     if (!light) Count(picture, false);
     DrawScopes();
     if (const double now = Now(); now >= nextRead_) nextRead_ = now + kReadEvery, ReadNow();
@@ -327,6 +331,7 @@ void PictureMeter::Execute(GLuint picture, GLuint outputFBO) {
 
 void PictureMeter::ReadNow() {
     if (!summary_) return;
+    patches_.Read();
     Summary s{};
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, summary_);
     glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(s), &s);
