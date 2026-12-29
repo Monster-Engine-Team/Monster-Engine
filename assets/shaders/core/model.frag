@@ -71,16 +71,17 @@ const uvec4 v_ClusterViz = uvec4(0xFFFFFFFFu);
 #else
 flat in uvec4 v_ClusterViz;
 #endif
-uniform int   uClusterView;  // 0 off, 1 triangles, 2 clusters, 3 groups, 4 levels
+uniform int   uClusterView;  // 0 off, 1 triangles, 2 clusters, 3 groups, 4 levels, 5 voxels
 vec3 seClusterViewColor() {
     uint key = uClusterView == 1 ? v_ClusterViz.x * 128u + v_ClusterViz.y : uClusterView == 2 ? v_ClusterViz.x : v_ClusterViz.z;
     key ^= key >> 16u, key *= 0x7feb352du, key ^= key >> 15u, key *= 0x846ca68bu, key ^= key >> 16u;
     vec3 c = 0.15 + 0.85 * vec3(float(key & 255u), float((key >> 8u) & 255u), float((key >> 16u) & 255u)) / 255.0;
     if (uClusterView == 4) {  // level 0 blue, then cyan, green, yellow, red, magenta
         const vec3 ramp[6] = vec3[6](vec3(0.1, 0.2, 0.9), vec3(0.1, 0.8, 0.9), vec3(0.2, 0.85, 0.2), vec3(0.95, 0.9, 0.15), vec3(0.95, 0.3, 0.1), vec3(0.85, 0.2, 0.85));
-        float l = float(v_ClusterViz.w) * 0.5;  // (half a step a level: twelve levels on the ramp)
+        float l = float(v_ClusterViz.w & 255u) * 0.5;  // (half a step a level: twelve levels on the ramp)
         c = mix(ramp[min(int(l), 5)], ramp[min(int(l) + 1, 5)], fract(l));
     }
+    if (uClusterView == 5) c = v_ClusterViz.w >= 256u ? vec3(1.0, 0.45, 0.05) : vec3(0.35);
     return c * (0.7 + 0.3 * max(dot(normalize(v_Normal), vec3(0.37, 0.86, 0.35)), 0.0));
 }
 

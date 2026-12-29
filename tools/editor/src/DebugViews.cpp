@@ -1,9 +1,13 @@
 #include "DebugViews.h"
 
+#include <cstdlib>
+
 #include <imgui.h>
 
 #include "engine/console/ConsoleSystem.h"
+#include "engine/core/ServiceLocator.h"
 #include "engine/renderer/ClusterRenderer.h"
+#include "engine/renderer/LeafVoxels.h"
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/ScreenProbeGather.h"
 #include "ui/Widgets.h"
@@ -23,7 +27,9 @@ const DebugCategory kMeshClusters{
      {"groups", "Groups", "A colour for each group of clusters simplified together.",
       Source::Clusters, se::ClusterRenderer::kViewGroups},
      {"levels", "Levels of detail", "Blue: full detail. Then cyan, green, yellow, red: coarser.",
-      Source::Clusters, se::ClusterRenderer::kViewLevels}}};
+      Source::Clusters, se::ClusterRenderer::kViewLevels},
+     {"leaf_voxels", "Leaf voxels", "Orange: leaves drawn as voxels. Grey: triangles.",
+      Source::Clusters, se::ClusterRenderer::kViewVoxels}}};
 
 const DebugCategory kSurfaces{
     "Surfaces",
@@ -206,8 +212,10 @@ void DebugViews::Menu(se::SceneRenderer& renderer) {
         DetailMenu(renderer);
         ImGui::EndMenu();
     }
+    ImGui::MenuItem("Freeze the levels of detail", nullptr, &se::ClusterRenderer::Frozen());
+    ui::Tip("Clusters and leaf voxels stay as they are, to look at them from near.");
     if (se::gi::VoxelLighting* voxels = renderer.GetVoxelLighting()) {
-        if (ImGui::MenuItem("Freeze the voxels", nullptr, voxels->Frozen()))
+        if (ImGui::MenuItem("Freeze the GI voxels", nullptr, voxels->Frozen()))
             voxels->SetFrozen(!voxels->Frozen());
         ui::Tip("The voxels and their light stay as they are.");
     }
@@ -223,6 +231,14 @@ void DebugViews::DetailMenu(se::SceneRenderer& renderer) {
     ui::Tip(
         "How far a coarser cluster may be from the full mesh on the screen. Higher: coarser "
         "clusters nearer to the camera.");
+    if (se::LeafVoxels::Enabled()) {
+        ImGui::SetNextItemWidth(ui::Em(12));
+        ImGui::SliderFloat("Leaf voxel, pixels", &se::LeafVoxels::Pixels(), 0.25f, 64.0f, "%.2f",
+                           kSlider);
+        ui::Tip(
+            "How large a voxel of a tree's leaves may be on the screen. Higher: leaves turn into "
+            "voxels nearer to the camera.");
+    }
     if (const se::gi::VoxelLighting* voxels = renderer.GetVoxelLighting()) {
         ImGui::SetNextItemWidth(ui::Em(12));
         ImGui::SliderFloat("Finest GI voxel, m", &voxel_, 0.05f, 2.0f, "%.3f", kSlider);
@@ -236,6 +252,7 @@ void DebugViews::DetailMenu(se::SceneRenderer& renderer) {
     }
     if (ImGui::Button("Reset")) {
         se::ClusterRenderer::Pixels() = 1.0f;
+        se::LeafVoxels::Pixels()      = 1.0f;
         renderer.SetGiVoxels(0.0f, renderer.GiVoxelRes());
     }
 }
@@ -258,6 +275,25 @@ void DebugViews::AddCommand() {
                 return;
             }
             Choose(found);
+        });
+    se::ConsoleSystem::Get().RegisterCommand(
+        "debug_freeze", "Keeps the levels of detail, or the GI's voxels, as they are",
+        "debug_freeze <levels|gi|off>", [](const std::vector<std::string>& args) {
+            const std::string what = args.empty() ? "" : args[0];
+            if (what != "levels" && what != "gi" && what != "off") {
+                se::ConsoleSystem::Get().AddOutput("debug_freeze <levels|gi|off>");
+                return;
+            }
+            se::ClusterRenderer::Frozen() = what == "levels";
+            if (auto* gi = se::ServiceLocator::Get().GetSceneRenderer().GetVoxelLighting())
+                gi->SetFrozen(what == "gi");
+        });
+    se::ConsoleSystem::Get().RegisterCommand(
+        "debug_leaf_pixels", "How many pixels a voxel of a tree's leaves may cover",
+        "debug_leaf_pixels <pixels>", [](const std::vector<std::string>& args) {
+            const float pixels = args.empty() ? 0.0f : std::strtof(args[0].c_str(), nullptr);
+            if (pixels > 0.0f) se::LeafVoxels::Pixels() = pixels;
+            se::ConsoleSystem::Get().AddOutput(std::to_string(se::LeafVoxels::Pixels()));
         });
 }
 

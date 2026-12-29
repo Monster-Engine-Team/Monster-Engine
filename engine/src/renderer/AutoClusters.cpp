@@ -1,4 +1,5 @@
 #include "engine/renderer/AutoClusters.h"
+#include "engine/renderer/LeafVoxels.h"
 
 #include <algorithm>
 #include <chrono>
@@ -291,12 +292,26 @@ void AutoClusters::Start(const std::shared_ptr<VertexArray>& mesh, const Cluster
     job.array     = mesh;
     job.shading   = look.Shading;
     job.triangles = tris;
+    job.leaves    = LeafVoxels::Enabled() && !(look.Texture && look.Texture->AlphaCutoff > 0.0f);  // (what a cut-out leaf covers its texture knows)
     Submit(std::move(job), vertices, lightUVs, look.Texture && look.Texture->Baked, std::make_shared<std::vector<glm::uvec2>>(), copy);
+}
+
+// A voxel is a vertex; what it covers stands where the others keep their baked light and bones.
+void AutoClusters::BuildLeaves(std::vector<ModelVertex>& vertices, const std::vector<uint32_t>& indices, Built& out) {
+    LeafVoxelMesh made = LeafVoxels::Build(vertices, indices);
+    out.mesh           = std::move(made.Mesh);
+    out.voxels         = true;
+    out.lightUVs.assign(vertices.size(), glm::vec2(-1.0f));
+    out.skin.assign(vertices.size(), glm::uvec2(0u));
+    out.vertices = std::move(vertices);
+    out.vertices.insert(out.vertices.end(), made.Voxels.begin(), made.Voxels.end());
+    for (const glm::uvec4& c : made.Covers) out.lightUVs.push_back(glm::uintBitsToFloat(glm::uvec2(c.x, c.y))), out.skin.emplace_back(c.z, c.w);
 }
 
 void AutoClusters::Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> vertices, std::shared_ptr<std::vector<glm::vec2>> lightUVs, bool keepCharts,
                           std::shared_ptr<std::vector<glm::uvec2>> skin, std::shared_ptr<std::vector<uint32_t>> copy) {
-    job.result = pool_->Submit([vertices, lightUVs, keepCharts, skin, copy]() {
+    const bool leaves = job.leaves && !keepCharts;
+    job.result = pool_->Submit([vertices, lightUVs, keepCharts, skin, copy, leaves]() {
         const double     t0 = Now();
         ClusterMeshInput in;
         in.Positions      = &(*vertices)[0].Position.x;
@@ -310,6 +325,11 @@ void AutoClusters::Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> ver
         in.UVStride       = sizeof(ModelVertex);
         if (keepCharts && !lightUVs->empty()) in.LightUVs = &(*lightUVs)[0].x, in.LightUVStride = sizeof(glm::vec2);
         Built b;
+        if (leaves && LeafVoxels::Suits(in)) {
+            BuildLeaves(*vertices, *copy, b);
+            b.ms = (Now() - t0) * 1000.0;
+            return b;
+        }
         b.mesh     = ClusterMesh::Build(in);
         b.vertices = std::move(*vertices);
         b.lightUVs = std::move(*lightUVs);
@@ -369,7 +389,7 @@ void AutoClusters::HandOver(ClusterRenderer& clusters, bool all) {
                 if (Logging())
                     std::printf("## auto clusters: made a mesh of %llu triangles into %zu clusters, %zu levels, in %.1f ms%s\n",
                                 static_cast<unsigned long long>(j.triangles), b.mesh.Clusters.size(), b.mesh.Levels.size(), b.ms,
-                                sk ? " (skinned)" : b.lightUVs.empty() ? "" : " (baked light)");
+                                sk ? " (skinned)" : b.voxels ? " (voxels far off)" : b.lightUVs.empty() ? "" : " (baked light)");
             }
         }
         jobs_.erase(jobs_.begin() + static_cast<std::ptrdiff_t>(i));

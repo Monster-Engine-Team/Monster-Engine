@@ -141,7 +141,7 @@ void main() {
     barrier();
     mat4 m = uViewProj * copy.world;
     for (uint k = t; k < tris; k += 64u) {
-        bool keep = skinned;
+        bool keep = skinned || c.errors.x < 0.0;  // (a voxel is turned to the eye, and most often as large as a pixel)
         if (!keep) {
             uint i = c.firstIndex + 3u * k;
             keep = shows(m * vec4(seClusterVertices[seClusterIndices[i]].posU.xyz, 1.0), m * vec4(seClusterVertices[seClusterIndices[i + 1u]].posU.xyz, 1.0),

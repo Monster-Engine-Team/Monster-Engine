@@ -116,6 +116,7 @@ class AutoClusters {
         std::vector<glm::vec2>   lightUVs;  // empty: none
         std::vector<glm::uvec2>  skin;      // empty: not skinned
         double                   ms = 0.0;
+        bool                     voxels = false;  // LeafVoxels: the last vertices are voxels
     };
     struct Job {
         std::weak_ptr<VertexArray>          array;  // one of the two
@@ -123,7 +124,9 @@ class AutoClusters {
         std::shared_ptr<Material>  shading;
         std::future<Built>         result;
         uint64_t                   triangles = 0;
+        bool                       leaves    = false;  // may be made with voxels, if it is a crown (LeafVoxels.h)
     };
+    static void BuildLeaves(std::vector<ModelVertex>& vertices, const std::vector<uint32_t>& indices, Built& out);
     void Start(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look);
     void StartSkinned(const std::shared_ptr<SkinnedClusterSource>& mesh, const std::shared_ptr<Material>& shading);
     // `keepCharts`: no coarser triangle reaches over the edge of a chart of `lightUVs`.

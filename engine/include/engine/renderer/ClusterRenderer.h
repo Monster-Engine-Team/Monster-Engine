@@ -226,10 +226,12 @@ class ClusterRenderer {
     std::pair<uint32_t, uint64_t> CpuSelect(const glm::mat4& view, const glm::mat4& projection, float viewportHeight) const;
     // How many pixels an error may cover (1: under one, as Unreal's r.Nanite.MaxPixelsPerEdge).
     static float& Pixels();
+    // The levels stay as they are chosen now, wherever the eye goes (to look at them from near).
+    static bool& Frozen();
     // The debug view, as Nanite's: each drawn triangle (1), cluster (2) or group (3) a flat colour
     // of its own, or each level a colour of a ramp (4: level 0 blue, then cyan, green, yellow,
-    // red); 0 off. SE_CLUSTER_VIEW sets it at the start. In the scene pass (model.frag).
-    enum ViewMode { kViewOff, kViewTriangles, kViewClusters, kViewGroups, kViewLevels, kViewModes };
+    // red), or voxels orange and triangles grey (5); 0 off. SE_CLUSTER_VIEW sets it at the start. In the scene pass (model.frag).
+    enum ViewMode { kViewOff, kViewTriangles, kViewClusters, kViewGroups, kViewLevels, kViewVoxels, kViewModes };
     static int&        View();
     static const char* ViewName(int mode);
     // Clusters drawn by indices made on the GPU (1.5 KB each). Lists with room for more index what fits.
@@ -262,6 +264,7 @@ class ClusterRenderer {
         glm::uvec2 skin;
     };
     struct MeshInfo {
+        bool      voxels = false;  // its coarser levels (LeafVoxels.h)
         uint32_t  firstCluster = 0, clusterCount = 0, firstBucket = 0, bucketCount = 0, leafClusters = 0;
         uint32_t  firstVertex = 0, vertexCount = 0, firstIndex = 0, indexCount = 0;
         uint64_t  triangles = 0;
@@ -347,6 +350,12 @@ class ClusterRenderer {
     enum { kFirst = 2, kSecond, kScene, kCulled, kSun, kLists };  // (kCulled: CullLists'; kSun: ChooseForSun's)
     List                    lists_[kLists];
     bool                    culledLists_ = false;  // the shadows' Draw draws CullLists' lists
+    struct Eye {  // what the levels are chosen from
+        glm::mat4 view{1.0f}, projection{1.0f};
+        float     height = 0.0f;
+    };
+    Eye                     levelsFrom_;  // the camera, or where it was when Frozen
+    bool                    wasFrozen_  = false;
     int                     shadowFrom_ = 1;  // the list the shadow maps are culled from
     Chosen                  chosen_;
     void                    TellSun(uint32_t from, size_t at, uint32_t& first, uint32_t* second);

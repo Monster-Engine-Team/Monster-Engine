@@ -58,6 +58,7 @@ struct ClusterMeshCluster {
     uint32_t  TriangleCount = 0;  // 1 to 128
     uint32_t  Material      = 0;
     uint32_t  Level         = 0;  // 0: the original's triangles
+    uint32_t  Voxels        = 0;  // 1: each "triangle" is a voxel (LeafVoxels.h), its three indices the same; LodError: its side
 };
 
 struct ClusterMeshGroup {
@@ -66,6 +67,7 @@ struct ClusterMeshGroup {
     uint32_t  Level       = 0;
     uint32_t  Children    = 0;    // how many clusters are in it
     uint32_t  Parents     = 0;    // how many it was simplified into
+    uint32_t  ParentVoxels = 0;   // 1: into voxels
 };
 
 // One level's totals, for tools and tests.

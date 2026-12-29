@@ -3624,7 +3624,7 @@ static std::string WithClusterFetch(const char* source) {
     if (at == std::string::npos) return s;
     std::string fetch = ShaderPreprocessor::Process("#include \"../include/cluster_fetch.glsl\"\n", "assets/shaders/core");
     if (fetch.find("seClusterFetch") == std::string::npos) fetch.clear();
-    return s.replace(at, mark.size(), "#ifdef SE_CLUSTERS\n" + fetch + "\n#endif\n");
+    return s.replace(at, mark.size(), "#ifdef SE_CLUSTERS\n#define SE_CLUSTER_VIEW_PROJ uLightSpaceMatrix\n" + fetch + "\n#endif\n");
 }
 
 std::shared_ptr<Shader> SceneRenderer::ClusterVariant(const Shader& shader) const {

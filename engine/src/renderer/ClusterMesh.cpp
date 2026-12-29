@@ -18,7 +18,7 @@ namespace {
 
 // Raise when what BuildUncached makes changes for the same input. The meshoptimizer version is in
 // the key on its own.
-constexpr uint32_t kCacheVersion = 2;
+constexpr uint32_t kCacheVersion = 3;
 constexpr int      kMeshopt      = MESHOPTIMIZER_VERSION;
 
 constexpr uint32_t kClusterMin = 124, kClusterMax = ClusterMesh::kMaxTriangles;

@@ -58,7 +58,7 @@ se::RenderStats s = renderer.GetStats();
 - [Materials](Materials.md): how surfaces look.
 - [Lighting](Lighting.md): sun, lamps, shadows, IBL, probes, GI.
 - [Sky and air](Sky.md): physical sky, clouds, fog.
-- [Level of detail](LevelOfDetail.md) and [Cluster geometry](ClusterGeometry.md): drawing far things cheap.
+- [Level of detail](LevelOfDetail.md) and [Cluster geometry](ClusterGeometry.md), with [Leaf voxels](LeafVoxels.md): drawing far things cheap.
 - [Graphics backends](Backends.md): Vulkan and OpenGL.
 
 Header: `engine/renderer/SceneRenderer.h`.

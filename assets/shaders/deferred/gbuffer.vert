@@ -40,6 +40,7 @@ uniform float uWasShadingTime;
 #include "../include/ocean_waves.glsl"
 #include "../include/impostor.glsl"
 #ifdef SE_CLUSTERS  // (SceneRenderer::ShaderFor: the variant cluster lists are drawn with)
+#define SE_CLUSTER_VIEW_PROJ (uProj * uView)
 #include "../include/cluster_fetch.glsl"
 flat out vec4 v_SurfaceBase, v_SurfaceGlow;  // (SeClusterSurface)
 #endif

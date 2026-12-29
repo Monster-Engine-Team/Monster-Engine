@@ -42,6 +42,7 @@ layout(binding = 21) uniform sampler2D uOwShadingMap;
 uniform vec3 uTintCut;  // 1 - TextureMaterial::Tint (so a program nobody set it in tints nothing)
 #ifdef SE_CLUSTERS  // (SceneRenderer::ShaderFor: the variant cluster lists are drawn with)
 #define SE_CLUSTER_TINT
+#define SE_CLUSTER_VIEW_PROJ (uProj * uView)
 #include "../include/cluster_fetch.glsl"
 #endif
 
@@ -85,7 +86,7 @@ void main() {
             gl_Position = seClusterNowhere();
             return;
         }
-        inLightUV    = seClusterExtras[seClusterVertex].lightUV;
+        inLightUV    = seClusterLightUV();
         v_ClusterViz = seClusterViz;
         v_Tint       = seClusterTint;
     }

@@ -1,4 +1,5 @@
 #include "engine/renderer/ClusterRenderer.h"
+#include "engine/renderer/LeafVoxels.h"
 #include "engine/renderer/SunReach.h"
 
 #include <algorithm>
@@ -121,6 +122,14 @@ float& ClusterRenderer::Pixels() {
     return pixels;
 }
 
+bool& ClusterRenderer::Frozen() {
+    static bool frozen = false;
+    return frozen;
+}
+
+// How many times the error of a triangle a voxel's may be: it covers what the leaves do, however large.
+static float VoxelError() { return std::max(LeafVoxels::Pixels(), 1e-3f) / std::max(ClusterRenderer::Pixels(), 1e-3f); }
+
 int& ClusterRenderer::View() {
     static int mode = [] {
         const char* v = std::getenv("SE_CLUSTER_VIEW");
@@ -133,7 +142,7 @@ int& ClusterRenderer::View() {
 }
 
 const char* ClusterRenderer::ViewName(int mode) {
-    static const char* const names[kViewModes] = {"off", "triangles", "clusters", "groups", "levels"};
+    static const char* const names[kViewModes] = {"off", "triangles", "clusters", "groups", "levels", "voxels"};
     return mode >= 0 && mode < kViewModes ? names[mode] : "off";
 }
 
@@ -176,7 +185,8 @@ int ClusterRenderer::Add(const ModelVertex* vertices, size_t vertexCount, const 
         gc.bounds         = c.Bounds;
         gc.lodBounds      = c.LodBounds;
         gc.groupLodBounds = g.LodBounds;
-        gc.errors         = {c.LodError, g.ParentError};
+        gc.errors         = {c.Voxels ? -c.LodError : c.LodError, g.ParentVoxels ? -g.ParentError : g.ParentError};  // (negative: voxels)
+        info.voxels       = info.voxels || c.Voxels != 0;
         gc.firstIndex     = baseIndex + c.FirstIndex;
         gc.packed         = (c.TriangleCount << 24) | (std::min(c.Level, 15u) << 20) | c.Material;
         clusters_.push_back(gc);
@@ -440,7 +450,7 @@ void ClusterRenderer::Upload() {
             lo = glm::min(lo, p), hi = glm::max(hi, p);
         }
         boxes_.emplace_back(0.5f * (lo + hi), 0.0f);
-        boxes_.emplace_back(0.5f * (hi - lo), 0.0f);
+        boxes_.emplace_back(0.5f * (hi - lo) + std::max(-clusters_[c].errors.x, 0.0f), 0.0f);  // (a voxel reaches past its middle)
     }
     {
         corners_.resize(indices_.size(), 0);
@@ -451,7 +461,7 @@ void ClusterRenderer::Upload() {
             for (uint32_t k = 0; k < corners; ++k) {
                 const uint32_t v = indices_[from + k];
                 if (seenBy[v] != static_cast<uint32_t>(c)) seenBy[v] = static_cast<uint32_t>(c), firstAt[v] = k;
-                corners_[from + k] = static_cast<uint16_t>(firstAt[v]);
+                corners_[from + k] = static_cast<uint16_t>(clusters_[c].errors.x < 0.0f ? k : firstAt[v]);  // (a voxel's three are one vertex)
             }
         }
         cornersOf_ = clusters_.size();
@@ -518,9 +528,9 @@ ClusterRenderer::Room ClusterRenderer::RoomNeeded(const glm::mat4& view, float c
         const glm::vec3 s(glm::length(glm::vec3(c.world[0])), glm::length(glm::vec3(c.world[1])), glm::length(glm::vec3(c.world[2])));
         const float     least = std::min(s.x, std::min(s.y, s.z)), radius = m.most.Sphere().w * std::max(s.x, std::max(s.y, s.z));
         const glm::vec3 centre   = glm::vec3(view * (c.world * glm::vec4(glm::vec3(m.most.Sphere()), 1.0f)));
-        const float     furthest = std::max(glm::length(centre) + radius, nearPlane);
-        if (seen) room.camera += m.most.Most(ClusterMesh::EdgeDepth(centre, radius, nearPlane), furthest, cameraScale * least);
-        if (casts) room.shadows += m.most.Most(ClusterMesh::EyeDistance(centre, radius, nearPlane), furthest * CutoutShadowError(), shadowScale * least);
+        const float     furthest = std::max(glm::length(centre) + radius, nearPlane), error = m.voxels ? VoxelError() : 1.0f;
+        if (seen) room.camera += m.most.Most(ClusterMesh::EdgeDepth(centre, radius, nearPlane) * error, furthest * error, cameraScale * least);
+        if (casts) room.shadows += m.most.Most(ClusterMesh::EyeDistance(centre, radius, nearPlane) * error, furthest * std::max(CutoutShadowError(), error), shadowScale * least);
     }
     return room;
 }
@@ -596,8 +606,10 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
     culledLists_ = false;
     indexed_[0].of = indexed_[1].of = -1;
 
-    const float lodScale  = 0.5f * projection[1][1] * viewportHeight / std::max(Pixels(), 1e-3f);
-    const float nearPlane = projection[3][2] / (projection[2][2] - 1.0f);
+    if (!Frozen() || !wasFrozen_) levelsFrom_ = {view, projection, viewportHeight};
+    wasFrozen_ = Frozen();
+    const float lodScale  = 0.5f * levelsFrom_.projection[1][1] * levelsFrom_.height / std::max(Pixels(), 1e-3f);
+    const float nearPlane = levelsFrom_.projection[3][2] / (levelsFrom_.projection[2][2] - 1.0f);
     glm::vec4   planes[6];
     Planes(projection * view, planes);
     const glm::vec3 eye = glm::vec3(glm::inverse(view)[3]);
@@ -608,12 +620,12 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
         return v && v[0] ? static_cast<float>(std::atof(v)) : 0.0f;
     }();
     const float shadowScale = shadowPixels > 0.0f ? lodScale * std::max(Pixels(), 1e-3f) / shadowPixels : lodScale;
-    Room        room        = RoomNeeded(view, lodScale, shadowScale, nearPlane, planes);
+    Room        room        = RoomNeeded(levelsFrom_.view, lodScale, shadowScale, nearPlane, planes);
     room.shadows            = std::max(room.shadows, stillRoom_);
     for (int l = 0; l < kLists; ++l) Grow(lists_[l], std::min(l == 1 || l == kCulled || l == kSun ? room.shadows : room.camera, cap), cap);
-    Run(lists_[0], false, view, lodScale, nearPlane, planes, eye, 0.0f);
-    chosen_ = {view, eye, shadowScale, nearPlane, shadowReach};
-    Run(lists_[1], true, view, shadowScale, nearPlane, nullptr, eye, shadowReach);
+    Run(lists_[0], false, levelsFrom_.view, lodScale, nearPlane, planes, eye, 0.0f);
+    chosen_ = {levelsFrom_.view, eye, shadowScale, nearPlane, shadowReach};
+    Run(lists_[1], true, levelsFrom_.view, shadowScale, nearPlane, nullptr, eye, shadowReach);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
     if (reportAsked_) {
         reportAsked_ = false;
@@ -654,6 +666,7 @@ void ClusterRenderer::SelectClusters(List& list, bool shadow, const Chosen& from
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, stillBuf_);
     cs.SetInt("uStillOnly", static_cast<int>(which));
     const int buckets = static_cast<int>(buckets_.size());
+    cs.SetFloat("uVoxelError", VoxelError());
     cs.SetFloat("uCutoutError", shadow && leastDepth <= 0.0f ? CutoutShadowError() : 1.0f);  // (in the sun's maps, leaves at the texel's error too: thinner crowns let light through)
     cs.SetInt("uBuckets", buckets);
     cs.SetInt("uCapacity", static_cast<int>(list.capacity));
@@ -697,7 +710,8 @@ uint32_t ClusterRenderer::StillIn(const glm::vec4 planes[6], float texel) const 
         for (int i = 0; i < 6 && in; ++i) in = glm::dot(glm::vec3(planes[i]), glm::vec3(c.sphere)) + planes[i].w >= -c.sphere.w;
         if (!in) continue;
         const float least = std::min(glm::length(glm::vec3(c.world[0])), std::min(glm::length(glm::vec3(c.world[1])), glm::length(glm::vec3(c.world[2]))));
-        most += std::min(meshes_[at].most.Most(error, error, least) + 1, meshes_[at].leafClusters);  // (one more: the shader multiplies in another order)
+        const float own = meshes_[at].voxels ? error * VoxelError() : error;
+        most += std::min(meshes_[at].most.Most(own, own, least) + 1, meshes_[at].leafClusters);  // (one more: the shader multiplies in another order)
     }
     return most;
 }
@@ -1138,11 +1152,13 @@ void ClusterRenderer::DrawFrom(Shader& shader, uint32_t draws, uint32_t commands
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
 }
 
-std::pair<uint32_t, uint64_t> ClusterRenderer::CpuSelect(const glm::mat4& view, const glm::mat4& projection, float viewportHeight) const {
+std::pair<uint32_t, uint64_t> ClusterRenderer::CpuSelect(const glm::mat4& view, const glm::mat4& projection, float) const {
     std::pair<uint32_t, uint64_t> out{0, 0};
     if (copies_.empty() || !Enabled()) return out;
-    const float lodScale  = 0.5f * projection[1][1] * viewportHeight / std::max(Pixels(), 1e-3f);
-    const float nearPlane = projection[3][2] / (projection[2][2] - 1.0f);
+    const Eye&  from      = levelsFrom_;
+    const float lodScale  = 0.5f * from.projection[1][1] * from.height / std::max(Pixels(), 1e-3f);
+    const float nearPlane = from.projection[3][2] / (from.projection[2][2] - 1.0f);
+    const auto  covers    = [](float error) { return error < 0.0f ? -error / VoxelError() : error; };
     glm::vec4   planes[6];
     Planes(projection * view, planes);
     auto inView = [&](const glm::vec3& c, float r) {
@@ -1152,15 +1168,15 @@ std::pair<uint32_t, uint64_t> ClusterRenderer::CpuSelect(const glm::mat4& view, 
     };
     for (const GpuCopy& copy : copies_) {
         if (!inView(glm::vec3(copy.sphere), copy.sphere.w)) continue;
-        const glm::mat4 mv = view * copy.world;
+        const glm::mat4 mv = from.view * copy.world;
         const glm::vec3 s(glm::length(glm::vec3(copy.world[0])), glm::length(glm::vec3(copy.world[1])), glm::length(glm::vec3(copy.world[2])));
         const float     maxS = std::max(s.x, std::max(s.y, s.z)), pixel = lodScale * std::min(s.x, std::min(s.y, s.z));
         for (uint32_t k = 0; k < copy.mesh.y; ++k) {
             const GpuCluster& c  = clusters_[copy.mesh.x + k];
             const glm::vec3   gc = glm::vec3(mv * glm::vec4(glm::vec3(c.groupLodBounds), 1.0f));
-            if (!(ClusterMesh::EdgeDepth(gc, c.groupLodBounds.w * maxS, nearPlane) <= pixel * c.errors.y)) continue;
+            if (!(ClusterMesh::EdgeDepth(gc, c.groupLodBounds.w * maxS, nearPlane) <= pixel * covers(c.errors.y))) continue;
             const glm::vec3 oc = glm::vec3(mv * glm::vec4(glm::vec3(c.lodBounds), 1.0f));
-            if (!(ClusterMesh::EdgeDepth(oc, c.lodBounds.w * maxS, nearPlane) > pixel * c.errors.x)) continue;
+            if (!(ClusterMesh::EdgeDepth(oc, c.lodBounds.w * maxS, nearPlane) > pixel * covers(c.errors.x))) continue;
             if ((copy.mesh.z >> 1) == 0u && !inView(glm::vec3(copy.world * glm::vec4(glm::vec3(c.bounds), 1.0f)), c.bounds.w * maxS)) continue;
             ++out.first;
             out.second += c.packed >> 24;
