@@ -36,6 +36,16 @@ uniform int   uMerged;   // 1: the one-sided lists in one command
 uniform int   uRoom;     // clusters the index buffer has room for (the merged ones' follow)
 uniform int   uPartial;  // 1: the lists may hold more than that
 uniform int   uAll;      // 1: ... and those whose far sides are seen are indexed too
+// The compute rasterizer's prototype (ClusterRenderer::Index).
+uniform int   uSides;    // the lists it takes: 1 those seen from one side, 2 the others, 3 both
+uniform float uSmall;    // triangles less than so many pixels across are left out of the index buffer (0: none)
+uniform int   uRaster;   // 1: ... and their depth is written here
+uniform int   uCount;    // 1: how many triangles of each size
+layout(std430, binding = 5) buffer SeSmallDepth { uint seSmall[]; };  // kHead words of counts, then a depth a pixel
+const uint kHead = 32u;
+layout(std430, binding = 6) buffer SeSmallWhose { uvec2 seWhose[]; };  // a pixel: copy << 7 | triangle, cluster (not atomic with the depth: for its cost alone)
+layout(std430, binding = 7) writeonly buffer SeSmallSurface { uvec4 seSurface[]; };  // 3 a pixel: what the G-buffer holds, maps aside
+uvec2 gWhose;
 
 const uint kAcross = 1024u;  // step 1's groups in a row: a dispatch takes no more than 65,535 one way
 
@@ -89,7 +99,78 @@ bool shows(vec4 a, vec4 b, vec4 c, bool backCull) {
     return true;
 }
 
+// The depth of a triangle less than uSmall pixels across, at the middles of the pixels it covers.
+void rasterize(vec4 a, vec4 b, vec4 c, vec2 lo, vec2 hi) {
+    vec3  pa = a.xyz / a.w, pb = b.xyz / b.w, pc = c.xyz / c.w;
+    vec2  A = (pa.xy * 0.5 + 0.5) * uSize, B = (pb.xy * 0.5 + 0.5) * uSize, C = (pc.xy * 0.5 + 0.5) * uSize;
+    float area = (B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x);
+    if (area == 0.0) return;
+    float over  = 1.0 / area;
+    ivec2 first = max(ivec2(ceil(lo - 0.5)), ivec2(0)), last = min(ivec2(floor(hi - 0.5)), ivec2(uSize) - 1);
+    vec2  p0    = vec2(first) + 0.5;
+    vec2  dB = vec2(C.y - A.y, A.x - C.x) * over, dC = vec2(A.y - B.y, B.x - A.x) * over;
+    float rowB = dot(p0 - A, dB), rowC = dot(p0 - A, dC);
+    for (int y = first.y; y <= last.y; ++y, rowB += dB.y, rowC += dC.y) {
+        float wb = rowB, wc = rowC;
+        for (int x = first.x; x <= last.x; ++x, wb += dB.x, wc += dC.x) {
+            if (min(min(wb, wc), 1.0 - wb - wc) < 0.0) continue;
+            float z = pa.z + wb * (pb.z - pa.z) + wc * (pc.z - pa.z);
+            uint  at = uint(y) * uint(uSize.x) + uint(x), depth = floatBitsToUint(z * 0.5 + 0.5);
+            if (uRaster > 1) {
+                if (depth < atomicMin(seSmall[kHead + at], depth)) seWhose[at] = gWhose;
+            } else {
+                atomicMin(seSmall[kHead + at], depth);
+            }
+        }
+    }
+}
+
+// The surface of the triangle each pixel shows.
+void resolve(uvec2 at) {
+    if (any(greaterThanEqual(at, uvec2(uSize)))) return;
+    uint i = at.y * uint(uSize.x) + at.x;
+    if (seSmall[kHead + i] == 0xFFFFFFFFu) return;
+    uvec2           whose = seWhose[i];
+    SeClusterCopy   copy  = seClusterCopies[whose.x >> 7u];
+    SeCluster       cl    = seClusters[whose.y];
+    uint            first = cl.firstIndex + 3u * (whose.x & 127u);
+    SeClusterVertex a = seClusterVertices[seClusterIndices[first]], b = seClusterVertices[seClusterIndices[first + 1u]], c = seClusterVertices[seClusterIndices[first + 2u]];
+    mat4 m  = uViewProj * copy.world;
+    vec4 ca = m * vec4(a.posU.xyz, 1.0), cb = m * vec4(b.posU.xyz, 1.0), cc = m * vec4(c.posU.xyz, 1.0);
+    vec2 p  = (vec2(at) + 0.5) / uSize * 2.0 - 1.0;
+    // (Barycentrics that hold with the perspective: each corner's area seen from the pixel.)
+    vec2 ea = ca.xy - p * ca.w, eb = cb.xy - p * cb.w, ec = cc.xy - p * cc.w;
+    vec3 w  = vec3(eb.x * ec.y - eb.y * ec.x, ec.x * ea.y - ec.y * ea.x, ea.x * eb.y - ea.y * eb.x);
+    w /= w.x + w.y + w.z;
+    vec4 posU = a.posU * w.x + b.posU * w.y + c.posU * w.z, normalV = a.normalV * w.x + b.normalV * w.y + c.normalV * w.z, along = a.tangent * w.x + b.tangent * w.y + c.tangent * w.z;
+    mat3 turn = transpose(inverse(mat3(copy.world)));
+    seSurface[3u * i]      = floatBitsToUint(vec4((copy.world * vec4(posU.xyz, 1.0)).xyz, posU.w));
+    seSurface[3u * i + 1u] = floatBitsToUint(vec4(normalize(turn * normalV.xyz), normalV.w));
+    seSurface[3u * i + 2u] = floatBitsToUint(vec4(normalize(turn * along.xyz), along.w));
+}
+
+// Whether a triangle `shows` kept goes to the hardware.
+bool forHardware(vec4 a, vec4 b, vec4 c, uint side) {
+    if (min(a.w, min(b.w, c.w)) <= 1e-4) return true;
+    vec2  pa = (a.xy / a.w * 0.5 + 0.5) * uSize, pb = (b.xy / b.w * 0.5 + 0.5) * uSize, pc = (c.xy / c.w * 0.5 + 0.5) * uSize;
+    vec2  lo = min(pa, min(pb, pc)), hi = max(pa, max(pb, pc));
+    float across = max(hi.x - lo.x, hi.y - lo.y);
+    if (uCount == 1) atomicAdd(seSmall[side + uint(clamp(ceil(log2(max(across, 1.0))), 0.0, 7.0))], 1u);
+    if (across >= uSmall) return true;
+    if (uRaster > 0) rasterize(a, b, c, lo, hi);
+    return false;
+}
+
 void main() {
+    if (uStep == 3) {
+        resolve(gl_WorkGroupID.xy * 8u + uvec2(gl_LocalInvocationIndex & 7u, gl_LocalInvocationIndex >> 3u));
+        return;
+    }
+    if (uStep == 2) {  // (the frame's start)
+        uint i = gl_GlobalInvocationID.y * 65536u + gl_GlobalInvocationID.x;
+        if (i < uint(seSmall.length())) seSmall[i] = i < kHead ? 0u : 0xFFFFFFFFu;
+        return;
+    }
     if (uStep == 0) {
         uint b = gl_GlobalInvocationID.x;
         if (uPartial == 1) {
@@ -144,8 +225,11 @@ void main() {
         bool keep = skinned;
         if (!keep) {
             uint i = c.firstIndex + 3u * k;
-            keep = shows(m * vec4(seClusterVertices[seClusterIndices[i]].posU.xyz, 1.0), m * vec4(seClusterVertices[seClusterIndices[i + 1u]].posU.xyz, 1.0),
-                         m * vec4(seClusterVertices[seClusterIndices[i + 2u]].posU.xyz, 1.0), backCull);
+            vec4 v0 = m * vec4(seClusterVertices[seClusterIndices[i]].posU.xyz, 1.0), v1 = m * vec4(seClusterVertices[seClusterIndices[i + 1u]].posU.xyz, 1.0),
+                 v2 = m * vec4(seClusterVertices[seClusterIndices[i + 2u]].posU.xyz, 1.0);
+            keep = shows(v0, v1, v2, backCull);
+            gWhose = uvec2(ci << 7u | k, sePairs[uint(uBase) + 2u * p + 1u]);
+            if (keep && uMerged == 1 && (uSmall > 0.0 || uCount == 1) && (uSides & (backCull ? 1 : 2)) != 0) keep = forHardware(v0, v1, v2, backCull ? 8u : 0u);
         }
         if (keep) atomicOr(seKeep[k >> 5u], 1u << (k & 31u));
     }

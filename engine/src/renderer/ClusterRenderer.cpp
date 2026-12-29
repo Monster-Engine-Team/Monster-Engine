@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -933,6 +934,22 @@ static bool IndexLeaves() {
     return on;
 }
 
+// The compute rasterizer's prototype, a run's switches: what the small triangles cost the hardware.
+struct RasterTest {
+    static float Number(const char* name, float otherwise) {
+        const char* v = std::getenv(name);
+        return v && v[0] ? static_cast<float>(std::atof(v)) : otherwise;
+    }
+    int    sides  = static_cast<int>(Number("SE_RASTER_SIDES", 3.0f));  // the lists it takes: 1 seen from one side, 2 from both, 3 all
+    float  small  = Number("SE_RASTER_SMALL", 0.0f);           // px: triangles under it are not the hardware's
+    int    raster = static_cast<int>(Number("SE_RASTER_COMPUTE", 0.0f));  // ... but the compute shader's: 1 their depth, 2 which one too, 3 and its surface
+    bool   count  = Number("SE_RASTER_COUNT", 0.0f) > 0.0f;    // tells how many there are of each size
+};
+static const RasterTest& Test() {
+    static const RasterTest test;
+    return test;
+}
+
 // The index buffer the camera's list `of`, or the shadow maps' view `of`, is drawn with from here on.
 void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, const glm::vec2& size) {
     static const bool on = [] {
@@ -976,8 +993,42 @@ void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, 
     index_->SetInt("uMerged", x.merged ? 1 : 0);
     index_->SetInt("uRoom", static_cast<int>(partial ? room : which == 0 ? x.room / 2 : x.room));
     index_->SetInt("uPartial", x.partial ? 1 : 0);
+    const RasterTest& test   = Test();
+    const size_t      pixels = static_cast<size_t>(size_.x) * static_cast<size_t>(size_.y);
+    static uint32_t   smallBuf  = 0;
+    static size_t     smallRoom = 0;
+    if (smallRoom < pixels + 32) smallRoom = pixels + 32, Fill(smallBuf, nullptr, smallRoom * sizeof(uint32_t), GL_DYNAMIC_COPY);
+    bind(5, smallBuf);
     // (The scene pass draws none of the leaves the G-buffer kept: SceneRenderer::KeepsSurface.)
     index_->SetInt("uAll", x.merged && IndexLeaves() ? 1 : 0);
+    index_->SetInt("uSides", test.sides);
+    index_->SetFloat("uSmall", which == 0 ? test.small : 0.0f);
+    index_->SetInt("uRaster", test.raster);
+    static uint32_t whoseBuf = 0, surfaceBuf = 0;
+    static size_t   resolved = 0;
+    if (test.raster > 1 && resolved < pixels) {
+        resolved = pixels;
+        Fill(whoseBuf, nullptr, pixels * 8, GL_DYNAMIC_COPY), Fill(surfaceBuf, nullptr, pixels * 48, GL_DYNAMIC_COPY);
+    }
+    bind(6, whoseBuf ? whoseBuf : smallBuf), bind(7, surfaceBuf ? surfaceBuf : smallBuf);
+    index_->SetInt("uCount", test.count ? 1 : 0);
+    if (which == 0 && of == kFirst && (test.raster > 0 || test.count)) {
+        static int frame = 0;
+        if (test.count && ++frame % 100 == 0) {
+            uint32_t n[16];
+            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, smallBuf);
+            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof n, n);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            const Stats s = ReadStats();
+            std::printf("## [raster] chosen %u clusters %u triangles, in front %u / %u, room %u of %u\n", s.Clusters, s.Triangles, s.FrontClusters, s.FrontTriangles, static_cast<uint32_t>(room), static_cast<uint32_t>(holds));
+            std::printf("## [raster] both sides, across <=1 2 4 8 16 32 64 more: %u %u %u %u %u %u %u %u\n", n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7]);
+            std::printf("## [raster] one side: %u %u %u %u %u %u %u %u\n", n[8], n[9], n[10], n[11], n[12], n[13], n[14], n[15]);
+        }
+        index_->SetInt("uStep", 2);
+        index_->Dispatch(1024, static_cast<uint32_t>((smallRoom + 65535) / 65536), 1);
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    }
     index_->SetInt("uStep", 0);
     index_->Dispatch(static_cast<uint32_t>((lists + 1 + kGroupSize - 1) / kGroupSize), 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
@@ -986,6 +1037,11 @@ void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, 
     glDispatchComputeIndirect(0);
     glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT | GL_ELEMENT_ARRAY_BARRIER_BIT);
+    if (which == 0 && of == kSecond && test.raster > 2) {
+        index_->SetInt("uStep", 3);
+        index_->Dispatch(static_cast<uint32_t>(size.x + 7) / 8, static_cast<uint32_t>(size.y + 7) / 8, 1);
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    }
     x.of = of;
 }
 
