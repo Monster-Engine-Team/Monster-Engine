@@ -16,7 +16,7 @@ MyGame/
 {
   "format": 1,
   "name": "MyGame",
-  "engine": "0.2.0",
+  "engine": "0.3.0",
   "startScene": "assets/scenes/main.mstscene"
 }
 ```
