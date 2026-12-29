@@ -765,7 +765,7 @@ class SceneRenderer {
         int                          Batch   = -1;    // SubmitBatch's: its copies are batches_[Batch]
         bool                         Seen    = true;  // false: drawn into the shadow maps only
         int                          Cluster = -1;    // >= 0: a ClusterRenderer material list (vertex_array a stand-in)
-        bool                         Merged  = false; // ... drawn with the rest of them by a shadow map (CullShadowClusters)
+        bool                         Merged  = false; // ... drawn with the rest of them by a shadow map (CullShadowClusters, DrawSunClusters)
     };
     // The program to draw a submission with: for a cluster list the shader's SE_CLUSTERS variant (its
     // vertex shader reads cluster geometry, cluster_fetch.glsl; and SE_CLUSTER_BONES while skinned
@@ -774,7 +774,7 @@ class SceneRenderer {
     Shader&                 ShaderFor(Shader& shader, const Submission& s) const;
     // The plain cluster casters in a shadow map's planes, culled on the GPU (-1: not this time, each
     // list is drawn on its own); then drawn with one command.
-    int  CullShadowClusters(const Vector4 planes[6], const Matrix4& lightSpace, int size, int cascade = -1);
+    int  CullShadowClusters(const Vector4 planes[6], const Matrix4& lightSpace, int size);
     void DrawShadowClusters(int view, const Matrix4& lightSpace);
     std::shared_ptr<Shader> ClusterVariant(const Shader& shader) const;
 
@@ -1228,7 +1228,8 @@ class SceneRenderer {
     // where something changed drawn again (Unreal's scrolling draws the strip; it draws the whole
     // cache again where we draw the tiles), and what moves drawn over it. Drawn again whole when the
     // sun turns, the cascade's size changes, it moves past a quarter of its map, or the casters' reach
-    // leaves the band it was drawn with. SE_SUN_CACHE=0: every frame drawn whole.
+    // leaves the band it was drawn with. SE_SUN_CACHE=0: every frame drawn whole; 2: what is kept is
+    // drawn anew in every frame (to compare: the same picture, or a tile is stale).
     struct SunCacheItem {
         uint64_t  key;
         glm::vec4 sphere;  // w < 0: no bounds known
@@ -1245,6 +1246,11 @@ class SceneRenderer {
         bool      worth     = false;
     };
     void                      PrepareSunCache();
+    enum class SunCasters { All, Still, Moving };
+    int                       DrawSunClusters(SunCasters which, int cascade, const Matrix4& lightSpace, const Matrix4& region);
+    float                     SunTexel(int cascade) const;  // metres
+    bool                      sunClusters_ = true;  // the cascade being drawn has clusters to draw list by list
+    glm::vec3                 sunDirWas_{0.0f};     // the last frame's
     std::vector<SunCacheItem> sunItems_, sunItemsWere_;
     std::vector<glm::vec4>    sunChanged_;  // the spheres of what came or went since the last frame
     bool                      sunUnbounded_ = false;  // ... one of them with no bounds

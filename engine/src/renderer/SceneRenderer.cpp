@@ -3640,10 +3640,8 @@ Shader& SceneRenderer::ShaderFor(Shader& shader, const Submission& s) const {
     return clusters ? *clusters : shader;
 }
 
-int SceneRenderer::CullShadowClusters(const Vector4 planes[6], const Matrix4& lightSpace, int size, int cascade) {
-    if (!clusters_) return -1;
-    if (cascade >= 0 && sunTilesTold_) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, sunTiles_);
-    return clusters_->CullView(planes, lightSpace, size, cascade >= 0 ? sunReach_.get() : nullptr, sunTilesTold_ ? cascade : -1);
+int SceneRenderer::CullShadowClusters(const Vector4 planes[6], const Matrix4& lightSpace, int size) {
+    return clusters_ ? clusters_->CullView(planes, lightSpace, size) : -1;
 }
 
 void SceneRenderer::DrawShadowClusters(int view, const Matrix4& lightSpace) {
@@ -5184,6 +5182,11 @@ void SceneRenderer::PrepareSunCache() {
             sunItems_.push_back({add(base, &m, sizeof m), batchSpheres_[k]});
         }
     }
+    if (clusters_ && clusters_->KeepsStill()) {
+        static thread_local std::vector<ClusterRenderer::StillCopy> still;
+        clusters_->StillCopies(still);
+        for (const ClusterRenderer::StillCopy& c : still) sunItems_.push_back({add(add(0xCBF29CE484222325ull, &c.mesh, sizeof c.mesh), &c.world, sizeof c.world), c.sphere});
+    }
     std::sort(sunItems_.begin(), sunItems_.end(), [](const SunCacheItem& a, const SunCacheItem& b) { return a.key < b.key; });
     // What is in one list and not the other (each key as often as it is in each).
     size_t a = 0, b = 0;
@@ -5197,6 +5200,33 @@ void SceneRenderer::PrepareSunCache() {
         else ++a, ++b;
     }
 }
+
+// The clusters of one of the sun's cascades, or of a part of it (`region`: that part's projection x view), drawn but for
+// the lists the submissions draw. The view they are in (CullShadowClusters).
+int SceneRenderer::DrawSunClusters(SunCasters which, int cascade, const Matrix4& lightSpace, const Matrix4& region) {
+    if (!clusters_) return -1;
+    const bool apart = clusters_->KeepsStill();
+    if (which == SunCasters::Still && !apart) return -1;
+    using Casters         = ClusterRenderer::Casters;
+    const Casters casters = which == SunCasters::Still ? Casters::Still : which == SunCasters::Moving && apart ? Casters::Moving : Casters::All;
+    // The sides and the far end alone. (Not withinReach's band: a point reads the finest cascade that covers it across the
+    // sun, wherever it is along it (sun_shadow.glsl), so one well past the slice still needs its caster here.)
+    glm::vec4 planes[6];
+    ClusterRenderer::ViewPlanes(region, planes);
+    planes[4] = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);  // (towards the sun: no end, as InLightView)
+    sunClusters_ = clusters_->ChooseForSun(cascade, planes, SunTexel(cascade), casters);
+    if (!sunClusters_) return -1;
+    // (What the cache keeps is read later too, from places nobody looks at now.)
+    const bool      told  = sunTilesTold_ && which != SunCasters::Still;
+    const SunReach* reach = which != SunCasters::Still ? sunReach_.get() : nullptr;
+    if (told) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, sunTiles_);
+    const int       view  = clusters_->CullView(planes, lightSpace, csm_->GetResolution(), reach, told ? cascade : -1);
+    clusters_->CullLists(planes, lightSpace, reach, told ? cascade : -1, view < 0);
+    DrawShadowClusters(view, lightSpace);
+    return view;
+}
+
+float SceneRenderer::SunTexel(int cascade) const { return 2.0f * csm_->GetCascade(cascade).Radius / static_cast<float>(csm_->GetResolution()); }
 
 bool SceneRenderer::CountSun() {
     static const bool on = [] {
@@ -5357,11 +5387,17 @@ bool SceneRenderer::RenderCSMPass() {
     csm_->BeginShadowPass();
     
     // Render each cascade
-    static const bool sunCacheAsked = [] {
+    static const char sunCacheAsked = [] {
         const char* v = std::getenv("SE_SUN_CACHE");
-        return !(v && v[0] == '0');
+        return v && v[0] ? v[0] : '1';
     }();
-    const bool sunCache = sunCacheAsked && cascadeCulling_ && csm_->GetCacheArray() != 0;
+    const bool sunCache = sunCacheAsked != '0' && cascadeCulling_ && csm_->GetCacheArray() != 0;
+    if (sunCacheAsked == '2')
+        for (SunCacheSlot& slot : sunCache_) slot.valid = false;
+    constexpr uint32_t kClusterTriangles = 100;  // (what a cluster holds, more or less)
+    // (A sun that moves changes all of every map: nothing is kept, and the far cascades take turns again.)
+    const bool sunStill = lightDir == sunDirWas_;
+    sunDirWas_          = lightDir;
     if (sunCache) PrepareSunCache();
     else
         for (SunCacheSlot& slot : sunCache_) slot.valid = false;
@@ -5381,28 +5417,19 @@ bool SceneRenderer::RenderCSMPass() {
         auto     count = [&](const Submission& s) {
             if (StaysPut(s) && s.vertex_array->GetIndexBuffer()) stays += static_cast<uint64_t>(s.vertex_array->GetIndexBuffer()->GetCount() / 3) * copies(s);
         };
-        // The submissions kept by `keep`: which 0 all of them, 1 those that stay put (StaysPut), 2 the rest.
-        auto drawSubmissions = [&](int which, const std::function<bool(const glm::vec3&, float)>& keep) {
+        // The submissions kept by `keep`: all of them, those that stay put (StaysPut), or the rest; and of the clusters, those in `region`.
+        const auto among = [](const Submission& s, SunCasters which) { return which == SunCasters::All || s.Cluster >= 0 || StaysPut(s) == (which == SunCasters::Still); };
+        auto drawSubmissions = [&](SunCasters which, const std::function<bool(const glm::vec3&, float)>& keep, const Matrix4& region) {
             if (!sceneData_.ShadowShader) return;
             Shader* bound     = nullptr;
             bool    anyCutout = false;
-            int     clusterView = -1;
-            if (which != 1 && cascadeCulling_) {
-                // The cascade's sides and its far end alone. (Not withinReach's band: a point reads the
-                // finest cascade that covers it across the sun, wherever it is along it
-                // (sun_shadow.glsl), so one well past the slice still needs its caster here.)
-                glm::vec4 planes[6];
-                ClusterRenderer::ViewPlanes(lightSpaceMatrix, planes);
-                planes[4] = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);  // (towards the sun: no end, as InLightView)
-                if (clusters_) clusters_->ChooseForSun(cascade, planes, 2.0f * slice.Radius / static_cast<float>(csm_->GetResolution()));
-                clusterView = CullShadowClusters(planes, lightSpaceMatrix, csm_->GetResolution(), cascade);
-                if (clusters_) clusters_->CullLists(planes, lightSpaceMatrix, sunReach_.get(), sunTilesTold_ ? cascade : -1, clusterView < 0);
-                DrawShadowClusters(clusterView, lightSpaceMatrix);
-            }
+            sunClusters_ = true;
+            const int clusterView = cascadeCulling_ ? DrawSunClusters(which, cascade, lightSpaceMatrix, region) : -1;
+            if (which == SunCasters::Still && clusters_ && !clusters_->KeepsStill()) sunClusters_ = false;
             for (const auto& submission : sceneData_.Submissions) {
                 if (!submission.CastsShadows) continue;
                 if (!submission.vertex_array) continue;
-                if (which != 0 && StaysPut(submission) != (which == 1)) continue;
+                if (!among(submission, which) || (submission.Cluster >= 0 && !sunClusters_)) continue;
                 if (PassesSun(submission)) continue;  // (RenderGlassShadows)
                 // (Only what can shadow what this cascade holds: drawn into all four, every
                 // caster was drawn four times over.)
@@ -5429,7 +5456,7 @@ bool SceneRenderer::RenderCSMPass() {
             if (anyCutout) {
                 for (const auto& submission : sceneData_.Submissions) {
                     if (!submission.CastsShadows || !submission.vertex_array || !IsCutout(submission)) continue;
-                    if (which != 0 && StaysPut(submission) != (which == 1)) continue;
+                    if (!among(submission, which) || (submission.Cluster >= 0 && !sunClusters_)) continue;
                     if (PassesSun(submission)) continue;
                     if (submission.BoundsKnown && !keep(submission.Center, submission.BoundingRadius)) continue;
                     stats_.CascadeCasters += copies(submission);
@@ -5508,13 +5535,22 @@ bool SceneRenderer::RenderCSMPass() {
             return v && v[0] ? static_cast<uint64_t>(std::atoll(v)) : uint64_t(1500000);
         }();
         SunCacheSlot& slot = sunCache_[cascade];
-        if (!sunCache || !slot.worth) {
+        // The clusters that stand still: up to so many (they count towards what is worth keeping).
+        uint32_t stillClusters = 0;
+        if (sunCache && clusters_ && clusters_->KeepsStill()) {
+            glm::vec4 planes[6];
+            ClusterRenderer::ViewPlanes(lightSpaceMatrix, planes);
+            planes[4]     = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+            stillClusters = clusters_->StillIn(planes, SunTexel(cascade));
+            stays += static_cast<uint64_t>(stillClusters) * kClusterTriangles;
+        }
+        if (!sunCache || !slot.worth || !sunStill || (stillClusters > 0 && !clusters_->RoomForStill(stillClusters))) {
             csm_->BeginCascade(cascade);
             // The batches' copies this cascade holds, each by its own sphere.
             cullBatches(casts);
-            drawSubmissions(0, casts);
+            drawSubmissions(SunCasters::All, casts, lightSpaceMatrix);
             drawMoving();
-            slot.valid = false, slot.triangles = stays, slot.worth = sunCache && stays >= keepFrom;
+            slot.valid = false, slot.triangles = stays, slot.worth = sunCache && sunStill && stays >= keepFrom;
             if (sunCache) ++sunCacheCounts_[4];
         } else {
             SunCacheSlot&   cache = slot;
@@ -5622,7 +5658,7 @@ bool SceneRenderer::RenderCSMPass() {
                     return InLightView(lightSpaceMatrix, centre, radius) && along + radius >= cache.lo && along - radius <= cache.hi;
                 };
                 cullBatches(keep);
-                drawSubmissions(1, keep);
+                drawSubmissions(SunCasters::Still, keep, lightSpaceMatrix);
                 cache.triangles = stays;
                 cache.worth     = stays * 3 >= keepFrom * 2;
                 ++sunCacheCounts_[2];
@@ -5657,7 +5693,8 @@ bool SceneRenderer::RenderCSMPass() {
                         return q.x + rx >= lo.x && q.x - rx <= hi.x && q.y + ry >= lo.y && q.y - ry <= hi.y && q.z <= 1.0f + rz && along + radius >= cache.lo && along - radius <= cache.hi;
                     };
                     cullBatches(keep);
-                    drawSubmissions(1, keep);
+                    const Matrix4 part = glm::scale(Matrix4(1.0f), glm::vec3(2.0f / (hi - lo), 1.0f)) * glm::translate(Matrix4(1.0f), glm::vec3(-0.5f * (lo + hi), 0.0f));
+                    drawSubmissions(SunCasters::Still, keep, part * lightSpaceMatrix);
                     ++sunCacheCounts_[3];
                 }
                 if (!drawRects.empty()) glDisable(GL_SCISSOR_TEST);
@@ -5670,7 +5707,7 @@ bool SceneRenderer::RenderCSMPass() {
             }
             // And what moves, over it: the cluster lists, the meshes with transforms of their own,
             // the instanced meshes, the characters.
-            drawSubmissions(2, casts);
+            drawSubmissions(SunCasters::Moving, casts, lightSpaceMatrix);
             drawMoving();
         }
         sunCacheTriangles_[cascade & 3] += slot.triangles;

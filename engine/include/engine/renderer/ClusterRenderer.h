@@ -148,9 +148,24 @@ class ClusterRenderer {
     void DrawView(Shader& shader, int view);
     // The shadows' clusters chosen anew for one of the sun's cascades: from here to EndSun, CullView and CullLists cull
     // these. An error may cover a texel of the map (`texel`, metres) where that is more than the eye would see of it.
-    void ChooseForSun(int cascade, const glm::vec4 planes[6], float texel);
+    // Still: the copies that have stood where they are for kStillFrames, judged by the texel alone (the choice stays the
+    // same wherever the eye goes: SceneRenderer's sun cache keeps them). Moving: the others. False: there are none.
+    enum class Casters { All, Still, Moving };
+    static constexpr uint32_t kStillFrames = 30;
+    bool ChooseForSun(int cascade, const glm::vec4 planes[6], float texel, Casters which = Casters::All);
+    // Whether the copies that stand still can be drawn apart from the others (after SetMerged). SE_CLUSTER_SUN_CACHE=0: no.
+    bool KeepsStill() const;
+    // The most clusters Still would choose, and whether the lists hold them (if not, they do from the next frame on).
+    uint32_t StillIn(const glm::vec4 planes[6], float texel) const;
+    bool     RoomForStill(uint32_t clusters);
+    struct StillCopy {
+        uint64_t  mesh;  // with its materials
+        glm::mat4 world;
+        glm::vec4 sphere;
+    };
+    void StillCopies(std::vector<StillCopy>& out) const;  // those that cast shadows
     void EndSun() { shadowFrom_ = 1; }
-    // What a report's frame and the next one drew into each cascade (RequestReport).
+    // What a report's frame and the next one drew into each cascade, added up (RequestReport).
     struct SunStats {
         float    Texel    = 0.0f;                   // metres; 0: not drawn that frame
         uint32_t Chosen   = 0, ChosenTriangles = 0;  // in the cascade's sides
@@ -263,6 +278,7 @@ class ClusterRenderer {
     struct Sent {
         size_t bytes = 0, room = 0;
     };
+    void CountStill();
     void Upload();
     void UploadEnd(uint32_t& buffer, Sent& sent, const void* data, size_t bytes);
     void Compact();  // the meshes gone taken out of the buffers and the lists
@@ -281,7 +297,7 @@ class ClusterRenderer {
         glm::vec3 eye{0.0f};
         float     scale = 0.0f, nearPlane = 0.0f, reach = 0.0f;
     };
-    void SelectClusters(List& list, bool shadow, const Chosen& from, const glm::vec4* planes, float leastDepth);  // steps 0 and 1
+    void SelectClusters(List& list, bool shadow, const Chosen& from, const glm::vec4* planes, float leastDepth, Casters which = Casters::All);  // steps 0 and 1
 
     std::vector<GpuVertex>  vertices_;
     std::vector<GpuExtra>   extras_;  // one a vertex
@@ -333,6 +349,9 @@ class ClusterRenderer {
     int                     shadowFrom_ = 1;  // the list the shadow maps are culled from
     Chosen                  chosen_;
     void                    TellSun(uint32_t from, size_t at, uint32_t& first, uint32_t* second);
+    std::vector<uint32_t>   stillFlags_;  // a copy: 1 where the sun's cache keeps it
+    uint32_t                stillBuf_ = 0, movingCasters_ = 0;
+    size_t                  stillRoom_ = 0;  // clusters RoomForStill asked for
     int                     sunCascade_ = -1;  // being drawn
     int                     sunAsked_ = 0;  // frames still to be told
     bool                    sunReady_ = false;

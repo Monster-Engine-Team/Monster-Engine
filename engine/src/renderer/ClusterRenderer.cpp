@@ -64,7 +64,7 @@ static bool MergeOn() {
 ClusterRenderer::ClusterRenderer() = default;
 
 ClusterRenderer::~ClusterRenderer() {
-    GLuint bufs[] = {vertexBuf_, extraBuf_, indexBuf_, clusterBuf_, copyBuf_, boneBuf_, movedAtBuf_, movedBuf_, lastBoneBuf_, mergedBuf_, groupBuf_, tintBuf_, viewCommands_, viewDraws_, boxBuf_, seenBuf_};
+    GLuint bufs[] = {vertexBuf_, extraBuf_, indexBuf_, clusterBuf_, copyBuf_, boneBuf_, movedAtBuf_, movedBuf_, lastBoneBuf_, stillBuf_, mergedBuf_, groupBuf_, tintBuf_, viewCommands_, viewDraws_, boxBuf_, seenBuf_};
     for (GLuint b : bufs)
         if (b) glDeleteBuffers(1, &b);
     for (const List& l : lists_)
@@ -105,6 +105,15 @@ static float SunTexels() {
         return v && v[0] ? std::max(static_cast<float>(std::atof(v)), 0.0f) : 1.0f;
     }();
     return texels;
+}
+
+// SE_CLUSTER_CULL_LISTS=0: the shadows' lists drawn whole (to compare).
+static bool CullListsOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_CLUSTER_CULL_LISTS");
+        return !v || v[0] != '0';
+    }();
+    return on;
 }
 
 float& ClusterRenderer::Pixels() {
@@ -516,10 +525,22 @@ ClusterRenderer::Room ClusterRenderer::RoomNeeded(const glm::mat4& view, float c
     return room;
 }
 
+void ClusterRenderer::CountStill() {
+    stillFlags_.assign(copies_.size(), 0u);
+    movingCasters_ = 0;
+    for (size_t i = 0; i < copies_.size(); ++i) {
+        const bool skinned = (copies_[i].mesh.z >> 1) != 0;  // (its limbs may move where it stands)
+        stillFlags_[i]     = !skinned && motion_.StoodFor(i) >= kStillFrames ? 1u : 0u;
+        movingCasters_ += (copies_[i].mesh.z & 1u) != 0 && stillFlags_[i] == 0;
+    }
+    Fill(stillBuf_, stillFlags_.data(), stillFlags_.size() * sizeof(uint32_t), GL_STREAM_DRAW);
+}
+
 void ClusterRenderer::FindMoved() {
     motion_.Begin();
     for (const GpuCopy& c : copies_) motion_.Add(static_cast<uint64_t>(c.mesh.x) << 32 | c.mesh.w, c.world, c.mesh.z >> 1);
     motion_.Match();
+    CountStill();
     moved_.clear();
     if (motion_.MovedCount() > 0 || skinnedCopies_ > 0) {
         movedAt_.assign(copies_.size(), 0u);
@@ -587,7 +608,8 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
         return v && v[0] ? static_cast<float>(std::atof(v)) : 0.0f;
     }();
     const float shadowScale = shadowPixels > 0.0f ? lodScale * std::max(Pixels(), 1e-3f) / shadowPixels : lodScale;
-    const Room  room        = RoomNeeded(view, lodScale, shadowScale, nearPlane, planes);
+    Room        room        = RoomNeeded(view, lodScale, shadowScale, nearPlane, planes);
+    room.shadows            = std::max(room.shadows, stillRoom_);
     for (int l = 0; l < kLists; ++l) Grow(lists_[l], std::min(l == 1 || l == kCulled || l == kSun ? room.shadows : room.camera, cap), cap);
     Run(lists_[0], false, view, lodScale, nearPlane, planes, eye, 0.0f);
     chosen_ = {view, eye, shadowScale, nearPlane, shadowReach};
@@ -616,7 +638,7 @@ void ClusterRenderer::Run(List& list, bool shadow, const glm::mat4& view, float 
     Finish(list);
 }
 
-void ClusterRenderer::SelectClusters(List& list, bool shadow, const Chosen& from, const glm::vec4* planes, float leastDepth) {
+void ClusterRenderer::SelectClusters(List& list, bool shadow, const Chosen& from, const glm::vec4* planes, float leastDepth, Casters which) {
     ComputeShader& cs = *select_;
     cs.Bind();
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kVisible, list.visible);
@@ -629,6 +651,8 @@ void ClusterRenderer::SelectClusters(List& list, bool shadow, const Chosen& from
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kDraws, list.draws);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kGroups, groupBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, tintBuf_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, stillBuf_);
+    cs.SetInt("uStillOnly", static_cast<int>(which));
     const int buckets = static_cast<int>(buckets_.size());
     cs.SetFloat("uCutoutError", shadow && leastDepth <= 0.0f ? CutoutShadowError() : 1.0f);  // (in the sun's maps, leaves at the texel's error too: thinner crowns let light through)
     cs.SetInt("uBuckets", buckets);
@@ -653,16 +677,56 @@ void ClusterRenderer::SelectClusters(List& list, bool shadow, const Chosen& from
     }
 }
 
-void ClusterRenderer::ChooseForSun(int cascade, const glm::vec4 planes[6], float texel) {
+bool ClusterRenderer::KeepsStill() const {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_CLUSTER_SUN_CACHE");
+        return !v || v[0] != '0';
+    }();
+    return on && views_ >= 0 && SunTexels() > 0.0f && CullListsOn();
+}
+
+uint32_t ClusterRenderer::StillIn(const glm::vec4 planes[6], float texel) const {
+    const float error = SunTexels() * texel;  // metres
+    uint32_t    most  = 0;
+    size_t      at    = 0;  // (as in RoomNeeded)
+    for (size_t k = 0; k < copies_.size(); ++k) {
+        const GpuCopy& c = copies_[k];
+        while (meshes_[at].dead || meshes_[at].firstCluster != c.mesh.x) at = at + 1 < meshes_.size() ? at + 1 : 0;
+        if (stillFlags_[k] == 0 || (c.mesh.z & 1u) == 0) continue;
+        bool in = true;
+        for (int i = 0; i < 6 && in; ++i) in = glm::dot(glm::vec3(planes[i]), glm::vec3(c.sphere)) + planes[i].w >= -c.sphere.w;
+        if (!in) continue;
+        const float least = std::min(glm::length(glm::vec3(c.world[0])), std::min(glm::length(glm::vec3(c.world[1])), glm::length(glm::vec3(c.world[2]))));
+        most += std::min(meshes_[at].most.Most(error, error, least) + 1, meshes_[at].leafClusters);  // (one more: the shader multiplies in another order)
+    }
+    return most;
+}
+
+bool ClusterRenderer::RoomForStill(uint32_t clusters) {
+    stillRoom_ = std::max<size_t>(stillRoom_, clusters);
+    return clusters <= std::min(lists_[kSun].capacity, viewRoom_);
+}
+
+void ClusterRenderer::StillCopies(std::vector<StillCopy>& out) const {
+    out.clear();
+    for (size_t i = 0; i < copies_.size(); ++i) {
+        const GpuCopy& c = copies_[i];
+        if (stillFlags_[i] != 0 && (c.mesh.z & 1u) != 0) out.push_back({static_cast<uint64_t>(c.mesh.x) << 32 | c.mesh.w, c.world, c.sphere});
+    }
+}
+
+bool ClusterRenderer::ChooseForSun(int cascade, const glm::vec4 planes[6], float texel, Casters which) {
     shadowFrom_ = 1;
     sunCascade_ = cascade;
-    if (views_ < 0 || SunTexels() <= 0.0f) return;
-    SelectClusters(lists_[kSun], true, chosen_, planes, SunTexels() * texel * chosen_.scale);
+    if (views_ < 0 || SunTexels() <= 0.0f) return true;
+    if ((which == Casters::Moving && movingCasters_ == 0) || (which == Casters::Still && StillIn(planes, texel) == 0)) return false;
+    SelectClusters(lists_[kSun], true, chosen_, planes, SunTexels() * texel * chosen_.scale, which);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     shadowFrom_ = kSun;
     SunStats& told = sunStats_[cascade];
     if (sunAsked_ > 0) told.Texel = texel;
     TellSun(lists_[kSun].visible, 0, told.Chosen, &told.ChosenTriangles);
+    return true;
 }
 
 // A report's frame: two counts of `from`, `at` bytes in (waits for the GPU).
@@ -673,8 +737,8 @@ void ClusterRenderer::TellSun(uint32_t from, size_t at, uint32_t& first, uint32_
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, from);
     glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(at), sizeof n, n);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-    first = n[0];
-    if (second) *second = n[1];
+    first += n[0];
+    if (second) *second += n[1];
 }
 
 bool ClusterRenderer::TakeSunReport(SunStats (&out)[4]) {
@@ -943,13 +1007,8 @@ int ClusterRenderer::CullView(const glm::vec4 planes[6], const glm::mat4& viewPr
 }
 
 bool ClusterRenderer::CullLists(const glm::vec4 planes[6], const glm::mat4& viewProjection, const SunReach* sun, int sunTiles, bool all) {
-    // SE_CLUSTER_CULL_LISTS=0: the whole lists drawn (to compare).
-    static const bool on = [] {
-        const char* v = std::getenv("SE_CLUSTER_CULL_LISTS");
-        return !v || v[0] != '0';
-    }();
     culledLists_ = false;
-    if (!on || views_ < 0) return false;
+    if (!CullListsOn() || views_ < 0) return false;
     List& list = lists_[kCulled];
     auto  bind = [&](GLuint at, uint32_t buffer) { glBindBufferBase(GL_SHADER_STORAGE_BUFFER, at, buffer); };
     auto  bindList = [&] { bind(kVisible, list.visible), bind(kBuckets, list.buckets), bind(kCommands, list.commands), bind(kDraws, list.draws), bind(kGroups, groupBuf_); };

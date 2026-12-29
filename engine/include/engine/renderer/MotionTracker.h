@@ -23,6 +23,7 @@ class MotionTracker {
     // whether its transform is another now.
     int  Was(size_t i) const { return was_[i]; }
     bool Moved(size_t i) const { return was_[i] >= 0 && moved_[i] != 0; }
+    uint32_t StoodFor(size_t i) const { return now_[i].Stood; }  // frames in a row it has been where it was the frame before
     size_t           MovedCount() const { return movedCount_; }
     const glm::mat4& LastWorld(int last) const { return last_[static_cast<size_t>(last)].World; }
     uint32_t         LastTag(int last) const { return last_[static_cast<size_t>(last)].Tag; }
@@ -31,7 +32,7 @@ class MotionTracker {
     struct Thing {
         uint64_t  Key = 0;
         glm::mat4 World{1.0f};
-        uint32_t  Tag = 0;
+        uint32_t  Tag = 0, Stood = 0;
     };
     std::vector<Thing>   now_, last_;
     std::vector<int>     was_;

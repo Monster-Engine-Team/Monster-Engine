@@ -36,6 +36,8 @@ Clusters draw through the normal material shaders (hardware raster, one indirect
 
 Shadows choose their levels by distance to the eye. Each cascade of the sun chooses again: its projection is parallel, so an error may cover one texel of the map (`SE_CLUSTER_SUN_TEXELS`, 0 to go by the eye alone) where that is more than the eye would see. `ClusterRenderer::TakeSunReport` tells what each cascade chose and drew.
 
+Copies that have stood where they are for 30 frames are drawn into the sun cache (`SceneRenderer`), chosen by the texel alone so that the choice holds wherever the eye goes; the others are drawn over it. A camera that moves costs the strip that scrolls in. A sun that moves keeps nothing.
+
 ## Switches
 
 | Variable | Effect |
@@ -45,6 +47,8 @@ Shadows choose their levels by distance to the eye. Each cascade of the sun choo
 | `SE_AUTO_CLUSTER_MIN=<n>` | Skip meshes with fewer than n triangles (default 1). |
 | `SE_AUTO_CLUSTER_THREADS=<n>` | Builder threads (default 2). |
 | `SE_AUTO_CLUSTER_LOG=1` | Print each mesh built or refused, and why. |
+| `SE_CLUSTER_SUN_CACHE=0` | Every cluster drawn into the sun's maps in every frame. |
+| `SE_SUN_CACHE=2` | What the sun cache keeps drawn anew in every frame, to compare: the picture must be the same. |
 | `SE_SKINNED_CLUSTERS=1` | Experimental: skinned meshes too. |
 | `SE_CLUSTER_VIEW=clusters` | Debug colors: `triangles`, `clusters`, `groups`, `levels`. |
 
