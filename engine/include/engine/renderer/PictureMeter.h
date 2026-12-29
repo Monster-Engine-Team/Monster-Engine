@@ -66,7 +66,7 @@ class PictureMeter : public PostProcessPass {
     void MeasureLight(GLuint light);
     void SetExposure(const TonemappingPass::Applied& tone, float grading);
 
-    // A scope as last drawn (0: none yet), and the numbers, read back a few times a second.
+    // A scope as last drawn (0: none yet), and the numbers, read back twice a second.
     GLuint                      Drawing(Scope scope) const { return drawings_[static_cast<size_t>(scope)].texture; }
     static constexpr glm::ivec2 kSizes[] = {{512, 160}, {512, 256}, {256, 256}};
     const Reading&              Last() const { return reading_; }
