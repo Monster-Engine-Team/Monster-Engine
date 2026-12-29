@@ -40,6 +40,8 @@ class DebugViews {
     const DebugView* Chosen() const {
         return chosen_;
     }
+    // The viewport does not show the final picture as it is.
+    bool Changes(se::SceneRenderer& renderer) const;
     // Overdraw is shown: nothing of the editor's own is to be drawn into the picture.
     bool Counting() const {
         return counts_;
@@ -53,6 +55,7 @@ class DebugViews {
     void End(se::SceneRenderer& renderer, int width, int height) const;
 
     void Menu(se::SceneRenderer& renderer);  // what is in the popup
+    void MeterWindow(se::SceneRenderer& renderer);  // the picture meter's scopes, if it is open
     // debug_view in the engine's console: chooses one by its id, or lists them.
     void AddCommand();
 
@@ -62,6 +65,7 @@ class DebugViews {
     static void      Set(se::SceneRenderer& renderer, const DebugView& view, bool on);
     const DebugView* chosen_ = nullptr;
     float            voxel_  = 0.0f;  // m, on its slider
+    bool             meter_  = false;  // the picture meter is open
     bool             counts_ = false;  // overdraw is counted for a view chosen here
 };
 

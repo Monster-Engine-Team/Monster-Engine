@@ -712,6 +712,7 @@ void ViewportPanel::Draw(Editor& editor) {
     list->PopClipRect();
     list->ChannelsMerge();
     ImGui::End();
+    editor.debug.MeterWindow(se::ServiceLocator::Get().GetSceneRenderer());
 }
 
 }  // namespace mst

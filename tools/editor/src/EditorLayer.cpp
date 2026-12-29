@@ -13,6 +13,7 @@
 #include "EngineFolder.h"
 #include "McpSetup.h"
 #include "ProjectList.h"
+#include "engine/core/ServiceLocator.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
 #include "engine/core/Build.h"
@@ -180,7 +181,7 @@ void EditorLayer::Title() {
 }
 
 void EditorLayer::KeepPicture() {
-    if (editor_->debug.Chosen()) return;
+    if (editor_->debug.Changes(se::ServiceLocator::Get().GetSceneRenderer())) return;
     std::vector<uint8_t> rgba;
     int                  width = 0, height = 0;
     if (viewport_.Pixels(rgba, width, height))
@@ -220,7 +221,8 @@ bool EditorLayer::SaveTo(const fs::path& path, std::string* error) {
     std::string why;
     if (se::Project::Info().startScene.empty() && !se::Project::SetStartScene(ToUtf8(path), &why))
         SE_LOG_ERROR("{}", why);
-    if (!editor_->debug.Chosen()) viewport_.SavePicture(ThumbnailOf(se::Project::Root()));
+    if (!editor_->debug.Changes(se::ServiceLocator::Get().GetSceneRenderer()))
+        viewport_.SavePicture(ThumbnailOf(se::Project::Root()));
     KeepPicture();
     se::Logger()->info("Saved {}", ToUtf8(path));
     return true;

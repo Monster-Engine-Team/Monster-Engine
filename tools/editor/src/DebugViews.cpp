@@ -10,6 +10,8 @@
 #include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/LeafVoxels.h"
 #include "engine/renderer/OverdrawView.h"
+#include "engine/renderer/PictureMeter.h"
+#include "engine/renderer/PostProcessPipeline.h"
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/ScreenProbeGather.h"
 #include "ui/Widgets.h"
@@ -154,6 +156,11 @@ const DebugCategory kOverdraw{
       "Times shaded in the blocks of 2 x 2 pixels the GPU works in.", Source::Overdraw,
       static_cast<int>(Show::Lanes)}}};
 
+se::PictureMeter* Meter(se::SceneRenderer& renderer) {
+    auto* chain = renderer.GetPostProcessPipeline();
+    return chain ? chain->GetPass<se::PictureMeter>() : nullptr;
+}
+
 // Why the views of a category have nothing to show; null: they have. The GI's rays end in the
 // cascades or in the world probes, never in both.
 const char* WhyEmpty(const std::string& category, se::SceneRenderer& renderer) {
@@ -211,11 +218,13 @@ void DebugViews::Begin(se::SceneRenderer& renderer, int width, int height) {
     counts_ = counts;
     overdraw.Within(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
     if (counts) overdraw.SetShown(static_cast<Show>(chosen_->number));
+    if (auto* meter = Meter(renderer)) meter->SetEnabled(meter_);
     if (chosen_) Set(renderer, *chosen_, true);
 }
 
 void DebugViews::End(se::SceneRenderer& renderer, int width, int height) const {
     if (counts_) se::OverdrawView::Get().DrawHere(width, height);
+    if (auto* meter = Meter(renderer)) meter->SetEnabled(false);
     if (chosen_) Set(renderer, *chosen_, false);
 }
 
@@ -240,6 +249,8 @@ void DebugViews::Menu(se::SceneRenderer& renderer) {
         DetailMenu(renderer);
         ImGui::EndMenu();
     }
+    ImGui::MenuItem("Picture meter", nullptr, &meter_);
+    ui::Tip("Histogram, waveform, vectorscope and false colour of the picture, and its exposure.");
     ImGui::MenuItem("Freeze the levels of detail", nullptr, &se::ClusterRenderer::Frozen());
     ui::Tip("Clusters and leaf voxels stay as they are, to look at them from near.");
     if (se::gi::VoxelLighting* voxels = renderer.GetVoxelLighting()) {
@@ -247,6 +258,19 @@ void DebugViews::Menu(se::SceneRenderer& renderer) {
             voxels->SetFrozen(!voxels->Frozen());
         ui::Tip("The voxels and their light stay as they are.");
     }
+}
+
+bool DebugViews::Changes(se::SceneRenderer& renderer) const {
+    auto* meter = meter_ ? Meter(renderer) : nullptr;
+    return chosen_ || (meter && meter->Shows().falseColour);
+}
+
+void DebugViews::MeterWindow(se::SceneRenderer& renderer) {
+    auto* meter = meter_ ? Meter(renderer) : nullptr;
+    if (!meter) return;
+    ImGui::SetNextWindowSize({ui::Em(44), ui::Em(34)}, ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Picture meter", &meter_)) meter->RenderUI();
+    ImGui::End();
 }
 
 void DebugViews::PassMenu() {
@@ -318,6 +342,13 @@ void DebugViews::AddCommand() {
                 return;
             }
             Choose(found);
+        });
+    se::ConsoleSystem::Get().RegisterCommand(
+        "debug_meter", "Opens the picture meter, with or without false colour, or closes it",
+        "debug_meter <on|false_colour|off>", [this](const std::vector<std::string>& args) {
+            meter_ = !args.empty() && args[0] != "off";
+            if (auto* meter = Meter(se::ServiceLocator::Get().GetSceneRenderer()))
+                meter->Shows().falseColour = meter_ && args[0] == "false_colour";
         });
     se::ConsoleSystem::Get().RegisterCommand(
         "debug_freeze", "Keeps the levels of detail, or the GI's voxels, as they are",

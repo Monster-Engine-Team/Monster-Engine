@@ -135,6 +135,8 @@ The grid is on the ground and has no end. Its cells grow with the distance: 1 m,
 
 *Detail* has what decides how fine they are, for the final picture too until *Reset* or the editor closes: how many pixels of the screen a cluster may stray from the full mesh, which sets the distance where coarser ones come in, how many pixels a voxel of a tree's leaves may cover (with `SE_LEAF_VOXELS=1`), and the size of the finest GI voxel.
 
+*Picture meter* opens a window with a histogram, a waveform, a vectorscope and false colour, of the light before the grading or of the final picture (`debug_meter` in the console).
+
 *Freeze the levels of detail* keeps the clusters and leaf voxels chosen from where the camera is, to look at them from near. *Freeze the GI voxels* does so with the voxels of global illumination and their light. In the console: `debug_freeze levels`, `gi` or `off`, and `debug_leaf_pixels`. A view is not kept with the project. In the console, `debug_view` lists the views, `debug_view clusters` shows one and `debug_view off` goes back.
 
 ## The game's camera
