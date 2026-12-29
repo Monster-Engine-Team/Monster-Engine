@@ -13,6 +13,7 @@ set(RUN "${CMAKE_CURRENT_BINARY_DIR}/run")
 set_target_properties(light_bake_sample PROPERTIES
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
         RUNTIME_OUTPUT_DIRECTORY "$<1:${RUN}>")
+se_copy_engine_dlls(light_bake_sample ${RUN})
 
 set(COPIES)
 foreach (dir shaders config fonts)

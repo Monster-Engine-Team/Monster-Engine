@@ -17,6 +17,7 @@
 #include <memory>
 #include <string>
 
+#include "engine/core/Api.h"
 #include "engine/perf/Heap.h"
 
 namespace se::perf {
@@ -86,7 +87,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl>           impl_;
     std::atomic<uint32_t>           frame_{0};
-    inline static std::atomic<bool> on_{false}, detail_{false};
+    SE_API static std::atomic<bool> on_, detail_;
 };
 
 }  // namespace se::perf

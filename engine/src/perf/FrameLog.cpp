@@ -180,6 +180,8 @@ struct FrameLog::Impl {
     }
 };
 
+std::atomic<bool> FrameLog::on_{false}, FrameLog::detail_{false};
+
 FrameLog::FrameLog() : impl_(std::make_unique<Impl>()) {}
 
 // Never destroyed: threads of pools that are static too end after it would be.

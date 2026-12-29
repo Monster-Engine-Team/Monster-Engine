@@ -275,7 +275,8 @@ function(se_copy_audio_runtime target)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:OpenAL> $<TARGET_FILE_DIR:${target}>)
 endfunction()
 
-# se_copy_engine_dlls(<target>): the engine's DLL and those it needs, beside the program. Does nothing
+# se_copy_engine_dlls(<target> [<folder>]): the engine's DLL and those it needs, beside the program
+# (<folder>: where the program is, if not in its usual place). Does nothing
 # when the engine is a static library. Programs of one folder share the copy, so they can build at once.
 function(se_copy_engine_dlls target)
     if (NOT SE_ENGINE_SHARED OR NOT WIN32)
@@ -285,6 +286,9 @@ function(se_copy_engine_dlls target)
     # (Not TARGET_FILE_DIR: the copy would wait for the program, which waits for the copy.)
     get_property(configs GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
     set(to ${CMAKE_CURRENT_BINARY_DIR}$<$<BOOL:${configs}>:/$<CONFIG>>)
+    if (ARGC GREATER 1)
+        set(to ${ARGV1})
+    endif ()
     set(copy copy_engine_dlls_${folder})
     if (NOT TARGET ${copy})
         add_custom_target(${copy}
@@ -450,7 +454,7 @@ if (SE_ENGINE_SHARED)
     set(sdk ${CMAKE_BINARY_DIR}/sdk)
     configure_file(cmake/MonsterEngine.cmake ${sdk}/MonsterEngine.cmake COPYONLY)
     set(sdk_libraries "")
-    foreach (library simple_engine ImGui glad glfw rmlui_core rmlui_debugger spdlog BulletDynamics BulletCollision LinearMath)
+    foreach (library simple_engine ImGui glad glfw rmlui_core rmlui_debugger spdlog BulletDynamics BulletCollision LinearMath se_lightbake)
         list(APPEND sdk_libraries "$<TARGET_LINKER_FILE:${library}>")
     endforeach ()
     file(GENERATE OUTPUT ${sdk}/MonsterEngine-$<CONFIG>.cmake CONTENT
