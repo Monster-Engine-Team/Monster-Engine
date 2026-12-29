@@ -1,18 +1,19 @@
 #version 430 core
-// PictureMeter: counts a picture into the bins its scopes are drawn from. uStep: 0 empties them, 1 counts, 2 sums up.
+// PictureMeter: counts a picture into the bins its scopes are drawn from. uStep: 0 empties the histogram, 1 empties the
+// waveform and the vectorscope, 2 counts, 3 sums the histogram up.
 layout(local_size_x = 8, local_size_y = 8) in;
 
 const int kBins = 256;
 
 uniform int       uStep;
 uniform sampler2D uPicture;
-uniform vec2      uSize;     // of the picture, in pixels
-uniform int       uStride;   // one pixel in so many is counted, each way
-uniform int       uIsLight;  // 1: linear light, in stops about middle grey; 0: the picture as shown, 0 to 1
-uniform vec2      uStops;    // the first bin's and the last's
-uniform float     uExposure; // what that light is multiplied by before the tone curve, but for the auto exposure:
-uniform sampler2D uAdapted;  // the luminance that one is adapted to
-uniform vec4      uAuto;     // its key, least and most; w 1: it is on
+uniform vec2      uSize;         // of the picture, in pixels
+uniform int       uStride;       // one pixel in so many is counted, each way
+uniform int       uWaveform;     // 1: counted too
+uniform int       uVectorscope;
+uniform float     uZoom;         // the vectorscope's
+
+#include "../include/picture_meter.glsl"
 
 layout(std430, binding = 0) buffer Bins { uint bins[4 * kBins]; };  // luminance, red, green, blue
 layout(std430, binding = 1) buffer Summary {
@@ -21,25 +22,39 @@ layout(std430, binding = 1) buffer Summary {
     uint  peak;                // of the bins between the first and the last
     float low, middle, high;   // where 1 %, half and 99 % of the pixels' luminance lie under, 0 to 1 along the scale
 };
-
-float Exposure() {
-    float seen = max(texelFetch(uAdapted, ivec2(0), 0).r, 1e-3);
-    return uExposure * (uAuto.w > 0.5 ? clamp(uAuto.x / seen, uAuto.y, uAuto.z) : 1.0);
-}
-
-const vec3 kLuminance = vec3(0.2126, 0.7152, 0.0722);
-
-vec3 AlongScale(vec3 value, float exposure) {
-    if (uIsLight == 0) return clamp(value, 0.0, 1.0);
-    return clamp((log2(max(value * exposure, 1e-9) / 0.18) - uStops.x) / (uStops.y - uStops.x), 0.0, 1.0);
-}
+layout(std430, binding = 2) buffer Scopes {
+    uint waveform[3 * kBins * kBins];  // by channel, column and level
+    uint vectors[kBins * kBins];       // by Cr and Cb
+};
 
 int BinOf(float along) { return int(along * float(kBins - 1) + 0.5); }
 
-void Empty() {
+void EmptyHistogram() {
     uint i = gl_GlobalInvocationID.y * 8u * gl_NumWorkGroups.x + gl_GlobalInvocationID.x;
     if (i < uint(4 * kBins)) bins[i] = 0u;
     if (i == 0u) total = under = over = peak = 0u;
+}
+
+void EmptyScopes() {
+    uint i = gl_GlobalInvocationID.y * 8u * gl_NumWorkGroups.x + gl_GlobalInvocationID.x;
+    uint n = uint(kBins * kBins);
+    if (i < 3u * n) waveform[i] = 0u;
+    else if (i < 4u * n) vectors[i - 3u * n] = 0u;
+}
+
+// The display's code of a colour: the light is brought to the exposure in force, and what is too bright keeps its hue.
+vec3 Displayed(vec3 c, float exposure) {
+    if (uIsLight == 0) return clamp(c, 0.0, 1.0);
+    c = max(c * exposure, 0.0);
+    c /= max(1.0, max(c.r, max(c.g, c.b)));
+    return mix(12.92 * c, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+
+void CountVector(vec3 shown) {
+    float y  = dot(shown, kLuminance);
+    vec2  cc = vec2((shown.b - y) / 1.8556, (shown.r - y) / 1.5748) * uZoom;  // Cb and Cr of Rec. 709
+    if (any(greaterThan(abs(cc), vec2(0.5)))) return;
+    atomicAdd(vectors[BinOf(cc.y + 0.5) * kBins + BinOf(cc.x + 0.5)], 1u);
 }
 
 void Count() {
@@ -50,8 +65,13 @@ void Count() {
     float exposure = Exposure();
     vec3  along    = AlongScale(c, exposure);
     float luma     = AlongScale(vec3(dot(c, kLuminance)), exposure).x;
+    int   column   = min(int(float(at.x) / uSize.x * float(kBins)), kBins - 1);
     atomicAdd(bins[BinOf(luma)], 1u);
-    for (int k = 0; k < 3; ++k) atomicAdd(bins[(k + 1) * kBins + BinOf(along[k])], 1u);
+    for (int k = 0; k < 3; ++k) {
+        atomicAdd(bins[(k + 1) * kBins + BinOf(along[k])], 1u);
+        if (uWaveform == 1) atomicAdd(waveform[(k * kBins + column) * kBins + BinOf(along[k])], 1u);
+    }
+    if (uVectorscope == 1) CountVector(Displayed(c, exposure));
     atomicAdd(total, 1u);
     if (BinOf(max(along.r, max(along.g, along.b))) == 0) atomicAdd(under, 1u);
     if (BinOf(max(along.r, max(along.g, along.b))) == kBins - 1) atomicAdd(over, 1u);
@@ -75,7 +95,8 @@ void SumUp() {
 }
 
 void main() {
-    if (uStep == 0) Empty();
-    else if (uStep == 1) Count();
+    if (uStep == 0) EmptyHistogram();
+    else if (uStep == 1) EmptyScopes();
+    else if (uStep == 2) Count();
     else SumUp();
 }
