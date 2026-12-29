@@ -34,6 +34,8 @@ Because errors only grow upwards, exactly one version covers each spot on the su
 
 Clusters draw through the normal material shaders (hardware raster, one indirect draw per material) into every pass, shadows included.
 
+Shadows choose their levels by distance to the eye. Each cascade of the sun chooses again: its projection is parallel, so an error may cover one texel of the map (`SE_CLUSTER_SUN_TEXELS`, 0 to go by the eye alone) where that is more than the eye would see. `ClusterRenderer::TakeSunReport` tells what each cascade chose and drew.
+
 ## Switches
 
 | Variable | Effect |

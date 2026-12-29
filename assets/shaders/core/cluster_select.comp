@@ -36,6 +36,7 @@ uniform vec4  uPlanes[6];  // inside: dot(xyz, p) + w >= 0
 uniform vec3  uEye;
 uniform float uReach;      // > 0: what is further than this from the eye is left out
 uniform int   uShadow;     // 1: only copies that cast shadows
+uniform float uLeastDepth;   // the shadows: no nearer than this (a map of the sun's: where its texel is what an error may cover)
 uniform float uCutoutError;  // how many times the others' error what is cut out may show
 layout(std430, binding = 4) readonly buffer SeClusterTints { vec4 seTints[]; };  // w: -1 where a material list is cut out
 
@@ -73,7 +74,7 @@ float seEdgeDepth(vec3 center, float radius) {
 float seErrorDepth(vec3 center, float radius) {
     if (uShadow == 0) return seEdgeDepth(center, radius);
     precise float d = sqrt(center.x * center.x + center.y * center.y + center.z * center.z);
-    return max(d - radius, uNear);
+    return max(max(d - radius, uNear), uLeastDepth);
 }
 
 bool seInView(vec3 c, float r) {

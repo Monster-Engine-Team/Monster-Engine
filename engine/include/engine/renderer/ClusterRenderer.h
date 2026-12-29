@@ -146,11 +146,23 @@ class ClusterRenderer {
     // whose read tiles sun_census.comp told (bound at 7), what shades none of them left out; -1: none told.
     int  CullView(const glm::vec4 planes[6], const glm::mat4& viewProjection, int size, const class SunReach* sun = nullptr, int sunTiles = -1);
     void DrawView(Shader& shader, int view);
-    // A projection x view's six planes, as CullView takes them.
+    // The shadows' clusters chosen anew for one of the sun's cascades: from here to EndSun, CullView and CullLists cull
+    // these. An error may cover a texel of the map (`texel`, metres) where that is more than the eye would see of it.
+    void ChooseForSun(int cascade, const glm::vec4 planes[6], float texel);
+    void EndSun() { shadowFrom_ = 1; }
+    // What a report's frame and the next one drew into each cascade (RequestReport).
+    struct SunStats {
+        float    Texel    = 0.0f;                   // metres; 0: not drawn that frame
+        uint32_t Chosen   = 0, ChosenTriangles = 0;  // in the cascade's sides
+        uint32_t Solid    = 0;                      // clusters drawn, of the merged lists
+        uint32_t Cutout   = 0, CutoutTriangles = 0;  // ... and of the others
+    };
+    bool TakeSunReport(SunStats (&out)[4]);
     // The lists CullView's view does not hold (`all`: every list), culled as it culls: from here to EndLists the
     // shadows' Draw draws only what is left of them. False: not culled (the whole lists are drawn).
     bool CullLists(const glm::vec4 planes[6], const glm::mat4& viewProjection, const class SunReach* sun, int sunTiles, bool all);
     void EndLists() { culledLists_ = false; }
+    // A projection x view's six planes, as CullView takes them.
     static void ViewPlanes(const glm::mat4& viewProjection, glm::vec4 out[6]);
     // Hidden clusters left out, in two phases (cluster_occlude.comp; Nanite's way). Off with
     // SE_CLUSTER_OCCLUSION=0. After Select, with the projection x view the G-buffer is drawn with:
@@ -264,6 +276,12 @@ class ClusterRenderer {
     Room RoomNeeded(const glm::mat4& view, float cameraScale, float shadowScale, float nearPlane, const glm::vec4 planes[6]) const;
     void BindViewCull(const glm::vec4 planes[6], const glm::mat4& viewProjection, const class SunReach* sun, int sunTiles);
     void Run(List& list, bool shadow, const glm::mat4& view, float lodScale, float nearPlane, const glm::vec4* planes, const glm::vec3& eye, float reach);
+    struct Chosen {  // what clusters are chosen by: the camera, an error's pixels at a metre, how far from the eye they may be (0: any)
+        glm::mat4 view{1.0f};
+        glm::vec3 eye{0.0f};
+        float     scale = 0.0f, nearPlane = 0.0f, reach = 0.0f;
+    };
+    void SelectClusters(List& list, bool shadow, const Chosen& from, const glm::vec4* planes, float leastDepth);  // steps 0 and 1
 
     std::vector<GpuVertex>  vertices_;
     std::vector<GpuExtra>   extras_;  // one a vertex
@@ -309,9 +327,16 @@ class ClusterRenderer {
     uint32_t                vertexBuf_ = 0, extraBuf_ = 0, indexBuf_ = 0, clusterBuf_ = 0, copyBuf_ = 0, boneBuf_ = 0;
     // The camera's, the shadows'; then the camera's clusters the first phase, the second and the
     // scene pass draw (OccludeFirst).
-    enum { kFirst = 2, kSecond, kScene, kCulled, kLists };  // (kCulled: CullLists')
+    enum { kFirst = 2, kSecond, kScene, kCulled, kSun, kLists };  // (kCulled: CullLists'; kSun: ChooseForSun's)
     List                    lists_[kLists];
     bool                    culledLists_ = false;  // the shadows' Draw draws CullLists' lists
+    int                     shadowFrom_ = 1;  // the list the shadow maps are culled from
+    Chosen                  chosen_;
+    void                    TellSun(uint32_t from, size_t at, uint32_t& first, uint32_t* second);
+    int                     sunCascade_ = -1;  // being drawn
+    int                     sunAsked_ = 0;  // frames still to be told
+    bool                    sunReady_ = false;
+    SunStats                sunStats_[4];
     int                     camera_ = 0;  // which of them the camera's passes draw now
     uint64_t                tested_ = 0, fullTriangles_ = 0, leafTotal_ = 0;
     uint32_t                skinnedCopies_ = 0;

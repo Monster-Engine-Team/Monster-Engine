@@ -88,7 +88,7 @@ bool ClusterRenderer::Enabled() {
     return on;
 }
 
-// How many times the error of a surface what is cut out may show in the shadows: a leaf's shadow falls among a crown's,
+// How many times the error of a surface what is cut out may show in the lamps' shadows: a leaf's shadow falls among a crown's,
 // on something else than the leaf. SE_CLUSTER_LEAF_SHADOW: another (1: no coarser than the rest).
 static float CutoutShadowError() {
     static const float times = [] {
@@ -96,6 +96,15 @@ static float CutoutShadowError() {
         return v && v[0] ? std::max(static_cast<float>(std::atof(v)), 1.0f) : 2.0f;
     }();
     return times;
+}
+
+// How many texels of a sun cascade an error may cover. SE_CLUSTER_SUN_TEXELS: another (0: as the eye sees it, in every cascade).
+static float SunTexels() {
+    static const float texels = [] {
+        const char* v = std::getenv("SE_CLUSTER_SUN_TEXELS");
+        return v && v[0] ? std::max(static_cast<float>(std::atof(v)), 0.0f) : 1.0f;
+    }();
+    return texels;
 }
 
 float& ClusterRenderer::Pixels() {
@@ -559,7 +568,10 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
         sentTints_ = tints_;
         Fill(tintBuf_, sentTints_.data(), sentTints_.size() * sizeof(glm::vec4), GL_DYNAMIC_DRAW);
     }
+    sunCascade_  = -1;
+    if (sunAsked_ > 0 && --sunAsked_ == 0) sunReady_ = true;
     camera_      = 0;
+    shadowFrom_  = 1;
     culledLists_ = false;
     indexed_[0].of = indexed_[1].of = -1;
 
@@ -576,8 +588,9 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
     }();
     const float shadowScale = shadowPixels > 0.0f ? lodScale * std::max(Pixels(), 1e-3f) / shadowPixels : lodScale;
     const Room  room        = RoomNeeded(view, lodScale, shadowScale, nearPlane, planes);
-    for (int l = 0; l < kLists; ++l) Grow(lists_[l], std::min(l == 1 || l == kCulled ? room.shadows : room.camera, cap), cap);
+    for (int l = 0; l < kLists; ++l) Grow(lists_[l], std::min(l == 1 || l == kCulled || l == kSun ? room.shadows : room.camera, cap), cap);
     Run(lists_[0], false, view, lodScale, nearPlane, planes, eye, 0.0f);
+    chosen_ = {view, eye, shadowScale, nearPlane, shadowReach};
     Run(lists_[1], true, view, shadowScale, nearPlane, nullptr, eye, shadowReach);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
     if (reportAsked_) {
@@ -586,6 +599,8 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
         const auto cpu = CpuSelect(view, projection, viewportHeight);
         report_.CpuClusters = cpu.first, report_.CpuTriangles = cpu.second;
         reportReady_ = true;
+        sunAsked_    = 2;  // (frames: the far cascades are drawn in turns)
+        for (SunStats& s : sunStats_) s = {};
     }
 }
 
@@ -597,6 +612,11 @@ bool ClusterRenderer::TakeReport(Stats& out) {
 }
 
 void ClusterRenderer::Run(List& list, bool shadow, const glm::mat4& view, float lodScale, float nearPlane, const glm::vec4* planes, const glm::vec3& eye, float reach) {
+    SelectClusters(list, shadow, {view, eye, lodScale, nearPlane, reach}, planes, 0.0f);
+    Finish(list);
+}
+
+void ClusterRenderer::SelectClusters(List& list, bool shadow, const Chosen& from, const glm::vec4* planes, float leastDepth) {
     ComputeShader& cs = *select_;
     cs.Bind();
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kVisible, list.visible);
@@ -610,16 +630,17 @@ void ClusterRenderer::Run(List& list, bool shadow, const glm::mat4& view, float 
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kGroups, groupBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, tintBuf_);
     const int buckets = static_cast<int>(buckets_.size());
-    cs.SetFloat("uCutoutError", shadow ? CutoutShadowError() : 1.0f);
+    cs.SetFloat("uCutoutError", shadow && leastDepth <= 0.0f ? CutoutShadowError() : 1.0f);  // (in the sun's maps, leaves at the texel's error too: thinner crowns let light through)
     cs.SetInt("uBuckets", buckets);
     cs.SetInt("uCapacity", static_cast<int>(list.capacity));
-    cs.SetMat4("uView", view);
-    cs.SetFloat("uLodScale", lodScale);
-    cs.SetFloat("uNear", nearPlane);
+    cs.SetMat4("uView", from.view);
+    cs.SetFloat("uLodScale", from.scale);
+    cs.SetFloat("uNear", from.nearPlane);
+    cs.SetFloat("uLeastDepth", leastDepth);
     cs.SetInt("uCull", planes ? 1 : 0);
     for (int i = 0; i < 6; ++i) cs.SetVec4("uPlanes[" + std::to_string(i) + "]", planes ? planes[i] : glm::vec4(0.0f));
-    cs.SetVec3("uEye", eye);
-    cs.SetFloat("uReach", reach);
+    cs.SetVec3("uEye", from.eye);
+    cs.SetFloat("uReach", from.reach);
     cs.SetInt("uShadow", shadow ? 1 : 0);
 
     cs.SetInt("uStep", 0);
@@ -630,7 +651,37 @@ void ClusterRenderer::Run(List& list, bool shadow, const glm::mat4& view, float 
         cs.SetInt("uCopyBase", static_cast<int>(base));
         cs.Dispatch(static_cast<uint32_t>(std::min<size_t>(kMaxGroups, copies_.size() - base)), 1, 1);
     }
-    Finish(list);
+}
+
+void ClusterRenderer::ChooseForSun(int cascade, const glm::vec4 planes[6], float texel) {
+    shadowFrom_ = 1;
+    sunCascade_ = cascade;
+    if (views_ < 0 || SunTexels() <= 0.0f) return;
+    SelectClusters(lists_[kSun], true, chosen_, planes, SunTexels() * texel * chosen_.scale);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    shadowFrom_ = kSun;
+    SunStats& told = sunStats_[cascade];
+    if (sunAsked_ > 0) told.Texel = texel;
+    TellSun(lists_[kSun].visible, 0, told.Chosen, &told.ChosenTriangles);
+}
+
+// A report's frame: two counts of `from`, `at` bytes in (waits for the GPU).
+void ClusterRenderer::TellSun(uint32_t from, size_t at, uint32_t& first, uint32_t* second) {
+    if (sunAsked_ == 0 || sunCascade_ < 0) return;
+    uint32_t n[2] = {0, 0};
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, from);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(at), sizeof n, n);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    first = n[0];
+    if (second) *second = n[1];
+}
+
+bool ClusterRenderer::TakeSunReport(SunStats (&out)[4]) {
+    if (!sunReady_) return false;
+    sunReady_ = false;
+    std::copy(std::begin(sunStats_), std::end(sunStats_), std::begin(out));
+    return true;
 }
 
 void ClusterRenderer::Finish(List& list) {
@@ -864,7 +915,7 @@ void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, 
 void ClusterRenderer::BindViewCull(const glm::vec4 planes[6], const glm::mat4& viewProjection, const SunReach* sun, int sunTiles) {
     static const char* const names[6] = {"uPlanes[0]", "uPlanes[1]", "uPlanes[2]", "uPlanes[3]", "uPlanes[4]", "uPlanes[5]"};
     cullView_->Bind();
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kVisible, lists_[1].visible);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kVisible, lists_[shadowFrom_].visible);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kBuckets, mergedBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCommands, viewCommands_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kClusters, clusterBuf_);
@@ -886,6 +937,7 @@ int ClusterRenderer::CullView(const glm::vec4 planes[6], const glm::mat4& viewPr
     cullView_->SetInt("uView", views_);
     cullView_->Dispatch(static_cast<uint32_t>((viewRoom_ + kGroupSize - 1) / kGroupSize), 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+    if (shadowFrom_ == kSun) TellSun(viewCommands_, 16 * static_cast<size_t>(views_) + 4, sunStats_[std::max(sunCascade_, 0)].Solid, nullptr);
     Index(1, views_, viewProjection, glm::vec2(static_cast<float>(size)));
     return views_++;
 }
@@ -916,6 +968,7 @@ bool ClusterRenderer::CullLists(const glm::vec4 planes[6], const glm::mat4& view
     cullView_->SetInt("uAll", all ? 1 : 0);
     cullView_->Dispatch(static_cast<uint32_t>((lists_[1].capacity + kGroupSize - 1) / kGroupSize), 1, 1);
 
+    TellSun(list.visible, 0, sunStats_[std::max(sunCascade_, 0)].Cutout, &sunStats_[std::max(sunCascade_, 0)].CutoutTriangles);
     select_->Bind();
     bindList();
     bind(kClusters, clusterBuf_), bind(kCopies, copyBuf_);

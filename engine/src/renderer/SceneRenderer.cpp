@@ -5394,6 +5394,7 @@ bool SceneRenderer::RenderCSMPass() {
                 glm::vec4 planes[6];
                 ClusterRenderer::ViewPlanes(lightSpaceMatrix, planes);
                 planes[4] = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);  // (towards the sun: no end, as InLightView)
+                if (clusters_) clusters_->ChooseForSun(cascade, planes, 2.0f * slice.Radius / static_cast<float>(csm_->GetResolution()));
                 clusterView = CullShadowClusters(planes, lightSpaceMatrix, csm_->GetResolution(), cascade);
                 if (clusters_) clusters_->CullLists(planes, lightSpaceMatrix, sunReach_.get(), sunTilesTold_ ? cascade : -1, clusterView < 0);
                 DrawShadowClusters(clusterView, lightSpaceMatrix);
@@ -5444,7 +5445,7 @@ bool SceneRenderer::RenderCSMPass() {
                     DrawGeometry(cut, submission, &batchCascade_);
                 }
             }
-            if (clusters_) clusters_->EndLists();
+            if (clusters_) clusters_->EndLists(), clusters_->EndSun();
         };
         auto cullBatches = [&](const std::function<bool(const glm::vec3&, float)>& keep) {
             if (!batches_.empty()) CullBatches(batchCascade_, [&](const glm::vec4& c) { return keep(glm::vec3(c), c.w); }, true);
