@@ -52,6 +52,8 @@ works is in `docs/` (the wiki).
 - `engine/third_party/` is vendored code. Change it only to fix the build, and say so in the
   commit.
 - A new `SE_` environment variable gets a row in `docs/EnvironmentVariables.md`.
+- A debug view, meter or any other way to look inside the renderer is not done until the editor has it too: in the
+  viewport's *Debug* menu (`tools/editor/src/DebugViews.cpp`), with a legend of its colours and a row in `docs/Editor.md`.
 - Only engine code lives here. A game uses the engine as a library from its own repository.
 
 ## Models

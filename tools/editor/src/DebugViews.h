@@ -15,7 +15,8 @@ struct DebugView {
         Unlit,     // SceneRenderer::SetUnlit
         Cascades,  // SceneRenderer::SetVisualizeCascades
         Clusters,  // ClusterRenderer::View
-        Gi         // ScreenProbeConfig::DebugView
+        Gi,        // ScreenProbeConfig::DebugView
+        Overdraw   // OverdrawView, coloured over the finished picture
     };
     const char* id;    // for the console: debug_view <id>
     const char* name;  // in the menu
@@ -39,22 +40,29 @@ class DebugViews {
     const DebugView* Chosen() const {
         return chosen_;
     }
+    // Overdraw is shown: nothing of the editor's own is to be drawn into the picture.
+    bool Counting() const {
+        return counts_;
+    }
     // The one with this id; null: there is none.
     static const DebugView* Find(const std::string& id);
 
     // Around the drawing of the viewport alone: thumbnails and previews use the same renderer.
-    void Begin(se::SceneRenderer& renderer) const;
-    void End(se::SceneRenderer& renderer) const;
+    // The picture is width x height, into the framebuffer that is bound.
+    void Begin(se::SceneRenderer& renderer, int width, int height);
+    void End(se::SceneRenderer& renderer, int width, int height) const;
 
     void Menu(se::SceneRenderer& renderer);  // what is in the popup
     // debug_view in the engine's console: chooses one by its id, or lists them.
     void AddCommand();
 
    private:
+    void             PassMenu();  // which pass's overdraw is shown
     void             DetailMenu(se::SceneRenderer& renderer);
     static void      Set(se::SceneRenderer& renderer, const DebugView& view, bool on);
     const DebugView* chosen_ = nullptr;
     float            voxel_  = 0.0f;  // m, on its slider
+    bool             counts_ = false;  // overdraw is counted for a view chosen here
 };
 
 }  // namespace mst

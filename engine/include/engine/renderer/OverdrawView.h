@@ -12,6 +12,8 @@
 #include <memory>
 #include <string>
 
+#include <glm.hpp>
+
 #include "engine/gfx/Overdraw.h"
 
 namespace se {
@@ -24,6 +26,18 @@ public:
     enum class Show { Shaded, Layers, Written, Lanes };
     static constexpr int kShows = 4;
     static const char*   Name(Show show);
+    // The colours: 0, 1, 2, 3, 4, 5 to 8, 9 to 16 times, more (as OverdrawPass::shadedTimes).
+    static constexpr int kSteps = 8;
+    static glm::vec3     Colour(int step);
+    static const char*   StepName(int step);
+
+    // What the picture coloured now says of the frame before last, over all its passes.
+    struct Summary {
+        double   perPixel = 0.0;  // of the picture, empty ones too
+        uint32_t most     = 0;    // at one pixel, in one pass; 0: not counted (written, lanes)
+        uint32_t passes   = 0;
+    };
+    Summary Sum() const;
 
     static OverdrawView& Get();
 
@@ -36,11 +50,16 @@ public:
     Show               Shown() const { return show_; }
     void               SetShown(Show show) { show_ = show; }
 
-    void Draw(int width, int height);  // over the finished picture, before the interface
+    // The picture is a part of the window of this size: whoever owns it calls DrawHere. 0, 0: the window again.
+    void Within(uint32_t width, uint32_t height);
+
+    void Draw(int width, int height);      // over the finished window, before the interface
+    void DrawHere(int width, int height);  // into the framebuffer that is bound, without the key
     void Panel();                      // Dear ImGui: the switches and a table of the passes, in the window that is open
 
 private:
     void RegisterCommands();
+    void Paint(int width, int height, bool key);
 
     vkgl::OverdrawOptions   options_;
     Show                    show_     = Show::Shaded;

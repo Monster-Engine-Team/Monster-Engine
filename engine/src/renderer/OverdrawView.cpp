@@ -64,6 +64,34 @@ const char* OverdrawView::Name(Show show) {
     return names[static_cast<int>(show)];
 }
 
+glm::vec3 OverdrawView::Colour(int step) {
+    static const glm::vec3 colours[kSteps] = {{0.16f, 0.10f, 0.22f}, {0.05f, 0.16f, 0.55f}, {0.00f, 0.55f, 0.75f}, {0.10f, 0.65f, 0.20f},
+                                              {0.95f, 0.88f, 0.15f}, {0.98f, 0.52f, 0.08f}, {0.85f, 0.08f, 0.08f}, {1.0f, 1.0f, 1.0f}};
+    return colours[std::clamp(step, 0, kSteps - 1)];
+}
+
+const char* OverdrawView::StepName(int step) {
+    static const char* const names[kSteps] = {"0", "1", "2", "3", "4", "5-8", "9-16", "17+"};
+    return names[std::clamp(step, 0, kSteps - 1)];
+}
+
+OverdrawView::Summary OverdrawView::Sum() const {
+    Summary  sum;
+    uint64_t times = 0, pixels = uint64_t{options_.width} * options_.height;
+    for (const OverdrawPass& p : vkgl::OverdrawPasses()) {
+        const bool inside = options_.width == 0 || (p.width == options_.width && p.height == options_.height);
+        if (options_.pass == "geometry" ? !p.depth || p.fullScreen || !inside : p.label != options_.pass) continue;
+        const uint64_t counts[kShows] = {p.shaded, p.layers, p.written, p.lanes};
+        times += counts[static_cast<int>(show_)];
+        pixels   = std::max(pixels, uint64_t{p.width} * p.height);
+        if (show_ == Show::Shaded) sum.most = std::max(sum.most, p.mostShaded);
+        if (show_ == Show::Layers) sum.most = std::max(sum.most, p.mostLayers);
+        ++sum.passes;
+    }
+    sum.perPixel = Per(times, pixels);
+    return sum;
+}
+
 OverdrawView& OverdrawView::Get() {
     static OverdrawView view;
     return view;
@@ -97,27 +125,42 @@ void OverdrawView::Set(bool on, const std::string& pass) {
         SE_LOG_WARN("[overdraw] needs Vulkan and a GPU with VK_EXT_fragment_shader_interlock");
         return;
     }
-    options_ = {on, pass};
+    options_.on = on, options_.pass = pass;
     vkgl::SetOverdraw(options_);
     if (on && renderer_) renderer_->GetSceneRenderer().GiMarks().On = true;  // the passes' names come from the marks
 }
 
+void OverdrawView::Within(uint32_t width, uint32_t height) {
+    if (options_.width == width && options_.height == height) return;
+    options_.width = width, options_.height = height;
+    vkgl::SetOverdraw(options_);
+}
+
 void OverdrawView::Draw(int width, int height) {
+    if (!options_.on || options_.width != 0) return;
+    GLint buffer = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &buffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    Paint(width, height, true);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(buffer));
+}
+
+void OverdrawView::DrawHere(int width, int height) { Paint(width, height, false); }
+
+void OverdrawView::Paint(int width, int height, bool key) {
     if (!options_.on || width <= 0 || height <= 0) return;
     if (!shader_) {
         shader_ = Shader::CreateFromFiles("assets/shaders/debug/overdraw.vert", "assets/shaders/debug/overdraw.frag");
         glGenVertexArrays(1, &vao_);
     }
     vkgl::PauseOverdraw(true);
-    GLint buffer = 0;
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &buffer);
     const GLboolean depth = glIsEnabled(GL_DEPTH_TEST), blend = glIsEnabled(GL_BLEND), cull = glIsEnabled(GL_CULL_FACE);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, width, height);
     glDisable(GL_DEPTH_TEST), glDisable(GL_BLEND), glDisable(GL_CULL_FACE);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, vkgl::OverdrawCounts());
     shader_->bind();
     shader_->setInt("uShow", static_cast<int>(show_));
+    shader_->setInt("uKey", key ? 1 : 0);
     shader_->setVec2("uSize", glm::vec2(width, height));
     glBindVertexArray(vao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -126,7 +169,6 @@ void OverdrawView::Draw(int width, int height) {
     if (depth) glEnable(GL_DEPTH_TEST);
     if (blend) glEnable(GL_BLEND);
     if (cull) glEnable(GL_CULL_FACE);
-    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(buffer));
     vkgl::PauseOverdraw(false);
 }
 

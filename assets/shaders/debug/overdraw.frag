@@ -3,11 +3,12 @@
 layout(std430, binding = 0) readonly buffer Counts { uvec4 head; uvec2 counts[]; };  // engine/gfx/Overdraw.h: OverdrawCounts
 
 uniform int  uShow;  // 0 shaded, 1 layers, 2 written, 3 lanes
+uniform int  uKey;   // 1: with the key
 uniform vec2 uSize;
 
 out vec4 oColour;
 
-const int   kSteps = 8;  // as OverdrawPass::shadedTimes has them
+const int   kSteps = 8;  // as OverdrawPass::shadedTimes has them; the colours: as OverdrawView::Colour
 const vec3  kColours[kSteps] = vec3[](vec3(0.16, 0.10, 0.22), vec3(0.05, 0.16, 0.55), vec3(0.00, 0.55, 0.75), vec3(0.10, 0.65, 0.20),
                                       vec3(0.95, 0.88, 0.15), vec3(0.98, 0.52, 0.08), vec3(0.85, 0.08, 0.08), vec3(1.0));
 const int   kLast[kSteps] = int[](0, 1, 2, 3, 4, 8, 16, 17);  // the most of each step; the last: or more
@@ -36,7 +37,7 @@ bool key(vec2 p, out vec3 colour) {
 
 void main() {
     vec3 colour;
-    if (key(gl_FragCoord.xy, colour)) {
+    if (uKey == 1 && key(gl_FragCoord.xy, colour)) {
         oColour = vec4(colour, 1.0);
         return;
     }

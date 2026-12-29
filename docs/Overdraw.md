@@ -15,6 +15,8 @@ SE_OVERDRAW=1  <game>
 The console has `overdraw [off | on | list | <pass>]` and `overdraw.show <what>`. The table is printed when the program ends. With
 `SE_FRAME_LOG` the counts of every frame go into the log too, by pass.
 
+In the editor: *Debug > Overdraw* colours the viewport, with a bar for the colours and the mean; its menu picks one pass.
+
 From code, while the program runs (`engine/renderer/OverdrawView.h`): `OverdrawView::Get().Set(true, "gbuffer")`, `SetShown`, and `Panel()`,
 which draws the switches and the table into the ImGui window that is open. `se::vkgl::OverdrawPasses()` gives the numbers alone.
 

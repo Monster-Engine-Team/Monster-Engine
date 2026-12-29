@@ -19,6 +19,8 @@ struct OverdrawOptions {
     bool on = false;
     // Whose counts OverdrawCounts holds: a pass by its label, or every pass with depth that is as large as the window.
     std::string pass = "geometry";
+    // The picture's size, where it is drawn into a part of the window (an editor's viewport); 0: the window's.
+    uint32_t width = 0, height = 0;
 };
 
 // The draws of one pass into one target. Full-screen triangles are apart from the geometry of the same pass.

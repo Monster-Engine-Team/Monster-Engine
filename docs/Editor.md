@@ -131,7 +131,7 @@ The grid is on the ground and has no end. Its cells grow with the distance: 1 m,
 
 ### Debug views
 
-*Debug*, beside *Snap*, shows one of the renderer's inner pictures in place of the final one, while editing and while playing: mesh clusters, surfaces, light and shadow, voxels, global illumination and its probes. The button has the name of the view, and the bottom of the viewport says what its colours mean. *Final picture* goes back. A category that is grey is not in use; its tip says why.
+*Debug*, beside *Snap*, shows one of the renderer's inner pictures in place of the final one, while editing and while playing: mesh clusters, overdraw, surfaces, light and shadow, voxels, global illumination and its probes. The button has the name of the view, and the bottom of the viewport says what its colours mean. *Final picture* goes back. A category that is grey is not in use; its tip says why.
 
 *Detail* has what decides how fine they are, for the final picture too until *Reset* or the editor closes: how many pixels of the screen a cluster may stray from the full mesh, which sets the distance where coarser ones come in, how many pixels a voxel of a tree's leaves may cover (with `SE_LEAF_VOXELS=1`), and the size of the finest GI voxel.
 

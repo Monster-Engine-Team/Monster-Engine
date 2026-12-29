@@ -839,7 +839,7 @@ bool Record(Program& p, const DrawCall& d, bool measured = false) {
 }
 
 void RecordCounted(Program& p, const DrawCall& d) {
-    const bool fullScreen = !d.indices && !d.commands && d.count <= 6 && d.instances == 1 && (!g->st.depthWrite || p.writesDepth);
+    const bool fullScreen = !d.indices && !d.commands && d.count <= 6 && d.instances == 1 && (!g->st.depthTest || !g->st.depthWrite || p.writesDepth);
     overdraw::CountDraw(p, {.fullScreen = fullScreen, .record = [&](Program& counting) { return Record(counting, d); }});
     Record(p, d, true);
 }

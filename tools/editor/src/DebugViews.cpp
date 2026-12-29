@@ -1,5 +1,6 @@
 #include "DebugViews.h"
 
+#include <cstdio>
 #include <cstdlib>
 
 #include <imgui.h>
@@ -8,6 +9,7 @@
 #include "engine/core/ServiceLocator.h"
 #include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/LeafVoxels.h"
+#include "engine/renderer/OverdrawView.h"
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/ScreenProbeGather.h"
 #include "ui/Widgets.h"
@@ -17,6 +19,7 @@ namespace {
 
 using Source = DebugView::Source;
 using Stages = se::gi::StageViews;
+using Show   = se::OverdrawView::Show;
 
 const DebugCategory kMeshClusters{
     "Mesh clusters",
@@ -138,6 +141,19 @@ const DebugCategory kCascades{
       "Red: before the first cascade. Green: up to the third. Blue: beyond.", Source::Gi,
       Stages::kFromHowFar}}};
 
+const DebugCategory kOverdraw{
+    "Overdraw",
+    {{"overdraw", "Times shaded",
+      "How often a pixel was worked out. Slow while it is shown: judge no frame rate by it.",
+      Source::Overdraw, static_cast<int>(Show::Shaded)},
+     {"overdraw_layers", "Layers", "All triangles over a pixel, hidden ones too.",
+      Source::Overdraw, static_cast<int>(Show::Layers)},
+     {"overdraw_written", "Times written", "Times shaded, less what a cut-out left out.",
+      Source::Overdraw, static_cast<int>(Show::Written)},
+     {"overdraw_lanes", "Cost of small triangles",
+      "Times shaded in the blocks of 2 x 2 pixels the GPU works in.", Source::Overdraw,
+      static_cast<int>(Show::Lanes)}}};
+
 // Why the views of a category have nothing to show; null: they have. The GI's rays end in the
 // cascades or in the world probes, never in both.
 const char* WhyEmpty(const std::string& category, se::SceneRenderer& renderer) {
@@ -145,6 +161,8 @@ const char* WhyEmpty(const std::string& category, se::SceneRenderer& renderer) {
     if (category == kWorldProbes.name && cascades)
         return "Not in use: the radiance cascades take their place. SE_GI_SPLIT=0 brings them "
                "back.";
+    if (category == kOverdraw.name && !se::vkgl::OverdrawSupported())
+        return "Needs Vulkan and a graphics card with VK_EXT_fragment_shader_interlock.";
     if (category == kCascades.name && !cascades) return "Not in use: SE_GI_SPLIT is 0.";
     return nullptr;
 }
@@ -152,8 +170,8 @@ const char* WhyEmpty(const std::string& category, se::SceneRenderer& renderer) {
 }  // namespace
 
 const std::vector<DebugCategory>& DebugCategories() {
-    static const std::vector<DebugCategory> all{kMeshClusters, kSurfaces, kLight,       kVoxels,
-                                                kGi,           kProbes,   kWorldProbes, kCascades};
+    static const std::vector<DebugCategory> all{
+        kMeshClusters, kOverdraw, kSurfaces, kLight, kVoxels, kGi, kProbes, kWorldProbes, kCascades};
     return all;
 }
 
@@ -181,14 +199,23 @@ void DebugViews::Set(se::SceneRenderer& renderer, const DebugView& view, bool on
         case Source::Gi:
             renderer.ScreenProbes().Config().DebugView = on ? view.number : 0;
             break;
+        case Source::Overdraw:  // (counted from one frame to the next: Begin)
+            break;
     }
 }
 
-void DebugViews::Begin(se::SceneRenderer& renderer) const {
+void DebugViews::Begin(se::SceneRenderer& renderer, int width, int height) {
+    auto&      overdraw = se::OverdrawView::Get();
+    const bool counts   = chosen_ && chosen_->source == Source::Overdraw;
+    if (counts != counts_) overdraw.Set(counts, counts ? overdraw.Pass() : "geometry");
+    counts_ = counts;
+    overdraw.Within(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+    if (counts) overdraw.SetShown(static_cast<Show>(chosen_->number));
     if (chosen_) Set(renderer, *chosen_, true);
 }
 
-void DebugViews::End(se::SceneRenderer& renderer) const {
+void DebugViews::End(se::SceneRenderer& renderer, int width, int height) const {
+    if (counts_) se::OverdrawView::Get().DrawHere(width, height);
     if (chosen_) Set(renderer, *chosen_, false);
 }
 
@@ -205,6 +232,7 @@ void DebugViews::Menu(se::SceneRenderer& renderer) {
             if (ImGui::MenuItem(view.name, nullptr, chosen_ == &view)) chosen_ = &view;
             if (view.legend[0]) ui::Tip(view.legend);
         }
+        if (counts_ && category.name == kOverdraw.name) PassMenu();
         ImGui::EndMenu();
     }
     ImGui::Separator();
@@ -218,6 +246,21 @@ void DebugViews::Menu(se::SceneRenderer& renderer) {
         if (ImGui::MenuItem("Freeze the GI voxels", nullptr, voxels->Frozen()))
             voxels->SetFrozen(!voxels->Frozen());
         ui::Tip("The voxels and their light stay as they are.");
+    }
+}
+
+void DebugViews::PassMenu() {
+    auto& overdraw = se::OverdrawView::Get();
+    ImGui::Separator();
+    if (ImGui::MenuItem("All passes", nullptr, overdraw.Pass() == "geometry"))
+        overdraw.Set(true, "geometry");
+    for (const se::vkgl::OverdrawPass& pass : se::vkgl::OverdrawPasses()) {
+        if (!pass.depth || pass.fullScreen || pass.covered == 0) continue;
+        char mean[32];
+        std::snprintf(mean, sizeof mean, "%.1f x",
+                      static_cast<double>(pass.shaded) / static_cast<double>(pass.covered));
+        if (ImGui::MenuItem(pass.label.c_str(), mean, overdraw.Pass() == pass.label))
+            overdraw.Set(true, pass.label);
     }
 }
 

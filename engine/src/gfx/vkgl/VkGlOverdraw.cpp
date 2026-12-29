@@ -388,7 +388,7 @@ void FrameBegin(uint32_t width, uint32_t height) {
     if (was && !g_counting) DropBuffers();
     if (!g_counting) return;
     if (!g_compare) g_compare = MakeCompute(kCompare), g_addUp = MakeCompute(kAddUp);
-    g_windowWidth = width, g_windowHeight = height;
+    g_windowWidth = g_options.width ? g_options.width : width, g_windowHeight = g_options.height ? g_options.height : height;
     g_named = 0, g_open = g_depthKept = g_paused = false;
     Barrier();
     for (GLuint name : {kResultsName, kViewName})

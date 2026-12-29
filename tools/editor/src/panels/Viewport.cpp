@@ -20,6 +20,7 @@
 #include "engine/ecs/SkinnedModelComponent.h"
 #include "engine/gameplay/PlayerController.h"
 #include "engine/physics/Collider.h"
+#include "engine/renderer/OverdrawView.h"
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/resources/Model.h"
 #include "engine/ui/ImGuiTheme.h"
@@ -158,10 +159,11 @@ void ViewportPanel::Render(Editor& editor) {
     glClearColor(0.08f, 0.08f, 0.09f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     auto& renderer = se::ServiceLocator::Get().GetSceneRenderer();
-    editor.debug.Begin(renderer);
+    editor.debug.Begin(renderer, static_cast<int>(width), static_cast<int>(height));
     scene.OnRender(*camera, aspect);
-    editor.debug.End(renderer);
-    if (showGrid_ && !editor.document.Playing()) {
+    target_->Bind();
+    editor.debug.End(renderer, static_cast<int>(width), static_cast<int>(height));
+    if (showGrid_ && !editor.document.Playing() && !editor.debug.Counting()) {
         const uint32_t depth = renderer.GetSceneDepthTexture();
         target_->Bind();
         grid_->RenderOver(view_, projection_, depth, {width, height});
@@ -561,6 +563,7 @@ void ViewportPanel::DebugMenu(Editor& editor, float right) {
 void ViewportPanel::DebugLegend(const Editor& editor) const {
     const DebugView* chosen = editor.debug.Chosen();
     if (!chosen || !chosen->legend[0]) return;
+    if (chosen->source == DebugView::Source::Overdraw) OverdrawBar();
     const float  wrap = std::max(ui::Em(8), size_.x - ui::Em(2.6f));
     const ImVec2 size = ImGui::CalcTextSize(chosen->legend, nullptr, false, wrap);
     const ImVec2 from{at_.x + ui::Em(1.3f), at_.y + size_.y - size.y - ui::Em(0.9f)};
@@ -570,6 +573,49 @@ void ViewportPanel::DebugLegend(const Editor& editor) const {
                         ImGui::GetColorU32(se::theme::Fade(se::theme::Bar, 0.85f)), ui::Em(0.4f));
     list->AddText(nullptr, 0.0f, from, ImGui::GetColorU32(ImGuiCol_Text), chosen->legend, nullptr,
                   wrap);
+}
+
+// The colours with how often each stands for, bottom right, and the picture's mean marked on them.
+void ViewportPanel::OverdrawBar() const {
+    using View               = se::OverdrawView;
+    const View::Summary sum  = View::Get().Sum();
+    ImDrawList*         list = ImGui::GetWindowDrawList();
+    const float         cell = ui::Em(2.7f), high = ui::Em(1.5f), pad = ui::Em(0.7f);
+    const float         line = ImGui::GetTextLineHeight(), wide = cell * View::kSteps;
+    const ImVec2        from{at_.x + size_.x - wide - pad - ui::Em(0.6f),
+                      at_.y + size_.y - high - line - 3 * pad - ui::Em(3.2f)};
+    const ImU32         ink = ImGui::GetColorU32(ImGuiCol_Text);
+    list->AddRectFilled({from.x - pad, from.y - pad},
+                        {from.x + wide + pad, from.y + line + pad + high + pad},
+                        ImGui::GetColorU32(se::theme::Fade(se::theme::Bar, 0.85f)), ui::Em(0.4f));
+
+    char text[96];
+    int  told = std::snprintf(text, sizeof text, "%.2f times a pixel", sum.perPixel);
+    if (sum.most)
+        std::snprintf(text + told, sizeof text - told, ", %u at most in a pass", sum.most);
+    list->AddText(from, ink, sum.passes ? text : "Counting...");
+
+    const float top = from.y + line + pad;
+    for (int i = 0; i < View::kSteps; ++i) {
+        const glm::vec3 c = View::Colour(i);
+        const float     x = from.x + cell * static_cast<float>(i);
+        list->AddRectFilled({x, top}, {x + cell, top + high},
+                            ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, 1.0f)));
+        const ImVec2 size  = ImGui::CalcTextSize(View::StepName(i));
+        const bool   light = c.x + c.y > 1.3f;
+        list->AddText({x + 0.5f * (cell - size.x), top + 0.5f * (high - size.y)},
+                      light ? IM_COL32_BLACK : IM_COL32_WHITE, View::StepName(i));
+    }
+    if (!sum.passes) return;
+    // Each cell from its number to the next; the last three from 5, 9 and 17.
+    constexpr float kStarts[View::kSteps + 1] = {0, 1, 2, 3, 4, 5, 9, 17, 33};
+    const float     mean = std::min(static_cast<float>(sum.perPixel), kStarts[View::kSteps]);
+    int             at   = 0;
+    while (at + 1 < View::kSteps && mean >= kStarts[at + 1]) ++at;
+    const float x = from.x + cell * (static_cast<float>(at) + (mean - kStarts[at]) /
+                                                                  (kStarts[at + 1] - kStarts[at]));
+    const float tip = ui::Em(0.35f);
+    list->AddTriangleFilled({x - tip, top - 2 * tip}, {x + tip, top - 2 * tip}, {x, top}, ink);
 }
 
 bool ViewportPanel::Pixels(std::vector<uint8_t>& rgba, int& width, int& height) const {
