@@ -10,7 +10,8 @@ namespace light_score {
 
 se::bake::Scene Bench();
 
-// "sun": the open side; "shade": inside the porch. The picture is `width` x `height`.
+// "sun": the open side; "shade": inside the porch; "close": where a ball meets the ground, about
+// a millimetre a pixel, a control that nothing is tuned against. The picture is `width` x `height`.
 std::optional<se::bake::Camera> BenchCamera(const std::string& name, int width, int height);
 
 void SetUniformSky(se::bake::Scene& scene, const glm::vec3& radiance);
