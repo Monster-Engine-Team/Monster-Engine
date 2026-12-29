@@ -24,6 +24,7 @@ uniform vec2  uMapMiddle;   // world x, z of the map's middle
 uniform float uMapSide;     // m across
 uniform vec2  uMapY;        // the plane's height, and the top of everything above it
 uniform vec3  uToSun;
+uniform int   uSkyHasIt;    // 1: what the cloud scatters comes with the sky's light (CloudySky), and is no part of the sun's
 
 void main() {
     vec2  xz   = uMapMiddle + (vTexCoord - 0.5) * uMapSide;
@@ -67,8 +68,8 @@ void main() {
     // What gets through. Light that goes straight through thins as Beer's law says; what has
     // been scattered on its way down gets through much more of a cloud than that, and a little
     // comes round it from the sky: under the thickest cloud the ground is dim, never black.
-    float through = max(exp(-tau * 0.7), 0.28 * exp(-tau * 0.16));
-    float light   = mix(0.10, 1.0, through);
+    float through = exp(-tau * 0.7);
+    float light   = uSkyHasIt == 1 ? through : mix(0.10, 1.0, max(through, 0.28 * exp(-tau * 0.16)));
     float mid     = tau > 1e-5 ? m1 / tau : 0.0;
     float spread  = tau > 1e-5 ? sqrt(max(m2 / tau - mid * mid, 0.0)) : 0.0;
     float dark    = 1.0 - light;

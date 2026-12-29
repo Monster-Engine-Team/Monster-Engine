@@ -1,5 +1,6 @@
 #include "engine/renderer/CloudPass.h"
 #include "engine/renderer/AtmospherePass.h"
+#include "engine/renderer/CloudySky.h"
 #include "engine/renderer/VolumetricPass.h"
 #include "engine/Shader.h"
 #include "engine/Log.h"
@@ -197,6 +198,7 @@ void CloudPass::RenderShade() {
         shadeShader_->bind();
         SetDensity(*shadeShader_);
         shadeShader_->setInt("uWhat", layer);
+        shadeShader_->setInt("uSkyHasIt", layer == 0 && frame_.LitSky ? 1 : 0);
         shadeShader_->setVec2("uMapMiddle", map.Middle);
         shadeShader_->setFloat("uMapSide", map.Side);
         shadeShader_->setVec2("uMapY", glm::vec2(map.BaseHeight, top));
@@ -250,6 +252,55 @@ void CloudPass::RenderShade() {
     }
 }
 
+// What the march needs to know for the picture (cloud.frag).
+void CloudPass::SetMarch() {
+    const CloudSettings& s = settings_;
+    shader_->bind();
+    SetDensity(*shader_);
+    BindShade(shade_, *shader_, true);  // (a bank or smoke under the sky's clouds has their shade)
+    shader_->setInt("uOverSky", 0);
+    shader_->setInt("uHasSky", frame_.SkyCubemap != 0 ? 1 : 0);
+    shader_->setFloat("uSkyLod", frame_.SkyLod);
+    shader_->setMat4("uInvViewProj", frame_.InvViewProj);
+    shader_->setVec3("uCameraPos", frame_.CameraPos);
+    shader_->setVec3("uToSun", frame_.ToSun);
+    shader_->setVec3("uSunLight", frame_.SunLight);
+    shader_->setVec3("uAmbient", s.Ambient);
+    shader_->setFloat("uSkyDim", 1.0f - std::clamp(frame_.SkyGain, 0.0f, 1.0f));
+    shader_->setFloat("uMaxDistance", s.MaxDistance);
+    shader_->setFloat("uFade", s.Fade);
+    if (frame_.Atmosphere) {
+        frame_.Atmosphere->BindAerial(*shader_, 5);
+        frame_.Atmosphere->BindSkyView(*shader_, 6);
+    } else {
+        shader_->setInt("uAtmAerialOn", 0);
+    }
+    const GLuint localAir = frame_.LocalAir ? frame_.LocalAir->AirSeen() : 0;
+    glActiveTexture(GL_TEXTURE7);
+    glBindTexture(GL_TEXTURE_2D, localAir);
+    glActiveTexture(GL_TEXTURE0);
+    shader_->setInt("uLocalAirOn", localAir != 0 ? 1 : 0);
+    shader_->setFloat("uSunGain", s.SunGain);
+    shader_->setInt("uSteps", s.Steps);
+    shader_->setFloat("uStep", s.FirstStep);
+    shader_->setFloat("uGrow", s.StepGrowth);
+    shader_->setInt("uLightSteps", s.LightSteps);
+}
+
+void CloudPass::DrawSky(const glm::mat4& invViewProj, float sunUnit) {
+    // (Seen at 0.7 degrees a texel: a third of the picture's steps tell it as well.)
+    constexpr int kSteps = 32;
+    SetMarch();
+    shader_->setMat4("uInvViewProj", invViewProj);
+    shader_->setInt("uVolCount", 0);
+    shader_->setInt("uAtmAerialOn", 0);
+    shader_->setInt("uLocalAirOn", 0);
+    shader_->setInt("uSteps", kSteps);
+    shader_->setInt("uOverSky", 1);
+    shader_->setFloat("uSunUnit", sunUnit);
+    RenderQuad();
+}
+
 void CloudPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     if (!shader_ || !enabled_) return;
     GLint viewport[4];
@@ -281,38 +332,12 @@ void CloudPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     // 0. The shade they cast.
     RenderShade();
 
+    if (frame_.LitSky) frame_.LitSky->Advance(*this);
+
     // 1. The cloud, at half resolution.
     glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
     glViewport(0, 0, static_cast<GLsizei>(targetW_), static_cast<GLsizei>(targetH_));
-    shader_->bind();
-    SetDensity(*shader_);
-    BindShade(shade_, *shader_, true);  // (a bank or smoke under the sky's clouds has their shade)
-    shader_->setInt("uHasSky", frame_.SkyCubemap != 0 ? 1 : 0);
-    shader_->setFloat("uSkyLod", frame_.SkyLod);
-    shader_->setMat4("uInvViewProj", frame_.InvViewProj);
-    shader_->setVec3("uCameraPos", frame_.CameraPos);
-    shader_->setVec3("uToSun", frame_.ToSun);
-    shader_->setVec3("uSunLight", frame_.SunLight);
-    shader_->setVec3("uAmbient", s.Ambient);
-    shader_->setFloat("uSkyDim", 1.0f - std::clamp(frame_.SkyGain, 0.0f, 1.0f));
-    shader_->setFloat("uMaxDistance", s.MaxDistance);
-    shader_->setFloat("uFade", s.Fade);
-    if (frame_.Atmosphere) {
-        frame_.Atmosphere->BindAerial(*shader_, 5);
-        frame_.Atmosphere->BindSkyView(*shader_, 6);
-    } else {
-        shader_->setInt("uAtmAerialOn", 0);
-    }
-    const GLuint localAir = frame_.LocalAir ? frame_.LocalAir->AirSeen() : 0;
-    glActiveTexture(GL_TEXTURE7);
-    glBindTexture(GL_TEXTURE_2D, localAir);
-    glActiveTexture(GL_TEXTURE0);
-    shader_->setInt("uLocalAirOn", localAir != 0 ? 1 : 0);
-    shader_->setFloat("uSunGain", s.SunGain);
-    shader_->setInt("uSteps", s.Steps);
-    shader_->setFloat("uStep", s.FirstStep);
-    shader_->setFloat("uGrow", s.StepGrowth);
-    shader_->setInt("uLightSteps", s.LightSteps);
+    SetMarch();
     RenderQuad();
 
     // 2. Over the picture, by depth.

@@ -25,6 +25,7 @@ namespace se {
 class Shader;
 class AtmospherePass;
 class VolumetricPass;
+class CloudySky;
 
 // A body of cloud or of smoke in a box of its own.
 struct CloudVolume {
@@ -80,6 +81,9 @@ public:
         // The near air (VolumetricPass, run before this): laid over the clouds as over the sky
         // around them. Null: none (its far haze then covers the sky, and would hide them).
         const VolumetricPass* LocalAir = nullptr;
+        // The sky's light with the layer in it, kept up to date here. Null: a cloud's shade then keeps some of the sun's light,
+        // for what the cloud scatters.
+        CloudySky* LitSky = nullptr;
     };
     // The shade maps as they were last made: what a lit surface needs to read them
     // (cloud_shade.glsl). Two squares of level planes, layers 0 and 1 of one texture: the sky's
@@ -110,6 +114,10 @@ public:
     void Execute(GLuint inputTexture, GLuint outputFBO) override;
     const char* GetName() const override { return "Clouds"; }
 
+    // The layer over the sky map as `invViewProj` sees it, into the target bound, in the sky map's units (`sunUnit`: the
+    // light of the picture over that of the map). Within Execute alone.
+    void DrawSky(const glm::mat4& invViewProj, float sunUnit);
+
     Frame&         FrameData() { return frame_; }
     CloudSettings& Settings() { return settings_; }
     const Shade&   ShadeMap() const { return shade_; }
@@ -120,6 +128,7 @@ private:
     void EnsureTarget();
     void MakeNoise();
     void SetDensity(Shader& shader);
+    void SetMarch();
     std::vector<CloudVolume> drawn_;  // this frame's volumes, the nearest first
     void RenderShade();
 

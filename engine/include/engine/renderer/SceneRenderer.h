@@ -4,6 +4,7 @@
 #include "engine/renderer/MotionTracker.h"
 #include "engine/renderer/AtmospherePass.h"
 #include "engine/renderer/CloudPass.h"
+#include "engine/renderer/CloudySky.h"
 #include "engine/renderer/LocalGiPass.h"
 #include <glm.hpp>
 #include <gtc/quaternion.hpp>
@@ -1046,6 +1047,7 @@ class SceneRenderer {
     uint32_t glassBehind_ = 0;
     CloudSettings             clouds_;
     AtmosphereSettings        atmosphere_;
+    CloudySky                 cloudySky_;  // iblGiven_ with clouds_' layer in it
     CloudPass::Shade          cloudShade_;
     std::vector<ParticleData> particles_;
     std::shared_ptr<Shader>   particleShader_;

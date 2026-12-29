@@ -766,6 +766,8 @@ std::string WithFis(const char* frag) {
     return s;
 }
 
+constexpr int kDrawnOutside = 10;  // IBLRefresher's phase while the caller draws the environment
+
 uint32_t NewCube(int size, bool mips) {
     uint32_t cube = 0;
     glGenTextures(1, &cube);
@@ -780,7 +782,9 @@ uint32_t NewCube(int size, bool mips) {
     return cube;
 }
 
-const glm::mat4& FaceView(int face) {
+}  // namespace
+
+const glm::mat4& IBLRefresher::FaceView(int face) {
     static const glm::mat4 views[] = {
         glm::lookAt(glm::vec3(0.0f), glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, -1.0f, 0.0f)),
         glm::lookAt(glm::vec3(0.0f), glm::vec3(-1.0f, 0.0f, 0.0f), glm::vec3(0.0f, -1.0f, 0.0f)),
@@ -791,18 +795,46 @@ const glm::mat4& FaceView(int face) {
     };
     return views[face];
 }
-}  // namespace
+
+void IBLRefresher::Resize(int cubemapSize) {
+    if (cubemapSize == cubemapSize_) return;
+    for (IBLResult& set : sets_) {
+        set.DfgLut = 0;
+        IBLProcessor::Cleanup(set);
+    }
+    cubemapSize_ = cubemapSize;
+}
+
+IBLResult& IBLRefresher::Back() {
+    IBLResult& set = sets_[1 - front_];
+    if (!set.EnvironmentCubemap) {
+        set.EnvironmentCubemap = NewCube(cubemapSize_, true);
+        set.IrradianceCubemap  = NewCube(32, false);
+        set.PrefilteredCubemap = NewCube(128, true);
+    }
+    return set;
+}
+
+uint32_t IBLRefresher::BeginCube(int cubemapSize) {
+    if (phase_ != 0 || cubemapSize <= 0) return 0;
+    const DrawStateKeep keep;
+    Resize(cubemapSize);
+    phase_ = kDrawnOutside;
+    return Back().EnvironmentCubemap;
+}
+
+void IBLRefresher::CubeDrawn() {
+    if (phase_ != kDrawnOutside) return;
+    const DrawStateKeep keep;
+    glBindTexture(GL_TEXTURE_CUBE_MAP, Back().EnvironmentCubemap);
+    glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+    phase_ = 2;
+}
 
 bool IBLRefresher::Begin(const float* rgb, int width, int height, int cubemapSize) {
     if (phase_ != 0 || !rgb || width <= 0 || height <= 0 || cubemapSize <= 0) return false;
     const DrawStateKeep keep;
-    if (cubemapSize != cubemapSize_) {  // (a new size: both sets made again)
-        for (IBLResult& set : sets_) {
-            set.DfgLut = 0;
-            IBLProcessor::Cleanup(set);
-        }
-        cubemapSize_ = cubemapSize;
-    }
+    Resize(cubemapSize);
     if (!equirect_ || width != equirectW_ || height != equirectH_) {
         if (equirect_) glDeleteTextures(1, &equirect_);
         glGenTextures(1, &equirect_);
@@ -822,17 +854,12 @@ bool IBLRefresher::Begin(const float* rgb, int width, int height, int cubemapSiz
 }
 
 bool IBLRefresher::Step() {
-    if (phase_ == 0) return false;
+    if (phase_ == 0 || phase_ == kDrawnOutside) return false;
     const DrawStateKeep keep;
     glDisable(GL_DEPTH_TEST);  // (no depth attached: the cube seen from inside covers each face once)
     glDepthMask(GL_FALSE);
     IBLProcessor::InitCubeGeometry();
-    IBLResult& set = sets_[1 - front_];
-    if (!set.EnvironmentCubemap) {
-        set.EnvironmentCubemap = NewCube(cubemapSize_, true);
-        set.IrradianceCubemap  = NewCube(32, false);
-        set.PrefilteredCubemap = NewCube(128, true);
-    }
+    IBLResult& set = Back();
     if (!fbo_) glGenFramebuffers(1, &fbo_);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
     const glm::mat4 projection = glm::perspective(glm::radians(90.0f), 1.0f, 0.1f, 10.0f);

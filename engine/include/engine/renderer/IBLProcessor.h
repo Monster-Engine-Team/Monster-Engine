@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include <glm.hpp>
+
 namespace se {
 
 struct IBLResult {
@@ -60,6 +62,11 @@ public:
 
     // Starts a set from a panorama as ProcessEquirect takes it; false while one is under way.
     bool Begin(const float* rgb, int width, int height, int cubemapSize = 256);
+    // Starts a set whose environment the caller draws: into the cube given back, a face at a time (FaceView, 90 degrees), and
+    // then says so with CubeDrawn(); Step() makes the rest. 0 while a set is under way.
+    uint32_t BeginCube(int cubemapSize = 128);
+    void     CubeDrawn();
+    static const glm::mat4& FaceView(int face);
     // The next piece of the set under way, one a frame. True on the step that finishes it:
     // Current() is that set from then on.
     bool Step();
@@ -69,6 +76,8 @@ public:
     void Release();
 
 private:
+    void Resize(int cubemapSize);
+    IBLResult& Back();  // the set that is not in use, its textures made
     IBLResult sets_[2]{};
     int       front_ = 0, phase_ = 0, cubemapSize_ = 0, equirectW_ = 0, equirectH_ = 0;
     uint32_t  equirect_ = 0, fbo_ = 0;

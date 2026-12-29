@@ -462,6 +462,7 @@ void SceneRenderer::Init() {
 }
 
 void SceneRenderer::Shutdown() {
+    cloudySky_.Release();
     if (decalPictures_) glDeleteTextures(1, &decalPictures_);
     decalPictures_ = 0, decalPictureCount_ = 0;
     if (sunCacheFrames_ > 0)
@@ -1992,8 +1993,9 @@ void SceneRenderer::FinishFrame() {
                 f.CameraPos         = sceneData_.CameraPosition;
                 f.ToSun             = glm::normalize(-sceneData_.directional_light.Direction);
                 f.SunLight          = sceneData_.directional_light.Color * (sceneData_.directional_light.Active ? sceneData_.directional_light.Intensity : 0.0f);
-                f.SkyCubemap        = iblData_.HasCubemaps() ? iblData_.PrefilteredCubemap : 0;
-                f.SkyLod            = static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0));
+                f.SkyCubemap        = iblGiven_.HasCubemaps() ? iblGiven_.PrefilteredCubemap : 0;
+                f.SkyLod            = static_cast<float>(std::max(iblGiven_.PrefilteredMipLevels - 1, 0));
+                f.LitSky            = clouds_.Layer && f.SkyCubemap && CloudySky::Wanted() ? &cloudySky_ : nullptr;
                 f.SkyGain           = iblGiven_.SkyIntensity;  // (the sky as the skybox draws it: how dim, not how bright)
                 const AtmospherePass* air = postProcessPipeline_->GetPass<AtmospherePass>();
                 f.Atmosphere = air && atmosphere_.Enabled && air->Ready() ? air : nullptr;
@@ -2784,6 +2786,8 @@ void SceneRenderer::SetEnvironmentLighting(const IBLData& ibl) {
     iblData_.SkyHorizon *= k;
     iblData_.SkyBelow *= k;
     iblData_.PreExposed = preExposure_;
+    cloudySky_.SetClear(ibl, preExposure_);
+    if (clouds_.Enabled && clouds_.Layer && CloudySky::Wanted()) cloudySky_.Give(iblData_);
 }
 
 void SceneRenderer::SetPointLights(const std::vector<PointLightData>& lights) {

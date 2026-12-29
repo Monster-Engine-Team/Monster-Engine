@@ -57,6 +57,8 @@ uniform vec3  uAtmToSun;
 // cloud as it was over the sky beside it: a cloud and the gap next to it seen through the same air.
 layout(binding = 7) uniform sampler2D uLocalAir;
 uniform int uLocalAirOn;
+uniform int   uOverSky;   // 1: out comes the sky map with the layer over it, as light on the scene (CloudySky)
+uniform float uSunUnit;   // ... the picture's light over the map's
 
 vec4 airTo(float far, float weight) {
     float km = far / weight * 0.001;
@@ -184,7 +186,7 @@ void main() {
     vec3  rd    = normalize(onRay.xyz / onRay.w - uCameraPos);
     vec3  ro    = uCameraPos;
     float scene = 1e9;
-    if (depth < 0.9999995) {
+    if (uOverSky == 0 && depth < 0.9999995) {
         vec4 w = uInvViewProj * vec4(ndc, depth * 2.0 - 1.0, 1.0);
         scene  = length(w.xyz / w.w - ro);
     }
@@ -258,5 +260,5 @@ void main() {
         vec4 near = textureLod(uLocalAir, vTexCoord, 0.0);
         ray.L     = ray.L * near.a + near.rgb * (1.0 - ray.T);
     }
-    FragColor = vec4(ray.L, ray.T);
+    FragColor = uOverSky == 1 ? vec4(textureLod(uSky, rd, 0.0).rgb * ray.T + ray.L / uSunUnit, 1.0) : vec4(ray.L, ray.T);
 }
