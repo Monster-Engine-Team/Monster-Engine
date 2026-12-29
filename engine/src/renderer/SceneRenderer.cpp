@@ -57,6 +57,7 @@
 #include "engine/renderer/BloomPass.h"
 #include "engine/renderer/TonemappingPass.h"
 #include "engine/renderer/FXAAPass.h"
+#include "engine/renderer/PictureMeter.h"
 #include "engine/renderer/ScreenBlurPass.h"
 #include "engine/renderer/ColorGradingPass.h"
 
@@ -632,6 +633,7 @@ void SceneRenderer::BeginFrame() {
             postProcessPipeline_->AddPass<TonemappingPass>();  // HDR->LDR conversion
             postProcessPipeline_->AddPass<FXAAPass>();   // Anti-aliasing, on the picture as it is shown (on HDR it misses bright edges)
             postProcessPipeline_->AddPass<ScreenBlurPass>();  // The whole picture blurred under a menu (off until enabled)
+            postProcessPipeline_->AddPass<PictureMeter>();  // A histogram and the exposure (off until enabled); last: it reads the picture as shown
             postProcessPipeline_->Init(screenWidth_, screenHeight_);
             SE_LOG_INFO("[PostProcess] Pipeline initialized with Bloom, FXAA, ColorGrading, Tonemapping");
         }

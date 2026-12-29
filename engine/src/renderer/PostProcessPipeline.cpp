@@ -8,6 +8,7 @@
 #include "engine/renderer/ColorGradingPass.h"
 #include "engine/renderer/FXAAPass.h"
 #include "engine/renderer/LensFlare.h"
+#include "engine/renderer/PictureMeter.h"
 #include "engine/renderer/ScreenBlurPass.h"
 #include "engine/renderer/TonemappingPass.h"
 #include "engine/Log.h"
@@ -112,10 +113,18 @@ void PostProcessPipeline::Execute(GLuint sceneTexture, GLuint sceneDepth, GLuint
             flareExposure_ = a, flareExposure_.scale *= g;
         }
 
+    auto* meter = GetPass<PictureMeter>();
+    if (meter && !meter->IsEnabled()) meter = nullptr;
     int processedPasses = 0;
     for (size_t i = 0; i < passes_.size(); ++i) {
         auto& pass = passes_[i];
         if (!pass->IsEnabled()) continue;
+
+        // (The scene's light, once: before the grading, or before the tone mapping where there is no grading.)
+        if (meter && (dynamic_cast<ColorGradingPass*>(pass.get()) || dynamic_cast<TonemappingPass*>(pass.get()))) {
+            MeasureLight(*meter, currentInput);
+            meter = nullptr;
+        }
 
         processedPasses++;
         bool isLastPass = (processedPasses == enabledPassCount);
@@ -148,6 +157,14 @@ void PostProcessPipeline::Execute(GLuint sceneTexture, GLuint sceneDepth, GLuint
     }
 }
 
+void PostProcessPipeline::MeasureLight(PictureMeter& meter, GLuint light) {
+    auto* tone  = GetPass<TonemappingPass>();
+    auto* grade = GetPass<ColorGradingPass>();
+    meter.SetExposure(tone ? tone->GetApplied() : TonemappingPass::Applied{}, grade && grade->IsEnabled() ? grade->Exposure() : 1.0f);
+    meter.MeasureLight(light);
+    if (Marks) Marks->Mark("Picture meter, light");
+}
+
 void PostProcessPipeline::ExecuteBloomWithLens(BloomPass& bloom, GLuint picture, GLuint target, glm::ivec2 targetSize) {
     auto&      settings = bloom.GetFlares();
     const bool on       = settings.on;
@@ -172,7 +189,7 @@ void PostProcessPipeline::ExecutePlain(GLuint sceneTexture, GLuint targetFBO, ui
     std::vector<bool> enabled;
     for (const auto& pass : passes_) {
         enabled.push_back(pass->IsEnabled());
-        const bool kept = dynamic_cast<FXAAPass*>(pass.get()) || dynamic_cast<ScreenBlurPass*>(pass.get());
+        const bool kept = dynamic_cast<FXAAPass*>(pass.get()) || dynamic_cast<ScreenBlurPass*>(pass.get()) || dynamic_cast<PictureMeter*>(pass.get());
         pass->SetEnabled(pass.get() == tone || (kept && pass->IsEnabled()));
     }
     const TonemapOperator curve = tone->GetOperator();

@@ -37,6 +37,19 @@ blur->SetEnabled(menuOpen);      // off by default, and free while off
 
 It works at a quarter of the size (down, a Gaussian each way, up). UI drawn after the scene stays sharp.
 
+## Measure the picture
+
+`PictureMeter` is a histogram and an exposure readout, off by default. It reads the scene's light before the colour
+grading and the tone curve, in stops about middle grey, or the final picture, in display codes.
+
+```cpp
+auto* meter = renderer.GetPostProcessPipeline()->GetPass<se::PictureMeter>();
+meter->SetEnabled(true);
+meter->SetSource(se::PictureMeter::Source::Light);
+meter->RenderUI();                  // the scopes, inside an ImGui window of yours
+float ev = std::log2(meter->Last().exposure);
+```
+
 ## Write your own pass
 
 1. Fragment shader, read `uSceneTexture`, write `FragColor`:

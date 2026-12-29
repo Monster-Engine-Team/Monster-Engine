@@ -14,6 +14,7 @@ namespace se {
 
 class BloomPass;
 class GpuMarks;
+class PictureMeter;
 
 class PostProcessPipeline {
 public:
@@ -65,6 +66,7 @@ public:
 private:
     // SE_LENS_FLARE: LensFlare's ghosts in place of the bloom's own, by the same settings (a picture for the iris: round).
     void ExecuteBloomWithLens(BloomPass& bloom, GLuint picture, GLuint target, glm::ivec2 targetSize);
+    void MeasureLight(PictureMeter& meter, GLuint light);
     void CreateFramebuffers();
     void DestroyFramebuffers();
     void InitFullscreenQuad();
