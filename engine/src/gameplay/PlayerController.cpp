@@ -242,9 +242,11 @@ float PlayerController::CalculateArmLengthWithCollision(const Vector3& targetPos
 void PlayerController::SetMouseCaptured(bool captured) {
     mouseCaptured_ = captured;
 
-    auto* window = Application::Get().GetWindow().GetNativeWindow();
-    glfwSetInputMode(window, GLFW_CURSOR,
-                     captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+    // Raw: a locked cursor is put back to the middle of the window each frame, and a move from before that which comes
+    // after it would turn the camera by the whole way back.
+    auto& input = InputManager::Get();
+    if (captured) input.SetRawMouseMotion(true);
+    input.SetCursorMode(captured ? CursorMode::Locked : CursorMode::Normal);
 
     SE_LOG_INFO("[PlayerController] Mouse capture: {}", captured ? "enabled" : "disabled");
 }

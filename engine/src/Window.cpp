@@ -341,6 +341,9 @@ void Window::Init() {
 
     glfwSetCursorPosCallback(window_handle_, [](WindowHandle window, double xpos, double ypos) {
         if (!event_bus_) return;
+#ifdef _WIN32
+        if (s_raw.wanted) return;  // (GLFW putting the locked cursor back: PublishRawMouse tells the moves)
+#endif
         event_bus_->Invoke<MouseMovedEvent>(static_cast<float>(xpos), static_cast<float>(ypos));
     });
 
