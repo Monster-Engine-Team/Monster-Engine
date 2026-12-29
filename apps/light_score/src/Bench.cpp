@@ -254,13 +254,13 @@ Scene Bench() {
 }
 
 std::optional<se::bake::Camera> BenchCamera(const std::string& name, int width, int height) {
-    if (name == "sol")
+    if (name == "sun")
         return se::bake::Camera{.from   = {1.2f, 1.65f, 7.2f},
                                 .at     = {0.3f, 1.15f, 0.0f},
                                 .fov    = 34.63f,
                                 .width  = width,
                                 .height = height};
-    if (name == "sombra")
+    if (name == "shade")
         return se::bake::Camera{.from   = {-3.9f, 1.6f, 0.3f},
                                 .at     = {-1.6f, 0.45f, -1.6f},
                                 .fov    = 46.69f,
