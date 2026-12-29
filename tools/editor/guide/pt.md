@@ -231,6 +231,7 @@ O editor não precisa estar aberto: o cliente pode abrir um projeto ou criar um 
 
 # O que há de novo
 
+| Atualizações | O hub avisa quando há uma Monster Engine mais nova, e a instala. Página *Atualizar a engine*. |
 | Grafos de animação | Animações que seguem os valores do jogo, feitas no painel **Animation**. Página *Animar um personagem*. |
 | Imagens dos arquivos | Modelos, texturas, materiais e sons aparecem no **Content Browser**, e tocam no **Inspector**. Página *Editar uma cena*. |
 | Câmera do jogo | Posicione pela **Viewport** e veja por ela. Página *Editar uma cena*. |
@@ -239,6 +240,21 @@ O editor não precisa estar aberto: o cliente pode abrir um projeto ou criar um 
 | Build do jogo | Uma pasta com o jogo, para um computador sem a engine. Página *Gerar a build do jogo*. |
 | Painéis para fora | Um painel vai para o segundo monitor, e as arrumações têm nome. Página *Seu primeiro projeto*. |
 | Servidor MCP | Um cliente MCP trabalha no editor, também nos grafos de animação. Página *Servidor MCP*. |
+
+# Atualizar a engine
+
+Quando há uma versão mais nova, o hub a mostra acima dos seus projetos, com o que mudou.
+
+1. Clique em *Update*. O hub baixa o instalador e confere se ele é o que foi publicado.
+2. Salve o seu trabalho e feche o editor, se estiver aberto: a atualização espera por ele.
+3. O hub fecha, a versão nova é instalada, e o hub abre de novo.
+
+- *Later* esconde o aviso até você abrir o hub de novo.
+- O botão **...**, ao lado de *New project*, desliga *Look for updates at start*.
+- Um cliente MCP perde a conexão: reinicie-o depois da atualização.
+- Os seus projetos ficam como estão. O código do jogo compila de novo quando você os abre.
+
+> Só uma engine posta pelo instalador se atualiza assim, não uma compilada do repositório.
 
 # Saiba mais
 

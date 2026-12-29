@@ -31,5 +31,6 @@ Load a map in a game with `MapLoader::Load(scene, path)` ([Resources](systems/Re
 | Script | Does |
 |--------|------|
 | `scripts/create_shortcut.ps1 [-Build]` | Puts a shortcut to the hub on the desktop. `-Build` builds the hub and the editor first. |
+| `scripts/make_installer.ps1 [-Build]` | Makes the [installer](Editor.md#install) and its SHA-256 file. `-Build` builds the engine first. |
 | `scripts/publish_wiki.py --out <wiki clone> [--push]` | Builds the GitHub wiki from `docs/`. |
 | `scripts/format-all-project.bat` | clang-format on every source file. |

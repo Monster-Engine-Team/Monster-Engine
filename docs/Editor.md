@@ -9,7 +9,7 @@
 On a computer without this repository, run `MonsterEngine-<version>-Setup.exe`. It needs no administrator, and puts *Monster Engine* in the Start menu.
 
 - Leave **C++ compiler** checked: game code needs it. The installer downloads Microsoft's Build Tools (some GB) and starts them; that part asks for an administrator. It is not shown when the computer has a Visual Studio 2022 with CMake and MSVC 14.44.
-- To update, run a newer installer. Your projects compile again when you open them.
+- To update, press *Update* in the [hub](#updates), or run a newer installer. Your projects compile again when you open them.
 - Windows may warn of an unknown publisher, as the file is not signed: *More info*, then *Run anyway*.
 
 Make the installer, with [Inno Setup](https://jrsoftware.org/isdl.php) installed. It ends up in `build/installer/`:
@@ -17,6 +17,14 @@ Make the installer, with [Inno Setup](https://jrsoftware.org/isdl.php) installed
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\make_installer.ps1 -Build
 ```
+
+### Publish a version
+
+1. Write a higher number in `ENGINE_VERSION` and commit it. The script refuses a version that was already released.
+2. Make the installer. A `.sha256` file is written beside it.
+3. On GitHub, make a release with the tag `v<version>`, such as `v0.3.0`, and attach both files with the names they have. The release's text is what the hub shows as its notes.
+
+Hubs offer it from then on. They pass over a draft, a pre-release, and a release without both files.
 
 ## Start
 
@@ -45,6 +53,15 @@ In a static build both run, but the editor does not load game code.
 - **Open folder**: a project made elsewhere, such as one just cloned.
 - **Remove from the list** leaves the files alone. **Locate** finds a project whose folder moved.
 - An older project says *Will be upgraded*: opening it writes this engine's version in its file.
+
+### Updates
+
+An installed hub asks GitHub at start if there is a newer version, and shows its notes. Nothing is downloaded until you press *Update*.
+
+- The installer is run only if its SHA-256 is the published one. The hub closes, and opens again when it is done.
+- It waits while an editor is open: save your work and close it. [MCP servers](Mcp.md) are closed, so restart the MCP client after it.
+- The **...** button beside *New project* turns off the question at start, and asks now.
+- A hub built from the repository does not ask.
 
 The editor alone: `monster_editor --project <folder>`. Two projects can be open at once, each in its own editor.
 

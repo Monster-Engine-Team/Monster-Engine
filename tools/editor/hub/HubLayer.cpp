@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <ctime>
+#include <sstream>
 #include <utility>
 
 #include "EngineFolder.h"
@@ -113,6 +114,13 @@ void HubLayer::OnAttach() {
         ShowInFolder(EngineFolder() / "docs" / "Wiki.md");
         return std::string();
     };
+    if (!Installed()) return;
+    if (const std::string version = UnfinishedUpdate(); !version.empty()) {
+        message_ =
+            "Monster Engine " + version + " was not installed. What happened is in " + UpdateLog();
+        failed_ = true;
+    }
+    if (ChecksForUpdates()) updater_.Check();
 }
 
 void HubLayer::Reload() {
@@ -139,6 +147,7 @@ void HubLayer::OnUpdate(float) {
                                               GLFW_FOCUSED) != 0;
     if (now && !focused && !new_) Reload();
     focused = now;
+    KeepUpdating();
 }
 
 void HubLayer::OnRender() {
@@ -214,6 +223,24 @@ void HubLayer::Create() {
     Open(made);
 }
 
+void HubLayer::KeepUpdating() {
+    updater_.Poll();
+    if (asked_ && updater_.step != Updater::Step::Checking) {
+        asked_   = false;
+        failed_  = updater_.step == Updater::Step::Failed;
+        message_ = failed_          ? updater_.problem
+                   : updater_.found ? ""
+                                    : "There is no newer Monster Engine.";
+        until_   = ImGui::GetTime() + 6;
+    }
+    // Not from under a page that is being filled in.
+    if (updater_.step != Updater::Step::Ready || new_ || showGuide_ || ImGui::GetTime() < look_)
+        return;
+    look_    = ImGui::GetTime() + 0.5;
+    editors_ = OpenEditors();
+    if (editors_.empty() && updater_.Install()) se::Application::Get().Close();
+}
+
 // ---- window
 
 void HubLayer::OnImGuiRender() {
@@ -271,7 +298,8 @@ void HubLayer::Header() {
             {at.x + wide - pad - back, at.y + (high - ImGui::GetFrameHeight()) * 0.5f});
         if (ImGui::Button("Back to projects")) showGuide_ = false;
     } else if (!new_) {
-        const float primary = ui::ButtonWidth("New project"),
+        const float more    = Installed() ? ImGui::GetFrameHeight() * 1.15f + Em(0.8f) : 0,
+                    primary = ui::ButtonWidth("New project") + more,
                     other   = ui::ButtonWidth("Open folder"),
                     guide   = ui::ButtonWidth(guide_.Title().c_str());
         ImGui::SetCursorScreenPos({at.x + wide - pad - primary - other - guide - Em(1.6f),
@@ -282,6 +310,10 @@ void HubLayer::Header() {
         ImGui::SameLine(0, Em(0.8f));
         if (ui::PrimaryButton("New project", {0, 0}, !templates_.empty()))
             new_ = true, message_.clear();
+        if (more > 0) {
+            ImGui::SameLine(0, Em(0.8f));
+            UpdateMenu();
+        }
     }
     ImGui::SetCursorScreenPos({at.x, at.y + high + 1});
 }
@@ -298,6 +330,7 @@ void HubLayer::Projects() {
         ImGui::PopTextWrapPos();
     }
     ImGui::Dummy({0, Em(0.3f)});
+    if (updater_.found && !later_) UpdateNotice();
 
     if (rows_.empty()) {
         ImGui::Dummy({0, Em(5)});
@@ -328,6 +361,98 @@ void HubLayer::Projects() {
         ImGui::EndTable();
     }
     ImGui::PopStyleVar();
+}
+
+void HubLayer::UpdateMenu() {
+    if (ui::IconButton("updates", ui::Icon::More, "Updates")) ImGui::OpenPopup("updates menu");
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Em(0.5f), Em(0.5f)));
+    if (ImGui::BeginPopup("updates menu")) {
+        const bool on = ChecksForUpdates();
+        if (ImGui::MenuItem("Look for updates at start", nullptr, on)) SetChecksForUpdates(!on);
+        const bool busy =
+            updater_.step != Updater::Step::Idle && updater_.step != Updater::Step::Failed;
+        if (ImGui::MenuItem("Look for updates now", nullptr, false, !busy)) {
+            updater_.Check();
+            asked_ = true, later_ = false;
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
+}
+
+void HubLayer::UpdateNotice() {
+    using Step             = Updater::Step;
+    const Release& release = *updater_.found;
+    const Step     step    = updater_.step;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::Panel);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Em(1.1f), Em(0.9f)));
+    ImGui::BeginChild("Update", {0, 0},
+                      ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY);
+    const ImVec2 at   = ImGui::GetCursorPos();
+    const float  wide = ImGui::GetContentRegionAvail().x;
+    ImGui::BeginGroup();
+    Text(("Monster Engine " + release.version + " is available").c_str(), 1.15f, kWhite);
+    ImGui::TextDisabled("You have %s. %.0f MB to download.", SIMPLEENGINE_VERSION_STRING,
+                        static_cast<double>(release.size) / 1e6);
+    ImGui::EndGroup();
+    const ImVec2 below = ImGui::GetCursorPos();
+
+    if (step == Step::Downloading || step == Step::Ready) {
+        ImGui::SetCursorPos({at.x + wide - ui::ButtonWidth("Cancel"), at.y});
+        if (ImGui::Button("Cancel")) next_ = [this] { updater_.Cancel(); };
+    } else {
+        const char* label = step == Step::Failed ? "Try again" : "Update";
+        ImGui::SetCursorPos(
+            {at.x + wide - ui::ButtonWidth("Later") - ui::ButtonWidth(label) - Em(0.6f), at.y});
+        if (ImGui::Button("Later")) next_ = [this] { later_ = true; };
+        ImGui::SetItemTooltip("Until the hub is opened again");
+        ImGui::SameLine(0, Em(0.6f));
+        if (ui::PrimaryButton(label, {0, 0}, step != Step::Checking))
+            next_ = [this] { updater_.Download(); };
+        ImGui::SetItemTooltip(
+            "Closes the hub and the MCP servers, installs, and opens the hub again");
+    }
+
+    ImGui::SetCursorPos({below.x, below.y + Em(0.3f)});
+    ImGui::PushTextWrapPos();
+    if (step == Step::Downloading) {
+        ImGui::ProgressBar(updater_.Progress(), {-1, Em(1.3f)});
+    } else if (step == Step::Ready) {
+        for (const auto& editor : editors_) ImGui::BulletText("%s", editor.c_str());
+        ImGui::TextColored(theme::Warning, "%s",
+                           editors_.empty() ? "Starting the installer..."
+                                            : "Save your work and close the editor: the update "
+                                              "starts after that.");
+    } else if (step == Step::Failed) {
+        ImGui::TextColored(theme::Error, "%s", updater_.problem.c_str());
+    } else if (!release.notes.empty()) {
+        ImGui::SetNextWindowSizeConstraints({0, 0}, {FLT_MAX, Em(11)});
+        ImGui::BeginChild("Notes", {0, 0}, ImGuiChildFlags_AutoResizeY);
+        ImGui::PushTextWrapPos();
+        // The headings and lists of its Markdown; the rest as it is written.
+        std::istringstream lines(release.notes);
+        for (std::string line; std::getline(lines, line);) {
+            for (const char* mark : {"**", "`"})
+                for (size_t i; (i = line.find(mark)) != std::string::npos;)
+                    line.erase(i, std::char_traits<char>::length(mark));
+            const size_t text = line.find_first_not_of("# ");
+            if (line.empty())
+                ImGui::Dummy({0, 0});
+            else if (line.starts_with('#') && text != std::string::npos)
+                ImGui::TextColored(kWhite, "%s", line.c_str() + text);
+            else if (line.starts_with("- ") || line.starts_with("* "))
+                ImGui::Bullet(), ImGui::TextUnformatted(line.c_str() + 2);
+            else
+                ImGui::TextUnformatted(line.c_str());
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::EndChild();
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    ImGui::Dummy({0, Em(0.3f)});
 }
 
 void HubLayer::ProjectRow(size_t index) {
