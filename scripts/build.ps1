@@ -1,30 +1,54 @@
-# Configures and builds one target of the engine on Windows. The full output goes to configure.log
+# Configures and builds targets of the engine on Windows. The full output goes to configure.log
 # and build.log in the build folder.
 #   scripts\build.ps1                                     third_person_game, RelWithDebInfo
 #   scripts\build.ps1 -Target monster_editor -Config Debug
 #   scripts\build.ps1 -Target all
+#   scripts\build.ps1 -Shared -Target monster_hub,monster_editor
 #requires -Version 7.0
 param(
+    # One target, or several with commas between them.
     [string]$Target = 'third_person_game',
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo', 'MinSizeRel')]
     [string]$Config = 'RelWithDebInfo',
-    # Relative to the repository.
-    [string]$BuildDir = 'build'
+    # The engine as a DLL: the editor needs it to load a game's code.
+    [switch]$Shared,
+    # Relative to the repository. Empty: build, or build\dll with -Shared.
+    [string]$BuildDir = ''
 )
 
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $root = Split-Path -Parent $PSScriptRoot
+if (-not $BuildDir) { $BuildDir = $Shared ? 'build\dll' : 'build' }
 $build = [IO.Path]::GetFullPath($BuildDir, $root)
+$names = @($Target -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | ForEach-Object { $_ -eq 'all' ? 'ALL_BUILD' : $_ })
 $esc = [char]27
-$dim = "$esc[90m"; $red = "$esc[31m"; $green = "$esc[32m"; $bold = "$esc[1m"; $reset = "$esc[0m"
+$dim = "$esc[90m"; $red = "$esc[31m"; $green = "$esc[32m"; $cyan = "$esc[36m"; $bold = "$esc[1m"; $reset = "$esc[0m"
 $live = -not [Console]::IsOutputRedirected
 $barCells = 28
+$ruleCells = 68
 $frameMs = 33
 $maxErrors = 20
 # Lines a first configure prints; later ones are measured against the log of the one before.
 $firstConfigureLines = 160
 
 # --- Output
+
+# The targets one per line, and the configuration in a second column beside the first of them.
+function Write-Header([string]$version, [string[]]$targets, [string]$config) {
+    $width = $live ? [Console]::WindowWidth - 1 : [int]::MaxValue
+    $longest = ($targets | Measure-Object -Property Length -Maximum).Maximum
+    $column = [math]::Max(25, $longest + 4)
+    $beside = 14 + $column + 12 + $config.Length -le $width
+    [Console]::WriteLine("`n  ${bold}Monster Engine$reset $dim$version$reset")
+    [Console]::WriteLine("  $dim$('─' * [math]::Min($ruleCells, [math]::Max($width - 2, 0)))$reset")
+    for ($i = 0; $i -lt $targets.Count; $i++) {
+        $label = $i ? '' : 'target'
+        $right = $beside -and -not $i ? "$(' ' * ($column - $targets[$i].Length))$dim$('config'.PadRight(12))$reset$config" : ''
+        [Console]::WriteLine("  $dim$($label.PadRight(12))$reset$cyan$($targets[$i])$reset$right")
+    }
+    if (-not $beside) { [Console]::WriteLine("  $dim$('config'.PadRight(12))$reset$config") }
+    [Console]::WriteLine('')
+}
 
 function Format-Time([double]$s) { '{0}:{1:00}' -f [math]::Floor($s / 60), [math]::Floor($s % 60) }
 
@@ -82,7 +106,7 @@ function Write-Errors($errors, [string[]]$lines, [string]$log) {
 # Runs cmake and draws the bar until it ends. $onLine gets each line and the step's state, and keeps
 # Part (0 to 1) and Detail in it.
 function Invoke-Step([string]$step, [string[]]$arguments, [string]$log, [scriptblock]$onLine) {
-    $start = [System.Diagnostics.ProcessStartInfo]::new('cmake')
+    $start = [System.Diagnostics.ProcessStartInfo]::new($cmake)
     $arguments | ForEach-Object { $start.ArgumentList.Add($_) }
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $start.RedirectStandardError = $true
@@ -119,14 +143,32 @@ function Invoke-Step([string]$step, [string[]]$arguments, [string]$log, [scriptb
     @{ Code = $process.ExitCode; Seconds = $clock.Elapsed.TotalSeconds; Lines = $lines }
 }
 
+# --- Tools
+
+# The folder of Visual Studio 2022, or of its Build Tools, with the C++ compiler.
+function Get-VisualStudio {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path $vswhere)) { return }
+    & $vswhere -products * -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -latest -property installationPath
+}
+
+# CMake from PATH, or the one that comes with Visual Studio.
+function Get-CMake([string]$vs) {
+    $found = Get-Command cmake -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { return $found.Source }
+    $bundled = "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+    if ($vs -and (Test-Path $bundled)) { $bundled }
+}
+
+function Stop-Missing([string]$what, [string]$install) {
+    [Console]::WriteLine("`n  $red$what was not found.$reset`n`n  Install it with:`n  $install`n")
+    exit 1
+}
+
 # --- Configure
 
 # The Vulkan SDK's glslang needs the STL of MSVC 14.44 or later, and CMake may pick an older toolset.
 function Get-Toolset {
-    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-    if (-not (Test-Path $vswhere)) { return '' }
-    $vs = & $vswhere -products * -version '[17.0,18.0)' -property installationPath | Select-Object -First 1
-    if (-not $vs) { return '' }
     $newest = Get-ChildItem "$vs\VC\Tools\MSVC" -Directory -ErrorAction SilentlyContinue | ForEach-Object { [version]$_.Name } |
         Where-Object { $_ -ge [version]'14.44' } | Sort-Object | Select-Object -Last 1
     if ($newest) { "v143,version=$($newest.Major).$($newest.Minor)" } else { '' }
@@ -135,6 +177,7 @@ function Get-Toolset {
 function Get-ConfigureArguments {
     $toolset = Get-Toolset
     $arguments = @('-S', $root, '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64')
+    if ($Shared) { $arguments += '-DSE_ENGINE_SHARED=ON' }
     if (-not $toolset) { return $arguments }
     $arguments += '-T', $toolset
     # CMake refuses to change the toolset of a folder it already configured.
@@ -156,12 +199,14 @@ function Get-CMakeErrors([string[]]$lines) {
 
 # --- Build
 
-# The target's project and all it needs, each with how many times a source file name is compiled in it.
-function Get-Projects([string]$name) {
-    $first = Get-ChildItem $build -Recurse -Filter "$name.vcxproj" | Sort-Object { $_.FullName.Length } | Select-Object -First 1
+# The targets' projects and all they need, each with how many times a source file name is compiled in it.
+function Get-Projects {
     $projects = [ordered]@{}
     $queue = [System.Collections.Generic.Queue[string]]::new()
-    if ($first) { $queue.Enqueue($first.FullName) }
+    foreach ($name in $names) {
+        $found = Get-ChildItem $build -Recurse -Filter "$name.vcxproj" | Sort-Object { $_.FullName.Length } | Select-Object -First 1
+        if ($found) { $queue.Enqueue($found.FullName) }
+    }
     while ($queue.Count) {
         $path = $queue.Dequeue()
         $key = [IO.Path]::GetFileNameWithoutExtension($path)
@@ -227,10 +272,9 @@ function Invoke-Configure {
 
 function Invoke-Build {
     $log = "$build\build.log"
-    $name = if ($Target -eq 'all') { 'ALL_BUILD' } else { $Target }
-    $projects = Get-Projects $name
+    $projects = Get-Projects
     $total = ($projects.Values | ForEach-Object { $_.Count } | Measure-Object -Sum).Sum
-    $result = Invoke-Step 'build' @('--build', $build, '--config', $Config, '--target', $name, '--parallel') $log {
+    $result = Invoke-Step 'build' (@('--build', $build, '--config', $Config, '--parallel', '--target') + $names) $log {
         param($line, $state)
         Update-BuildProgress $line $state $projects $total
     }
@@ -242,21 +286,26 @@ function Invoke-Build {
     # LNK4099: the Vulkan SDK ships its libraries without debug files.
     $warnings = @(Get-Messages $result.Lines 'warning' | Where-Object { $_.Code -ne 'LNK4099' })
     Write-Done 'build' $true $result.Seconds "$(Format-Count $total 'file'), $(Format-Count $warnings.Count 'warning')"
-    $output = Get-OutputPath $result.Lines $name
-    [Console]::WriteLine($(if ($output) { "`n  $(Format-Path $output)`n" } else { '' }))
+    [Console]::WriteLine('')
+    $outputs = @($names | ForEach-Object { Get-OutputPath $result.Lines $_ })
+    $outputs | ForEach-Object { [Console]::WriteLine("  $(Format-Path $_)") }
+    if ($outputs) { [Console]::WriteLine('') }
     0
 }
 
-if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
-    [Console]::WriteLine("`n  ${red}CMake was not found in PATH.$reset`n")
-    exit 1
+$vs = Get-VisualStudio
+if (-not $vs) {
+    Stop-Missing 'Visual Studio 2022 with C++' ('winget install Microsoft.VisualStudio.2022.Community --override ' +
+        '"--passive --wait --add Microsoft.VisualStudio.Workload.NativeDesktop --includeRecommended"')
 }
+$cmake = Get-CMake $vs
+if (-not $cmake) { Stop-Missing 'CMake' 'winget install Kitware.CMake' }
 New-Item -ItemType Directory -Force $build | Out-Null
 $version = [IO.File]::ReadAllText("$root\ENGINE_VERSION").Trim()
 $code = 1
 try {
     if ($live) { [Console]::Write("$esc[?25l") }
-    [Console]::WriteLine("`n  ${bold}Monster Engine $version$reset   $dim$Target   $Config$reset`n")
+    Write-Header $version ($names -replace '^ALL_BUILD$', 'all') $Config
     $code = Invoke-Configure
     if (-not $code) { $code = Invoke-Build }
 } finally {

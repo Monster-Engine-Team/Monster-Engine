@@ -20,6 +20,11 @@ works is in `docs/` (the wiki).
 
 ## Build
 
+- On Windows, build with `scripts\build.ps1 [-Target <name>] [-Config <config>]`: it picks the toolset,
+  and the full output is in `configure.log` and `build.log` of the build folder.
+- The hub and the editor: `scripts\build_hub.bat`. It builds both into `build\dll` with the engine as a
+  DLL (`-Shared`), which the editor needs to load a game's code. The hub is then
+  `build\dll\tools\editor\RelWithDebInfo\monster_hub.exe`.
 - Windows needs the MSVC 14.44 toolset (`-T v143,version=14.44`): the Vulkan SDK's glslang links
   against its STL. With an older toolset the Vulkan backend is left out.
 - The Vulkan backend is built when `VULKAN_SDK` is set, and is the default at run time.
@@ -30,6 +35,13 @@ works is in `docs/` (the wiki).
 - Apps copy `assets/` (shaders included) next to the binary at build time. After editing a shader,
   rebuild or copy it by hand.
 - CI (`.github/workflows/ci.yml`) builds on Windows (MSVC) and Linux (Ninja).
+
+## Scripts
+
+- A script that a person runs in a terminal looks and behaves like `scripts/build.ps1`: one line per
+  step, a thin progress bar, short errors, the full output in a log. Before writing or changing one, read
+  the `script-style` skill (`SKILL.md` in the folder of that name).
+- A `.bat` holds no logic: it calls the `.ps1`.
 
 ## Code
 

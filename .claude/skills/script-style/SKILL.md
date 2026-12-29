@@ -13,7 +13,10 @@ disagree, the file is right, and this page gets corrected.
 While it runs, the current step is one line that is drawn again in place:
 
 ```
-  Monster Engine 0.3.0   third_person_game   RelWithDebInfo
+  Monster Engine 0.3.0
+  ────────────────────────────────────────────────────────────────────
+  target      monster_hub              config      RelWithDebInfo
+              monster_editor
 
   configure   ok      0:06
   build       ━━━━━━━━━━╸─────────────────   37%  0:38   assimp
@@ -42,8 +45,12 @@ When it fails:
 ## Layout
 
 - Everything starts two spaces in. One blank line separates the header, the steps and the result.
-- Header: `Monster Engine <version>` in bold, then what this run works on, dim. The version comes from
-  `ENGINE_VERSION`.
+- Header: `Monster Engine` and the version from `ENGINE_VERSION`, a rule of 68 cells, then what this run
+  works on as label and value. Values start in the same column as the `ok` of the steps.
+- What is being made (`target`) is on the left, one per line. Its setting (`config`) is on the right, at
+  least 4 spaces away, or below when the window is too narrow.
+- The header has only what the person chose or needs to recognise the run. A label must be clear to
+  someone who does not know how the engine is built.
 - A step is one lowercase word of up to 10 letters: `configure`, `build`, `pack`, `copy`.
 - A finished step says `ok` or `failed`, its time as `m:ss`, and at most one short fact, dim.
 - The last thing printed is what the person needs next: the path of what was made, or the errors and
@@ -56,10 +63,12 @@ When it fails:
 |--------|----------|
 | Green | the word `ok` |
 | Red | the word `failed` and the error code, or a one-line reason why the script cannot start |
-| Dim | secondary text: the run's settings, the detail, the empty part of the bar |
+| Cyan | what is being made: the targets in the header |
+| Dim | secondary text: the version, the labels, the rule, the detail, the empty part of the bar |
 | Bold | the name in the header |
 
-The filled part of the bar has the terminal's own text colour. No banners, frames of `=`, `[OK]` tags,
+Values such as the configuration and the filled part of the bar have the terminal's own text colour. No
+banners, frames of `=`, `[OK]` tags,
 `STEP 1/5` counters, emoji or other colours.
 
 ## Bar
@@ -91,7 +100,7 @@ The filled part of the bar has the terminal's own text colour. No banners, frame
    and one to three example calls, then `param(...)` with defaults that work without arguments.
 2. A `.bat` holds no logic of its own. It checks that `pwsh` exists and calls the `.ps1`, as
    `scripts/build.bat` does. To build, call `build.ps1` instead of running CMake again.
-3. The drawing functions are `Format-Time`, `Format-Bar`, `Write-Live`, `Write-Done`, `Format-Path`,
+3. The drawing functions are `Write-Header`, `Format-Time`, `Format-Bar`, `Write-Live`, `Write-Done`, `Format-Path`,
    `Format-Count` and `Write-Errors`, now inside `build.ps1`. Do not copy them. The first script besides
    `build.ps1` that needs them moves them, with the constants they use, to `scripts/console.ps1`, which
    both load with `. "$PSScriptRoot\console.ps1"`.
