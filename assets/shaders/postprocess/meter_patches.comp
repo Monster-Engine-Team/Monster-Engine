@@ -1,0 +1,27 @@
+#version 430 core
+// PatchReader: the mean colour of each of some small quads of the picture.
+layout(local_size_x = 1) in;
+
+const int kMost    = 32;
+const int kSamples = 16;  // across a quad, and up it
+
+uniform sampler2D uPicture;
+uniform vec2      uSize;            // of the picture, in pixels
+uniform vec4      uQuads[kMost];    // xy: the middle, 0 to 1 of the picture; z 1: it is seen
+uniform vec4      uAxes[kMost];     // xy, zw: from the middle to its right side and to its top
+uniform int       uFirst;           // where this reading goes
+
+layout(std430, binding = 0) buffer Means { vec4 means[]; };  // w: the pixels it is of, 0: none
+
+void main() {
+    int  i   = int(gl_GlobalInvocationID.x);
+    vec4 sum = vec4(0.0);
+    for (int s = 0; s < kSamples * kSamples && uQuads[i].z > 0.5; ++s) {
+        vec2 at = (vec2(s % kSamples, s / kSamples) + 0.5) / float(kSamples) * 2.0 - 1.0;
+        vec2 uv = uQuads[i].xy + at.x * uAxes[i].xy + at.y * uAxes[i].zw;
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) continue;
+        vec3 c = texelFetch(uPicture, ivec2(uv * uSize), 0).rgb;
+        if (!any(isnan(c)) && !any(isinf(c))) sum += vec4(c, 1.0);
+    }
+    means[uFirst + i] = vec4(sum.rgb / max(sum.w, 1.0), sum.w);
+}

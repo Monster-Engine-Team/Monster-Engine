@@ -11,6 +11,7 @@
 #include <glm.hpp>
 #include <memory>
 
+#include "engine/renderer/PatchReader.h"
 #include "engine/renderer/PostProcessPass.h"
 #include "engine/renderer/TonemappingPass.h"
 
@@ -57,6 +58,10 @@ class PictureMeter : public PostProcessPass {
     Shown& Shows() { return shown_; }
     void   SetVectorscopeZoom(float zoom) { zoom_ = zoom; }
 
+    // The quads whose mean colours are read at both points, whichever the scopes are of.
+    PatchReader&       Patches() { return patches_; }
+    const PatchReader& Patches() const { return patches_; }
+
     // The chain's own calls: the light as it enters the grading, and the exposure it will be given.
     void MeasureLight(GLuint light);
     void SetExposure(const TonemappingPass::Applied& tone, float grading);
@@ -89,6 +94,7 @@ class PictureMeter : public PostProcessPass {
     Target                         drawings_[static_cast<size_t>(Scope::Count)];
     Target                         map_;  // the light's false colour, kept until the picture is shown
     glm::uvec2                     mapSize_{0};
+    PatchReader                    patches_;
     Source                         source_ = Source::Light;
     Shown                          shown_;
     float                          zoom_ = 1.0f;
