@@ -28,6 +28,7 @@ FEWEST = 200  # pixels a region needs to be measured
 FLAT = 0.9  # least cosine between a block's normals and their mean: under it there is an edge
 MOST_NOISE = 0.02  # standard error of a region's mean, as a share of it
 MOST_LEFT = 0.05  # stops between a picture under both lights and the sum of the two
+BUILT = ("engine_commit", "engine_uncommitted", "game_commit", "game_uncommitted", "tool_commit")
 REGIONS = ("sunlit", "open_shade", "deep_shade", "contact")
 
 
@@ -164,7 +165,7 @@ def score(drawn, reference, about=None):
     alone = lambda e: {"sun_error": rounded(e.region["sunlit"]), **{name: rounded(value) for name, value in e.terms().items()}}
     truth = reference.about
     report = {
-        "version": 1, "engine_commit": None, "game_commit": None, "scene": truth["scene"], "camera": truth["camera"], "options": None,
+        "version": 2, **dict.fromkeys(BUILT), "scene": truth["scene"], "camera": truth["camera"], "options": None,
         "reference": {"hash": truth["hash"], "paths": truth["paths"], "seconds": truth["card_seconds"], "max_standard_error": round(reference.noise(), 5)},
         "sun_error": rounded(sun), **{name: rounded(value) for name, value in terms.items()}, "limits": {"sun_error": SUN_LIMIT, **LIMITS},
         "pixels": {name: int(reference.regions[name].sum()) for name in REGIONS},
@@ -225,14 +226,23 @@ def linearity(sun, sky, both, reference):
     return max(abs(float(np.log2(luminance(both[mask].mean(0)) / luminance((sun + sky)[mask].mean(0))))) for mask in masks)
 
 
+def built_from(*drawn):
+    """The versions the pictures were drawn by, which have to be the same for all of them, and the tool's."""
+    each = [{k: d.about.get(k) for k in BUILT} for d in drawn]
+    if None in each[0].values(): raise SystemExit(f"the pictures do not say what drew them: {', '.join(k for k, v in each[0].items() if v is None)} missing")
+    if any(e != each[0] for e in each): raise SystemExit(f"the pictures were not all drawn by the same build: {each}")
+    return each[0]
+
+
 def measure(options):
     reference, sun, sky = Reference(options.reference), Drawn(options.sun), Drawn(options.sky)
+    both = Drawn(options.both) if options.both else None
     if sun.mean.shape != reference.albedo.shape: raise SystemExit(f"the pictures are {sun.mean.shape}, the reference {reference.albedo.shape}")
     drawn = Picture(sun.mean * sun.scale("sun", reference.about["sun"]), sky.mean * sky.scale("sky", reference.about["sky"]))
-    options_of = {k: v for k, v in sun.about.items() if k not in ("sun", "sky", "engine_commit", "game_commit")}
-    about = {"engine_commit": sun.about.get("engine_commit"), "game_commit": sun.about.get("game_commit"), "options": options_of,
+    options_of = {k: v for k, v in sun.about.items() if k not in ("sun", "sky", *BUILT)}
+    about = {**built_from(sun, sky, *([both] if both else [])), "options": options_of,
              "frame_noise_ev": rounded(max(frame_noise(sun.frames, reference), frame_noise(sky.frames, reference)))}
-    if options.both: about["linearity_ev"] = rounded(linearity(sun.mean, sky.mean, Drawn(options.both).mean, reference))
+    if both: about["linearity_ev"] = rounded(linearity(sun.mean, sky.mean, both.mean, reference))
     report, errors = score(drawn, reference, about)
     write(options.out, report, errors, reference)
     print(json.dumps(report, indent=2))

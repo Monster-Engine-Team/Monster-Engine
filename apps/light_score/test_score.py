@@ -82,6 +82,12 @@ class Score(unittest.TestCase):
         self.assertEqual(score.frame_noise(np.stack([r.picture.both] * 3), r), 0)
         self.assertAlmostEqual(score.frame_noise(np.stack([r.picture.both, 2 * r.picture.both]), r), 0.5)
 
+    def test_pictures_have_to_say_what_drew_them(self):
+        drawn = lambda **about: type("Drawn", (), {"about": {**dict.fromkeys(score.BUILT, "a"), **about}})()
+        self.assertEqual(score.built_from(drawn(), drawn()), dict.fromkeys(score.BUILT, "a"))
+        for wrong in ((drawn(engine_commit=None), drawn()), (drawn(), drawn(engine_commit="b"))):
+            with self.assertRaises(SystemExit): score.built_from(*wrong)
+
     def test_the_map_is_red_for_too_much_light(self):
         r = plate()
         _, errors = score.score(score.Picture(r.picture.sun, np.where(r.share[..., None] > 0, 1, 4) * r.picture.sky), r)
