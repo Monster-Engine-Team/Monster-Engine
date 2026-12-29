@@ -27,6 +27,7 @@
 #include "engine/renderer/GpuMarks.h"
 #include "engine/renderer/gi/MirrorRays.h"
 #include "engine/renderer/gi/ReferenceViews.h"
+#include "engine/renderer/gi/ShortRangeAo.h"
 #include "engine/renderer/gi/StageViews.h"
 
 namespace se {
@@ -261,6 +262,7 @@ class ScreenProbeGather {
     void Destroy();
     int  Tile() const { return config_.Split ? (config_.SplitTile > 4 ? config_.SplitTile : 4) : (config_.TileSize > 4 ? config_.TileSize : 4); }
     bool GatherWorld(const Inputs& in, const gi::VoxelLighting& voxels);
+    void TraceShortAo(const Inputs& in);
     void GatherProbes(const Inputs& in, const gi::VoxelLighting* voxels, uint32_t jitterFrame);
     void DrawReference(const Inputs& in, const gi::VoxelLighting& voxels);  // over GetTexture
     static void BindHits(ComputeShader& shader, const gi::VoxelLighting& voxels);  // what kWorldMeets lights a hit by
@@ -284,7 +286,7 @@ class ScreenProbeGather {
     // rays_[0] the traced rays; 1 to 3 the texels, in turn (one kept for the next frame's sampling).
     uint32_t          probePos_[2] = {0, 0}, probeNormal_ = 0, rayInfo_ = 0, rays_[4] = {0, 0, 0, 0}, sh_ = 0, now_ = 0, history_[2] = {0, 0}, geo_[2] = {0, 0};
     uint32_t          source_ = 0, debug_ = 0, view_ = 0, viewOut_ = 0, traced_ = 0;  // each ray's source; the temporal pass's numbers; the voxels' views; the view drawn; the texels before the filter (KeepTraced)
-    uint32_t          aoNow_ = 0, frames_[2] = {0, 0}, moving_ = 0, probeMoving_ = 0, specNow_ = 0, near_[2] = {0, 0}, spec_[2] = {0, 0};  // moving_: 1 where a ray's light is changing; probeMoving_: each probe's share of such rays
+    uint32_t          frames_[2] = {0, 0}, moving_ = 0, probeMoving_ = 0, specNow_ = 0, near_[2] = {0, 0}, spec_[2] = {0, 0};  // moving_: 1 where a ray's light is changing; probeMoving_: each probe's share of such rays
     std::unique_ptr<gi::RadianceCache> cache_;
     std::unique_ptr<gi::SplitCascades> cascades_;
     gi::StageViews                     stages_;
@@ -294,11 +296,12 @@ class ScreenProbeGather {
     std::unique_ptr<gi::WorldCascades> world_;
     const gi::VoxelLighting*           worldVoxels_ = nullptr;  // this frame's, while the probes ask what stands between them
     float                              worldScale_ = 1.0f;
+    gi::ShortRangeAo                   shortAo_;
     gi::MirrorRays                     mirrors_;  // for the probes on the screen (those in the world: worldMirror_)
     std::shared_ptr<ComputeShader>     worldRays_, worldStarts_, worldPixels_, worldNear_, worldOn_, worldMirror_;
     bool                               worldKnown_ = false;  // the grid holds a frame's light
     int  nearCur_ = 0;
-    std::shared_ptr<ComputeShader> place_, generate_, trace_, traceScreen_, traceSplit_, traceSplitScreen_, reference_, composite_, filter_, project_, shortAo_, integrate_, temporal_, surface_, cacheView_, gatherView_, movingShare_, mark_, spawn_;
+    std::shared_ptr<ComputeShader> place_, generate_, trace_, traceScreen_, traceSplit_, traceSplitScreen_, reference_, composite_, filter_, project_, integrate_, temporal_, surface_, cacheView_, gatherView_, movingShare_, mark_, spawn_;
 };
 
 }  // namespace se

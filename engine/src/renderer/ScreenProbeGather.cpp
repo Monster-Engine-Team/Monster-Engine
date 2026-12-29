@@ -1456,73 +1456,6 @@ void main() {
 
 // 6. What each pixel had: seen where it was last frame, from the four pixels there whose surface
 // faces within 45 degrees and lies within 1 % of the depth expected.
-// 5b. Each pixel's short range AO (Lumen's ScreenSpaceShortRangeAOCS with its horizon search, the
-// ground-truth AO of Jimenez et al. 2016): in two slices of the view round the pixel, each at a random
-// turn, the highest horizon on either side among three samples out to two probe tiles (nearer at the
-// start, by the square of the step); a sample nearer the eye or further than ShortAoReject of the
-// depth counts toward the lowest horizon by how far; the cosine-weighted share of the slice above the
-// horizons.
-const char* kShortAo = R"(
-layout(local_size_x = 8, local_size_y = 8) in;
-layout(r16f, binding = 0) uniform writeonly image2D uOut;
-uniform sampler2D uDepth, uNormal;
-uniform mat4  uView, uInvProj;
-uniform ivec2 uScreen;
-uniform float uReach, uReject;
-uniform int   uOn;
-vec3 viewAt(vec2 uv) {
-    vec4 v = uInvProj * vec4(uv * 2.0 - 1.0, textureLod(uDepth, uv, 0.0).r * 2.0 - 1.0, 1.0);
-    return v.xyz / v.w;
-}
-void main() {
-    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(px, uScreen))) return;
-    vec2  uv    = (vec2(px) + 0.5) / vec2(uScreen);
-    float depth = textureLod(uDepth, uv, 0.0).r;
-    vec3  wn    = textureLod(uNormal, uv, 0.0).xyz;
-    if (uOn == 0 || depth >= 0.99999 || dot(wn, wn) < 1e-4 || any(isnan(wn))) { imageStore(uOut, px, vec4(1.0)); return; }
-    vec3  P     = viewAt(uv);
-    float ahead = -P.z;
-    vec3  V     = -normalize(P);
-    vec3  N     = normalize(mat3(uView) * normalize(wn));
-    float invFg = 1.0 / (ahead * uReject);
-    float ign   = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))));
-    vec2  rnd   = fract(vec2(ign) + float(uFrame % 64u) * vec2(0.618034, 0.754878) + vec2(0.0, 0.5));
-    float vis   = 0.0;
-    const float kSlices = 2.0, kSteps = 3.0;
-    for (float s = 0.0; s < kSlices; s += 1.0) {
-        float phi   = (s + rnd.x) / kSlices * kPi;
-        vec3  dir   = vec3(cos(phi), sin(phi), 0.0);
-        vec3  ortho = dir - dot(dir, V) * V;
-        vec3  axis  = normalize(cross(ortho, V));
-        vec3  pn    = N - axis * dot(N, axis);
-        float pl    = length(pn);
-        float cosN  = clamp(dot(pn, V) / max(pl, 1e-6), 0.0, 1.0);
-        float na    = sign(dot(ortho, pn)) * acos(cosN);
-        float low0 = cos(na + 0.5 * kPi), low1 = cos(na - 0.5 * kPi);
-        float h0 = low0, h1 = low1;
-        for (float k = 0.0; k < kSteps; k += 1.0) {
-            float f   = (k + fract(rnd.y + (s + k * kSteps) * 0.618034)) / kSteps;
-            vec2  off = (f * f * uReach + 1.0) * dir.xy;
-            for (int side = 0; side < 2; ++side) {
-                vec2 q = (vec2(px) + 0.5 + (side == 0 ? off : -off)) / vec2(uScreen);
-                if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) continue;
-                vec3  delta = viewAt(q) - P;
-                float c     = dot(delta / max(length(delta), 1e-6), V);
-                float low   = side == 0 ? low0 : low1;
-                c = mix(c, low, clamp(abs(delta.z) * invFg, 0.0, 1.0));
-                if (side == 0) h0 = max(h0, c); else h1 = max(h1, c);
-            }
-        }
-        float a0 = -acos(clamp(h1, -1.0, 1.0)), a1 = acos(clamp(h0, -1.0, 1.0));
-        float arc0 = (cosN + 2.0 * a0 * sin(na) - cos(2.0 * a0 - na)) / 4.0;
-        float arc1 = (cosN + 2.0 * a1 * sin(na) - cos(2.0 * a1 - na)) / 4.0;
-        vis += pl * (arc0 + arc1);
-    }
-    imageStore(uOut, px, vec4(clamp(vis / kSlices, 0.03, 1.0)));
-}
-)";
-
 const char* kTemporal = R"(
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
@@ -2144,7 +2077,6 @@ bool ScreenProbeGather::Init() {
     project_   = Make(common + kProject, "harmonics");
     integrate_ = Make(common + kIntegrate, "integrate");
     temporal_  = Make(common + gi::VoxelLighting::ChangedGlsl() + kTemporal, "temporal");
-    shortAo_   = Make(common + kShortAo, "short range AO");
     {
         const std::string rays = common + gi::SplitCascades::RaysGlsl() + kTrace, voxels = std::string(gi::VoxelLighting::TraceGlsl()) + gi::VoxelLighting::NearGlsl();
         traceSplit_       = Make("#define SE_VOXELS\n#define SE_SPLIT\n" + voxels + rays, "split trace");
@@ -2155,14 +2087,14 @@ bool ScreenProbeGather::Init() {
     surface_   = Make(std::string(gi::VoxelLighting::TraceGlsl()) + kSurface, "voxel view");
     cacheView_ = Make(std::string(gi::RadianceCache::SampleGlsl()) + kCacheView, "cache view");
     gatherView_ = Make(common + kGatherView, "gather view");
-    ready_     = place_ && generate_ && trace_ && traceScreen_ && composite_ && filter_ && project_ && integrate_ && temporal_ && shortAo_ && movingShare_ && mark_ && spawn_;
+    ready_     = place_ && generate_ && trace_ && traceScreen_ && composite_ && filter_ && project_ && integrate_ && temporal_ && movingShare_ && shortAo_.Init(common) && mark_ && spawn_;
     return ready_;
 }
 
 void ScreenProbeGather::Destroy() {
     if (statsBuffer_) glDeleteBuffers(1, &statsBuffer_), statsBuffer_ = 0;
     if (adaptiveBuffer_) glDeleteBuffers(1, &adaptiveBuffer_), adaptiveBuffer_ = 0;
-    for (uint32_t* t : {&probePos_[0], &probePos_[1], &probeNormal_, &rayInfo_, &rays_[0], &rays_[1], &rays_[2], &rays_[3], &sh_, &now_, &history_[0], &history_[1], &geo_[0], &geo_[1], &near_[0], &near_[1], &aoNow_, &frames_[0], &frames_[1], &moving_, &probeMoving_, &specNow_, &spec_[0], &spec_[1], &probeScreen_, &tileHeader_, &tileList_, &placeMask_, &source_, &debug_, &view_, &viewOut_, &traced_, &truth_})
+    for (uint32_t* t : {&probePos_[0], &probePos_[1], &probeNormal_, &rayInfo_, &rays_[0], &rays_[1], &rays_[2], &rays_[3], &sh_, &now_, &history_[0], &history_[1], &geo_[0], &geo_[1], &near_[0], &near_[1], &frames_[0], &frames_[1], &moving_, &probeMoving_, &specNow_, &spec_[0], &spec_[1], &probeScreen_, &tileHeader_, &tileList_, &placeMask_, &source_, &debug_, &view_, &viewOut_, &traced_, &truth_})
         if (*t) glDeleteTextures(1, t), *t = 0;
     width_ = height_ = 0;
     historyValid_ = probeHistory_ = false;
@@ -2170,7 +2102,7 @@ void ScreenProbeGather::Destroy() {
 
 void ScreenProbeGather::Shutdown() {
     Destroy();
-    traceSplit_.reset(), traceSplitScreen_.reset(), reference_.reset(), mark_.reset(), spawn_.reset(), movingShare_.reset(), place_.reset(), generate_.reset(), trace_.reset(), traceScreen_.reset(), composite_.reset(), filter_.reset(), project_.reset(), integrate_.reset(), temporal_.reset(), shortAo_.reset(), surface_.reset(), cacheView_.reset(), gatherView_.reset();
+    traceSplit_.reset(), traceSplitScreen_.reset(), reference_.reset(), mark_.reset(), spawn_.reset(), movingShare_.reset(), place_.reset(), generate_.reset(), trace_.reset(), traceScreen_.reset(), composite_.reset(), filter_.reset(), project_.reset(), integrate_.reset(), temporal_.reset(), shortAo_.Release(), surface_.reset(), cacheView_.reset(), gatherView_.reset();
     cache_.reset(), cascades_.reset(), world_.reset(), worldRays_.reset(), worldPixels_.reset(), worldNear_.reset(), worldOn_.reset(), worldKnown_ = false;
     ready_ = false;
 }
@@ -2199,7 +2131,7 @@ void ScreenProbeGather::Resize(int width, int height) {
     sh_  = Make2D(GL_RGBA16F, probesX_ * 3, totalY_ * 3);
     now_ = Make2D(GL_RGBA16F, width, height);
     for (int i = 0; i < 2; ++i) history_[i] = Make2D(GL_RGBA16F, width, height), geo_[i] = Make2D(GL_RGBA16F, width, height), frames_[i] = Make2D(GL_R16F, width, height);
-    aoNow_ = Make2D(GL_R16F, width, height);
+    shortAo_.Resize(width, height);
     moving_ = Make2D(GL_R8, probesX_ * 8, totalY_ * 8);
     source_ = Make2D(GL_R8, probesX_ * 8, totalY_ * 8);
     debug_  = Make2D(GL_RGBA16F, width, height);
@@ -2646,6 +2578,17 @@ void ScreenProbeGather::GatherProbes(const Inputs& in, const gi::VoxelLighting* 
     glMemoryBarrier(wrote);
 }
 
+void ScreenProbeGather::TraceShortAo(const Inputs& in) {
+    gi::ShortRangeAo::Inputs ao;
+    ao.Depth = in.Depth, ao.Normal = in.Normal, ao.Frame = frame_;
+    ao.View = in.View, ao.Projection = in.Projection;
+    ao.Reach  = 2.0f * static_cast<float>(std::max(4, config_.TileSize));
+    ao.Reject = config_.ShortAoReject;
+    ao.On     = config_.ShortRangeAO;
+    shortAo_.Trace(ao);
+    if (Marks) Marks->Mark("probes: short ao");
+}
+
 bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const gi::VoxelLighting* voxels) {
     if (width <= 0 || height <= 0 || !in.Depth || !in.Normal || !in.Moved) return false;
     if (!ready_ && !Init()) return false;
@@ -2670,20 +2613,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     if (!(world && GatherWorld(in, *voxels))) GatherProbes(in, voxels, jitterFrame);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, statsBuffer_);
 
-    shortAo_->Bind();
-    glBindImageTexture(0, aoNow_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
-    Bind2D(0, in.Depth), Bind2D(1, in.Normal);
-    shortAo_->SetInt("uDepth", 0), shortAo_->SetInt("uNormal", 1);
-    shortAo_->SetMat4("uView", in.View);
-    shortAo_->SetMat4("uInvProj", glm::inverse(in.Projection));
-    shortAo_->SetFloat("uReach", 2.0f * static_cast<float>(std::max(4, config_.TileSize)));
-    shortAo_->SetFloat("uReject", config_.ShortAoReject);
-    shortAo_->SetInt("uOn", config_.ShortRangeAO ? 1 : 0);
-    glUniform1ui(glGetUniformLocation(shortAo_->GetID(), "uFrame"), frame_);
-    glUniform2i(glGetUniformLocation(shortAo_->GetID(), "uScreen"), width, height);
-    shortAo_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-    if (Marks) Marks->Mark("probes: short ao");
-    glMemoryBarrier(wrote);
+    TraceShortAo(in);
 
     const int prev = cur_;
     cur_           = 1 - cur_;
@@ -2696,7 +2626,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     Bind2D(7, specNow_), Bind2D(8, spec_[prev]);
     temporal_->SetInt("uNowSpec", 7), temporal_->SetInt("uHistorySpec", 8);
     Bind2D(0, now_), Bind2D(1, history_[prev]), Bind2D(2, geo_[prev]), Bind2D(3, in.Depth), Bind2D(4, in.Normal);
-    Bind2D(5, aoNow_), Bind2D(6, frames_[prev]);
+    Bind2D(5, shortAo_.Texture()), Bind2D(6, frames_[prev]);
     temporal_->SetInt("uNow", 0), temporal_->SetInt("uHistory", 1), temporal_->SetInt("uHistoryGeo", 2), temporal_->SetInt("uDepth", 3), temporal_->SetInt("uNormal", 4);
     Bind2D(9, in.Moved);
     temporal_->SetInt("uAo", 5), temporal_->SetInt("uFrames", 6), temporal_->SetInt("uMoved", 9);
