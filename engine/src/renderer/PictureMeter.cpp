@@ -17,22 +17,22 @@
 
 namespace se {
 
-namespace {
-
-constexpr int    kBins = 256, kChannels = 4, kGroup = 8;
-constexpr int    kStride    = 2;     // one pixel in four is counted
-constexpr double kReadEvery = 0.5;   // s: each read waits for the GPU, a longer frame
-constexpr GLuint kBinsSlot = 0, kSummarySlot = 1, kScopesSlot = 2;
-constexpr float  kStopStep = 2.0f, kCodeStep = 51.0f;  // from one line of a scale to the next
-constexpr float  kGreyCode = 118.0f;                   // 18 % in sRGB
-
 // As in picture_meter.comp.
-struct Summary {
+struct PictureMeter::Summary {
     uint32_t total, under, over;
     float    adapted;
     uint32_t peak;
     float    low, middle, high;
 };
+
+namespace {
+
+constexpr int    kBins = 256, kChannels = 4, kGroup = 8;
+constexpr int    kStride    = 2;     // one pixel in four is counted
+constexpr double kReadEvery = 0.1;   // s: numbers that change faster cannot be read
+constexpr GLuint kBinsSlot = 0, kSummarySlot = 1, kScopesSlot = 2;
+constexpr float  kStopStep = 2.0f, kCodeStep = 51.0f;  // from one line of a scale to the next
+constexpr float  kGreyCode = 118.0f;                   // 18 % in sRGB
 
 // A band of the false colour: from where the one before ends to `end` (stops, or codes). No name: left grey.
 struct Band {
@@ -196,6 +196,7 @@ void PictureMeter::Shutdown() {
     for (Target& drawing : drawings_) DeleteTarget(drawing.texture, drawing.fbo);
     DeleteTarget(map_.texture, map_.fbo);
     patches_.Release();
+    late_.Forget();
     mapSize_ = glm::uvec2(0);
     quad_    = 0;
     count_.reset();
@@ -313,7 +314,7 @@ void PictureMeter::Execute(GLuint picture, GLuint outputFBO) {
     patches_.Measure(picture, {width_, height_}, PatchReader::Point::Picture);
     if (!light) Count(picture, false);
     DrawScopes();
-    if (const double now = Now(); now >= nextRead_) nextRead_ = now + kReadEvery, ReadNow();
+    ReadLate();
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     if (shown_.falseColour && !light) {
@@ -336,6 +337,26 @@ void PictureMeter::ReadNow() {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, summary_);
     glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(s), &s);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    Keep(s);
+}
+
+// One reading at a time is under way: the next is asked for once it is there.
+void PictureMeter::ReadLate() {
+    if (late_.Waiting()) {
+        Summary s{};
+        if (!late_.Take(&s, sizeof(s))) return;
+        patches_.TakeLate();
+        if (asked_ == source_) Keep(s);
+    }
+    const double now = Now();
+    if (now < nextRead_) return;
+    nextRead_ = now + kReadEvery;
+    asked_    = source_;
+    patches_.AskLate();
+    late_.Ask(summary_, sizeof(Summary));
+}
+
+void PictureMeter::Keep(const Summary& s) {
     if (s.total == 0) return;
     const float     all   = static_cast<float>(s.total);
     const glm::vec2 scale = ScaleOf(source_ == Source::Light);

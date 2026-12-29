@@ -18,6 +18,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "engine/gfx/VkGl.h"
+
 // S3TC (BC1 to BC3) is an extension's: glad's core header leaves its names out.
 #ifndef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
 #define GL_COMPRESSED_RGB_S3TC_DXT1_EXT 0x83F0
@@ -478,6 +480,7 @@ void        ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, 
                       GLenum type, void* dst, GLint packAlignment);
 // glGetBufferSubData: waits for the GPU, then copies `size` bytes from `offset` of `b` to `dst`.
 void        ReadBuffer(Buffer& b, GLintptr offset, GLsizeiptr size, void* dst);
+void        ReadBufferLater(Buffer& b, const std::shared_ptr<Arrival>& out);
 Buffer*     Buf(GLuint name);
 void        BufferData(Buffer& b, GLsizeiptr size, const void* data, GLenum usage);
 void        BufferSubData(Buffer& b, GLintptr offset, GLsizeiptr size, const void* data);

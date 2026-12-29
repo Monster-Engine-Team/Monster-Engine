@@ -1210,6 +1210,19 @@ void AskOverlap(bool on) {
 void BeginOverlap() { AskOverlap(true); }
 void EndOverlap() { AskOverlap(false); }
 
+// (The queue keeps plain bytes only: the shared pointer goes by its address, and whoever runs this frees it.)
+struct LateRead {
+    GLuint                    buffer;
+    std::shared_ptr<Arrival>* out;
+};
+static void RunReadLater(LateRead read) {
+    const std::unique_ptr<std::shared_ptr<Arrival>> owned(read.out);
+    if (Buffer* b = Buf(read.buffer)) ReadBufferLater(*b, *owned);
+}
+void ReadLater(unsigned buffer, const std::shared_ptr<Arrival>& out) {
+    if (g) RunQueued<&RunReadLater>(LateRead{buffer, new std::shared_ptr<Arrival>(out)});
+}
+
 void PassesBegin(uint32_t frame) {
     if (g) RunQueued<&TallyBegin>(frame);
 }
