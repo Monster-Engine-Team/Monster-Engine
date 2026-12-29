@@ -1,6 +1,7 @@
 // Draws, dispatches, clears, read-backs and queries for the GL-on-Vulkan backend: GL state turned
 // into dynamic state, descriptor sets and render scopes at the moment a command needs them.
 #if SE_HAS_VULKAN
+#include "engine/renderer/GpuMarks.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
@@ -9,6 +10,7 @@
 #include <limits>
 #include <set>
 
+#include "engine/perf/FrameLog.h"
 #include "VkGlCore.h"
 #include "engine/Log.h"
 
@@ -730,6 +732,7 @@ bool EnsureScope() {
     ri.pColorAttachments    = colors;
     ri.pDepthAttachment     = sc.hasDepth ? &depth : nullptr;
     ri.pStencilAttachment   = sc.hasStencil ? &stencil : nullptr;
+    TallyTarget(w, h);
     vkCmdBeginRendering(Cmd(), &ri);
     if (g->tracing) {
         TraceFlush();
@@ -787,6 +790,7 @@ void Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, const void*
     Program& p = *pit->second;
     if (g->skipProgram == g->st.program) return;
     ++g_drawCount;
+    TallyDraw(mode, static_cast<uint64_t>(count), static_cast<uint64_t>(instances));
     { SectionTimer t(0); Prepare(p); }
     Buffer* ib = nullptr;
     if (indexed) {
@@ -841,6 +845,7 @@ static void DrawIndirect(GLenum mode, GLenum indexType, bool indexed, Buffer* cm
         }
     }
     ++g_drawCount;
+    ++g_tally.indirect;
     { SectionTimer t(0); Prepare(p); }
     UseBuffer(*cmd);
     if (ib) UseBuffer(*ib);
@@ -875,6 +880,7 @@ void Dispatch(GLuint x, GLuint y, GLuint z, Buffer* cmd, GLintptr offset) {
     if (pit == g->programs.end() || !pit->second->linked || !pit->second->compute) return;
     Program& p = *pit->second;
     if (g->skipProgram == g->st.program) return;
+    ++g_tally.dispatches;
     Prepare(p);
     if (cmd) UseBuffer(*cmd);
     EndScope();
@@ -1065,8 +1071,11 @@ void FrameTimeCollect(FrameRes& f) {
     if (vkGetQueryPoolResults(g->dev, g->queryPools[0], a, 1, 8, &t[0], 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS ||
         vkGetQueryPoolResults(g->dev, g->queryPools[0], b, 1, 8, &t[1], 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || t[1] <= t[0])
         return;
-    g->statGpuMs += static_cast<double>(t[1] - t[0]) * g->props.limits.timestampPeriod * 1e-6;
+    const double ms = static_cast<double>(t[1] - t[0]) * g->props.limits.timestampPeriod * 1e-6;
+    g->statGpuMs += ms;
+    perf::FrameLog::Get().GpuFrame(f.logged, ms);
     ++g->statGpuFrames;
+    if (se::JoinFile()) std::fprintf(se::JoinFile(), "G,%d,%.3f,%.3f\n", f.join, t[0] * static_cast<double>(g->props.limits.timestampPeriod) * 1e-6, t[1] * static_cast<double>(g->props.limits.timestampPeriod) * 1e-6);
 }
 
 void PrintFrameStats() {

@@ -10,6 +10,7 @@
  *   float totalTime = Time::GetTime();
  */
 
+#include "engine/core/Api.h"
 #include <cstdint>
 
 namespace se {
@@ -36,7 +37,8 @@ public:
     /// Current time scale (1.0 = normal, 0.0 = paused, 0.5 = slow motion)
     static float TimeScale() { return s_timeScale; }
 
-    /// Set time scale
+    /// Set time scale: how fast physics, animations and the components' Update go. At 0 they stand
+    /// still, with an Update(0) each frame. The interface goes on.
     static void SetTimeScale(float scale) { s_timeScale = scale > 0.0f ? scale : 0.0f; }
 
     /// Current frame number (starts at 0)
@@ -48,12 +50,12 @@ private:
     /// Called by Application each frame
     static void Update(float rawDeltaTime);
 
-    static inline float    s_deltaTime      = 0.0f;
-    static inline float    s_time           = 0.0f;
-    static inline float    s_unscaledTime   = 0.0f;
-    static inline float    s_fixedDeltaTime = 1.0f / 60.0f;
-    static inline float    s_timeScale      = 1.0f;
-    static inline uint64_t s_frameCount     = 0;
+    SE_API static float    s_deltaTime;
+    SE_API static float    s_time;
+    SE_API static float    s_unscaledTime;
+    SE_API static float    s_fixedDeltaTime;
+    SE_API static float    s_timeScale;
+    SE_API static uint64_t s_frameCount;
 };
 
 } // namespace se

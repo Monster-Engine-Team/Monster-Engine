@@ -35,12 +35,18 @@
 namespace se {
 namespace gi {
 class FogGiVolume;
+class AirLight;
+class AirLightCheck;
+
+class ScreenLight;
 }
 
 // Forward declaration
 struct TextureMaterial;
+class RoughGlass;
 class ClusterRenderer;
 class AutoClusters;
+class SkinnedMesh;
 
 struct RenderStats {
     uint32_t DrawCalls        = 0;
@@ -138,13 +144,17 @@ class SceneRenderer {
                          const Vector3& emissiveColor = Vector3(0.0f), float emissiveFactor = 0.0f);
 
     // Submit skinned model for shadow casting only (uses raw VAO since SkinnedMesh doesn't use VertexArray)
-    void SubmitSkinnedForShadow(
-        uint32_t vaoId,
-        uint32_t indexCount,
-        const Matrix4& transform,
-        const std::vector<Matrix4>& boneMatrices,
-        bool hasBones,
-        int command = -1);
+    struct SkinnedSubmission {
+        const SkinnedMesh*          mesh       = nullptr;
+        float                       unit       = 1.0f;  // m: one unit of its bind pose
+        uint32_t                    vaoId      = 0;
+        uint32_t                    indexCount = 0;
+        Matrix4                     transform{1.0f};
+        const std::vector<Matrix4>* bones    = nullptr;  // never null once submitted; read until the frame ends
+        bool                        hasBones = false;
+        int                         command  = -1;  // AddFigure's
+    };
+    void SubmitSkinnedForShadow(const SkinnedSubmission& submission);
     // A character's mesh this frame, before it is drawn: a draw for each of its levels of detail
     // (`counts`: their indices), the first one's number returned. DrawFigure draws one (number + level),
     // or nothing where the character stands behind what the G-buffer holds (SE_FIGURE_OCCLUSION=0: always).
@@ -244,7 +254,9 @@ class SceneRenderer {
     // tell a lamp that turned from one that did not.
     static float LampTurn(const Vector3& a, const Vector3& b);
     // The same sorting for any spheres (xyz: the middle, w: the radius): the decals use it.
-    static bool ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data);
+    // With `cones` (one a sphere, from its middle: xyz the unit way it points, w the cosine of its half
+    // angle, -1 for all round), a cell that the cone does not reach goes without it.
+    static bool ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data, const std::vector<Vector4>* cones = nullptr);
     // The shadow maps, the picture's depth and the rest that what is drawn in colour reads: done by
     // EndScene, or here, earlier, by whoever draws something of its own before EndScene (after
     // everything that casts a shadow has been submitted).
@@ -506,6 +518,9 @@ class SceneRenderer {
     void                 SetDirectionalLight(const DirectionalLightData& light);
     void                 ClearDirectionalLight();
     DirectionalLightData GetDirectionalLight() const;
+    float                GetSunIntensity() const { return sunGiven_; }  // as given, before the pre-exposure
+    // The depth of what the last frame drew, for something to be laid over it; 0 when no pass needed it.
+    uint32_t GetSceneDepthTexture() const;
     
     // Shadow map access (for external renderers like SkinnedModel)
     uint32_t GetShadowDepthTexture() const;
@@ -556,6 +571,7 @@ class SceneRenderer {
     // PBR Environment lighting
     void SetEnvironmentLighting(const IBLData& ibl);
     const IBLData& GetEnvironmentLighting() const { return iblData_; }
+    const IBLData& GetGivenEnvironmentLighting() const { return iblGiven_; }  // as set, before the pre-exposure
     
     // HDR Exposure control
     void SetExposure(float exposure) { sceneData_.Exposure = exposure; }
@@ -749,7 +765,7 @@ class SceneRenderer {
         int                          Batch   = -1;    // SubmitBatch's: its copies are batches_[Batch]
         bool                         Seen    = true;  // false: drawn into the shadow maps only
         int                          Cluster = -1;    // >= 0: a ClusterRenderer material list (vertex_array a stand-in)
-        bool                         Merged  = false; // ... drawn with the rest of them by a shadow map (CullShadowClusters)
+        bool                         Merged  = false; // ... drawn with the rest of them by a shadow map (CullShadowClusters, DrawSunClusters)
     };
     // The program to draw a submission with: for a cluster list the shader's SE_CLUSTERS variant (its
     // vertex shader reads cluster geometry, cluster_fetch.glsl; and SE_CLUSTER_BONES while skinned
@@ -758,7 +774,7 @@ class SceneRenderer {
     Shader&                 ShaderFor(Shader& shader, const Submission& s) const;
     // The plain cluster casters in a shadow map's planes, culled on the GPU (-1: not this time, each
     // list is drawn on its own); then drawn with one command.
-    int  CullShadowClusters(const Vector4 planes[6], const Matrix4& lightSpace, int size, int cascade = -1);
+    int  CullShadowClusters(const Vector4 planes[6], const Matrix4& lightSpace, int size);
     void DrawShadowClusters(int view, const Matrix4& lightSpace);
     std::shared_ptr<Shader> ClusterVariant(const Shader& shader) const;
 
@@ -849,6 +865,8 @@ class SceneRenderer {
     bool     screenProbeGi_ = true, screenProbeReady_ = false, screenProbeGlow_ = true;
     float    historyPreExposure_ = 1.0f;  // the pre-exposure the history picture was drawn at
     std::unique_ptr<ScreenProbeGather>  screenProbes_;
+    std::unique_ptr<gi::ScreenLight>    screenLight_;  // SE_SCREEN_LIGHT=1: in place of the probes' two textures
+    bool RunScreenLight(const ScreenProbeGather::Inputs& from);
     // The post passes over hdrColorTexture_ into a framebuffer, set for a view of the probes (0: the picture).
     void RunPost(int giView, uint32_t framebuffer, int width, int height);
     std::unique_ptr<gi::VoxelLighting>  voxelLighting_;
@@ -861,6 +879,13 @@ class SceneRenderer {
     std::vector<LampPose> lampPoses_;
     int                   voxelLitSinceSwitch_ = 0;
     std::unique_ptr<gi::FogGiVolume>    fogGi_;
+    // The same by gi::AirLight, with SE_AIR_LIGHT=1; both, held to the truth, with SE_AIR_CHECK.
+    std::unique_ptr<gi::AirLight>       airLight_;
+    std::unique_ptr<gi::AirLightCheck>  airCheck_;
+    bool                                airLightReady_ = false;
+    void                                BeginAirLight(bool on, uint32_t sky, const glm::vec3& skyMipsScaleHistory);
+    void                                FinishAirLight(bool on);
+    void                                BindAirLight(const Shader& shader) const;
     bool                                fogGiOn_ = true, fogGiReady_ = false;
     std::unique_ptr<class TemporalResolve> temporalResolve_, taaResolve_, viewResolve_;
     bool                                taaOn_    = false;
@@ -936,6 +961,13 @@ class SceneRenderer {
     bool PassesSun(const Submission& s) const;
     void        DrawSubmission(const Submission& submission);
     void        RenderGlassPass();
+    // SceneRendererGlass.cpp: the glass, with what is seen through it by RoughGlass where SE_GLASS=1.
+    void                        RenderGlass();
+    void                        RenderSeenThroughGlass();
+    void                        DrawGlassFacts(bool solidsOnly);
+    static bool                 Spreads(const Submission& s);
+    glm::ivec4                  PixelsOf(const Submission& s, glm::ivec2 size) const;
+    std::shared_ptr<RoughGlass> roughGlass_;
     std::vector<const Submission*> glassQueue_;
     // Open water (TextureMaterial::Shading water): drawn with the glass, then laid into the
     // G-buffer's depth so that the air, the occlusion and the lens see its surface, not the floor.
@@ -946,6 +978,16 @@ class SceneRenderer {
     static bool IsCutout(const Submission& s);
     // An impostor's card (TextureMaterial::kShadingImpostor): placed by the vertex shader.
     static bool IsImpostor(const Submission& s);
+    // Surfaces lit once a pixel (KeptSurfaces.cpp): a wood's triangles are smaller than a pixel, and shading each
+    // of them lit most pixels several times over. The G-buffer keeps such a surface whole (packed_surface.glsl), and one
+    // triangle over the screen lights them all, with the same model.frag. SE_KEEP_SURFACES=0: off.
+    bool CanKeepSurfaces() const;
+    bool KeepsSurface(const Submission& s) const;       // a batch's copies, or a cut-out cluster list, of a plain material
+    void DrawKeptSurfaces(const Frustum* view, bool clustersOnly = false);  // into the G-buffer; view: what is off it is left out
+    void LightKeptSurfaces(const Submission& any);      // in the scene pass, its depth taken from the G-buffer
+    void DrawKeptLight(const Shader& shader);
+    static void BindSurfaceMaps(const Shader& shader, const TextureMaterial& look);  // surface_maps.glsl's maps
+    bool        keepSurfaces_ = false, lightingKept_ = false;
     // Whether a submission is laid into the depth before the scene pass shades it (SetCutoutDepthPrepass):
     // cut out, seen, not glass, not moved by the wind (foliage: left to the scene pass, as before
     // the G-buffer's shader swayed it too).
@@ -1084,14 +1126,8 @@ class SceneRenderer {
     bool SkinnedInView(const Matrix4& world) const;
 
    private:
-    struct SkinnedSubmission {
-        uint32_t                     vaoId = 0;
-        uint32_t                     indexCount = 0;
-        Matrix4                      transform{1.0f};
-        std::vector<Matrix4>         boneMatrices;
-        bool                         hasBones = false;
-        int                          command  = -1;  // AddFigure's
-    };
+    // The characters a lamp reaches, into one view of its map: `fov` radians wide, `size` texels.
+    void DrawLampFigures(const Matrix4& lightSpace, const Frustum& inView, const PointLightData& l, float fov, int size);
     std::vector<SkinnedSubmission> skinnedSubmissions_;
     std::vector<uint32_t>          figureCommands_;  // glDrawElementsIndirect's five numbers each
     std::vector<Vector4>           figureBoxes_;     // centre, half size, for each command
@@ -1192,7 +1228,8 @@ class SceneRenderer {
     // where something changed drawn again (Unreal's scrolling draws the strip; it draws the whole
     // cache again where we draw the tiles), and what moves drawn over it. Drawn again whole when the
     // sun turns, the cascade's size changes, it moves past a quarter of its map, or the casters' reach
-    // leaves the band it was drawn with. SE_SUN_CACHE=0: every frame drawn whole.
+    // leaves the band it was drawn with. SE_SUN_CACHE=0: every frame drawn whole; 2: what is kept is
+    // drawn anew in every frame (to compare: the same picture, or a tile is stale).
     struct SunCacheItem {
         uint64_t  key;
         glm::vec4 sphere;  // w < 0: no bounds known
@@ -1209,6 +1246,11 @@ class SceneRenderer {
         bool      worth     = false;
     };
     void                      PrepareSunCache();
+    enum class SunCasters { All, Still, Moving };
+    int                       DrawSunClusters(SunCasters which, int cascade, const Matrix4& lightSpace, const Matrix4& region);
+    float                     SunTexel(int cascade) const;  // metres
+    bool                      sunClusters_ = true;  // the cascade being drawn has clusters to draw list by list
+    glm::vec3                 sunDirWas_{0.0f};     // the last frame's
     std::vector<SunCacheItem> sunItems_, sunItemsWere_;
     std::vector<glm::vec4>    sunChanged_;  // the spheres of what came or went since the last frame
     bool                      sunUnbounded_ = false;  // ... one of them with no bounds
@@ -1240,6 +1282,7 @@ class SceneRenderer {
     // HDR Scene Framebuffer (for post-processing input)
     GLuint hdrFBO_ = 0;
     GLuint hdrColorTexture_ = 0;
+    int hdrWidth_ = 0, hdrHeight_ = 0;  // as it was made
     GLuint hdrDepthRBO_ = 0;
     void InitHDRFramebuffer();
     void DestroyHDRFramebuffer();

@@ -1,5 +1,6 @@
 
 #include <engine/Log.h>
+#include "engine/core/Project.h"
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 
@@ -11,7 +12,7 @@ void LogInit(bool toFile) {
     sinks.push_back(std::make_shared<spdlog::sinks::stdout_color_sink_mt>());
 
     if (toFile) {
-        sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>("logs/engine.log",
+        sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>((Project::SavedDir() / "logs/engine.log").string(),
                                                                                1024 * 1024 * 5, 3));
     }
 

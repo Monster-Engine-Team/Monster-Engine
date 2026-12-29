@@ -8,6 +8,8 @@ works is in `docs/` (the wiki).
 - Everything in this repository is in English: code, identifiers, comments, docs, scripts, log and
   error messages, commit messages, branch names.
 - Text in another language that you come across gets translated in the same change.
+- The one exception: the translations of the editor's guide, `tools/editor/guide/<language>.md`. They
+  follow `en.md`: change them in the same commit.
 
 ## Writing
 
@@ -55,6 +57,8 @@ works is in `docs/` (the wiki).
   `docs/notes/` (studies, reports) and `docs/adr/` are not published.
 - C++ examples in `docs/` must compile against the current headers. Change the page in the same
   commit as the API it shows.
+- Pictures of the pages are in `docs/images/`, and are published with them. No personal folder or
+  name in them: use a project such as `C:/Games/MyGame`.
 - Publish:
   ```powershell
   git clone git@github.com:Monster-Engine-Team/Monster-Engine.wiki.git ..\wiki

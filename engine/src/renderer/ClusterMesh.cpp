@@ -749,6 +749,8 @@ float ClusterMesh::EdgeDepth(const glm::vec3& center, float radius, float nearPl
     return std::max(z - radius, nearPlane) * cosOuter;
 }
 
+float ClusterMesh::EyeDistance(const glm::vec3& center, float radius, float nearPlane) { return std::max(glm::length(center) - radius, nearPlane); }
+
 float ClusterMesh::LodScale(float fovY, float viewportHeight, float pixels) {
     return 0.5f / std::tan(0.5f * fovY) * viewportHeight / std::max(pixels, 1e-6f);
 }

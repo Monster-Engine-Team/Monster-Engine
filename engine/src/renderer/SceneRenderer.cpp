@@ -1,6 +1,11 @@
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/TemporalResolve.h"
+#include "engine/renderer/LampShadowFade.h"
 #include "engine/renderer/gi/FogGiVolume.h"
+#include "engine/renderer/gi/AirLight.h"
+#include "engine/renderer/gi/AirLightCheck.h"
+
+#include "engine/renderer/gi/ScreenLight.h"
 #include "engine/renderer/gi/SplitCascades.h"
 #include "engine/renderer/gi/WorldCascades.h"
 #include "engine/renderer/PreExposure.h"
@@ -23,6 +28,7 @@
 
 #include "engine/Log.h"
 #include "engine/ShaderPreprocessor.h"
+#include "engine/core/Project.h"
 #include "engine/debug/FrameProfiler.h"
 #include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/ClusterRenderer.h"
@@ -46,6 +52,7 @@
 #include "engine/renderer/LensPass.h"
 #include "engine/renderer/SSAOPass.h"
 #include "engine/renderer/VolumetricPass.h"
+#include "engine/animation/SkinnedMesh.h"
 #include "engine/renderer/StageDump.h"
 #include "engine/renderer/BloomPass.h"
 #include "engine/renderer/TonemappingPass.h"
@@ -237,6 +244,8 @@ void main() {
 }
 )";
 
+constexpr GLint kHdrFormat = GL_RGBA16F;  // the picture before the lens
+
 // Pre-computed uniform names to avoid string allocations in render loop
 constexpr const char* kCascadeMatrixNames[4] = {
     "uCascadeMatrices[0]", "uCascadeMatrices[1]",
@@ -337,6 +346,9 @@ int SceneRenderer::ChooseLampShadows(const std::vector<PointLightData>& lights, 
     const Vector3 eye = Vector3(glm::inverse(view)[3]);
     // Pixels per metre at a metre off (Unreal's ScreenScale: half the picture over the projection's scale).
     const float screenScale = std::max(0.5f * static_cast<float>(width) * std::abs(projection[0][0]), 0.5f * static_cast<float>(height) * std::abs(projection[1][1]));
+    // SE_SHADOW_FADE=1: LampShadowFade.h's size and fade in place of the ones here.
+    const bool        ownFade = LampShadowFade::Wanted();
+    constexpr float   kFinestAsked = 1.0e6f;  // texels: over any map there is, so that near lamps still sort by size
     std::vector<LampShadowPick> all;
     for (size_t i = 0; i < lights.size() && i < static_cast<size_t>(kMaxPointLights); ++i) {
         const PointLightData& l    = lights[i];
@@ -357,6 +369,11 @@ int SceneRenderer::ChooseLampShadows(const std::vector<PointLightData>& lights, 
         p.light      = static_cast<int>(i);
         p.resolution = screenScale * radius / std::max(glm::length(middle - eye), 1.0f) * (spot ? kShadowTexelsPerPixelSpot : kShadowTexelsPerPixelPoint);
         p.fade       = ShadowFadeAlpha(p.resolution);
+        if (ownFade) {
+            p.resolution = LampShadowTexels({.eye = eye, .lamp = l.Position, .reach = l.Range, .focalPixels = 0.5f * static_cast<float>(height) * std::abs(projection[1][1]),
+                                             .most = kFinestAsked, .axis = dir, .cosHalfAngle = spot ? l.ConeCos : -1.0f});
+            p.fade       = LampShadowFade::Share(p.resolution);
+        }
         if (p.fade > 0.0f) all.push_back(p);
     }
     std::stable_sort(all.begin(), all.end(), [](const LampShadowPick& a, const LampShadowPick& b) { return a.resolution > b.resolution; });
@@ -645,11 +662,12 @@ void SceneRenderer::BeginFrame() {
 void SceneRenderer::TakeUnlit() {
     if (unlit_ == unlitAsked_) return;
     unlit_        = unlitAsked_;
-    historyValid_ = gbufferDrawn_ = bounceReady_ = ssgiReady_ = screenProbeReady_ = fogGiReady_ = clusterReady_ = false;
+    historyValid_ = gbufferDrawn_ = bounceReady_ = ssgiReady_ = screenProbeReady_ = fogGiReady_ = airLightReady_ = clusterReady_ = false;
     ssaoTexture_  = 0;
     for (TemporalResolve* resolve : {temporalResolve_.get(), taaResolve_.get(), viewResolve_.get()})
         if (resolve) resolve->Reset();
     if (fogGi_) fogGi_->Reset();
+    if (airLight_) airLight_->Reset();
     for (SunTurn& turn : sunTurns_) turn = SunTurn{};
     ForgetKeptShadows(false, Vector3(0.0f), 0.0f);
     ResetGi();
@@ -924,6 +942,7 @@ void SceneRenderer::RenderLightPasses() {
                 if (!voxelLighting_ || changed) {
                     if (!voxelLighting_) voxelLighting_ = std::make_unique<gi::VoxelLighting>();
                     if (!voxelLighting_->Init(voxelConfig)) SE_LOG_ERROR("[gi] the voxels could not be made: the screen probes trace the screen only");
+                    if (changed && screenLight_) screenLight_->ResetHistory();
                     if (changed) screenProbes_->ResetHistory();  // (and its world probes with it: they hold the old voxels' light)
                 }
             }
@@ -1213,7 +1232,8 @@ void SceneRenderer::RenderLightPasses() {
             // reads it where the air has haze or fog (VolumetricPass::Execute), and the particles where some hang
             // in it that show the light of what is round them.
             const bool airDrawn = (volumetricDensity_ > 0.0f || fogDensity_ > 0.0f || ParticlesTakeLight()) && Lit();
-            const bool fogGi    = fogGiOn_ && voxels && airDrawn;
+            const bool airWanted = fogGiOn_ && voxels && airDrawn, checked = gi::AirLightCheck::Asked();
+            const bool airLight = airWanted && (gi::AirLight::Asked() || checked), fogGi = airWanted && (!gi::AirLight::Asked() || checked);
             if (fogGi) {
                 if (!fogGi_) fogGi_ = std::make_unique<gi::FogGiVolume>();
                 fogGi_->Marks = &giMarks_;
@@ -1224,22 +1244,30 @@ void SceneRenderer::RenderLightPasses() {
             } else if (fogGi_) {
                 fogGi_->Reset();
             }
+            BeginAirLight(airLight, in.Sky, glm::vec3(in.SkyMips, in.SkyScale, in.HistoryScale));
             // The long rays of all three at the same time: few enough each that alone they leave most of the GPU idle.
             bool besideSent = false;
             in.Beside       = [&] {
                 besideSent = true;
                 if (voxels) voxelLighting_->TraceBounce();
                 if (fogGi) fogGi_->TraceCache(*voxelLighting_);
+                if (airLight) airLight_->Trace(*voxelLighting_);
             };
-            screenProbeReady_ = screenProbes_->Execute(screenWidth_, screenHeight_, in, voxels ? voxelLighting_.get() : nullptr);
+            // SE_SCREEN_LIGHT=1: gi::ScreenLight makes the light; the old probes run beside it only for their debug views.
+            const bool ownLight = gi::ScreenLight::Asked() && voxels && RunScreenLight(in);
+            if (ownLight) in.Beside = [] {};
+            screenProbeReady_ = ownLight;
+            if (!ownLight || screenProbes_->Config().DebugView > 0 || screenProbes_->Config().KeepTraced)
+                screenProbeReady_ = screenProbes_->Execute(screenWidth_, screenHeight_, in, voxels ? voxelLighting_.get() : nullptr) || ownLight;
             if (!besideSent) in.Beside();
             fogGiReady_ = fogGi && fogGi_->Finish(*voxelLighting_);
             if (fogGi) giMarks_.Mark("fog's light");
+            FinishAirLight(airLight);
             // Their light steadied from frame to frame before the surfaces' colours are on it (on the
             // finished picture the same resolve took a third of its detail while the eye moved).
-            probeGiTexture_     = screenProbeReady_ ? screenProbes_->GetTexture() : 0;
-            probeGiSpecTexture_ = screenProbeReady_ ? screenProbes_->GetSpecularTexture() : 0;
-            if (temporalResolveOn_ && screenProbeReady_) {
+            probeGiTexture_     = ownLight ? screenLight_->Diffuse() : screenProbeReady_ ? screenProbes_->GetTexture() : 0;
+            probeGiSpecTexture_ = ownLight ? screenLight_->Mirrored() : screenProbeReady_ ? screenProbes_->GetSpecularTexture() : 0;
+            if (temporalResolveOn_ && screenProbeReady_ && !ownLight) {  // (its own is steadied already)
                 if (!temporalResolve_) temporalResolve_ = std::make_unique<TemporalResolve>();
                 temporalResolve_->Surfaces() = true;
                 const glm::mat4 viewProj = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
@@ -1289,8 +1317,10 @@ void SceneRenderer::RenderLightPasses() {
         if (viewResolve_) viewResolve_->Reset();
         if (!screenProbeReady_) {
             if (screenProbes_) screenProbes_->ResetHistory();
+            if (screenLight_) screenLight_->ResetHistory();
             if (temporalResolve_) temporalResolve_->Reset();
             if (fogGi_) fogGi_->Reset();
+            if (airLight_) airLight_->Reset();
         }
     }
 
@@ -1466,11 +1496,8 @@ void SceneRenderer::RenderGlassPass() {
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
     glassBehindOn_ = false;
     if (hdrFBO_ != 0 && hdrColorTexture_ != 0 && static_cast<GLuint>(target) == hdrFBO_ && Lit()) {
-        GLint w = 0, h = 0, format = 0;
-        glBindTexture(GL_TEXTURE_2D, hdrColorTexture_);
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
+        // (As InitHDRFramebuffer made it: asked of the texture, the frame waited for all it had queued.)
+        const GLint w = hdrWidth_, h = hdrHeight_, format = kHdrFormat;
         if (w > 0 && h > 0) {
             if (glassBehind_ == 0 || w != glassBehindW_ || h != glassBehindH_ || format != glassBehindFormat_) {
                 if (glassBehind_ != 0) glDeleteTextures(1, &glassBehind_);
@@ -1723,11 +1750,58 @@ void SceneRenderer::RenderGlassPass() {
     glCullFace(cullMode);
 }
 
+// gi::AirLight's part of the frame (its switch: SE_AIR_LIGHT): what the air in view needs, before the long rays.
+void SceneRenderer::BeginAirLight(bool on, uint32_t sky, const glm::vec3& skyMipsScaleHistory) {
+    if (!on) {
+        if (airLight_) airLight_->Reset();
+        return;
+    }
+    if (!airLight_) airLight_ = std::make_unique<gi::AirLight>();
+    airLight_->Marks = &giMarks_;
+    auto*                  air = postProcessPipeline_ ? postProcessPipeline_->GetPass<VolumetricPass>() : nullptr;
+    gi::AirLight::Frame    frame;
+    frame.Width        = static_cast<int>(screenWidth_);
+    frame.Height       = static_cast<int>(screenHeight_);
+    frame.Depth        = gbuffer_->GetDepthTexture();
+    frame.View         = sceneData_.ViewMatrix;
+    frame.Projection   = sceneData_.ProjectionMatrix;
+    frame.Sky          = sky;
+    frame.SkyMips      = skyMipsScaleHistory.x;
+    frame.SkyScale     = skyMipsScaleHistory.y;
+    frame.HistoryScale = skyMipsScaleHistory.z;
+    frame.Forward      = air ? air->Anisotropy() : 0.0f;
+    airLight_->Begin(frame, *voxelLighting_);
+}
+
+void SceneRenderer::FinishAirLight(bool on) {
+    airLightReady_ = on && airLight_->Finish(*voxelLighting_);
+    if (!airLightReady_ || !fogGiReady_ || !gi::AirLightCheck::Asked()) return;
+    if (!airCheck_) airCheck_ = std::make_unique<gi::AirLightCheck>();
+    airCheck_->Frame(airLight_->Last(), airLight_->Get(), {fogGi_->GetAmbientTexture(), fogGi_->GetDirectionalTexture(), fogGi_->ViewProj(), fogGi_->Range()}, *voxelLighting_);
+}
+
+// The volume for include/air_volume_read.glsl.
+void SceneRenderer::BindAirLight(const Shader& shader) const {
+    constexpr int kFirstUnit = 43;
+    const bool    on         = airLightReady_ && airLight_ && screenProbeGi_;
+    shader.setInt("uAirLightOn", on ? 1 : 0);
+    if (!on) return;
+    const gi::AirLight::Volume& volume = airLight_->Get();
+    shader.setMat4("uAirLightViewProj", volume.ViewProj);
+    shader.setVec3("uAirSlices", volume.Slices);
+    const uint32_t channels[] = {volume.Red, volume.Green, volume.Blue, volume.Second, volume.SecondYz};
+    for (int i = 0; i < 5; ++i) {
+        glActiveTexture(GL_TEXTURE0 + kFirstUnit + i);
+        glBindTexture(GL_TEXTURE_3D, channels[i]);
+    }
+    glActiveTexture(GL_TEXTURE0);
+}
+
 // Whether some particle in view, near enough for the air's light volume, is lit by its surroundings (smoke,
 // trails, chips, drops, glass) and not only by itself.
 bool SceneRenderer::ParticlesTakeLight() const {
     const glm::mat4 viewProj = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
-    const float     reach    = fogGi_ ? fogGi_->Range().y : gi::FogGiConfig{}.Far;
+    const float     reach    = airLight_ ? airLight_->Far() : fogGi_ ? fogGi_->Range().y : gi::FogGiConfig{}.Far;
     for (const ParticleData& p : particles_) {
         const int kind = static_cast<int>(p.Kind + 0.5f);
         if (kind == kParticleFire || kind == kParticleSpark || kind == kParticleFlash || kind == kParticleTracer || p.Color.a < 0.004f) continue;
@@ -1781,7 +1855,8 @@ void SceneRenderer::RenderParticlePass() {
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
 
-    const Shader& sh = *particleShader_;
+    const std::shared_ptr<Shader> newAir = gi::AirLight::Asked() ? particleShader_->Variant("SE_AIR_VOLUME") : nullptr;
+    const Shader& sh = newAir ? *newAir : *particleShader_;
     sh.bind();
     sh.setMat4("uView", sceneData_.ViewMatrix);
     sh.setMat4("uProj", sceneData_.ProjectionMatrix);
@@ -1807,7 +1882,9 @@ void SceneRenderer::RenderParticlePass() {
     sh.setInt("uHasSceneDepth", gbuffer_ && gbuffer_->IsInitialized() && Lit() ? 1 : 0);
     const bool airLight = fogGiReady_ && fogGi_ && screenProbeGi_;
     sh.setInt("uAirLightOn", airLight ? 1 : 0);
-    if (airLight) {
+    if (newAir) {
+        BindAirLight(sh);
+    } else if (airLight) {
         sh.setMat4("uAirLightViewProj", fogGi_->ViewProj());
         sh.setVec2("uAirLightRange", fogGi_->Range());
         glActiveTexture(GL_TEXTURE0 + 43);
@@ -1832,7 +1909,7 @@ void SceneRenderer::FinishFrame() {
     afterSpan_.Begin(stats_.AfterGpuMs);
     giMarks_.Mark("after: what came before");
     glassSpan_.Begin(stats_.GlassGpuMs);
-    RenderGlassPass();
+    RenderGlass();
     glassSpan_.End();
     giMarks_.Mark("after: glass");
     RenderParticlePass();
@@ -1963,6 +2040,8 @@ void SceneRenderer::FinishFrame() {
                 f.FogGi            = fogGiReady_ && fogGi_ && screenProbeGi_ ? fogGi_->GetAmbientTexture() : 0;
                 f.FogGiDirectional = f.FogGi ? fogGi_->GetDirectionalTexture() : 0;
                 if (f.FogGi) f.FogGiViewProj = fogGi_->ViewProj(), f.FogGiRange = fogGi_->Range();
+                f.NewAir           = gi::AirLight::Asked();
+                f.Air              = airLightReady_ && airLight_ && screenProbeGi_ ? airLight_->Get() : gi::AirLight::Volume{};
                 air->Density()     = volumetricDensity_;
                 air->Ambient()     = volumetricAmbient_;
                 air->FogDensity()  = fogDensity_;
@@ -1997,11 +2076,8 @@ void SceneRenderer::FinishFrame() {
         // The picture as it is now, before the lens, kept for the next frame's reflections of
         // what is on the screen (a copy: the post-process passes write over their input's chain).
         if ((screenReflections_ || (ssgiPass_ && ssgiPass_->IsReady()) || screenProbeGi_) && hdrColorTexture_ != 0) {
-            GLint w = 0, h = 0, format = 0;
-            glBindTexture(GL_TEXTURE_2D, hdrColorTexture_);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
+            // (As InitHDRFramebuffer made it: asked of the texture, the frame waited for all it had queued.)
+            const GLint w = hdrWidth_, h = hdrHeight_, format = kHdrFormat;
             if (w > 0 && h > 0) {
                 if (historyTexture_ == 0 || w != historyWidth_ || h != historyHeight_ || format != historyFormat_) {
                     if (historyTexture_ != 0) glDeleteTextures(1, &historyTexture_);
@@ -2080,12 +2156,35 @@ void SceneRenderer::RunPost(int giView, uint32_t framebuffer, int width, int hei
     if (auto* tone = postProcessPipeline_->GetPass<TonemappingPass>()) tone->SetFixedExposure(colours ? 1.0f : 0.0f);
     if (bloomPass && (debugMode_ > 0 || colours)) bloomPass->SetEnabled(false);
     postProcessPipeline_->Marks = giMarks_.On ? &giMarks_ : nullptr;
+    if (LensFlare::Wanted() && gbuffer_) {
+        const DirectionalLightData& sun = sceneData_.directional_light;
+        const Vector3 light = sun.Active ? sun.Color * sun.Intensity : Vector3(0.0f);
+        postProcessPipeline_->SetFlareSun(LensFlare::Sun::Of(-glm::normalize(sun.Direction), light, sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, gbuffer_->GetDepthTexture()));
+    }
     postProcessPipeline_->Execute(hdrColorTexture_, 0, framebuffer, width, height);
     if (bloomPass) bloomPass->SetEnabled(bloomWasEnabled);
 }
 
+// This frame's light on the screen by gi::ScreenLight, from what the old probes would have taken.
+bool SceneRenderer::RunScreenLight(const ScreenProbeGather::Inputs& from) {
+    if (!screenLight_) screenLight_ = std::make_unique<gi::ScreenLight>();
+    gi::ScreenLight::Inputs in;
+    in.Depth = from.Depth, in.Normal = from.Normal, in.Moved = from.Moved;
+    in.Sky = from.Sky, in.SkyLod = from.SkyLod, in.SkyScale = from.SkyScale, in.HistoryScale = from.HistoryScale;
+    in.View = from.View, in.Projection = from.Projection, in.PrevViewProj = from.PrevViewProj;
+    in.LampCount = std::min(static_cast<int>(from.MovedCount), gi::ScreenLight::kMaxLamps);
+    for (int i = 0; i < in.LampCount; ++i) {
+        const auto& [at, way, change] = from.MovedLamps[i];
+        in.Lamps[i] = {at, way, change};
+    }
+    in.Beside           = from.Beside;
+    screenLight_->Marks = &giMarks_;
+    return screenLight_->Execute(screenWidth_, screenHeight_, in, voxelLighting_.get());
+}
+
 void SceneRenderer::ResetGi() {
     voxelLighting_.reset();
+    if (screenLight_) screenLight_->ResetHistory();
     if (screenProbes_) screenProbes_->ResetHistory();
 }
 
@@ -2262,7 +2361,6 @@ bool SceneRenderer::TrackMover(VertexArray& mesh, const glm::mat4& world, const 
         if (was && !was->moves) stale(was->world);
         if (first) stale(world);  // (made cluster geometry after the voxels round it were filled)
     }
-    if (std::getenv("XBOX") && !is.moves && first && panel && world[3].y > 4.4f && world[3].y < 4.6f && size.x > 1.0f) is.moves = true, is.frames = kMoverStill;  // DEBUG: the held lid as a box
     kept.now.push_back(is);
     if (is.moves) {
         const glm::vec3 color = !look ? glm::vec3(0.5f) : look->HasAlbedo() ? (voxelLighting_ ? voxelLighting_->MeanColour(look->Albedo->GetId()) : glm::vec3(0.5f)) * look->Tint : glm::vec3(look->BaseColor);
@@ -2476,23 +2574,9 @@ bool SceneRenderer::SkinnedInView(const Matrix4& world) const {
     return view.IsSphereInside(Vector3(s), s.w);
 }
 
-void SceneRenderer::SubmitSkinnedForShadow(
-    uint32_t vaoId,
-    uint32_t indexCount,
-    const Matrix4& transform,
-    const std::vector<Matrix4>& boneMatrices,
-    bool hasBones,
-    int command) {
-    if (vaoId == 0 || indexCount == 0) return;
-    
-    SkinnedSubmission submission;
-    submission.vaoId = vaoId;
-    submission.indexCount = indexCount;
-    submission.transform = transform;
-    submission.boneMatrices = boneMatrices;
-    submission.hasBones = hasBones;
-    submission.command  = command;
-    skinnedSubmissions_.emplace_back(std::move(submission));
+void SceneRenderer::SubmitSkinnedForShadow(const SkinnedSubmission& submission) {
+    if (submission.vaoId == 0 || submission.indexCount == 0 || !submission.bones) return;
+    skinnedSubmissions_.push_back(submission);
 }
 
 int SceneRenderer::AddFigure(const Matrix4& world, const uint32_t* counts, int levels) {
@@ -2621,6 +2705,10 @@ void SceneRenderer::ClearDirectionalLight() {
     sceneData_.LightSpaceMatrix  = Matrix4(1.0f);
 }
 
+uint32_t SceneRenderer::GetSceneDepthTexture() const {
+    return gbufferDrawn_ && gbuffer_ ? gbuffer_->GetDepthTexture() : 0;
+}
+
 SceneRenderer::DirectionalLightData SceneRenderer::GetDirectionalLight() const {
     return sceneData_.directional_light;
 }
@@ -2745,13 +2833,29 @@ void SceneRenderer::SetPreExposure(float p) {
 // range touches (the cell taken as the box round it, in the eye's own axes: a few cells too many,
 // never one too few).
 bool SceneRenderer::ClusterLights(const Matrix4& view, const Matrix4& projection, const std::vector<PointLightData>& lights, std::vector<uint32_t>& data) {
-    static thread_local std::vector<Vector4> spheres;
-    spheres.clear();
-    for (const PointLightData& l : lights) spheres.push_back(Vector4(l.Position, l.Range));
-    return ClusterSpheres(view, projection, spheres, data);
+    static thread_local std::vector<Vector4> spheres, cones;
+    spheres.clear(), cones.clear();
+    for (const PointLightData& l : lights) {
+        const float length = glm::length(l.Direction);
+        const bool  round  = l.Bounce || l.ConeCos <= 0.0f || length < 1e-5f;  // (wider than half a sphere: as all round)
+        spheres.push_back(Vector4(l.Position, l.Range));
+        cones.push_back(round ? Vector4(0.0f, 0.0f, 0.0f, -1.0f) : Vector4(l.Direction / length, std::min(l.ConeCos, 0.9999f)));
+    }
+    return ClusterSpheres(view, projection, spheres, data, &cones);
 }
 
-bool SceneRenderer::ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data) {
+namespace {
+// Whether a cone from `tip` along `way` (unit; `cosHalf` of its half angle, under 90 degrees) may reach
+// the box lo..hi, taken as the ball round it: never no where it does.
+bool ConeReaches(const Vector3& tip, const Vector3& way, float cosHalf, const Vector3& lo, const Vector3& hi) {
+    const Vector3 to     = (lo + hi) * 0.5f - tip;
+    const float   radius = glm::length(hi - lo) * 0.5f, along = glm::dot(to, way);
+    const float   aside  = std::sqrt(std::max(glm::dot(to, to) - along * along, 0.0f));
+    return along > -radius && aside * cosHalf - along * std::sqrt(std::max(1.0f - cosHalf * cosHalf, 0.0f)) <= radius;
+}
+}  // namespace
+
+bool SceneRenderer::ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data, const std::vector<Vector4>* cones) {
     const int count = static_cast<int>(spheres.size());
     constexpr int   kX = kClusterX, kY = kClusterY, kZ = kClusterZ;
     constexpr float kNear = kClusterNear, kFar = kClusterFar;
@@ -2782,6 +2886,15 @@ bool SceneRenderer::ClusterSpheres(const Matrix4& view, const Matrix4& projectio
         if (std::abs(c.x) * px - ahead > r * offX || std::abs(c.y) * py - ahead > r * offY) continue;  // ... or off one side of the view
         const int z0 = std::clamp(static_cast<int>(std::floor(std::log(std::max(ahead - r, kNear) / kNear) / step)), 0, kZ - 1);
         const int z1 = std::clamp(static_cast<int>(std::floor(std::log(std::max(ahead + r, kNear) / kNear) / step)), 0, kZ - 1);
+        const Vector4  cone = cones ? (*cones)[static_cast<size_t>(i)] : Vector4(0.0f, 0.0f, 0.0f, -1.0f);
+        const Vector3  way  = Vector3(view * Vector4(Vector3(cone), 0.0f));
+        // The part of a cell within the sphere's own box: what of it the cone has to reach.
+        auto inCone = [&](int x, int y, int z) {
+            if (cone.w <= 0.0f) return true;
+            const Vector3 lo(std::max(xLo[z][x], c.x - r), std::max(yLo[z][y], c.y - r), std::max(-zHi[z], c.z - r));
+            const Vector3 hi(std::min(xHi[z][x], c.x + r), std::min(yHi[z][y], c.y + r), std::min(-zLo[z], c.z + r));
+            return ConeReaches(c, way, cone.w, lo, hi);
+        };
         for (int z = z0; z <= z1; ++z) {
             const float dz = ahead - std::clamp(ahead, zLo[z], zHi[z]);
             for (int y = 0; y < kY; ++y) {
@@ -2789,7 +2902,7 @@ bool SceneRenderer::ClusterSpheres(const Matrix4& view, const Matrix4& projectio
                 if (dy * dy > r * r) continue;
                 for (int x = 0; x < kX; ++x) {
                     const float dx = c.x - std::clamp(c.x, xLo[z][x], xHi[z][x]);
-                    if (dx * dx + dy * dy + dz * dz <= r * r) cells[static_cast<size_t>(x + kX * (y + kY * z))].push_back(static_cast<uint32_t>(i));
+                    if (dx * dx + dy * dy + dz * dz <= r * r && inCone(x, y, z)) cells[static_cast<size_t>(x + kX * (y + kY * z))].push_back(static_cast<uint32_t>(i));
                 }
             }
         }
@@ -3527,10 +3640,8 @@ Shader& SceneRenderer::ShaderFor(Shader& shader, const Submission& s) const {
     return clusters ? *clusters : shader;
 }
 
-int SceneRenderer::CullShadowClusters(const Vector4 planes[6], const Matrix4& lightSpace, int size, int cascade) {
-    if (!clusters_) return -1;
-    if (cascade >= 0 && sunTilesTold_) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, sunTiles_);
-    return clusters_->CullView(planes, lightSpace, size, cascade >= 0 ? sunReach_.get() : nullptr, sunTilesTold_ ? cascade : -1);
+int SceneRenderer::CullShadowClusters(const Vector4 planes[6], const Matrix4& lightSpace, int size) {
+    return clusters_ ? clusters_->CullView(planes, lightSpace, size) : -1;
 }
 
 void SceneRenderer::DrawShadowClusters(int view, const Matrix4& lightSpace) {
@@ -3815,6 +3926,7 @@ void SceneRenderer::RenderGBufferPass() {
     Frustum view;
     view.ExtractPlanes(sceneData_.view_projection_matrix);
     const bool cull = frustumCullingEnabled_;
+    keepSurfaces_   = CanKeepSurfaces();
     // The clusters hidden last frame wait until the rest has left its depth (OccludeFirst).
     const bool occlusion = clusters_ && clusters_->OccludeFirst(sceneData_.ProjectionMatrix * sceneData_.ViewMatrix, screenWidth_, screenHeight_);
     giMarks_.Mark("hidden clusters");
@@ -3838,6 +3950,7 @@ void SceneRenderer::RenderGBufferPass() {
         if (merging && submission.Cluster >= 0 && clusters_->Merges(submission.Cluster)) continue;
         if (!submission.vertex_array || !submission.Seen || IsGlass(submission)) continue;  // (glass is not in the depth: what is behind it is)
         if (cull && OffScreen(submission, view)) continue;
+        if (KeepsSurface(submission)) continue;
         if (IsCutout(submission) && cutoutShader) {
             anyCutout = true;
             continue;
@@ -3850,6 +3963,7 @@ void SceneRenderer::RenderGBufferPass() {
         for (const auto& submission : sceneData_.Submissions) {
             if (clustersOnly && submission.Cluster < 0) continue;
             if (!submission.vertex_array || !submission.Seen || IsGlass(submission) || !IsCutout(submission)) continue;
+            if (KeepsSurface(submission)) continue;
             if (cull && OffScreen(submission, view)) continue;
             Shader& shader = ShaderFor(*cutoutShader, submission);
             use(shader);
@@ -3863,6 +3977,7 @@ void SceneRenderer::RenderGBufferPass() {
     }
     };
     drawSubmissions(false);
+    if (keepSurfaces_) DrawKeptSurfaces(cull ? &view : nullptr), bound = nullptr;
     
     // Render instanced submissions with per-batch emissive
     gbufferInstancedShader_->bind();
@@ -3886,6 +4001,7 @@ void SceneRenderer::RenderGBufferPass() {
         TestFigures();
         bound = nullptr;
         drawSubmissions(true);
+        if (keepSurfaces_) DrawKeptSurfaces(cull ? &view : nullptr, true), bound = nullptr;
         giMarks_.Mark("gbuffer");
     }
 
@@ -3898,7 +4014,7 @@ void SceneRenderer::RenderGBufferPass() {
         skinnedMotion_.Begin();
         for (const auto& skinned : skinnedSubmissions_) {
             if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
-            skinnedMotion_.Add(skinned.vaoId, skinned.hasBones && !skinned.boneMatrices.empty() ? skinned.transform * skinned.boneMatrices[0] : skinned.transform);
+            skinnedMotion_.Add(skinned.vaoId, skinned.hasBones && !skinned.bones->empty() ? skinned.transform * (*skinned.bones)[0] : skinned.transform);
         }
         skinnedMotion_.Match();
         if (!lastBoneBuffer_) glGenBuffers(1, &lastBoneBuffer_);
@@ -3911,7 +4027,7 @@ void SceneRenderer::RenderGBufferPass() {
         size_t                   index = 0;
         for (const auto& skinned : skinnedSubmissions_) {
             if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
-            SkinnedPose pose{skinned.transform, static_cast<uint32_t>(bones.size()), skinned.hasBones ? static_cast<uint32_t>(skinned.boneMatrices.size()) : 0u};
+            SkinnedPose pose{skinned.transform, static_cast<uint32_t>(bones.size()), skinned.hasBones ? static_cast<uint32_t>(skinned.bones->size()) : 0u};
             const int   before = skinnedMotion_.Was(index);
             const bool  known  = before >= 0 && static_cast<size_t>(before) < lastPoses_.size() && lastPoses_[static_cast<size_t>(before)].count == pose.count;
             gbufferSkinnedShader_->setInt("uMoved", known ? 1 : 0);
@@ -3919,18 +4035,18 @@ void SceneRenderer::RenderGBufferPass() {
                 gbufferSkinnedShader_->setMat4("uWasModel", lastPoses_[static_cast<size_t>(before)].transform);
                 gbufferSkinnedShader_->setInt("uWasBones", static_cast<int>(lastPoses_[static_cast<size_t>(before)].first));
             }
-            if (pose.count > 0) bones.insert(bones.end(), skinned.boneMatrices.begin(), skinned.boneMatrices.end());
+            if (pose.count > 0) bones.insert(bones.end(), skinned.bones->begin(), skinned.bones->end());
             poses.push_back(pose);
             // (How far its first bone went: kept in the normal's alpha, which tells the passes that only
             // ask whether a surface is a body's.)
-            const Matrix4 placed = skinned.hasBones && !skinned.boneMatrices.empty() ? skinned.transform * skinned.boneMatrices[0] : skinned.transform;
+            const Matrix4 placed = skinned.hasBones && !skinned.bones->empty() ? skinned.transform * (*skinned.bones)[0] : skinned.transform;
             gbufferSkinnedShader_->setFloat("uSpeed", before < 0 ? 0.0f : glm::length(Vector3(placed[3]) - Vector3(skinnedMotion_.LastWorld(before)[3])));
             ++index;
             if (!SkinnedInView(skinned.transform)) continue;  // (after its place is kept: it may come into view next frame)
             gbufferSkinnedShader_->setMat4("uModel", skinned.transform);
             gbufferSkinnedShader_->setInt("uHasBones", skinned.hasBones ? 1 : 0);
-            if (skinned.hasBones && !skinned.boneMatrices.empty()) {
-                gbufferSkinnedShader_->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
+            if (skinned.hasBones && !skinned.bones->empty()) {
+                gbufferSkinnedShader_->setMat4Array("uBoneMatrices", skinned.bones->data(), static_cast<int>(std::min<size_t>(skinned.bones->size(), 128)));
             }
             DrawFigure(skinned.vaoId, skinned.indexCount, skinned.command);
         }
@@ -4064,6 +4180,8 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         with(coat > 0.0f && !unlit_, "SE_COAT");
         with(look && look->Baked && !unlit_, "SE_BAKED");
         with(unlit_, "SE_UNLIT");
+        with(lightingKept_, "SE_RESOLVE");
+        with(glassPass_ >= 5, "SE_GLASS_FACTS");
     }
     // A cluster list: the same program's SE_CLUSTERS variant (ShaderFor).
     if (submission.Cluster >= 0)
@@ -4118,10 +4236,10 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
             glActiveTexture(GL_TEXTURE22);
             glBindTexture(GL_TEXTURE_2D, detail);
         }
-        // A layered material's textures, all in one array (unit 14), and its rules.
+        // A layered material's textures, in two arrays, and its rules.
         const bool layered = layeredShader != nullptr;
         shader->setInt("uHasLayers", layered ? 1 : 0);
-        if (layered) submission.textureMaterial->Layers->Apply(*shader, 14, submission.textureMaterial->LayersDebug);
+        if (layered) submission.textureMaterial->Layers->Apply(*shader, submission.textureMaterial->LayersDebug);
         if (map != 0 || detail != 0 || layered) glActiveTexture(GL_TEXTURE0);
     }
 
@@ -4177,75 +4295,13 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     auto texMat = submission.textureMaterial;
     shader->setVec3("uTintCut", texMat ? glm::vec3(1.0f) - texMat->Tint : glm::vec3(0.0f));
     if (texMat) {
-        int hasAlbedo = 0, hasNormal = 0, hasSpecular = 0, hasAO = 0;
-        int hasMetallic = 0, hasRoughness = 0, hasEmissive = 0;
-        int hasMetallicRoughness = 0;
-
-        if (texMat->HasAlbedo()) {
-            texMat->Albedo->Bind(1);
-            hasAlbedo = 1;
-        }
-        if (texMat->HasNormal()) {
-            texMat->Normal->Bind(2);
-            hasNormal = 1;
-        }
-        if (texMat->HasSpecular()) {
-            texMat->Specular->Bind(3);
-            hasSpecular = 1;
-        }
-        if (texMat->HasAO()) {
-            texMat->AO->Bind(4);
-            hasAO = 1;
-        }
-        if (texMat->HasMetallic()) {
-            texMat->Metallic->Bind(5);
-            hasMetallic = 1;
-        }
-        if (texMat->HasRoughness()) {
-            texMat->Roughness->Bind(6);
-            hasRoughness = 1;
-        }
-        if (texMat->HasEmissive()) {
-            texMat->Emissive->Bind(7);
-            hasEmissive = 1;
-        }
-        // glTF's packed map: occlusion red, roughness green, metalness blue.
-        if (texMat->Packed) {
-            texMat->Packed->Bind(6);
-            hasMetallicRoughness = 1, hasRoughness = 0, hasMetallic = 0;
-            if (!hasAO) texMat->Packed->Bind(4), hasAO = 1;
-        }
-        shader->setInt("uMetallicRoughnessMap", 6);
-
-        // Texture sampler bindings
-        shader->setInt("uAlbedoMap", 1);
-        shader->setInt("uNormalMap", 2);
-        shader->setInt("uSpecularMap", 3);
-        shader->setInt("uAOMap", 4);
-        shader->setInt("uMetallicMap", 5);
-        shader->setInt("uRoughnessMap", 6);
-        shader->setInt("uEmissiveMap", 7);
-
-        // Texture presence flags
-        shader->setInt("uHasAlbedo", hasAlbedo);
-        shader->setInt("uHasNormal", hasNormal);
-        shader->setInt("uNormalFormat", hasNormal ? texMat->NormalFormat : 0);
-        shader->setInt("uHasSpecular", hasSpecular);
-        shader->setInt("uHasAO", hasAO);
-        shader->setInt("uHasMetallic", hasMetallic);
-        shader->setInt("uHasRoughness", hasRoughness);
-        shader->setInt("uHasEmissive", hasEmissive);
-        shader->setInt("uHasMetallicRoughness", hasMetallicRoughness);
+        BindSurfaceMaps(*shader, *texMat);
 
         // PBR material parameters from TextureMaterial
         shader->setVec4("uBaseColor", texMat->BaseColor);
-        shader->setFloat("uMetallicFactor", texMat->MetallicFactor);
-        shader->setFloat("uRoughnessFactor", texMat->RoughnessFactor);
         shader->setFloat("uReflectance", 0.5f);
-        shader->setFloat("uAOFactor", 1.0f);
         shader->setVec3("uEmissiveColor", texMat->EmissiveColor);
         shader->setFloat("uEmissiveFactor", preExposure_);
-        shader->setFloat("uNormalScale", 1.0f);
         shader->setFloat("uShininess", texMat->Shininess);
     } else {
         // Default values when no TextureMaterial
@@ -4455,6 +4511,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
     // HDR exposure control
     if (pass) shader->setFloat("uExposure", sceneData_.Exposure);
 
+    if (lightingKept_) DrawKeptLight(*shader);
     if (!submission.vertex_array) return;
     const bool      twoSided = cutoutShader && submission.textureMaterial && submission.textureMaterial->TwoSided;
     const GLboolean culled   = twoSided && glIsEnabled(GL_CULL_FACE);
@@ -4531,6 +4588,9 @@ void SceneRenderer::RenderScenePass() {
     const float                    kOccluderThreshold = 5.0f;
 
     glassQueue_.clear();
+    // The whole depth from the G-buffer, if it was drawn this frame (SetDepthFromGBuffer).
+    const bool        depthReused = CopyGBufferDepth();
+    const Submission* kept        = nullptr;
     Frustum frustumView;
     frustumView.ExtractPlanes(sceneData_.view_projection_matrix);
     for (const auto& submission : sceneData_.Submissions) {
@@ -4548,6 +4608,11 @@ void SceneRenderer::RenderScenePass() {
             continue;
         }
 
+        if (depthReused && KeepsSurface(submission)) {  // (lit once a pixel, LightKeptSurfaces)
+            if (!kept) kept = &submission;
+            continue;
+        }
+
         if (submission.BoundingRadius > kOccluderThreshold) {
             occluders.push_back(&submission);
         } else {
@@ -4557,9 +4622,9 @@ void SceneRenderer::RenderScenePass() {
 
     // What is cut out, into the depth alone first (the G-buffer's cut-out shader: the same place,
     // the same holes, the same hand-overs), then shaded where it is the nearest (DrawSubmission).
-    // Or the whole depth from the G-buffer, if it was drawn this frame (SetDepthFromGBuffer).
+    // Not needed where the G-buffer's depth was taken.
     cutoutPrepassDone_ = false;
-    depthReused_       = CopyGBufferDepth();
+    depthReused_       = depthReused;
     giMarks_.Mark("scene: depth");
     stats_.DepthReused = depthReused_ ? 1 : 0;
     std::shared_ptr<Shader> pre = cutoutPrepass_ && !unlit_ && !depthReused_ && gbufferShader_ ? gbufferShader_->Variant("SE_CUTOUT") : nullptr;
@@ -4599,6 +4664,7 @@ void SceneRenderer::RenderScenePass() {
     for (const auto* submission : occluders) { renderObject(*submission); }
 
     giMarks_.Mark("scene: large");
+    if (kept) LightKeptSurfaces(*kept), giMarks_.Mark("scene: kept");
 
     // PHASE 2: Test occludee bounding boxes against depth buffer filled by occluders
     // (With the eye inside its box a thing is taken as seen: the box's faces are turned away from there.)
@@ -4660,6 +4726,7 @@ void SceneRenderer::RenderScenePass() {
         shader->setInt("uDfgLut", 11);
         shader->setInt("uShadowCascades", 12);
         shader->setFloat("uReceiveShadows", instanced.receiveShadows ? 1.0f : 0.0f);
+        shader->setVec3("uInstanceEmission", instanced.EmissiveColor * instanced.EmissiveFactor * preExposure_);
         shader->setFloat(
             "uShadowsEnabled",
             sceneData_.ShadowsEnabled && sceneData_.directional_light.Active ? 1.0f : 0.0f);
@@ -4959,9 +5026,8 @@ void SceneRenderer::InitSkybox() {
     if (skyboxInitialized_) return;
     
     namespace fs = std::filesystem;
-    fs::path assetsPath = fs::current_path() / "assets";
-    fs::path vertPath = assetsPath / "shaders" / "environment" / "skybox.vert";
-    fs::path fragPath = assetsPath / "shaders" / "environment" / "skybox.frag";
+    fs::path vertPath = ResolveAsset("assets/shaders/environment/skybox.vert");
+    fs::path fragPath = ResolveAsset("assets/shaders/environment/skybox.frag");
     
     if (!fs::exists(vertPath) || !fs::exists(fragPath)) {
         SE_LOG_WARN("[Skybox] Shaders not found, skybox disabled");
@@ -5116,6 +5182,11 @@ void SceneRenderer::PrepareSunCache() {
             sunItems_.push_back({add(base, &m, sizeof m), batchSpheres_[k]});
         }
     }
+    if (clusters_ && clusters_->KeepsStill()) {
+        static thread_local std::vector<ClusterRenderer::StillCopy> still;
+        clusters_->StillCopies(still);
+        for (const ClusterRenderer::StillCopy& c : still) sunItems_.push_back({add(add(0xCBF29CE484222325ull, &c.mesh, sizeof c.mesh), &c.world, sizeof c.world), c.sphere});
+    }
     std::sort(sunItems_.begin(), sunItems_.end(), [](const SunCacheItem& a, const SunCacheItem& b) { return a.key < b.key; });
     // What is in one list and not the other (each key as often as it is in each).
     size_t a = 0, b = 0;
@@ -5129,6 +5200,33 @@ void SceneRenderer::PrepareSunCache() {
         else ++a, ++b;
     }
 }
+
+// The clusters of one of the sun's cascades, or of a part of it (`region`: that part's projection x view), drawn but for
+// the lists the submissions draw. The view they are in (CullShadowClusters).
+int SceneRenderer::DrawSunClusters(SunCasters which, int cascade, const Matrix4& lightSpace, const Matrix4& region) {
+    if (!clusters_) return -1;
+    const bool apart = clusters_->KeepsStill();
+    if (which == SunCasters::Still && !apart) return -1;
+    using Casters         = ClusterRenderer::Casters;
+    const Casters casters = which == SunCasters::Still ? Casters::Still : which == SunCasters::Moving && apart ? Casters::Moving : Casters::All;
+    // The sides and the far end alone. (Not withinReach's band: a point reads the finest cascade that covers it across the
+    // sun, wherever it is along it (sun_shadow.glsl), so one well past the slice still needs its caster here.)
+    glm::vec4 planes[6];
+    ClusterRenderer::ViewPlanes(region, planes);
+    planes[4] = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);  // (towards the sun: no end, as InLightView)
+    sunClusters_ = clusters_->ChooseForSun(cascade, planes, SunTexel(cascade), casters);
+    if (!sunClusters_) return -1;
+    // (What the cache keeps is read later too, from places nobody looks at now.)
+    const bool      told  = sunTilesTold_ && which != SunCasters::Still;
+    const SunReach* reach = which != SunCasters::Still ? sunReach_.get() : nullptr;
+    if (told) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, sunTiles_);
+    const int       view  = clusters_->CullView(planes, lightSpace, csm_->GetResolution(), reach, told ? cascade : -1);
+    clusters_->CullLists(planes, lightSpace, reach, told ? cascade : -1, view < 0);
+    DrawShadowClusters(view, lightSpace);
+    return view;
+}
+
+float SceneRenderer::SunTexel(int cascade) const { return 2.0f * csm_->GetCascade(cascade).Radius / static_cast<float>(csm_->GetResolution()); }
 
 bool SceneRenderer::CountSun() {
     static const bool on = [] {
@@ -5289,11 +5387,17 @@ bool SceneRenderer::RenderCSMPass() {
     csm_->BeginShadowPass();
     
     // Render each cascade
-    static const bool sunCacheAsked = [] {
+    static const char sunCacheAsked = [] {
         const char* v = std::getenv("SE_SUN_CACHE");
-        return !(v && v[0] == '0');
+        return v && v[0] ? v[0] : '1';
     }();
-    const bool sunCache = sunCacheAsked && cascadeCulling_ && csm_->GetCacheArray() != 0;
+    const bool sunCache = sunCacheAsked != '0' && cascadeCulling_ && csm_->GetCacheArray() != 0;
+    if (sunCacheAsked == '2')
+        for (SunCacheSlot& slot : sunCache_) slot.valid = false;
+    constexpr uint32_t kClusterTriangles = 100;  // (what a cluster holds, more or less)
+    // (A sun that moves changes all of every map: nothing is kept, and the far cascades take turns again.)
+    const bool sunStill = lightDir == sunDirWas_;
+    sunDirWas_          = lightDir;
     if (sunCache) PrepareSunCache();
     else
         for (SunCacheSlot& slot : sunCache_) slot.valid = false;
@@ -5313,26 +5417,19 @@ bool SceneRenderer::RenderCSMPass() {
         auto     count = [&](const Submission& s) {
             if (StaysPut(s) && s.vertex_array->GetIndexBuffer()) stays += static_cast<uint64_t>(s.vertex_array->GetIndexBuffer()->GetCount() / 3) * copies(s);
         };
-        // The submissions kept by `keep`: which 0 all of them, 1 those that stay put (StaysPut), 2 the rest.
-        auto drawSubmissions = [&](int which, const std::function<bool(const glm::vec3&, float)>& keep) {
+        // The submissions kept by `keep`: all of them, those that stay put (StaysPut), or the rest; and of the clusters, those in `region`.
+        const auto among = [](const Submission& s, SunCasters which) { return which == SunCasters::All || s.Cluster >= 0 || StaysPut(s) == (which == SunCasters::Still); };
+        auto drawSubmissions = [&](SunCasters which, const std::function<bool(const glm::vec3&, float)>& keep, const Matrix4& region) {
             if (!sceneData_.ShadowShader) return;
             Shader* bound     = nullptr;
             bool    anyCutout = false;
-            int     clusterView = -1;
-            if (which != 1 && cascadeCulling_) {
-                // The cascade's sides and its far end alone. (Not withinReach's band: a point reads the
-                // finest cascade that covers it across the sun, wherever it is along it
-                // (sun_shadow.glsl), so one well past the slice still needs its caster here.)
-                glm::vec4 planes[6];
-                ClusterRenderer::ViewPlanes(lightSpaceMatrix, planes);
-                planes[4] = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);  // (towards the sun: no end, as InLightView)
-                clusterView = CullShadowClusters(planes, lightSpaceMatrix, csm_->GetResolution(), cascade);
-                DrawShadowClusters(clusterView, lightSpaceMatrix);
-            }
+            sunClusters_ = true;
+            const int clusterView = cascadeCulling_ ? DrawSunClusters(which, cascade, lightSpaceMatrix, region) : -1;
+            if (which == SunCasters::Still && clusters_ && !clusters_->KeepsStill()) sunClusters_ = false;
             for (const auto& submission : sceneData_.Submissions) {
                 if (!submission.CastsShadows) continue;
                 if (!submission.vertex_array) continue;
-                if (which != 0 && StaysPut(submission) != (which == 1)) continue;
+                if (!among(submission, which) || (submission.Cluster >= 0 && !sunClusters_)) continue;
                 if (PassesSun(submission)) continue;  // (RenderGlassShadows)
                 // (Only what can shadow what this cascade holds: drawn into all four, every
                 // caster was drawn four times over.)
@@ -5359,7 +5456,7 @@ bool SceneRenderer::RenderCSMPass() {
             if (anyCutout) {
                 for (const auto& submission : sceneData_.Submissions) {
                     if (!submission.CastsShadows || !submission.vertex_array || !IsCutout(submission)) continue;
-                    if (which != 0 && StaysPut(submission) != (which == 1)) continue;
+                    if (!among(submission, which) || (submission.Cluster >= 0 && !sunClusters_)) continue;
                     if (PassesSun(submission)) continue;
                     if (submission.BoundsKnown && !keep(submission.Center, submission.BoundingRadius)) continue;
                     stats_.CascadeCasters += copies(submission);
@@ -5375,6 +5472,7 @@ bool SceneRenderer::RenderCSMPass() {
                     DrawGeometry(cut, submission, &batchCascade_);
                 }
             }
+            if (clusters_) clusters_->EndLists(), clusters_->EndSun();
         };
         auto cullBatches = [&](const std::function<bool(const glm::vec3&, float)>& keep) {
             if (!batches_.empty()) CullBatches(batchCascade_, [&](const glm::vec4& c) { return keep(glm::vec3(c), c.w); }, true);
@@ -5414,14 +5512,14 @@ bool SceneRenderer::RenderCSMPass() {
                 static int skinnedDrawLog = 0;
                 if (skinnedDrawLog++ < 20) {
                     printf("[CSM] Drawing skinned mesh: vao=%u, indices=%u, bones=%zu\n",
-                        skinned.vaoId, skinned.indexCount, skinned.boneMatrices.size());
+                        skinned.vaoId, skinned.indexCount, skinned.bones->size());
                 }
 
                 sceneData_.SkinnedShadowShader->setMat4("uModel", skinned.transform);
                 sceneData_.SkinnedShadowShader->setInt("uHasBones", skinned.hasBones ? 1 : 0);
 
-                if (skinned.hasBones && !skinned.boneMatrices.empty()) {
-                    sceneData_.SkinnedShadowShader->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
+                if (skinned.hasBones && !skinned.bones->empty()) {
+                    sceneData_.SkinnedShadowShader->setMat4Array("uBoneMatrices", skinned.bones->data(), static_cast<int>(std::min<size_t>(skinned.bones->size(), 128)));
                 }
 
                 // Draw using raw GL since SkinnedMesh doesn't use VertexArray wrapper
@@ -5437,13 +5535,22 @@ bool SceneRenderer::RenderCSMPass() {
             return v && v[0] ? static_cast<uint64_t>(std::atoll(v)) : uint64_t(1500000);
         }();
         SunCacheSlot& slot = sunCache_[cascade];
-        if (!sunCache || !slot.worth) {
+        // The clusters that stand still: up to so many (they count towards what is worth keeping).
+        uint32_t stillClusters = 0;
+        if (sunCache && clusters_ && clusters_->KeepsStill()) {
+            glm::vec4 planes[6];
+            ClusterRenderer::ViewPlanes(lightSpaceMatrix, planes);
+            planes[4]     = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+            stillClusters = clusters_->StillIn(planes, SunTexel(cascade));
+            stays += static_cast<uint64_t>(stillClusters) * kClusterTriangles;
+        }
+        if (!sunCache || !slot.worth || !sunStill || (stillClusters > 0 && !clusters_->RoomForStill(stillClusters))) {
             csm_->BeginCascade(cascade);
             // The batches' copies this cascade holds, each by its own sphere.
             cullBatches(casts);
-            drawSubmissions(0, casts);
+            drawSubmissions(SunCasters::All, casts, lightSpaceMatrix);
             drawMoving();
-            slot.valid = false, slot.triangles = stays, slot.worth = sunCache && stays >= keepFrom;
+            slot.valid = false, slot.triangles = stays, slot.worth = sunCache && sunStill && stays >= keepFrom;
             if (sunCache) ++sunCacheCounts_[4];
         } else {
             SunCacheSlot&   cache = slot;
@@ -5551,7 +5658,7 @@ bool SceneRenderer::RenderCSMPass() {
                     return InLightView(lightSpaceMatrix, centre, radius) && along + radius >= cache.lo && along - radius <= cache.hi;
                 };
                 cullBatches(keep);
-                drawSubmissions(1, keep);
+                drawSubmissions(SunCasters::Still, keep, lightSpaceMatrix);
                 cache.triangles = stays;
                 cache.worth     = stays * 3 >= keepFrom * 2;
                 ++sunCacheCounts_[2];
@@ -5586,7 +5693,8 @@ bool SceneRenderer::RenderCSMPass() {
                         return q.x + rx >= lo.x && q.x - rx <= hi.x && q.y + ry >= lo.y && q.y - ry <= hi.y && q.z <= 1.0f + rz && along + radius >= cache.lo && along - radius <= cache.hi;
                     };
                     cullBatches(keep);
-                    drawSubmissions(1, keep);
+                    const Matrix4 part = glm::scale(Matrix4(1.0f), glm::vec3(2.0f / (hi - lo), 1.0f)) * glm::translate(Matrix4(1.0f), glm::vec3(-0.5f * (lo + hi), 0.0f));
+                    drawSubmissions(SunCasters::Still, keep, part * lightSpaceMatrix);
                     ++sunCacheCounts_[3];
                 }
                 if (!drawRects.empty()) glDisable(GL_SCISSOR_TEST);
@@ -5599,7 +5707,7 @@ bool SceneRenderer::RenderCSMPass() {
             }
             // And what moves, over it: the cluster lists, the meshes with transforms of their own,
             // the instanced meshes, the characters.
-            drawSubmissions(2, casts);
+            drawSubmissions(SunCasters::Moving, casts, lightSpaceMatrix);
             drawMoving();
         }
         sunCacheTriangles_[cascade & 3] += slot.triangles;
@@ -5715,6 +5823,57 @@ bool SceneRenderer::InstancedStill(const InstancedSubmission& s) const {
 bool SceneRenderer::InstancedReaches(const InstancedSubmission& s, const Vector3& at, float range) const {
     const auto it = instancedTrack_.find(s.instancedMesh.get());
     return it == instancedTrack_.end() || !it->second.bounded || glm::length(it->second.centre - at) < range + it->second.radius;
+}
+
+namespace {
+// How wide a spot's map looks: its cone, a little over. A perspective cannot go much past 150 degrees
+// (what of a wider cone falls outside is not in the map: point_lights.glsl follows rays there).
+float SpotMapFov(float coneCos) {
+    return std::min(2.0f * std::acos(std::clamp(coneCos, -1.0f, 1.0f)) + 0.12f, glm::radians(150.0f));
+}
+
+// The level a character's mesh casts a lamp's shadow at: the coarsest that strays less than half a
+// texel of the map where it stands. Null: the picture's own. SE_LAMP_LOD=0: always that.
+const SkinnedMeshLevel* LampCaster(const SceneRenderer::SkinnedSubmission& s, const Vector3& lamp, float fov, int size) {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_LAMP_LOD");
+        return !v || v[0] != '0';
+    }();
+    if (!on || !s.mesh) return nullptr;
+    constexpr float kTexels = 0.5f, kBody = 1.0f, kNearest = 0.25f;  // of the map; m round its middle; m
+    const Vector3   middle  = Vector3(s.transform[3]) + Vector3(0.0f, kBody, 0.0f);
+    const float     away    = std::max(glm::length(middle - lamp) - kBody, kNearest);
+    const float     texel   = 2.0f * std::tan(0.5f * fov) * away / static_cast<float>(size);
+    return s.mesh->Caster(kTexels * texel / s.unit);
+}
+}  // namespace
+
+// Those within the lamp's reach and this view, 2 m round where each stands (one lying down is within
+// that of its root). The meshes of one character follow each other and share its bones, set once.
+void SceneRenderer::DrawLampFigures(const Matrix4& lightSpace, const Frustum& inView, const PointLightData& l, float fov, int size) {
+    constexpr float kReach = 2.0f;  // m
+    if (skinnedSubmissions_.empty() || !sceneData_.SkinnedShadowShader) return;
+    Shader&                  shader = *sceneData_.SkinnedShadowShader;
+    const SkinnedSubmission* posed  = nullptr;
+    for (const SkinnedSubmission& s : skinnedSubmissions_) {
+        if (glm::length(Vector3(s.transform[3]) - l.Position) > l.Range + kReach) continue;
+        if (!inView.IsSphereInside(Vector3(s.transform[3]), kReach)) continue;
+        if (!posed) {
+            shader.bind();
+            shader.setMat4("uLightSpaceMatrix", lightSpace);
+        }
+        if (!posed || s.bones != posed->bones || s.transform != posed->transform) {
+            shader.setMat4("uModel", s.transform);
+            shader.setInt("uHasBones", s.hasBones ? 1 : 0);
+            if (s.hasBones && !s.bones->empty()) shader.setMat4Array("uBoneMatrices", s.bones->data(), static_cast<int>(std::min<size_t>(s.bones->size(), 128)));
+            posed = &s;
+        }
+        const SkinnedMeshLevel* caster = LampCaster(s, l.Position, fov, size);
+        const uint32_t          count  = caster ? caster->count : s.indexCount;
+        glBindVertexArray(caster ? caster->vao : s.vaoId);
+        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(count), GL_UNSIGNED_INT, nullptr);
+    }
+    glBindVertexArray(0);
 }
 
 void SceneRenderer::RenderOmniShadowPass() {
@@ -5839,27 +5998,7 @@ void SceneRenderer::RenderOmniShadowPass() {
         }
         DrawInstancedShadows(lightSpace, inView, l, moves);
         if (!moves) return;
-        if (!skinnedSubmissions_.empty() && sceneData_.SkinnedShadowShader) {
-            bool bound = false;
-            for (const auto& skinned : skinnedSubmissions_) {
-                if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
-                if (glm::length(Vector3(skinned.transform[3]) - l.Position) > l.Range + 2.0f) continue;
-                if (!inView.IsSphereInside(Vector3(skinned.transform[3]), 2.0f)) continue;
-                if (!bound) {
-                    sceneData_.SkinnedShadowShader->bind();
-                    sceneData_.SkinnedShadowShader->setMat4("uLightSpaceMatrix", lightSpace);
-                    bound = true;
-                }
-                sceneData_.SkinnedShadowShader->setMat4("uModel", skinned.transform);
-                sceneData_.SkinnedShadowShader->setInt("uHasBones", skinned.hasBones ? 1 : 0);
-                if (skinned.hasBones && !skinned.boneMatrices.empty()) {
-                    sceneData_.SkinnedShadowShader->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
-                }
-                glBindVertexArray(skinned.vaoId);
-                glDrawElements(GL_TRIANGLES, skinned.indexCount, GL_UNSIGNED_INT, nullptr);
-            }
-            glBindVertexArray(0);
-        }
+        DrawLampFigures(lightSpace, inView, l, glm::radians(90.0f), kOmniShadowSize);
     };
     // Each thing twice: the sides that face the lamp pushed back by their slope (seen edge-on, a
     // wall's depth changes by centimetres across one texel: unpushed, the floor where it meets
@@ -5896,14 +6035,17 @@ void SceneRenderer::RenderOmniShadowPass() {
                 glClear(GL_DEPTH_BUFFER_BIT);
                 draw(projection * glm::lookAt(l.Position, l.Position + look[face], up[face]), l, false);
             }
+            giMarks_.Mark("lamps: cube still");
             moving[w] = movesNear(l);
         }
         glCopyImageSubData(omniShadowArray_, GL_TEXTURE_CUBE_MAP_ARRAY, 0, 0, 0, kept, omniShadowArray_, GL_TEXTURE_CUBE_MAP_ARRAY, 0, 0, 0, read, kOmniShadowSize, kOmniShadowSize, 6);
+        giMarks_.Mark("lamps: cube copied");
         if (moving[w]) {
             for (int face = 0; face < 6; ++face) {
                 glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, omniShadowArray_, 0, read + face);
                 draw(projection * glm::lookAt(l.Position, l.Position + look[face], up[face]), l, true);
             }
+            giMarks_.Mark("lamps: cube moving");
         }
         omniSlots_[s].ready = true;
         omniSlots_[s].stale = moving[w];  // what moved is in the cube: it is redone once more when that has gone
@@ -6032,29 +6174,7 @@ void SceneRenderer::RenderSpotShadowPass() {
         glEnable(GL_POLYGON_OFFSET_FILL);
         DrawInstancedShadows(lightSpace, inView, l, moves);
         if (!moves) return;
-        // Characters: only those the spot can reach (their bones are a lot of uniforms to set), 2 m
-        // round where each stands (one lying down is within that of its root).
-        if (!skinnedSubmissions_.empty() && sceneData_.SkinnedShadowShader) {
-            bool bound = false;
-            for (const auto& skinned : skinnedSubmissions_) {
-                if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
-                if (glm::length(Vector3(skinned.transform[3]) - l.Position) > l.Range + 2.0f) continue;
-                if (!inView.IsSphereInside(Vector3(skinned.transform[3]), 2.0f)) continue;
-                if (!bound) {
-                    sceneData_.SkinnedShadowShader->bind();
-                    sceneData_.SkinnedShadowShader->setMat4("uLightSpaceMatrix", lightSpace);
-                    bound = true;
-                }
-                sceneData_.SkinnedShadowShader->setMat4("uModel", skinned.transform);
-                sceneData_.SkinnedShadowShader->setInt("uHasBones", skinned.hasBones ? 1 : 0);
-                if (skinned.hasBones && !skinned.boneMatrices.empty()) {
-                    sceneData_.SkinnedShadowShader->setMat4Array("uBoneMatrices", skinned.boneMatrices.data(), static_cast<int>(std::min<size_t>(skinned.boneMatrices.size(), 128)));
-                }
-                glBindVertexArray(skinned.vaoId);
-                glDrawElements(GL_TRIANGLES, skinned.indexCount, GL_UNSIGNED_INT, nullptr);
-            }
-            glBindVertexArray(0);
-        }
+        DrawLampFigures(lightSpace, inView, l, SpotMapFov(l.ConeCos), kSpotShadowSize);
     };
 
     for (int w = 0; w < count; ++w) {
@@ -6063,9 +6183,7 @@ void SceneRenderer::RenderSpotShadowPass() {
         const PointLightData& l   = pointLights_[static_cast<size_t>(wanted[w])];
         const Vector3         dir = glm::normalize(l.Direction);
         const Vector3         up  = std::abs(dir.y) > 0.98f ? Vector3(0.0f, 0.0f, 1.0f) : Vector3(0.0f, 1.0f, 0.0f);
-        // As wide as the cone, a little over; a perspective cannot go much past 150 degrees (what
-        // of a wider cone falls outside is not in the map: point_lights.glsl follows rays there).
-        const float   fov        = std::min(2.0f * std::acos(std::clamp(l.ConeCos, -1.0f, 1.0f)) + 0.12f, glm::radians(150.0f));
+        const float   fov        = SpotMapFov(l.ConeCos);
         const Matrix4 lightSpace = glm::perspective(fov, 1.0f, 0.06f, std::max(l.Range, 0.5f)) * glm::lookAt(l.Position, l.Position + dir, up);
         spotShadowMatrix_[s]     = lightSpace;
         spotShadowOf_[wanted[w]] = s;
@@ -6075,6 +6193,7 @@ void SceneRenderer::RenderSpotShadowPass() {
             glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, spotShadowArray_, 0, kept);
             glClear(GL_DEPTH_BUFFER_BIT);
             draw(lightSpace, l, false);
+            giMarks_.Mark("lamps: spot still");
             spotSlots_[s].ready = true;
             spotSlots_[s].stale = true;
         }
@@ -6095,9 +6214,11 @@ void SceneRenderer::RenderSpotShadowPass() {
         }
         if (!moving && !spotSlots_[s].stale) continue;
         glCopyImageSubData(spotShadowArray_, GL_TEXTURE_2D_ARRAY, 0, 0, 0, kept, spotShadowArray_, GL_TEXTURE_2D_ARRAY, 0, 0, 0, s, kSpotShadowSize, kSpotShadowSize, 1);
+        giMarks_.Mark("lamps: spot copied");
         if (moving) {
             glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, spotShadowArray_, 0, s);
             draw(lightSpace, l, true);
+            giMarks_.Mark("lamps: spot moving");
         }
         spotSlots_[s].stale = moving;
     }
@@ -6197,9 +6318,10 @@ void SceneRenderer::InitHDRFramebuffer() {
     glBindFramebuffer(GL_FRAMEBUFFER, hdrFBO_);
     
     // Color attachment (HDR)
+    hdrWidth_ = static_cast<int>(screenWidth_), hdrHeight_ = static_cast<int>(screenHeight_);
     glGenTextures(1, &hdrColorTexture_);
     glBindTexture(GL_TEXTURE_2D, hdrColorTexture_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, screenWidth_, screenHeight_, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, kHdrFormat, screenWidth_, screenHeight_, 0, GL_RGBA, GL_FLOAT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

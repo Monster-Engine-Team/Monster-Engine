@@ -282,6 +282,7 @@ void NothingLightsItTwice(Bench& bench) {
         Check(there > 0.05f && in < 1e-3f, "%s gives %.3f to a surface without baked light, %.5f to one with it", what, there, in);
         Check(off.most < 0.02f, "%s: the baked light of 1 shows as 1, off by %.4f", what, off.most);
     };
+    r.SetScreenProbeGi(false);  // (on unless turned off)
     test("the sky", 2);
     r.SetSSAOEnabled(true);
     test("the sky, with occlusion on the screen", 4);

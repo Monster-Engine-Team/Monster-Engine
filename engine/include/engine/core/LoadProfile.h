@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include "engine/perf/FrameLog.h"
+
 namespace se {
 
 class LoadProfile {
@@ -35,12 +37,13 @@ class LoadProfile {
 
     class Scope {
        public:
-        explicit Scope(const char* stage) : stage_(stage), start_(std::chrono::steady_clock::now()) {}
+        explicit Scope(const char* stage) : logged_(stage), stage_(stage), start_(std::chrono::steady_clock::now()) {}
         ~Scope() { Add(stage_, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_).count()); }
         Scope(const Scope&)            = delete;
         Scope& operator=(const Scope&) = delete;
 
        private:
+        perf::FrameLog::Scope                 logged_;  // (a load during play is seen in its frame)
         const char*                           stage_;
         std::chrono::steady_clock::time_point start_;
     };

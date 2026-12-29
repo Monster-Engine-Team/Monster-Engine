@@ -22,7 +22,7 @@ uniform float uAmbientFloorCut;
 
 layout(location = 0) out vec4 color;
 
-in vec3 v_Color;
+flat in vec3 v_Color;  // (flat: it is compared with white, and an interpolated 1 is not always 1)
 in vec2 v_TexCoord;
 in vec3 v_ViewPos;
 in vec3 v_Normal;
@@ -33,10 +33,12 @@ in float f_SpecularStrenght;
 // PBR Texture Uniforms
 uniform sampler2D uAlbedoMap;
 uniform sampler2D uNormalMap;
+uniform int uNormalFormat;  // 1: the map holds x and y alone, z is worked out
 uniform sampler2D uMetallicMap;
 uniform sampler2D uRoughnessMap;
 uniform sampler2D uAOMap;
 uniform sampler2D uEmissiveMap;
+uniform vec3 uInstanceEmission;
 
 // Texture presence flags
 uniform int uHasAlbedo;
@@ -165,6 +167,7 @@ void main() {
         mat3 TBN = mat3(tangent, bitangent, normal);
         
         vec3 normalMapValue = texture(uNormalMap, v_TexCoord).rgb * 2.0 - 1.0;
+        if ((uNormalFormat & 1) != 0) normalMapValue.z = sqrt(max(1.0 - dot(normalMapValue.xy, normalMapValue.xy), 0.0));
         normalMapValue.xy *= uNormalScale > 0.0 ? uNormalScale : 1.0;
         normal = normalize(TBN * normalMapValue);
     }
@@ -204,6 +207,7 @@ void main() {
     if (uHasEmissive == 1) {
         material.emissive = vec4(pow(texture(uEmissiveMap, v_TexCoord).rgb, vec3(2.2)), 1.0);
     }
+    material.emissive.rgb += uInstanceEmission;
     
 #ifdef SE_UNLIT
     color = vec4(unlitSurface(material.baseColor.rgb, normal, material.emissive.rgb), material.baseColor.a);

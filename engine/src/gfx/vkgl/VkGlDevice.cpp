@@ -1,5 +1,7 @@
 // Vulkan device, window swapchain, frames in flight, per-frame ring memory, submission and present
 // for the GL-on-Vulkan backend.
+#include "engine/renderer/GpuMarks.h"
+#include "engine/perf/FrameLog.h"
 #include "engine/gfx/VkGl.h"
 
 #include <algorithm>
@@ -31,8 +33,13 @@ bool Active() { return false; }
 void BeginOverlap() {}
 void EndOverlap() {}
 void Present() {}
+void PresentTexture(GLFWwindow*, unsigned) {}
+void ForgetWindow(GLFWwindow*) {}
 void SetSwapInterval(int) {}
 void Shutdown() {}
+void PassesBegin(uint32_t) {}
+void PassEnd(const char*) {}
+void LogMemory(bool) {}
 }  // namespace se::vkgl
 #else
 
@@ -43,6 +50,7 @@ void  DestroyAll();               // VkGlEntry.cpp: GL objects still alive at sh
 namespace {
 
 constexpr VkDeviceSize kRingChunk = 32ull << 20;
+constexpr int          kRingIdle  = 2;   // turns of a frame without use before a chunk is given back
 
 bool Check(VkResult r, const char* what) {
     if (r == VK_SUCCESS) return true;
@@ -265,9 +273,12 @@ bool CreateDevice() {
     on.shaderClipDistance                      = has.shaderClipDistance;
     on.shaderImageGatherExtended               = has.shaderImageGatherExtended;
     on.textureCompressionBC                    = has.textureCompressionBC;
+    g->blockTextures                           = has.textureCompressionBC == VK_TRUE;
     on.depthBiasClamp                          = has.depthBiasClamp;
     on.shaderInt64                             = has.shaderInt64;
     on.shaderFloat64                           = has.shaderFloat64;
+    on.pipelineStatisticsQuery                 = has.pipelineStatisticsQuery;
+    g->passStatistics                          = has.pipelineStatisticsQuery;
     VkPhysicalDeviceVulkan11Features e11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     e11.shaderDrawParameters = f11.shaderDrawParameters;
     VkPhysicalDeviceVulkan12Features e12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -394,25 +405,23 @@ void DestroySwapchainParts() {
     g->swapImages.clear();
 }
 
-bool CreateSwapchain() {
-    vkDeviceWaitIdle(g->dev);
+// A window's surface with pictures to show. Null (and `extent` empty): the window is minimised.
+bool NewSwapchain(GLFWwindow* window, VkSurfaceKHR surface, int interval, VkSwapchainKHR old, VkSwapchainKHR& made,
+                  VkFormat& format, VkExtent2D& extent) {
+    made = VK_NULL_HANDLE;
     VkSurfaceCapabilitiesKHR caps;
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g->phys, g->surface, &caps);
-    VkExtent2D extent = caps.currentExtent;
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g->phys, surface, &caps);
+    extent = caps.currentExtent;
     if (extent.width == 0xFFFFFFFFu) {
         int w = 0, h = 0;
-        glfwGetFramebufferSize(g->window, &w, &h);
+        glfwGetFramebufferSize(window, &w, &h);
         extent = {static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
     }
-    g->swapDirty = false;
-    if (extent.width == 0 || extent.height == 0) {  // minimised
-        g->swapExtent = extent;
-        return true;
-    }
+    if (extent.width == 0 || extent.height == 0) return true;
     uint32_t n = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(g->phys, g->surface, &n, nullptr);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(g->phys, surface, &n, nullptr);
     std::vector<VkSurfaceFormatKHR> formats(n);
-    vkGetPhysicalDeviceSurfaceFormatsKHR(g->phys, g->surface, &n, formats.data());
+    vkGetPhysicalDeviceSurfaceFormatsKHR(g->phys, surface, &n, formats.data());
     VkSurfaceFormatKHR fmt = formats[0];
     for (const auto& f : formats)
         if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) &&
@@ -420,11 +429,11 @@ bool CreateSwapchain() {
             fmt = f;
             break;
         }
-    vkGetPhysicalDeviceSurfacePresentModesKHR(g->phys, g->surface, &n, nullptr);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(g->phys, surface, &n, nullptr);
     std::vector<VkPresentModeKHR> modes(n);
-    vkGetPhysicalDeviceSurfacePresentModesKHR(g->phys, g->surface, &n, modes.data());
+    vkGetPhysicalDeviceSurfacePresentModesKHR(g->phys, surface, &n, modes.data());
     VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
-    if (g->swapInterval == 0) {
+    if (interval == 0) {
         for (VkPresentModeKHR m : modes)
             if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) mode = m;
         if (mode == VK_PRESENT_MODE_FIFO_KHR)
@@ -434,7 +443,7 @@ bool CreateSwapchain() {
     uint32_t count = std::max(caps.minImageCount + 1, 3u);
     if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
-    ci.surface          = g->surface;
+    ci.surface          = surface;
     ci.minImageCount    = count;
     ci.imageFormat      = fmt.format;
     ci.imageColorSpace  = fmt.colorSpace;
@@ -445,20 +454,37 @@ bool CreateSwapchain() {
     ci.compositeAlpha   = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     ci.presentMode      = mode;
     ci.clipped          = VK_TRUE;
-    ci.oldSwapchain     = g->swapchain;
-    VkSwapchainKHR sc   = VK_NULL_HANDLE;
-    if (!Check(vkCreateSwapchainKHR(g->dev, &ci, nullptr, &sc), "vkCreateSwapchainKHR")) return false;
+    ci.oldSwapchain     = old;
+    format              = fmt.format;
+    return Check(vkCreateSwapchainKHR(g->dev, &ci, nullptr, &made), "vkCreateSwapchainKHR");
+}
+
+// Its pictures, and a semaphore for each.
+void SwapchainParts(VkSwapchainKHR sc, std::vector<VkImage>& images, std::vector<VkSemaphore>& done) {
+    uint32_t n = 0;
+    vkGetSwapchainImagesKHR(g->dev, sc, &n, nullptr);
+    images.resize(n);
+    vkGetSwapchainImagesKHR(g->dev, sc, &n, images.data());
+    done.resize(n);
+    VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (auto& s : done) vkCreateSemaphore(g->dev, &si, nullptr, &s);
+}
+
+bool CreateSwapchain() {
+    SE_FRAME_SCOPE("vk: make swapchain");
+    vkDeviceWaitIdle(g->dev);
+    VkSwapchainKHR sc     = VK_NULL_HANDLE;
+    VkFormat       format = g->swapFormat;
+    VkExtent2D     extent{};
+    g->swapDirty = false;
+    if (!NewSwapchain(g->window, g->surface, g->swapInterval, g->swapchain, sc, format, extent)) return false;
+    g->swapExtent = extent;
+    if (!sc) return true;  // minimised
     if (g->swapchain) vkDestroySwapchainKHR(g->dev, g->swapchain, nullptr);
     DestroySwapchainParts();
     g->swapchain  = sc;
-    g->swapFormat = fmt.format;
-    g->swapExtent = extent;
-    vkGetSwapchainImagesKHR(g->dev, sc, &n, nullptr);
-    g->swapImages.resize(n);
-    vkGetSwapchainImagesKHR(g->dev, sc, &n, g->swapImages.data());
-    g->swapDone.resize(n);
-    VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    for (auto& s : g->swapDone) vkCreateSemaphore(g->dev, &si, nullptr, &s);
+    g->swapFormat = format;
+    SwapchainParts(sc, g->swapImages, g->swapDone);
     return true;
 }
 
@@ -535,6 +561,7 @@ VkCommandBuffer Cmd() {
     g->boundGraphics        = nullptr;
     g->boundCompute         = nullptr;
     g->boundVertexInputHash = 0;
+    TallyResume();
     g->pendingBarrier       = true;  // order against whatever the queue ran before
     return g->cmd;
 }
@@ -552,6 +579,7 @@ void Barrier(bool dispatch) {
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers    = &mb;
+    ++g_tally.barriers;
     vkCmdPipelineBarrier2(Cmd(), &di);
     g->pendingBarrier = g->overlapWritten = false;
 }
@@ -563,6 +591,7 @@ void Submit(VkFence fence, VkSemaphore wait, VkSemaphore signal) {
     VkSemaphoreSubmitInfo     si{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     VkSubmitInfo2             sub{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     if (g->cmd) {
+        TallyPause();
         vkEndCommandBuffer(g->cmd);
         cbi.commandBuffer          = g->cmd;
         sub.commandBufferInfoCount = 1;
@@ -623,6 +652,9 @@ Slice RingAlloc(VkDeviceSize size, VkDeviceSize align) {
         VmaAllocationInfo info{};
         if (!Check(vmaCreateBuffer(g->vma, &bi, &ac, &c.buf, &c.alloc, &info), "ring chunk")) return {};
         c.ptr = static_cast<uint8_t*>(info.pMappedData);
+        VkMemoryPropertyFlags where = 0;
+        vmaGetMemoryTypeProperties(g->vma, info.memoryType, &where);
+        MemoryTaken(c.alloc, 0, where & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ? "upload ring" : "upload ring (in system memory)");
         f.ring.push_back(c);
         f.ringCur = f.ring.size() - 1;
     }
@@ -715,13 +747,139 @@ void Present() {
     static int lastW = -1, lastH = -1;
     const bool same = w == lastW && h == lastH && !g->swapDirty;
     lastW = w, lastH = h;
-    if (same && QueuePresent(w, h)) return;
+    if (same && QueuePresent(w, h)) {
+        ++se::gJoinFrame;
+        return;
+    }
     DrainQueue();
-    PresentFrame(w, h, false);
+    PresentFrame(w, h, false, perf::FrameLog::Get().Frame());
+    ++se::gJoinFrame;
 }
 
-void PresentFrame(int w, int h, bool queued) {
+namespace {
+void BlitToWindow(VkCommandBuffer c, const Texture& src, VkImage image, VkExtent2D extent) {
+    VkImageMemoryBarrier2 ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    ib.srcStageMask     = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    ib.dstStageMask     = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    ib.dstAccessMask    = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    ib.oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED;
+    ib.newLayout        = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    ib.image            = image;
+    ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1;
+    di.pImageMemoryBarriers    = &ib;
+    vkCmdPipelineBarrier2(c, &di);
+    // The backbuffer holds GL's rows (bottom first); the window wants the top first.
+    VkImageBlit bl{};
+    bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    bl.srcOffsets[0]  = {0, static_cast<int32_t>(src.height), 0};
+    bl.srcOffsets[1]  = {static_cast<int32_t>(src.width), 0, 1};
+    bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    bl.dstOffsets[0]  = {0, 0, 0};
+    bl.dstOffsets[1]  = {static_cast<int32_t>(extent.width), static_cast<int32_t>(extent.height), 1};
+    vkCmdBlitImage(c, src.image, VK_IMAGE_LAYOUT_GENERAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                   &bl, VK_FILTER_NEAREST);
+    ib.srcStageMask  = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    ib.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    ib.dstStageMask  = VK_PIPELINE_STAGE_2_NONE;
+    ib.dstAccessMask = 0;
+    ib.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    ib.newLayout     = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkCmdPipelineBarrier2(c, &di);
+    MarkWritten();
+}
+
+void DropWindow(Ctx::Other& o) {
+    for (VkSemaphore s : o.done) vkDestroySemaphore(g->dev, s, nullptr);
+    for (VkSemaphore s : o.acquired)
+        if (s) vkDestroySemaphore(g->dev, s, nullptr);
+    if (o.swapchain) vkDestroySwapchainKHR(g->dev, o.swapchain, nullptr);
+    if (o.surface) vkDestroySurfaceKHR(g->instance, o.surface, nullptr);
+}
+
+bool RemakeSwapchain(GLFWwindow* window, Ctx::Other& o) {
+    if (o.swapchain) vkDeviceWaitIdle(g->dev);
+    VkSwapchainKHR sc = VK_NULL_HANDLE;
+    VkFormat       format;
+    if (!NewSwapchain(window, o.surface, 0, o.swapchain, sc, format, o.extent) || !sc) return false;
+    if (o.swapchain) vkDestroySwapchainKHR(g->dev, o.swapchain, nullptr);
+    for (VkSemaphore s : o.done) vkDestroySemaphore(g->dev, s, nullptr);
+    o.swapchain = sc;
+    o.dirty     = false;
+    SwapchainParts(sc, o.images, o.done);
+    return true;
+}
+}  // namespace
+
+void PresentTexture(GLFWwindow* window, unsigned texture) {
+    if (!g) return;
+    DrainQueue();
+    EndScope();
+    auto [it, fresh] = g->others.try_emplace(window);
+    Ctx::Other& o    = it->second;
+    if (fresh) {
+        VkBool32 can = VK_FALSE;
+        if (Check(glfwCreateWindowSurface(g->instance, window, nullptr, &o.surface), "glfwCreateWindowSurface"))
+            vkGetPhysicalDeviceSurfaceSupportKHR(g->phys, g->queueFamily, o.surface, &can);
+        o.usable = can;
+        VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        for (auto& s : o.acquired) vkCreateSemaphore(g->dev, &si, nullptr, &s);
+    }
+    int w = 0, h = 0;
+    glfwGetFramebufferSize(window, &w, &h);
+    Texture* src = Tex(texture);
+    if (!o.usable || !src || w <= 0 || h <= 0) return;
+    if (static_cast<uint32_t>(w) != o.extent.width || static_cast<uint32_t>(h) != o.extent.height) o.dirty = true;
+    // (One semaphore a frame: this slot's last one was waited for before the frame began.)
+    VkSemaphore acquired = o.acquired[g->frameIndex];
+    uint32_t    idx      = 0;
+    VkResult    r        = VK_ERROR_OUT_OF_DATE_KHR;
+    for (int i = 0; i < 2 && r == VK_ERROR_OUT_OF_DATE_KHR; ++i) {
+        if ((o.dirty || i) && !RemakeSwapchain(window, o)) return;
+        r = vkAcquireNextImageKHR(g->dev, o.swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &idx);
+    }
+    if (r != VK_SUCCESS) o.dirty = true;
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return;
+    VkCommandBuffer c = Cmd();
+    Barrier();
+    BlitToWindow(c, *src, o.images[idx], o.extent);
+    Submit(VK_NULL_HANDLE, acquired, o.done[idx]);
+    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores    = &o.done[idx];
+    pi.swapchainCount     = 1;
+    pi.pSwapchains        = &o.swapchain;
+    pi.pImageIndices      = &idx;
+    if (vkQueuePresentKHR(g->queue, &pi) != VK_SUCCESS) o.dirty = true;
+}
+
+void ForgetWindow(GLFWwindow* window) {
+    if (!g) return;
+    auto it = g->others.find(window);
+    if (it == g->others.end()) return;
+    DrainQueue();
+    vkDeviceWaitIdle(g->dev);
+    DropWindow(it->second);
+    g->others.erase(it);
+}
+
+// Loading takes chunks by the dozen. Kept, they fill the card, and what is drawn may then lie in the system's memory.
+static void GiveBackRing(FrameRes& f) {
+    for (size_t i = 0; i < f.ring.size(); ++i) f.ring[i].idle = i <= f.ringCur ? 0 : f.ring[i].idle + 1;
+    while (!f.ring.empty() && f.ring.back().idle > kRingIdle) {
+        MemoryGiven(f.ring.back().alloc);
+        vmaDestroyBuffer(g->vma, f.ring.back().buf, f.ring.back().alloc);
+        f.ring.pop_back();
+    }
+}
+
+void PresentFrame(int w, int h, bool queued, uint32_t logged) {
     const auto presentStart = std::chrono::steady_clock::now();
+    static int  presented    = 0;
+    const auto  since        = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStart).count(); };
+    double      acquired = 0.0, submitted = 0.0, shown = 0.0;
+    ++presented;
     EndScope();
     if (g->swapDirty || static_cast<uint32_t>(w) != g->swapExtent.width || static_cast<uint32_t>(h) != g->swapExtent.height) {
         if (queued) g->swapDirty = true;  // (the next Present makes it)
@@ -731,48 +889,23 @@ void PresentFrame(int w, int h, bool queued) {
     uint32_t  idx    = 0;
     bool      have   = false;
     if (g->swapchain && g->swapExtent.width && g->swapExtent.height && !(queued && g->swapDirty)) {
+        SE_FRAME_SCOPE("vk: acquire image");
         VkResult r = vkAcquireNextImageKHR(g->dev, g->swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &idx);
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) have = true;
         if (r != VK_SUCCESS) g->swapDirty = true;
     }
+    acquired = since();
     VkCommandBuffer c = Cmd();
     if (have) {
         Barrier();
-        Texture&             src = *Tex(g->backColor);
-        VkImageMemoryBarrier2 ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        ib.srcStageMask     = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-        ib.dstStageMask     = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-        ib.dstAccessMask    = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        ib.oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED;
-        ib.newLayout        = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        ib.image            = g->swapImages[idx];
-        ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        di.imageMemoryBarrierCount = 1;
-        di.pImageMemoryBarriers    = &ib;
-        vkCmdPipelineBarrier2(c, &di);
-        // The backbuffer holds GL's rows (bottom first); the window wants the top first.
-        VkImageBlit bl{};
-        bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        bl.srcOffsets[0]  = {0, static_cast<int32_t>(src.height), 0};
-        bl.srcOffsets[1]  = {static_cast<int32_t>(src.width), 0, 1};
-        bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        bl.dstOffsets[0]  = {0, 0, 0};
-        bl.dstOffsets[1]  = {static_cast<int32_t>(g->swapExtent.width), static_cast<int32_t>(g->swapExtent.height), 1};
-        vkCmdBlitImage(c, src.image, VK_IMAGE_LAYOUT_GENERAL, g->swapImages[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                       &bl, VK_FILTER_NEAREST);
-        ib.srcStageMask  = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-        ib.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        ib.dstStageMask  = VK_PIPELINE_STAGE_2_NONE;
-        ib.dstAccessMask = 0;
-        ib.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        ib.newLayout     = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-        vkCmdPipelineBarrier2(c, &di);
-        MarkWritten();
+        BlitToWindow(c, *Tex(g->backColor), g->swapImages[idx], g->swapExtent);
     }
+    TallyFrameEnd();
     FrameTimestamp(true);
     Submit(f.fence, have ? f.acquired : VK_NULL_HANDLE, have ? g->swapDone[idx] : VK_NULL_HANDLE);
     f.submitted = true;
+    submitted = since();
+    f.logged    = logged;
     // Double buffering as GL has it: the picture just shown is GL_FRONT, the other one is drawn next.
     std::swap(g->backColor, g->frontColor);
     g->defaultFb.color[0].tex = g->backColor;
@@ -784,9 +917,11 @@ void PresentFrame(int w, int h, bool queued) {
         pi.swapchainCount     = 1;
         pi.pSwapchains        = &g->swapchain;
         pi.pImageIndices      = &idx;
+        SE_FRAME_SCOPE("vk: queue present");
         VkResult r            = vkQueuePresentKHR(g->queue, &pi);
         if (r != VK_SUCCESS) g->swapDirty = true;
     }
+    shown = since();
     // The next frame reuses the oldest slot: wait for its commands, then free what it held.
     g->frameIndex = (g->frameIndex + 1) % kFrames;
     if (g->tracing) {
@@ -794,23 +929,30 @@ void PresentFrame(int w, int h, bool queued) {
         Trace("end of frame %llu", static_cast<unsigned long long>(g->frameSerial));
     }
     ++g->frameSerial;
+    PrintMemory();
     g->tracing = g->traceFrame && g->frameSerial == g->traceFrame;
     if (g->tracing) Trace("frame %llu (backbuffer t%u, front t%u)", static_cast<unsigned long long>(g->frameSerial), g->backColor, g->frontColor);
     FrameRes& n = Frame();
     if (n.submitted) {
         const auto t0 = std::chrono::steady_clock::now();
         vkWaitForFences(g->dev, 1, &n.fence, VK_TRUE, UINT64_MAX);
-        g->statWaitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const auto t1 = std::chrono::steady_clock::now();
+        g->statWaitMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
         ++g->statWaitFrames;
+        if (se::JoinFile()) std::fprintf(se::JoinFile(), "W,%d,%.3f,%.3f,%.3f,%.3f\n", presented, acquired, submitted - acquired, shown - submitted, since() - shown);
+        n.join = presented + 1 - kFrames;
+        perf::FrameLog::Get().CpuOf(n.logged, "vk: wait for the GPU", perf::FrameLog::Nanoseconds(t0), perf::FrameLog::Nanoseconds(t1));
         vkResetFences(g->dev, 1, &n.fence);
         n.submitted = false;
         FrameTimeCollect(n);
     }
     FrameBegin();
+    TallyCollect(n);
     for (auto& fn : n.deletes) fn();
     n.deletes.clear();
     vkResetCommandPool(g->dev, n.pool, 0);
     n.cmdUsed = 0;
+    GiveBackRing(n);
     for (RingChunk& rc : n.ring) rc.used = 0;
     n.ringCur = 0;
     for (VkDescriptorPool p : n.descPools) vkResetDescriptorPool(g->dev, p, 0);
@@ -855,8 +997,11 @@ void Shutdown() {
         for (auto& [k, s] : g->samplers) vkDestroySampler(g->dev, s, nullptr);
         for (VkQueryPool p : g->queryPools)
             if (p) vkDestroyQueryPool(g->dev, p, nullptr);
+        if (g->passPool) vkDestroyQueryPool(g->dev, g->passPool, nullptr);
         if (g->zeroBuf) vmaDestroyBuffer(g->vma, g->zeroBuf, g->zeroAlloc);
         if (g->flushFence) vkDestroyFence(g->dev, g->flushFence, nullptr);
+        for (auto& [window, o] : g->others) DropWindow(o);
+        g->others.clear();
         DestroySwapchainParts();
         if (g->swapchain) vkDestroySwapchainKHR(g->dev, g->swapchain, nullptr);
         if (g->vma) vmaDestroyAllocator(g->vma);

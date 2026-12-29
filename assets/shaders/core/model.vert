@@ -1,4 +1,7 @@
 #version 430 core
+#ifdef SE_RESOLVE  // one triangle over the screen: model.frag reads the surfaces from the G-buffer
+void main() { gl_Position = vec4(vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0, 0.0, 1.0); }
+#else
 
 // Vertex layout for loaded models (Position, Normal, TexCoord, Tangent, Bitangent)
 layout(location = 0) in vec3 a_Position;
@@ -29,6 +32,9 @@ uniform mat4 uProj;
 uniform mat4 uLightSpaceMatrix;
 uniform int   uShading;      // 2: water, moved by its swells; 3: foliage (open_world.glsl), moved by the wind
 uniform float uShadingTime;  // s
+uniform int uHasShadingMap;
+uniform vec4 uShadingMapRect;
+layout(binding = 21) uniform sampler2D uOwShadingMap;
 
 #define OW_VERTEX
 #include "../include/ocean_waves.glsl"
@@ -128,6 +134,12 @@ void main() {
         rest          = clamp(worldPosition.xz, uWaveBounds.xy, uWaveBounds.zw);
         shoal         = owSwellShoal(rest);
         worldPosition = vec4(owSwellPoint(rest, uShadingTime, shoal, inTexCoord.x), 1.0);
+    } else if (uShading == 2 && uShadingParams[4].x > 0.5 && uHasShadingMap == 1) {
+        vec2 halfCell = 0.5 / (vec2(textureSize(uOwShadingMap, 0)) * uShadingMapRect.zw);
+        vec2 wet = clamp(rest, uShadingParams[5].xy + halfCell, uShadingParams[5].zw - halfCell);
+        vec2 uv = (wet - uShadingMapRect.xy) * uShadingMapRect.zw;
+        vec2 edge = min(uv, 1.0 - uv);
+        worldPosition.y += textureLod(uOwShadingMap, uv, 0.0).r * smoothstep(0.0, 0.04, min(edge.x, edge.y));
     }
     v_FragPos = worldPosition.xyz;
     
@@ -147,3 +159,4 @@ void main() {
     
     gl_Position = uProj * uView * worldPosition;
 }
+#endif

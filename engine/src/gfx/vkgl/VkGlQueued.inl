@@ -21,16 +21,73 @@ std::unordered_map<const void*, std::pair<const char*, uint64_t>> g_syncs;  // b
 double                g_syncMs = 0.0, g_frameWaitMs = 0.0;
 uint64_t              g_presentsAsked = 0;
 std::atomic<uint64_t> g_presentsDone{0};
+uint32_t              g_sentSite = 0;  // the last SendSite's
+
+// f(a) in its turn among the calls.
+template <auto f, class A>
+void RunQueued(A a) {
+    if (g_queue.On()) *static_cast<A*>(g_queue.Push([](void* p) { f(*static_cast<A*>(p)); }, sizeof(A))) = a;
+    else f(a);
+}
+
+template <auto F>
+constexpr bool kTakesImage = false;
+template <>
+constexpr bool kTakesImage<&X_glTexImage2D> = true;
+template <>
+constexpr bool kTakesImage<&X_glTexImage3D> = true;
+template <>
+constexpr bool kTakesImage<&X_glTexStorage2D> = true;
+template <>
+constexpr bool kTakesImage<&X_glTexStorage3D> = true;
+template <>
+constexpr bool kTakesImage<&X_glCompressedTexImage2D> = true;
+template <>
+constexpr bool kTakesImage<&X_glRenderbufferStorage> = true;
+template <auto F>
+constexpr bool kTakesBuffer = false;
+template <>
+constexpr bool kTakesBuffer<&X_glBufferData> = true;
+
+void SetSite(uint32_t site) { g_site = site; }
+
+// Before a call that may take video memory: who makes it. (Of glBufferData, which fills changing buffers every frame,
+// those that stay and those of a megabyte or more.)
+template <auto F, class... A>
+void SendSite(const A&... a) {
+    uint32_t site = 0;
+    if constexpr (kTakesImage<F>) {
+        site = perf::CallSites::Here();
+    } else if constexpr (kTakesBuffer<F>) {
+        const auto [target, size, data, usage] = std::tuple(a...);
+        if (usage == GL_STATIC_DRAW || size >= (1 << 20)) site = perf::CallSites::Here();
+    } else {
+        return;
+    }
+    if (site != g_sentSite) RunQueued<&SetSite>(g_sentSite = site);
+}
+
+// The wait, and inside it the call that asked.
+void LogAnswerWait(const char* call, std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to) {
+    using perf::FrameLog;
+    FrameLog& log = FrameLog::Get();
+    log.Cpu("vk: wait for an answer", FrameLog::Nanoseconds(from), FrameLog::Nanoseconds(to));
+    if (call) log.Cpu(call, FrameLog::Nanoseconds(from), FrameLog::Nanoseconds(to));
+}
 
 template <auto F>
 struct Synced;
 template <class R, class... A, R(APIENTRY* F)(A...)>
 struct Synced<F> {
     static R APIENTRY Call(A... a) {
+        SendSite<F>(a...);
         const auto t0 = std::chrono::steady_clock::now();
         g_queue.Drain();
-        g_syncMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        ++g_syncs[&Timed<F>::slot].second;
+        const auto t1 = std::chrono::steady_clock::now();
+        g_syncMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        auto& [name, times] = g_syncs[&Timed<F>::slot];
+        ++times;
+        if (t1 - t0 > std::chrono::microseconds(20)) LogAnswerWait(name, t0, t1);
         struct Same {  // (it may have changed the state, as a deleted texture's bindings)
             ~Same() { g_made = g->st, g_facts.clear(); }
         } same;
@@ -44,7 +101,10 @@ template <class... A, void(APIENTRY* F)(A...)>
 struct Queued<F> {
     using Args = std::tuple<A...>;
     static void          Run(void* p) { std::apply(g_profileCalls ? &Timed<F>::Call : F, *static_cast<Args*>(p)); }
-    static void APIENTRY Call(A... a) { new (g_queue.Push(&Run, sizeof(Args))) Args(a...); }
+    static void APIENTRY Call(A... a) {
+        SendSite<F>(a...);
+        new (g_queue.Push(&Run, sizeof(Args))) Args(a...);
+    }
 };
 
 // A call that sets state a glGet asks for: noted at once, carried out in its turn.
@@ -87,6 +147,7 @@ void RunTimed(A... a) {
 
 void R_BufferData(const void* d, GLenum t, GLsizeiptr n, GLenum u) { RunTimed<&X_glBufferData>(t, n, d, u); }
 void APIENTRY Q_glBufferData(GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
+    SendSite<&X_glBufferData>(target, size, data, usage);
     if (!PushWith<&R_BufferData>(data, static_cast<size_t>(std::max<GLsizeiptr>(size, 0)), target, size, usage))
         Synced<&X_glBufferData>::Call(target, size, data, usage);
 }
@@ -125,6 +186,16 @@ void APIENTRY Q_glTexImage3D(GLenum target, GLint level, GLint ifmt, GLsizei w, 
     g_facts.clear();
     if (data) Synced<&X_glTexImage3D>::Call(target, level, ifmt, w, h, d, border, format, type, data);
     else Queued<&X_glTexImage3D>::Call(target, level, ifmt, w, h, d, border, format, type, data);
+}
+
+void R_TexSubImage2D(const void* d, GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum k) {
+    RunTimed<&X_glTexSubImage2D>(t, l, x, y, w, h, f, k, d);
+}
+void APIENTRY Q_glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* data) {
+    if (!data || w <= 0 || h <= 0) return;
+    const size_t bytes = ClientImageBytes(g_made, format, type, w, static_cast<size_t>(h));
+    if (!PushWith<&R_TexSubImage2D>(data, bytes, target, level, x, y, w, h, format, type))
+        Synced<&X_glTexSubImage2D>::Call(target, level, x, y, w, h, format, type, data);
 }
 
 GLuint BoundOf(const State& s, GLenum target) {
@@ -268,6 +339,32 @@ void NotePacking(State& s, GLenum pname, GLint v) {
 }
 void NoteRect(GLint* r, GLint x, GLint y, GLsizei w, GLsizei h) { r[0] = x, r[1] = y, r[2] = w, r[3] = h; }
 
+// Names are given out on the calling thread (the worker never does), what they name made in its turn: a
+// name made or let go every frame (ImGui's vertex array) would wait for all that is queued each time.
+void APIENTRY MakeBuffer(GLuint name) { EnsureBuffer(name); }
+void APIENTRY MakeVertexArray(GLuint name) { g->vaos[name] = std::make_unique<VertexArray>(); }
+void APIENTRY Q_glGenBuffers(GLsizei n, GLuint* out) {
+    for (GLsizei i = 0; i < n; ++i) Queued<&MakeBuffer>::Call(out[i] = g->nextBuffer++);
+}
+void APIENTRY Q_glGenVertexArrays(GLsizei n, GLuint* out) {
+    for (GLsizei i = 0; i < n; ++i) Queued<&MakeVertexArray>::Call(out[i] = g->nextVao++);
+}
+void R_DeleteBuffers(const void* d, GLsizei n) { RunTimed<&X_glDeleteBuffers>(n, static_cast<const GLuint*>(d)); }
+void APIENTRY Q_glDeleteBuffers(GLsizei n, const GLuint* names) {
+    if (n <= 0 || !names) return;
+    if (!PushWith<&R_DeleteBuffers>(names, sizeof(GLuint) * static_cast<size_t>(n), n)) return Synced<&X_glDeleteBuffers>::Call(n, names);
+    for (GLsizei i = 0; i < n; ++i)
+        for (GLuint* bound : {&g_made.arrayBuffer, &g_made.genericUbo, &g_made.genericSsbo})
+            if (*bound == names[i]) *bound = 0;
+}
+void R_DeleteVertexArrays(const void* d, GLsizei n) { RunTimed<&X_glDeleteVertexArrays>(n, static_cast<const GLuint*>(d)); }
+void APIENTRY Q_glDeleteVertexArrays(GLsizei n, const GLuint* names) {
+    if (n <= 0 || !names) return;
+    if (!PushWith<&R_DeleteVertexArrays>(names, sizeof(GLuint) * static_cast<size_t>(n), n)) return Synced<&X_glDeleteVertexArrays>::Call(n, names);
+    for (GLsizei i = 0; i < n; ++i)
+        if (g_made.vao == names[i]) g_made.vao = 0;
+}
+
 struct QueuedEntry {
     const char* name;
     void*       call;
@@ -325,8 +422,10 @@ const QueuedEntry kQueued[] = {
     SE_UNIFORM(glUniform1iv, GLint, 1), SE_UNIFORM(glUniform2iv, GLint, 2), SE_UNIFORM(glUniform3iv, GLint, 3), SE_UNIFORM(glUniform4iv, GLint, 4),
     SE_UNIFORM(glUniform1fv, GLfloat, 1), SE_UNIFORM(glUniform2fv, GLfloat, 2), SE_UNIFORM(glUniform3fv, GLfloat, 3), SE_UNIFORM(glUniform4fv, GLfloat, 4),
     SE_OWN(glUniformMatrix3fv, QueuedMatrix<&X_glUniformMatrix3fv, 9>::Call), SE_OWN(glUniformMatrix4fv, QueuedMatrix<&X_glUniformMatrix4fv, 16>::Call),
+    SE_OWN(glGenBuffers, Q_glGenBuffers), SE_OWN(glDeleteBuffers, Q_glDeleteBuffers), SE_OWN(glGenVertexArrays, Q_glGenVertexArrays), SE_OWN(glDeleteVertexArrays, Q_glDeleteVertexArrays),
     SE_OWN(glBufferData, Q_glBufferData), SE_OWN(glBufferSubData, Q_glBufferSubData), SE_OWN(glDrawBuffers, Q_glDrawBuffers),
     SE_OWN(glClearBufferfv, Q_glClearBufferfv), SE_OWN(glTexImage2D, Q_glTexImage2D), SE_OWN(glTexImage3D, Q_glTexImage3D),
+    SE_OWN(glTexSubImage2D, Q_glTexSubImage2D),
     SE_OWN(glGetIntegerv, Q_glGetIntegerv), SE_OWN(glGetFloatv, Q_glGetFloatv), SE_OWN(glGetBooleanv, Q_glGetBooleanv), SE_OWN(glIsEnabled, Q_glIsEnabled),
     SE_OWN(glGetError, X_glGetError), SE_OWN(glPushDebugGroup, X_glPushDebugGroup), SE_OWN(glPopDebugGroup, X_glPopDebugGroup),
     SE_OWN(glGetUniformLocation, Q_glGetUniformLocation), SE_OWN(glLinkProgram, Q_glLinkProgram), SE_OWN(glDeleteProgram, Q_glDeleteProgram),

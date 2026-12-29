@@ -267,9 +267,11 @@ struct RingChunk {
     VmaAllocation alloc = nullptr;
     uint8_t*      ptr   = nullptr;
     VkDeviceSize  size = 0, used = 0;
+    int           idle = 0;  // turns of its frame it was not needed in
 };
 
 struct FrameRes {
+    int join = 0;
     VkCommandPool                      pool = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer>       cmds;
     size_t                             cmdUsed = 0;
@@ -283,6 +285,12 @@ struct FrameRes {
     std::vector<std::function<void()>> deletes;
     uint32_t                           querySlotsUsed[2] = {0, 0};  // timestamp, occlusion
     bool                               submitted = false;  // fence will signal
+    uint32_t                           logged    = 0;      // perf::FrameLog's number of this frame
+    struct PassQuery {
+        const char* pass;
+        uint32_t    slot;
+    };
+    std::vector<PassQuery>             passQueries;  // (VkGlTally.cpp)
     uint32_t                           gpuStart = ~0u, gpuEnd = ~0u;  // timestamp slots of the frame's first and last command
 };
 
@@ -310,6 +318,7 @@ struct Ctx {
     VkPhysicalDeviceProperties props{};
     float            maxAniso = 1.0f;
     bool             customBorder = false;
+    bool             blockTextures = false;  // the device reads BC1 to BC7 (textureCompressionBC)
     // window
     struct GLFWwindow* window = nullptr;
     VkSurfaceKHR     surface   = VK_NULL_HANDLE;
@@ -320,6 +329,17 @@ struct Ctx {
     std::vector<VkSemaphore> swapDone;  // per swapchain image
     int              swapInterval = 1;
     std::atomic<bool> swapDirty   = true;  // (the worker finds out, the window's thread acts)
+    // The windows beside the main one (PresentTexture), touched by the windows' thread only.
+    struct Other {
+        VkSurfaceKHR             surface   = VK_NULL_HANDLE;
+        VkSwapchainKHR           swapchain = VK_NULL_HANDLE;
+        VkExtent2D               extent{};
+        std::vector<VkImage>     images;
+        std::vector<VkSemaphore> done;                 // per picture
+        VkSemaphore              acquired[kFrames]{};  // per frame in flight
+        bool                     dirty = true, usable = false;
+    };
+    std::unordered_map<struct GLFWwindow*, Other> others;
     // frames
     FrameRes         frames[kFrames];
     uint32_t         frameIndex  = 0;
@@ -361,6 +381,8 @@ struct Ctx {
     VmaAllocation   zeroAlloc = nullptr;
     VkQueryPool     queryPools[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};  // timestamps, occlusion
     static constexpr uint32_t kQueriesPerFrame = 2048;
+    VkQueryPool     passPool       = VK_NULL_HANDLE;  // pipeline statistics, made when first asked for
+    bool            passStatistics = false;           // the device has them
     // last state sent to the command buffer (dynamic state is set again after each scope begin)
     bool            dynDirty = true;
     const Program*  boundGraphics = nullptr;
@@ -411,7 +433,7 @@ void            DeferDelete(std::function<void()> fn);
 void            LogOnce(const std::string& what);
 void            BackbufferResize(uint32_t w, uint32_t h);
 FrameRes&       Frame();
-void            PresentFrame(int w, int h, bool queued);  // the window's size; queued: on the worker
+void            PresentFrame(int w, int h, bool queued, uint32_t logged);  // the window's size; queued: on the worker; the frame log's number
 
 // --- VkGlEntry.cpp: the GL calls' own thread (VkGlQueue.h) --------------------------------------
 void StartQueue();
@@ -431,11 +453,16 @@ void        TexStorage(Texture& t, GLenum target, GLsizei levels, GLenum interna
 void        TexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h,
                         GLsizei d, GLenum format, GLenum type, const void* data);
 void        GenerateMips(Texture& t);
-// Compressed pictures (BC1 to BC5, BC7): the blocks as they are, `size` bytes, one level.
+// Compressed pictures (BC1 to BC5, BC7): the blocks as they are, `size` bytes, one level. Several
+// layers of an array: each one's blocks after the last one's.
+struct BlockRegion {
+    uint32_t level = 0, layer = 0, layers = 1;
+    int32_t  x = 0, y = 0;
+    uint32_t w = 0, h = 0;
+};
 void        CompressedTexImage(Texture& t, GLenum target, GLint level, GLenum internalFormat, GLsizei w, GLsizei h,
                                GLsizei size, const void* data);
-void        CompressedTexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h,
-                                  GLsizei size, const void* data);
+void        CompressedTexSubImage(Texture& t, GLenum target, const BlockRegion& at, GLsizei size, const void* data);
 void        DestroyTexture(GLuint name);
 VkImageView View(Texture& t, VkImageViewType type, uint32_t baseLevel, uint32_t levelCount, uint32_t baseLayer,
                  uint32_t layerCount, VkFormat format = VK_FORMAT_UNDEFINED, VkImageAspectFlags aspect = 0);
@@ -467,11 +494,33 @@ void        AddPresentTime(double ms);    // SE_VK_PROFILE
 void        PrintCallStats();             // "## vk call ..." when SE_VK_PROFILE=1
 void        PrintProgramStatistics();     // "## vk shader stats ..." when SE_VK_SHADER_STATS=1
 void        MeasureProgram(GLuint name, Program& p);  // (SE_VK_SHADER_STATS) before a program goes
+void        PrintMemory();                // "## vk memory: ..." at the frame SE_VK_MEMORY names
 void        PrintDrawSections();          // "## vk draw ..." when SE_VK_PROFILE=1             // "## vk frame: ..."  // "## vk shaders: ..." (programs, cache hits, glslang and driver time)
 void        DestroyProgram(Program& p);
 void        SetUniform(Program& p, GLint location, int components, int count, const float* f, const GLint* i,
                        bool matrix);
 GLint       UniformLocation(Program& p, const char* name);
+
+// --- VkGlTally.cpp: what each pass asked for, and who holds the memory ----------------------------
+struct PassTally {
+    uint32_t draws = 0, indirect = 0, dispatches = 0, targets = 0, copies = 0, barriers = 0;
+    uint64_t triangles = 0, uploaded = 0;  // triangles: of the draws whose count the CPU knows; uploaded: bytes
+    uint32_t width = 0, height = 0;        // the largest target drawn into
+};
+extern PassTally g_tally;
+void TallyDraw(GLenum mode, uint64_t vertices, uint64_t instances);
+void TallyTarget(uint32_t width, uint32_t height);
+void TallyBegin(uint32_t frame);  // PassesBegin and PassEnd, on the worker
+void TallyEnd(const char* pass);
+void TallyMemory(bool last);      // LogMemory, on the worker
+void TallyPause();       // before the command buffer ends
+void TallyResume();      // a new one has begun
+void TallyFrameEnd();    // before the frame's last timestamp
+void TallyCollect(FrameRes& f);  // after its fence
+// `site`: perf::CallSites' number of who asked; `what`: its name when nobody did.
+void MemoryTaken(VmaAllocation a, uint32_t site, const char* what);
+void MemoryGiven(VmaAllocation a);
+extern uint32_t g_site;  // who asked for what is made now
 
 // --- VkGlDraw.cpp -----------------------------------------------------------------------------
 void        EndScope();
@@ -506,6 +555,8 @@ void        TraceFlush();                  // pending "N draws" line
 
 // --- conversions (VkGlResources.cpp) ------------------------------------------------------------
 uint16_t FloatToHalf(float f);
+// Bytes of client memory a picture of `rows` rows (all its layers) is read from, by how `packed` has its rows lie.
+size_t   ClientImageBytes(const State& packed, GLenum format, GLenum type, GLsizei w, size_t rows);
 float    HalfToFloat(uint16_t h);
 VkCompareOp CompareOp(GLenum f);
 

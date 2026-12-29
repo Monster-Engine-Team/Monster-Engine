@@ -1,6 +1,7 @@
 #include "engine/ui/native/NativeUiRenderer.h"
 
 #include "engine/Log.h"
+#include "engine/core/Project.h"
 #include <glad/glad.h>
 #include <imgui.h>
 
@@ -555,7 +556,7 @@ void NativeUiRenderer::CreateResources() {
 
     font_atlas_ = new ImFontAtlas();
     const std::array<std::filesystem::path, 2> fontCandidates = {
-        std::filesystem::path(kUiFontPath), std::filesystem::path("..") / kUiFontPath};
+        ResolveAsset(kUiFontPath), std::filesystem::path("..") / kUiFontPath};
     for (const auto& candidate : fontCandidates) {
         const std::string fontPath = candidate.string();
         font_ = font_atlas_->AddFontFromFileTTF(fontPath.c_str(), font_base_size_, nullptr,

@@ -95,7 +95,7 @@ AutoClusters::AutoClusters() {
     // Two builders: the game's own threads keep the rest. SE_AUTO_CLUSTER_THREADS: other.
     size_t threads = 2;
     if (const char* e = std::getenv("SE_AUTO_CLUSTER_THREADS"); e && e[0]) threads = static_cast<size_t>(std::max(1, std::atoi(e)));
-    pool_ = std::make_unique<ThreadPool>(threads);
+    pool_ = std::make_unique<ThreadPool>(threads, "clusters");
 }
 
 AutoClusters::~AutoClusters() {

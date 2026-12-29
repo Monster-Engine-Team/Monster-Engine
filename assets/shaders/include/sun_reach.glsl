@@ -4,6 +4,9 @@
 // thing met, in metres from a plane above everything, each level above the first the furthest of
 // the four texels under it. What lies wholly deeper than that is dark whatever else there is: a
 // point of it reads no shadow map, a caster there is drawn into none.
+#ifdef SE_FEW_TEXTURES
+bool sunReachDark(vec4 ball) { return false; }
+#else
 layout(binding = 42) uniform sampler2D uSunReach;
 uniform int  uSunReachOn;
 uniform vec4 uSunReachAcross;  // xyz, w: a point's place across the picture, 0..1
@@ -26,5 +29,6 @@ bool sunReachDark(vec4 ball) {
         for (int x = a.x; x <= b.x; ++x) furthest = max(furthest, texelFetch(uSunReach, ivec2(x, y), level).r);
     return dot(uSunReachAlong.xyz, ball.xyz) + uSunReachAlong.w - ball.w > furthest + 0.05;
 }
+#endif
 
 #endif

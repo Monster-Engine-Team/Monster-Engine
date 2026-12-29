@@ -9,9 +9,9 @@
 #include <memory>
 
 #include "Engine.h"
-#include "EditorCamera.h"
-#include "EditorFramebuffer.h"
-#include "EditorGrid.h"
+#include "viewport/EditorCamera.h"
+#include "viewport/EditorFramebuffer.h"
+#include "viewport/EditorGrid.h"
 #include "ColliderDebugRenderer.h"
 #include "engine/ecs/Scene.h"
 

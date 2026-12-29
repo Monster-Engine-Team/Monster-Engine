@@ -3,12 +3,16 @@
 #include <memory>
 #include <vector>
 #include <glad/glad.h>
+#include <glm.hpp>
 
+#include "engine/renderer/LensFlare.h"
 #include "engine/renderer/PostProcessPass.h"
+#include "engine/renderer/TonemappingPass.h"
 #include "engine/Shader.h"
 
 namespace se {
 
+class BloomPass;
 class GpuMarks;
 
 class PostProcessPipeline {
@@ -56,12 +60,19 @@ public:
     bool IsInitialized() const { return initialized_; }
     size_t GetPassCount() const { return passes_.size(); }
 
+    void SetFlareSun(const LensFlare::Sun& sun) { flareSun_ = sun; }  // for SE_LENS_FLARE, each frame
+
 private:
+    // SE_LENS_FLARE: LensFlare's ghosts in place of the bloom's own, by the same settings (a picture for the iris: round).
+    void ExecuteBloomWithLens(BloomPass& bloom, GLuint picture, GLuint target, glm::ivec2 targetSize);
     void CreateFramebuffers();
     void DestroyFramebuffers();
     void InitFullscreenQuad();
 
     std::vector<std::unique_ptr<PostProcessPass>> passes_;
+    std::shared_ptr<LensFlare> lensFlare_;
+    TonemappingPass::Applied   flareExposure_;
+    LensFlare::Sun             flareSun_;
     
     GLuint pingPongFBOs_[2] = {0, 0};
     GLuint pingPongTextures_[2] = {0, 0};

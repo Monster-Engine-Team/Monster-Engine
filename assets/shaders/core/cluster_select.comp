@@ -36,6 +36,11 @@ uniform vec4  uPlanes[6];  // inside: dot(xyz, p) + w >= 0
 uniform vec3  uEye;
 uniform float uReach;      // > 0: what is further than this from the eye is left out
 uniform int   uShadow;     // 1: only copies that cast shadows
+uniform float uLeastDepth;   // the shadows: no nearer than this (a map of the sun's: where its texel is what an error may cover)
+uniform int   uStillOnly;    // 1: the copies the sun's cache keeps, all judged at uLeastDepth wherever the eye is; 2: the others; 0: all
+layout(std430, binding = 5) readonly buffer SeClusterStill { uint seStill[]; };  // a copy: 1 where the cache keeps it
+uniform float uCutoutError;  // how many times the others' error what is cut out may show
+layout(std430, binding = 4) readonly buffer SeClusterTints { vec4 seTints[]; };  // w: -1 where a material list is cut out
 
 // The least, over a sphere in view space, of depth x cos(angle off the view axis), the near plane
 // the nearest anything counts (ClusterMesh::EdgeDepth, the same steps). Precise: the same sphere
@@ -66,6 +71,15 @@ float seEdgeDepth(vec3 center, float radius) {
     return depth;
 }
 
+// The shadows' levels go by distance alone (ClusterMesh::EyeDistance). (seEdgeDepth goes to nothing beside the eye:
+// whatever stood there cast its shadow at its finest.)
+float seErrorDepth(vec3 center, float radius) {
+    if (uShadow == 0) return seEdgeDepth(center, radius);
+    if (uStillOnly == 1) return uLeastDepth;
+    precise float d = sqrt(center.x * center.x + center.y * center.y + center.z * center.z);
+    return max(max(d - radius, uNear), uLeastDepth);
+}
+
 bool seInView(vec3 c, float r) {
     if (uCull == 1)
         for (int i = 0; i < 6; ++i)
@@ -84,6 +98,7 @@ void main() {
         uint          ci   = uint(uCopyBase) + gl_WorkGroupID.x;
         SeClusterCopy copy = seClusterCopies[ci];
         if ((uShadow == 1 && (copy.mesh.z & 1u) == 0u) || !seInView(copy.sphere.xyz, copy.sphere.w)) return;
+        if (uStillOnly != 0 && (seStill[ci] == 1u) != (uStillOnly == 1)) return;
         bool  skinned = (copy.mesh.z >> 1u) != 0u;  // (its clusters are where its pose puts them: only the copy is culled)
         mat4  world = copy.world;
         mat4  mv    = uView * world;
@@ -93,18 +108,19 @@ void main() {
         for (uint k = gl_LocalInvocationID.x; k < copy.mesh.y; k += 64u) {
             uint      id = copy.mesh.x + k;
             SeCluster c  = seClusters[id];
+            precise float coarser = seTints[copy.mesh.w + (c.bits & 0xFFFFFu)].w < -0.5 ? uCutoutError : 1.0;
             precise vec3  gc = (mv * vec4(c.groupLodBounds.xyz, 1.0)).xyz;
-            precise float ge = pixel * c.errors.y;
-            if (!(seEdgeDepth(gc, c.groupLodBounds.w * maxS) <= ge)) continue;  // what its group became is fine enough
+            precise float ge = pixel * c.errors.y / coarser;
+            if (!(seErrorDepth(gc, c.groupLodBounds.w * maxS) <= ge)) continue;  // what its group became is fine enough
             precise vec3  oc = (mv * vec4(c.lodBounds.xyz, 1.0)).xyz;
-            precise float oe = pixel * c.errors.x;
-            if (!(seEdgeDepth(oc, c.lodBounds.w * maxS) > oe)) continue;        // its own error shows: finer ones are drawn
+            precise float oe = pixel * c.errors.x / coarser;
+            if (!(seErrorDepth(oc, c.lodBounds.w * maxS) > oe)) continue;        // its own error shows: finer ones are drawn
             if (!skinned && !seInView((world * vec4(c.bounds.xyz, 1.0)).xyz, c.bounds.w * maxS)) continue;
             uint slot = atomicAdd(seVisibleCount, 1u);
             if (slot >= uint(uCapacity)) continue;
             seVisible[slot] = uvec2(ci, id);
-            atomicAdd(seBucket[seGroup[copy.mesh.w + (c.packed & 0xFFFFFu)]].x, 1u);
-            atomicAdd(seVisibleTriangles, c.packed >> 24u);
+            atomicAdd(seBucket[seGroup[copy.mesh.w + (c.bits & 0xFFFFFu)]].x, 1u);
+            atomicAdd(seVisibleTriangles, c.bits >> 24u);
         }
         return;
     }
@@ -126,7 +142,7 @@ void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= min(seVisibleCount, uint(uCapacity))) return;
     uvec2 e  = seVisible[i];
-    uint  b  = seGroup[seClusterCopies[e.x].mesh.w + (seClusters[e.y].packed & 0xFFFFFu)];
+    uint  b  = seGroup[seClusterCopies[e.x].mesh.w + (seClusters[e.y].bits & 0xFFFFFu)];
     uint  at = seClusterDraws[b] + 2u * atomicAdd(seBucket[b].y, 1u);
     seClusterDraws[at]      = e.x;
     seClusterDraws[at + 1u] = e.y;

@@ -18,10 +18,6 @@ private:
     void RenderAttributeEditor(UIEditorContext& ctx, UIWidgetNode* node);
     void RenderStyleEditor(UIEditorContext& ctx, UIWidgetNode* node);
     void RenderAlignmentControls(UIEditorContext& ctx, UIWidgetNode* node);
-    
-    char idBuffer_[128] = "";
-    char textBuffer_[512] = "";
-    char classBuffer_[256] = "";
 };
 
 }  // namespace ued

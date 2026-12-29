@@ -23,7 +23,7 @@ Tracer::~Tracer() = default;
 std::vector<Traced> Tracer::Trace(std::span<const Place>, std::span<const Range>, const TraceAsk&) {
     Missing();
 }
-void Tracer::Recall(const KnownLight&) {
+void Tracer::Recall(const Scene&, const KnownLight&) {
     Missing();
 }
 std::vector<Share> Tracer::Shares(std::span<const Place>, std::span<const Range>, int, uint32_t, uint32_t) {

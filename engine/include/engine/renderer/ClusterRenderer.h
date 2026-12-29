@@ -39,6 +39,7 @@
 #include <glm.hpp>
 
 #include "engine/renderer/MotionTracker.h"
+#include "engine/renderer/ClusterCutBound.h"
 #include "engine/renderer/ClusterMesh.h"
 
 namespace se {
@@ -130,18 +131,52 @@ class ClusterRenderer {
     // A sphere around this frame's copies in list `b` (each pass leaves out a list none of whose
     // copies it can see).
     glm::vec4 ListSphere(int b) const;
+    // The clusters a list is given room for that has room for `had`: half as much again, so that it is not made anew for
+    // each mesh that comes, but not past what is drawn merged (kIndexRoom, kViewRoom) unless it needs that much.
+    static size_t ListRoom(size_t needed, size_t had, size_t limit);
     // Draws list `bucket` with `shader` (bound, its pass's uniforms set): the shadows' clusters or the camera's.
     void Draw(Shader& shader, int bucket, bool shadow);
     // What one shadow map can hold of the lists `merged` says yes to (one entry a list): culled on the
     // GPU cluster by cluster against `planes` (inside: dot(xyz, p) + w >= 0) and drawn by DrawView
     // with one command, where Draw takes one a list. CullView goes before the map's draws; -1 when
-    // it cannot (off, too many views this frame, a scene past kViewRoom clusters): Draw each list.
+    // it cannot (off, too many views this frame or for so large a scene: ViewsFor): Draw each list.
     void SetMerged(const std::vector<uint32_t>& merged);
     // viewProjection and size: the map's, for the triangles that touch none of its texels.
     // sun: for a map of the sun's, what stands surely out of it left out too. sunTiles: the cascade
     // whose read tiles sun_census.comp told (bound at 7), what shades none of them left out; -1: none told.
     int  CullView(const glm::vec4 planes[6], const glm::mat4& viewProjection, int size, const class SunReach* sun = nullptr, int sunTiles = -1);
     void DrawView(Shader& shader, int view);
+    // The shadows' clusters chosen anew for one of the sun's cascades: from here to EndSun, CullView and CullLists cull
+    // these. An error may cover a texel of the map (`texel`, metres) where that is more than the eye would see of it.
+    // Still: the copies that have stood where they are for kStillFrames, judged by the texel alone (the choice stays the
+    // same wherever the eye goes: SceneRenderer's sun cache keeps them). Moving: the others. False: there are none.
+    enum class Casters { All, Still, Moving };
+    static constexpr uint32_t kStillFrames = 30;
+    bool ChooseForSun(int cascade, const glm::vec4 planes[6], float texel, Casters which = Casters::All);
+    // Whether the copies that stand still can be drawn apart from the others (after SetMerged). SE_CLUSTER_SUN_CACHE=0: no.
+    bool KeepsStill() const;
+    // The most clusters Still would choose, and whether the lists hold them (if not, they do from the next frame on).
+    uint32_t StillIn(const glm::vec4 planes[6], float texel) const;
+    bool     RoomForStill(uint32_t clusters);
+    struct StillCopy {
+        uint64_t  mesh;  // with its materials
+        glm::mat4 world;
+        glm::vec4 sphere;
+    };
+    void StillCopies(std::vector<StillCopy>& out) const;  // those that cast shadows
+    void EndSun() { shadowFrom_ = 1; }
+    // What a report's frame and the next one drew into each cascade, added up (RequestReport).
+    struct SunStats {
+        float    Texel    = 0.0f;                   // metres; 0: not drawn that frame
+        uint32_t Chosen   = 0, ChosenTriangles = 0;  // in the cascade's sides
+        uint32_t Solid    = 0;                      // clusters drawn, of the merged lists
+        uint32_t Cutout   = 0, CutoutTriangles = 0;  // ... and of the others
+    };
+    bool TakeSunReport(SunStats (&out)[4]);
+    // The lists CullView's view does not hold (`all`: every list), culled as it culls: from here to EndLists the
+    // shadows' Draw draws only what is left of them. False: not culled (the whole lists are drawn).
+    bool CullLists(const glm::vec4 planes[6], const glm::mat4& viewProjection, const class SunReach* sun, int sunTiles, bool all);
+    void EndLists() { culledLists_ = false; }
     // A projection x view's six planes, as CullView takes them.
     static void ViewPlanes(const glm::mat4& viewProjection, glm::vec4 out[6]);
     // Hidden clusters left out, in two phases (cluster_occlude.comp; Nanite's way). Off with
@@ -197,10 +232,15 @@ class ClusterRenderer {
     enum ViewMode { kViewOff, kViewTriangles, kViewClusters, kViewGroups, kViewLevels, kViewModes };
     static int&        View();
     static const char* ViewName(int mode);
-    // Clusters a list may have room for and still be drawn by indices made on the GPU (1.5 KB each).
+    // Clusters drawn by indices made on the GPU (1.5 KB each). Lists with room for more index what fits, of what is one-sided.
     static constexpr size_t kIndexRoom = 49152;
     static constexpr int    kViews    = 48;     // shadow maps culled a frame
-    static constexpr size_t kViewRoom = 65536;  // clusters a shadow list may have room for and still be culled so
+    static constexpr size_t kViewRoom = 65536;  // clusters a shadow list may have room for and still be culled for all of them
+    // Past that, as many maps as these pairs hold (8 bytes each), the sun's four before any lamp's;
+    // fewer than those: none are culled so.
+    static constexpr size_t kViewPairs = size_t(8) << 20;
+    static constexpr int    kSunViews  = 4;
+    static int              ViewsFor(size_t room);  // maps culled a frame with a shadow list of `room` clusters
 
    private:
     struct GpuVertex {
@@ -226,6 +266,7 @@ class ClusterRenderer {
         uint64_t  triangles = 0;
         glm::vec4 sphere{0.0f};  // around all of it, in its own space
         bool      dead = false;  // Removed
+        ClusterCutBound most{};
     };
     // A mesh's material lists for one look: mesh, shading, texture, emissive, factor, receives shadows.
     using LookKey = std::tuple<int, const void*, const void*, float, float, float, float, bool>;
@@ -237,13 +278,26 @@ class ClusterRenderer {
     struct Sent {
         size_t bytes = 0, room = 0;
     };
+    void CountStill();
     void Upload();
     void UploadEnd(uint32_t& buffer, Sent& sent, const void* data, size_t bytes);
     void Compact();  // the meshes gone taken out of the buffers and the lists
     uint32_t LookLists(int mesh, const Look& look);  // its first list for `look`, made the first time
     void PlaceAt(int mesh, uint32_t firstBucket, const glm::mat4& world, bool castsShadows, uint32_t bones = 0, const glm::vec4* sphere = nullptr);
     void Grow(List& list, size_t capacity, size_t limit);
+    // What this frame's copies can have drawn at most: for the camera, and for the shadows.
+    struct Room {
+        size_t camera = 0, shadows = 0;
+    };
+    Room RoomNeeded(const glm::mat4& view, float cameraScale, float shadowScale, float nearPlane, const glm::vec4 planes[6]) const;
+    void BindViewCull(const glm::vec4 planes[6], const glm::mat4& viewProjection, const class SunReach* sun, int sunTiles);
     void Run(List& list, bool shadow, const glm::mat4& view, float lodScale, float nearPlane, const glm::vec4* planes, const glm::vec3& eye, float reach);
+    struct Chosen {  // what clusters are chosen by: the camera, an error's pixels at a metre, how far from the eye they may be (0: any)
+        glm::mat4 view{1.0f};
+        glm::vec3 eye{0.0f};
+        float     scale = 0.0f, nearPlane = 0.0f, reach = 0.0f;
+    };
+    void SelectClusters(List& list, bool shadow, const Chosen& from, const glm::vec4* planes, float leastDepth, Casters which = Casters::All);  // steps 0 and 1
 
     std::vector<GpuVertex>  vertices_;
     std::vector<GpuExtra>   extras_;  // one a vertex
@@ -289,8 +343,19 @@ class ClusterRenderer {
     uint32_t                vertexBuf_ = 0, extraBuf_ = 0, indexBuf_ = 0, clusterBuf_ = 0, copyBuf_ = 0, boneBuf_ = 0;
     // The camera's, the shadows'; then the camera's clusters the first phase, the second and the
     // scene pass draw (OccludeFirst).
-    enum { kFirst = 2, kSecond, kScene, kLists };
+    enum { kFirst = 2, kSecond, kScene, kCulled, kSun, kLists };  // (kCulled: CullLists'; kSun: ChooseForSun's)
     List                    lists_[kLists];
+    bool                    culledLists_ = false;  // the shadows' Draw draws CullLists' lists
+    int                     shadowFrom_ = 1;  // the list the shadow maps are culled from
+    Chosen                  chosen_;
+    void                    TellSun(uint32_t from, size_t at, uint32_t& first, uint32_t* second);
+    std::vector<uint32_t>   stillFlags_;  // a copy: 1 where the sun's cache keeps it
+    uint32_t                stillBuf_ = 0, movingCasters_ = 0;
+    size_t                  stillRoom_ = 0;  // clusters RoomForStill asked for
+    int                     sunCascade_ = -1;  // being drawn
+    int                     sunAsked_ = 0;  // frames still to be told
+    bool                    sunReady_ = false;
+    SunStats                sunStats_[4];
     int                     camera_ = 0;  // which of them the camera's passes draw now
     uint64_t                tested_ = 0, fullTriangles_ = 0, leafTotal_ = 0;
     uint32_t                skinnedCopies_ = 0;
@@ -310,6 +375,7 @@ class ClusterRenderer {
         size_t   room = 0, lists = 0;
         int      of = -1;  // the list, or the view, it was made for this frame
         bool     merged = false;  // its one-sided lists in one command (Merges)
+        bool     partial = false;  // some of its clusters may have no indices: their lists' own commands draw them
     };
     Indexed                        indexed_[2];  // the camera's, the shadow maps'
     std::vector<uint16_t>          corners_;
@@ -338,6 +404,8 @@ class ClusterRenderer {
     uint32_t              mergedBuf_ = 0, viewCommands_ = 0, viewDraws_ = 0;
     std::vector<uint32_t> merged_;
     size_t                viewRoom_ = 0;
+    int                   viewCount_ = 0;  // how many of viewRoom_ there is room for
+    int                   sunViews_ = 0;  // of the sun, among views_
     int                   views_    = -1;  // culled this frame; -1: none may be (no Select yet, or too large a scene)
     std::shared_ptr<ComputeShader> cullView_;
     std::shared_ptr<ComputeShader> select_;

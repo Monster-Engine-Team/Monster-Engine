@@ -6,6 +6,7 @@
 #include <numbers>
 #include <stdexcept>
 
+#include "engine/lightbake/Clean.h"
 #include "engine/lightbake/Scatter.h"
 #include "engine/lightbake/Tracer.h"
 
@@ -187,11 +188,19 @@ bool BakePictures(const Scene& scene, std::span<const glm::vec3> points, const P
                 if (m.met) places.push_back(m.place);
             }
         clock.Done("look");
-        const auto light = tracer.Trace(places, OneEach(places.size()), {.paths = s.paths, .seed = 3000, .batches = 1, .bounces = std::max(s.bounces, 1u)});
+        const auto light = tracer.Trace(places, OneEach(places.size()), {.paths = s.paths, .seed = 3000, .batches = s.clean ? 16u : 1u, .bounces = std::max(s.bounces, 1u)});
         clock.Done("trace");
+        std::vector<LitPixel> lit(met.size());
+        size_t                next = 0;
+        for (size_t i = 0; i < met.size(); ++i)
+            if (met[i].met) lit[i] = {met[i].place, light[next].arriving.light, light[next].error, glm::distance(met[i].place.at, points[i / pixels]), true}, ++next;
         std::vector<std::vector<vec3>> out(points.size(), std::vector<vec3>(pixels));
-        size_t                         next = 0;
-        for (size_t i = 0; i < met.size(); ++i) out[i / pixels][i % pixels] = met[i].glow + (met[i].met ? met[i].albedo * light[next++].arriving.light : vec3(0.0f));
+        for (size_t p = 0; p < points.size(); ++p) {
+            const std::span<const LitPixel> own(lit.data() + p * pixels, pixels);
+            const std::vector<vec3>         clean = s.clean ? CleanLight(own, s.width) : std::vector<vec3>{};
+            for (size_t i = 0; i < pixels; ++i) out[p][i] = met[p * pixels + i].glow + met[p * pixels + i].albedo * (s.clean ? clean[i] : own[i].light);
+        }
+        clock.Done("clean");
         pictures = std::move(out);
     });
 }

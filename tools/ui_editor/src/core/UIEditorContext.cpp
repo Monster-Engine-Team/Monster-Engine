@@ -7,7 +7,6 @@ namespace ued {
 UIEditorContext::UIEditorContext() {
     SE_LOG_INFO("Initializing UIEditorContext");
     
-    commandSystem_ = se::CreateScope<CommandSystem>();
     document_ = se::CreateScope<UIDocument>();
 }
 

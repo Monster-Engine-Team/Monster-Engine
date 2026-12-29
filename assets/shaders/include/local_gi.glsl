@@ -1,5 +1,6 @@
 #ifndef LOCAL_GI_GLSL
 #define LOCAL_GI_GLSL
+#include "fragment_place.glsl"
 // =============================================================================
 // Light that moves, bounced (LocalGiPass): two boxes of probes round the player,
 // a fine one inside a coarse one, each probe holding the bounced light arriving
@@ -9,6 +10,13 @@
 // Needs probeOct (scene_light.glsl). uGiOn is 0 unless the renderer sets it.
 // =============================================================================
 #include "traced_shadow.glsl"
+#ifdef SE_FEW_TEXTURES
+vec4 giFirst(vec3 n, out float mirror, out vec3 later, out bool found) {
+    mirror = 1.0, later = vec3(0.0), found = false;
+    return vec4(0.0, 0.0, 0.0, 1.0);
+}
+void localGi(vec3 worldPos, vec3 n, vec3 r, out vec3 facing, out vec3 mirrored) { facing = mirrored = vec3(0.0); }
+#else
 layout(binding = 32) uniform sampler2DArray uGiCoef;  // layers: red, green, blue; a probe at (x + z * nx, y + level * ny)
 layout(binding = 33) uniform sampler2D uGiReach;      // a tile a probe, laid out the same way: mean distance, mean of its square
 uniform int  uGiOn;
@@ -123,7 +131,7 @@ vec4 giFirst(vec3 n, out float mirror, out vec3 later, out bool found) {
     vec2  st    = gl_FragCoord.xy * uGiFirstTexel * vec2(size) - 0.5;
     ivec2 base  = ivec2(floor(st));
     vec2  f     = st - vec2(base);
-    float here  = 1.0 / gl_FragCoord.w;
+    float here  = SE_AHEAD;
     vec4  sum   = vec4(0.0), nearest = vec4(0.0, 0.0, 0.0, 1.0);
     float total = 0.0, least = 1e9, msum = 0.0, mnear = 1.0;
     vec3  lsum  = vec3(0.0);
@@ -177,5 +185,6 @@ void localGi(vec3 worldPos, vec3 n, vec3 r, out vec3 facing, out vec3 mirrored) 
         mirrored = mix(vec3(giFacing(cr, r), giFacing(cg, r), giFacing(cb, r)) * coarse, mirrored, fine);
     }
 }
+#endif
 
 #endif

@@ -46,10 +46,7 @@ void PreviewWindowPanel::Render(UIEditorContext& ctx) {
     }
     
     // Update content
-    previewRenderer_->UpdateFromWidgetTree(
-        ctx.GetWidgetTree(), 
-        ctx.GetDocument().GetStyleContent()
-    );
+    previewRenderer_->Update(ctx.GetDocument().PreviewRml(), ctx.GetDocument().GetFilePath());
     
     // Render to texture
     previewRenderer_->Render();

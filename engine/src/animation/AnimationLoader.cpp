@@ -147,4 +147,32 @@ std::vector<std::unique_ptr<AnimationClip>> AnimationLoader::LoadFromModel(const
     return LoadAll(modelPath);
 }
 
+static void AddNodes(const aiNode* node, int parent, std::vector<BoneInfo>& out) {
+    const auto& m = node->mTransformation;
+    BoneInfo    bone;
+    bone.Name           = CleanBoneName(node->mName.C_Str());
+    bone.Id             = static_cast<int>(out.size());
+    bone.ParentIndex    = parent;
+    bone.LocalTransform = glm::mat4(m.a1, m.b1, m.c1, m.d1, m.a2, m.b2, m.c2, m.d2, m.a3, m.b3,
+                                    m.c3, m.d3, m.a4, m.b4, m.c4, m.d4);
+    out.push_back(bone);
+    for (unsigned int i = 0; i < node->mNumChildren; ++i)
+        AddNodes(node->mChildren[i], bone.Id, out);
+}
+
+bool AnimationLoader::LoadNodes(const std::string& path, AnimatedNodes& out) {
+    Assimp::Importer importer;
+    importer.SetPropertyBool(AI_CONFIG_IMPORT_FBX_PRESERVE_PIVOTS, false);
+    const aiScene* scene = importer.ReadFile(path, 0);
+    if (!scene || !scene->mRootNode) {
+        SE_LOG_ERROR("AnimationLoader: Failed to load '{}': {}", path, importer.GetErrorString());
+        return false;
+    }
+    out.hasMesh = scene->mNumMeshes > 0;
+    for (unsigned int i = 0; i < scene->mNumAnimations; ++i)
+        out.clips.push_back(ProcessAnimation(scene->mAnimations[i]));
+    AddNodes(scene->mRootNode, -1, out.nodes);
+    return true;
+}
+
 }  // namespace se

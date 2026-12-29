@@ -212,7 +212,7 @@ void MaterialInstance::BindUniforms(Shader* shader) const {
     
     shader->setInt("uHasAlbedo", hasAlbedo);
     shader->setInt("uHasNormal", hasNormal);
-    shader->setInt("uNormalFormat", 0);
+    shader->setInt("uNormalFormat", hasNormal && textures_[static_cast<size_t>(TextureSlot::Normal)]->HoldsXYOnly() ? 1 : 0);
     shader->setInt("uHasMetallic", hasMetallic);
     shader->setInt("uHasRoughness", hasRoughness);
     shader->setInt("uHasAO", hasAO);

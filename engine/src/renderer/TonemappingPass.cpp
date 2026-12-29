@@ -1,10 +1,11 @@
 #include "engine/renderer/TonemappingPass.h"
-#include "engine/Log.h"
 
 #include <imgui.h>
 
-#include <chrono>
 #include <cmath>
+
+#include "engine/Log.h"
+#include "engine/core/Time.h"
 
 namespace se {
 
@@ -91,9 +92,14 @@ void TonemappingPass::Init(uint32_t width, uint32_t height) {
 // Measures the picture and eases the adapted luminance towards it (the viewport is put back).
 void TonemappingPass::Adapt(GLuint inputTexture) {
     if (!luminanceShader_ || !adaptShader_ || luminanceFBO_ == 0) return;
-    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    const float  dt  = lastTime_ < 0.0 ? 1.0f / 60.0f : static_cast<float>(std::fmin(std::fmax(now - lastTime_, 0.0), 0.25));
-    lastTime_        = now;
+    // By the game's frames, not the clock: a test with frames of a fixed length then gives the same
+    // picture.
+    const uint64_t frame = Time::FrameCount();
+    const float    dt =
+        lastFrame_ == 0
+               ? 1.0f / 60.0f
+               : std::fmin(static_cast<float>(frame - lastFrame_) * Time::UnscaledDeltaTime(), 0.25f);
+    lastFrame_ = frame;
     GLint viewport[4];
     glGetIntegerv(GL_VIEWPORT, viewport);
     glDisable(GL_DEPTH_TEST);
@@ -174,7 +180,18 @@ void TonemappingPass::Resize(uint32_t width, uint32_t height) {
 
 void TonemappingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     const bool adapts = autoExposure_ && fixedExposure_ <= 0.0f;
+    // (By regions, the older way of local exposure is left at no change.)
+    const glm::vec2 amounts   = autoExposure_ ? localContrast_ : glm::vec2(1.0f);
+    const bool      byRegions = LocalExposure::Wanted() && amounts != glm::vec2(1.0f);
+    const glm::vec2 kept      = localContrast_;
+    if (byRegions) localContrast_ = glm::vec2(1.0f);
     if (adapts) Adapt(inputTexture);
+    if (byRegions) {
+        GLint view[4];
+        glGetIntegerv(GL_VIEWPORT, view);
+        regions_.Execute(inputTexture, width_, height_);
+        glViewport(view[0], view[1], view[2], view[3]);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, outputFBO);
     // NOTE: Viewport is NOT set here - caller is responsible for setting correct viewport
     // This allows external framebuffers with different sizes to work correctly
@@ -187,12 +204,21 @@ void TonemappingPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     tonemapShader_->setFloat("uGamma", gamma_);
     tonemapShader_->setInt("uOutputCurve", outputSrgb_ ? 1 : 0);
     tonemapShader_->setInt("uTonemapOperator", static_cast<int>(tonemapOp_));
+    if (tonemapOp_ == TonemapOperator::ToeShoulder) {
+        const ToeShoulderCurve::Solved curve = filmShape_.Solve();
+        tonemapShader_->setVec4("uCurveToe", curve.toe);
+        tonemapShader_->setVec4("uCurveShoulder", curve.shoulder);
+        tonemapShader_->setVec4("uCurveEnds", curve.ends);
+    }
     tonemapShader_->setInt("uAdaptedLuminance", 1);
     tonemapShader_->setFloat("uAutoExposure", adapts ? 1.0f : 0.0f);
     tonemapShader_->setFloat("uKey", key_);
     tonemapShader_->setFloat("uMinExposure", minExposure_);
     tonemapShader_->setFloat("uMaxExposure", maxExposure_);
-    tonemapShader_->setVec2("uLocalContrast", autoExposure_ ? localContrast_ : glm::vec2(1.0f));
+    tonemapShader_->setVec2("uLocalContrast", byRegions ? glm::vec2(1.0f) : amounts);
+    localContrast_ = kept;
+    tonemapShader_->setVec2("uRegionAmounts", amounts);
+    regions_.Bind(*tonemapShader_, 4, byRegions);
     tonemapShader_->setInt("uLogLuminance", 2);
     tonemapShader_->setInt("uLumGrid", 3);
     tonemapShader_->setInt("uGridCells", kGridCells);
@@ -220,10 +246,18 @@ void TonemappingPass::RenderUI() {
     ImGui::SliderFloat2("Local exposure (highlights, shadows)##tonemap", &localContrast_.x, 0.2f, 1.0f);
     ImGui::Checkbox("sRGB output", &outputSrgb_);
 
-    const char* operators[] = { "ACES", "Reinhard", "Uncharted2", "Neutral", "AgX", "Uchimura (GT)", "PBR Neutral" };
+    const char* operators[] = { "ACES", "Reinhard", "Uncharted2", "Neutral", "AgX", "Uchimura (GT)", "PBR Neutral",
+                                "Film", "ACES (Hill)", "Toe and shoulder", "Gran Turismo 7", "Retina" };
     int currentOp = static_cast<int>(tonemapOp_);
     if (ImGui::Combo("Operator", &currentOp, operators, IM_ARRAYSIZE(operators))) {
         tonemapOp_ = static_cast<TonemapOperator>(currentOp);
+    }
+    if (tonemapOp_ == TonemapOperator::ToeShoulder) {
+        ImGui::SliderFloat("Toe strength##tonemap", &filmShape_.toeStrength, 0.0f, 0.98f);
+        ImGui::SliderFloat("Toe length##tonemap", &filmShape_.toeLength, 0.02f, 1.0f);
+        ImGui::SliderFloat("Shoulder strength (stops)##tonemap", &filmShape_.shoulderStrength, 0.0f, 8.0f);
+        ImGui::SliderFloat("Shoulder length##tonemap", &filmShape_.shoulderLength, 0.02f, 0.98f);
+        ImGui::SliderFloat("Shoulder angle##tonemap", &filmShape_.shoulderAngle, 0.01f, 1.0f);
     }
 }
 

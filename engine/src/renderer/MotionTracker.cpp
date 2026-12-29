@@ -39,6 +39,7 @@ void MotionTracker::Match() {
     auto take = [&](size_t i, size_t j, bool moved) {
         was_[i] = static_cast<int>(j), taken_[j] = 1, moved_[i] = moved ? 1 : 0;
         if (moved) ++movedCount_;
+        else now_[i].Stood = last_[j].Stood + 1;
     };
     // Most stand still and come in the same order: told without a table.
     std::vector<uint32_t> left;

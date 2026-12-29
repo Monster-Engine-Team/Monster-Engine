@@ -10,10 +10,19 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_VK_VALIDATION` | off | `1`: Vulkan validation layers |
 | `SE_VK_PROFILE` | off | `1`: GPU time per draw section |
 | `SE_VK_TRACE` | off | `<frame>`: print that frame's commands. `read`: frame after the first screen read-back |
+| `SE_VK_MEMORY` | off | `<frame>`: print what holds the card's memory at that frame, the most first |
 | `SE_VK_SKIP` | none | `<program id>`: skip draws with that shader |
 | `SE_VK_NO_D24` | off | `1`: draw as on a GPU without 24-bit depth (AMD) |
 | `SE_VK_OVERLAP` | on | `0`: compute passes that may run at the same time (`vkgl::Overlap`) wait for each other |
 | `SE_TEXTURE_ASYNC` | on | `0`: decode textures in place |
+
+## Timing
+
+| Variable | Default | Values |
+|----------|---------|--------|
+| `SE_FRAME_LOG` | off | `<file>`: each frame's times on every thread and the GPU's passes, read by `tools/frame_log.py` ([Frame log](FrameLog.md)) |
+| `SE_FRAME_DETAIL` | off | `1`: with `SE_FRAME_LOG`, every small part, its allocations and what the GPU ran in each pass (slower) |
+| `SE_MEMORY_LOG` | off | `1`: with `SE_FRAME_LOG`, which function holds the RAM at the end (much slower to load) |
 
 ## Level of detail and clusters
 
@@ -29,6 +38,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_AUTO_CLUSTER_THREADS` | 2 | builder threads |
 | `SE_AUTO_CLUSTER_LOG` | off | `1`: print each mesh built or refused |
 | `SE_SKINNED_CLUSTERS` | off | `1`: skinned meshes too (experimental) |
+| `SE_KEEP_SURFACES` | on | `0`: each triangle of a batch lit by itself, not each pixel once (`KeptSurfaces.cpp`) |
 | `SE_CLUSTER_VIEW` | off | `triangles`, `clusters`, `groups`, `levels` |
 | `SE_CLUSTER_CAPACITY` | per mesh | test: shorter cluster list |
 | `SE_CLUSTER_SHADOW_PIXELS` | same as view | test: other error for shadows |
@@ -103,5 +113,9 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | Variable | Default | Values |
 |----------|---------|--------|
 | `SE_CACHE` | on | `0`/`off`: no disk cache. `refresh`: rebuild all |
-| `SE_CACHE_DIR` | `cache/derived` | folder |
+| `SE_CACHE_DIR` | `cache/derived`, or `saved/cache` in a [project](core/Project.md) | folder |
+| `SE_USER_DIR` | `%APPDATA%\MonsterEngine` | folder of the hub's project list |
+| `SE_UPDATE_URL` | the last release on GitHub | address the hub asks for [updates](Editor.md#updates), for tests: `https`, or `http://127.0.0.1` |
+| `SE_TEXTURE_BC` | on | `0`: PNG, JPG and TGA textures stay uncompressed |
+| `SE_TEXTURE_BC_SKINNED` | on | skinned models' textures compressed with the encoder's best effort, normal maps as BC5 with z worked out in the shader. `maps`: normal maps left exact; `0`: all left exact |
 | `SE_CONSOLE_OPEN` | off | `1`: console open at start |

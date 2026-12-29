@@ -151,12 +151,6 @@ void PhysicsSystem::Shutdown() {
 void PhysicsSystem::ProcessPendingCommands() {
     std::lock_guard<std::mutex> lock(command_queue_mutex_);
 
-    while (!pending_remove_bodies_.empty()) {
-        btRigidBody* body = pending_remove_bodies_.front();
-        pending_remove_bodies_.pop();
-        RemoveBodyInternal(body);
-    }
-
     while (!pending_add_bodies_.empty()) {
         auto& pending = pending_add_bodies_.front();
         dynamics_world_->addRigidBody(pending.body, pending.collision_group,
@@ -165,11 +159,20 @@ void PhysicsSystem::ProcessPendingCommands() {
         bodies_.push_back({pending.entity, pending.body, pending.usesCachedShape});
         pending_add_bodies_.pop();
     }
+
+    // After the additions: a body can be added and removed before the same step.
+    while (!pending_remove_bodies_.empty()) {
+        btRigidBody* body = pending_remove_bodies_.front();
+        pending_remove_bodies_.pop();
+        RemoveBodyInternal(body);
+    }
 }
 
 void PhysicsSystem::ConfigureBodyDeactivation(btRigidBody* body) {
     body->setSleepingThresholds(config_.linearSleepThreshold, config_.angularSleepThreshold);
-    body->setDeactivationTime(config_.deactivationTime);
+    // The time a body must have been slow for is Bullet's global; the body's own value counts up to it.
+    gDeactivationTime = config_.deactivationTime;
+    body->setDeactivationTime(0.0f);
 }
 
 size_t PhysicsSystem::GetSleepingBodyCount() const {
@@ -400,6 +403,8 @@ btRigidBody* PhysicsSystem::AddRigidBody(Entity entity, const RigidbodyData& dat
     btVector3 angular_factor(data.freezeRotationX ? 0.0f : 1.0f, data.freezeRotationY ? 0.0f : 1.0f,
                              data.freezeRotationZ ? 0.0f : 1.0f);
     rigid_body->setAngularFactor(angular_factor);
+    // (Without the flag the world gives the body its own gravity when it is added.)
+    rigid_body->setFlags(rigid_body->getFlags() | BT_DISABLE_WORLD_GRAVITY);
     rigid_body->setGravity(btVector3(0.0f, config_.gravity * data.gravityScale, 0.0f));
 
     {

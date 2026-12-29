@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <vector>
 
 namespace se {
@@ -33,7 +34,11 @@ class ComponentSystem {
 
     void RegisterComponent(Component* component);
 
-    void UnregisterComponent(Component* component);
+    // Shared: one removed during the updates stays alive until they end.
+    void UnregisterComponent(std::shared_ptr<Component> component);
+
+    // OnDestroy on every component, and forgets them all. They must still exist.
+    void Clear();
 
     size_t GetActiveComponentCount() const {
         return active_components_.size();
@@ -44,6 +49,8 @@ class ComponentSystem {
     }
 
    private:
+    void EndLoop();  // carries out what the components asked for during a loop over them
+
     Scene*                   scene_;
     std::vector<Component*>  pending_start_;
     std::vector<Component*>  active_components_;
@@ -51,7 +58,7 @@ class ComponentSystem {
     static constexpr float   FIXED_TIMESTEP          = 1.0f / 60.0f;
     bool                     is_updating_            = false;
     std::vector<Component*>  pending_register_;
-    std::vector<Component*>  pending_unregister_;
+    std::vector<std::shared_ptr<Component>> pending_unregister_;
 };
 
 }  // namespace se

@@ -86,6 +86,9 @@ class AutoLod {
     // bind pose; each vertex's bones weigh in, so a level bends where the original does). Those
     // that do not save a fifth of the level before are left out.
     static std::vector<MeshLodLevel> SkinnedLevels(const SkinnedSubMeshData& mesh, const AutoLodOptions& options = {});
+    // The levels a skinned mesh casts shadows at: only its outline counts there, so its vertices are
+    // joined where they stand whatever their normals and coordinates, and it goes down much further.
+    static std::vector<MeshLodLevel> CasterLevels(const SkinnedSubMeshData& mesh);
 
     static AutoLodStats& Stats();  // filled by the render system; zeroed at the start of its frame
 };

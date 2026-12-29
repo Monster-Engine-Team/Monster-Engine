@@ -27,6 +27,7 @@ void PlayerController::Start() {
     // Create camera if not set
     if (!camera_) {
         camera_ = new Camera(Vector3{0.0f, 5.0f, 10.0f});
+        if (GetScene()) cameraEntity_ = GetScene()->GetCameraEntity();
         SE_LOG_DEBUG("[PlayerController] Created default camera");
     }
     
@@ -192,6 +193,20 @@ void PlayerController::UpdateCamera(float dt) {
     camera_->SetPosition(camPos);
     camera_->SetYaw(-controlRotation_.y - 90.0f);
     camera_->SetPitch(-controlRotation_.x);
+    UpdateCameraEntity();
+}
+
+void PlayerController::UpdateCameraEntity() {
+    if (!cameraEntity_.IsValid() || !GetScene()->GetRegistry().valid(cameraEntity_.GetHandle()) ||
+        !cameraEntity_.HasComponent<CameraComponent>())
+        return;
+    const auto& lens = cameraEntity_.GetComponent<CameraComponent>();
+    camera_->SetZoom(lens.FieldOfView);
+    camera_->SetClip(lens.Near, lens.Far);
+    if (cameraEntity_.HasParent()) return;  // (its transform is in the parent's space)
+    auto& transform = cameraEntity_.GetComponent<TransformComponent>();
+    transform.SetPosition(camera_->GetPosition());
+    transform.SetRotation({camera_->GetPitch(), -camera_->GetYaw() - 90.0f, 0.0f});
 }
 
 float PlayerController::CalculateArmLengthWithCollision(const Vector3& targetPos,

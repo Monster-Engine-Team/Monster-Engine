@@ -9,6 +9,7 @@
 
 #include "engine/renderer/CloudPass.h"
 #include "engine/renderer/PostProcessPass.h"
+#include "engine/renderer/gi/AirLight.h"
 #include <glm.hpp>
 #include <memory>
 
@@ -55,6 +56,10 @@ public:
         GLuint    FogGi = 0, FogGiDirectional = 0;  // its ambient band, and its directional one
         glm::mat4 FogGiViewProj{1.0f};
         glm::vec2 FogGiRange{0.5f, 80.0f};
+        // The same from gi::AirLight, in its place, and the scattering of volumetric_scatter.frag with it. ToEye 0: one
+        // ambient colour everywhere.
+        bool               NewAir = false;
+        gi::AirLight::Volume Air;
     };
 
     VolumetricPass() { enabled_ = false; }
@@ -95,8 +100,13 @@ private:
     void RenderQuad();
     void SetAirUniforms(Shader& shader, bool csm, int lights, int spots);
 
-    std::shared_ptr<Shader> shader_;
+    std::shared_ptr<Shader> shader_, scatterShader_;
+    Shader& AirShader();
+    void    SetScatterUniforms(Shader& shader) const;
+    void    CheckScatter(bool csm, int lights, int spots);  // (VolumetricCheck.cpp)
     GLuint  quadVAO_ = 0;
+    GLuint  dustVAO_ = 0;  // (of no attributes)
+    void    DrawDust(const glm::vec2& screen);
     GLuint  quadVBO_ = 0;
     Frame   frame_;
     float   density_ = 0.0f;

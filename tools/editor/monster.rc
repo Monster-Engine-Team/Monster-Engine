@@ -1,0 +1,2 @@
+// The engine's logo: the program's icon, and by this name GLFW's for its window.
+GLFW_ICON ICON "monster.ico"

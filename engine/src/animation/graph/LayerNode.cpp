@@ -69,6 +69,7 @@ float LayerNode::GetLayerWeight(size_t index) const {
 void LayerNode::Evaluate(const AnimationContext& ctx, Pose& outPose) {
     // Evaluate base node first
     if (baseNode_) {
+        basePose_.Resize(outPose.GetBoneCount());
         baseNode_->Evaluate(ctx, basePose_);
         outPose = basePose_;
     } else {

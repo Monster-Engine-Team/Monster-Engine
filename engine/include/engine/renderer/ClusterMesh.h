@@ -96,6 +96,8 @@ struct ClusterMesh {
     // (No view draws it, but the shadows' list chooses its levels here too. At 0 no level of it
     // passed, its finest's error being 0 too: what stood behind the eye cast no shadow.)
     static float EdgeDepth(const glm::vec3& center, float radius, float nearPlane);
+    // ... for the shadows' list: how near it comes to the eye, wherever the eye looks.
+    static float EyeDistance(const glm::vec3& center, float radius, float nearPlane);
     // 0.5 x the projection's [1][1] x the viewport's height in pixels, over the pixels an error may cover.
     static float LodScale(float fovY, float viewportHeight, float pixels = 1.0f);
 

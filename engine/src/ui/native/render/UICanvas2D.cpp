@@ -6,6 +6,7 @@
 #include <glad/glad.h>
 #include <stb_image.h>
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace se::ui {
@@ -20,10 +21,12 @@ layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec2 aUV;
 layout(location = 2) in vec4 aColor;
 layout(location = 3) in vec4 aShape;
+layout(location = 4) in vec4 aBox;
 
 out vec2 vUV;
 out vec4 vColor;
 out vec4 vShape;
+out vec4 vBox;
 
 uniform mat4 uProjection;
 
@@ -32,6 +35,7 @@ void main() {
     vUV = aUV;
     vColor = aColor;
     vShape = aShape;
+    vBox = aBox;
 }
 )";
 
@@ -40,6 +44,7 @@ const char* kFragmentShader = R"(
 in vec2 vUV;
 in vec4 vColor;
 in vec4 vShape;
+in vec4 vBox;
 
 out vec4 FragColor;
 
@@ -56,14 +61,19 @@ void main() {
         // Rounded box: signed distance in pixels from its edge, one pixel of coverage across it.
         vec2  q = abs(vUV) - vShape.xy + vShape.z;
         float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - vShape.z;
-        FragColor = vec4(vColor.rgb, vColor.a * clamp(0.5 - d, 0.0, 1.0));
+        float cover = clamp(0.5 - d, 0.0, 1.0);
+        if (vBox.z > 0.0) cover *= clamp(0.5 + d + vBox.z, 0.0, 1.0);
+        vec4 fill = vBox.w > 0.5 ? texture(uTexture, vBox.xy) * vColor : vColor;
+        FragColor = vec4(fill.rgb, fill.a * cover);
+    } else if (mode == 4) {
+        FragColor = vBox.w > 0.5 ? texture(uTexture, vBox.xy) * vColor : vColor;
     } else {
         FragColor = vColor;
     }
 }
 )";
 
-constexpr float kModeFlat = 0.0f, kModeTexture = 1.0f, kModeGlyph = 2.0f, kModeRounded = 3.0f;
+constexpr float kModeFlat = 0.0f, kModeTexture = 1.0f, kModeGlyph = 2.0f, kModeRounded = 3.0f, kModeHard = 4.0f;
 
 }  // namespace
 
@@ -102,6 +112,8 @@ void UICanvas2D::InitializeResources() {
     glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void*)offsetof(BatchVertex, color));
     glEnableVertexAttribArray(3);
     glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void*)offsetof(BatchVertex, shape));
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void*)offsetof(BatchVertex, box));
 
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(uint32_t) * indexCapacity_, nullptr, GL_DYNAMIC_DRAW);
@@ -214,6 +226,12 @@ uint32_t UICanvas2D::LoadTexture(const std::string& path, glm::ivec2* size) {
     return it->second.id;
 }
 
+void UICanvas2D::ForgetTextures() {
+    for (auto& [path, texture] : textureCache_)
+        if (texture.id != 0) glDeleteTextures(1, &texture.id);
+    textureCache_.clear();
+}
+
 void UICanvas2D::BeginFrame() {
     if (!initialized_) {
         InitializeResources();
@@ -277,7 +295,8 @@ void UICanvas2D::Render() {
     if (cachedCommands_.empty() && cachedOverlayCommands_.empty()) return;
 
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    // (What is opaque stays so: an editor shows the picture in a panel.)
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
 
@@ -312,6 +331,30 @@ void UICanvas2D::Render() {
 void UICanvas2D::PushQuad(const glm::vec2 (&corners)[4], const glm::vec2 (&uvs)[4], const glm::vec4& color, const glm::vec4& shape) {
     const uint32_t base = static_cast<uint32_t>(batchVertices_.size());
     for (int i = 0; i < 4; ++i) batchVertices_.push_back({corners[i], uvs[i], color, shape});
+    for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) batchIndices_.push_back(base + i);
+}
+
+void UICanvas2D::PushBox(const struct DrawBox& b, const glm::mat3& transform) {
+    // The shape is measured in pixels, so that its edge is one pixel soft at any scale.
+    const glm::vec2 scale{glm::length(glm::vec2(transform[0])), glm::length(glm::vec2(transform[1]))};
+    if (scale.x < 1e-5f || scale.y < 1e-5f || b.rect.z <= 0.0f || b.rect.w <= 0.0f) return;
+    if (b.part.z <= b.part.x || b.part.w <= b.part.y) return;
+    UseTexture(b.textureId ? b.textureId : batchTexture_);
+    const glm::vec2 half   = glm::vec2(b.rect.z, b.rect.w) * scale * 0.5f;
+    const float     least  = std::min(scale.x, scale.y);
+    const float     radius = std::min(b.radius * least, std::min(half.x, half.y));
+    // An uncut side grows a pixel for the soft edge; a cut one is straight.
+    const glm::vec2 grow = b.hard ? glm::vec2(0.0f) : 1.0f / (glm::vec2(b.rect.z, b.rect.w) * scale);
+    const float     x[2] = {b.part.x <= 0.0f ? -grow.x : b.part.x, b.part.z >= 1.0f ? 1.0f + grow.x : b.part.z};
+    const float     y[2] = {b.part.y <= 0.0f ? -grow.y : b.part.y, b.part.w >= 1.0f ? 1.0f + grow.y : b.part.w};
+    const uint32_t  base = static_cast<uint32_t>(batchVertices_.size());
+    for (int i = 0; i < 4; ++i) {
+        const glm::vec2 at{x[i == 1 || i == 2], y[i >= 2]};
+        const glm::vec3 corner = transform * glm::vec3(b.rect.x + at.x * b.rect.z, b.rect.y + at.y * b.rect.w, 1.0f);
+        const glm::vec2 uv     = glm::mix(glm::vec2(b.uvRect), glm::vec2(b.uvRect.z, b.uvRect.w), at);
+        batchVertices_.push_back({glm::vec2(corner), (at * 2.0f - 1.0f) * half, b.color, {half.x, half.y, radius, b.hard ? kModeHard : kModeRounded},
+                                  {uv.x, uv.y, b.line * least, b.textureId ? 1.0f : 0.0f}});
+    }
     for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) batchIndices_.push_back(base + i);
 }
 
@@ -354,6 +397,10 @@ void UICanvas2D::RenderCommands() {
                 break;
             }
 
+            case DrawCommandType::BOX:
+                PushBox(cmd.box, cmd.transform);
+                break;
+
             case DrawCommandType::TEXTURE: {
                 const auto& t = cmd.texture;
                 if (t.textureId == 0) break;
@@ -368,14 +415,14 @@ void UICanvas2D::RenderCommands() {
                 FlushBatch();
                 glEnable(GL_SCISSOR_TEST);
                 const auto& s = cmd.scissor;
-                glScissor(static_cast<int>(s.rect.x), static_cast<int>(viewportSize_.y - s.rect.y - s.rect.w), static_cast<int>(s.rect.z),
-                          static_cast<int>(s.rect.w));
+                glScissor(static_cast<int>(s.rect.x), static_cast<int>(viewportSize_.y - s.rect.y - s.rect.w), std::max(0, static_cast<int>(s.rect.z)),
+                          std::max(0, static_cast<int>(s.rect.w)));
                 break;
             }
 
             case DrawCommandType::SCISSOR_POP: {
                 FlushBatch();
-                if (scissorStack_.empty()) glDisable(GL_SCISSOR_TEST);
+                glDisable(GL_SCISSOR_TEST);
                 break;
             }
 
@@ -397,22 +444,38 @@ void UICanvas2D::RenderCommands() {
 
                 // (Glyphs are rasterized into the atlas on first use, which may grow it and so move
                 // every glyph's coordinates: all of them are made first, then read, then bound.)
-                for (char c : cmd.textContent) font->GetGlyph(static_cast<uint32_t>(static_cast<unsigned char>(c)));
-                float cursorX = cmd.textPosition.x;
-                const float cursorY = cmd.textPosition.y + font->GetAscender();
+                for (size_t i = 0; i < cmd.textContent.size();) font->GetGlyph(NextCodepoint(cmd.textContent, i));
+                const bool placed  = cmd.textUnit != 0.0f;  // by the transform, below
+                float       cursorX = placed ? 0.0f : cmd.textPosition.x;
+                const float cursorY = (placed ? 0.0f : cmd.textPosition.y) + font->GetAscender();
                 struct Quad {
                     float x, y, w, h, u0, v0, u1, v1;
                 };
                 std::vector<Quad> quads;
                 quads.reserve(cmd.textContent.size());
-                for (char c : cmd.textContent) {
-                    const UIGlyph& glyph = font->GetGlyph(static_cast<uint32_t>(static_cast<unsigned char>(c)));
+                for (size_t i = 0; i < cmd.textContent.size();) {
+                    const UIGlyph& glyph = font->GetGlyph(NextCodepoint(cmd.textContent, i));
                     if (glyph.valid)
                         quads.push_back({cursorX + glyph.bearingX, cursorY - glyph.bearingY, static_cast<float>(glyph.width), static_cast<float>(glyph.height),
                                          glyph.u0, glyph.v0, glyph.u1, glyph.v1});
-                    cursorX += glyph.advance;
+                    cursorX += placed ? glyph.exactAdvance : static_cast<float>(glyph.advance);
                 }
                 UseTexture(font->GetAtlasTextureId());
+                if (placed) {
+                    const glm::mat3& m      = cmd.transform;
+                    glm::vec2        origin = glm::vec2(m * glm::vec3(cmd.textPosition, 1.0f));
+                    // Upright letters at their own size sit on whole pixels: they are sharp there.
+                    glm::vec2 right = glm::vec2(m[0]) * cmd.textUnit, down = glm::vec2(m[1]) * cmd.textUnit;
+                    const bool sharp = std::abs(right.x - 1.0f) < 0.06f && std::abs(right.y) < 1e-4f && std::abs(down.y - 1.0f) < 0.06f;
+                    if (sharp) origin = glm::round(origin), down = {0.0f, 1.0f};
+                    const auto at = [&](float x, float y) { return origin + right * x + down * y; };
+                    for (Quad q : quads) {
+                        if (sharp) q.x = std::round(q.x * right.x) / right.x, q.w /= right.x;
+                        PushQuad({at(q.x, q.y), at(q.x + q.w, q.y), at(q.x + q.w, q.y + q.h), at(q.x, q.y + q.h)},
+                                 {{q.u0, q.v0}, {q.u1, q.v0}, {q.u1, q.v1}, {q.u0, q.v1}}, cmd.textColor, {0, 0, 0, kModeGlyph});
+                    }
+                    break;
+                }
                 for (const Quad& q : quads)
                     PushQuad({{q.x, q.y}, {q.x + q.w, q.y}, {q.x + q.w, q.y + q.h}, {q.x, q.y + q.h}}, {{q.u0, q.v0}, {q.u1, q.v0}, {q.u1, q.v1}, {q.u0, q.v1}},
                              cmd.textColor, {0, 0, 0, kModeGlyph});
@@ -545,6 +608,21 @@ void UICanvas2D::DrawText(const std::string& text, const glm::vec2& position, co
     }
 }
 
+void UICanvas2D::DrawBox(const struct DrawBox& box) {
+    DrawCommand cmd;
+    cmd.type = DrawCommandType::BOX;
+    cmd.zIndex = currentZIndex_;
+    cmd.transform = GetCurrentTransform();
+    cmd.box = box;
+    (isInOverlayMode_ ? overlayCommands_ : commands_).push_back(std::move(cmd));
+}
+
+void UICanvas2D::DrawTextIn(const std::string& text, const glm::vec2& position, const glm::vec4& color, uint32_t fontId, float pixels, float unit) {
+    if (text.empty()) return;
+    DrawText(text, position, color, fontId, pixels);
+    (isInOverlayMode_ ? overlayCommands_ : commands_).back().textUnit = unit;
+}
+
 void UICanvas2D::DrawLine(const glm::vec2& from, const glm::vec2& to, const glm::vec4& color, float width) {
     DrawCommand cmd;
     cmd.type = DrawCommandType::LINE;
@@ -598,8 +676,10 @@ void UICanvas2D::PopScissor() {
         scissorStack_.pop_back();
     }
     
+    // Back to the rectangle that was cut to before, if any.
     DrawCommand cmd;
-    cmd.type = DrawCommandType::SCISSOR_POP;
+    cmd.type = scissorStack_.empty() ? DrawCommandType::SCISSOR_POP : DrawCommandType::SCISSOR_PUSH;
+    if (!scissorStack_.empty()) cmd.scissor.rect = scissorStack_.back();
     
     if (isInOverlayMode_) {
         overlayCommands_.push_back(std::move(cmd));
