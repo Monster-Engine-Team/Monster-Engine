@@ -6,6 +6,7 @@
 
 #include "VkGlCore.h"
 #include "engine/Log.h"
+#include "engine/gfx/Overdraw.h"
 #include "engine/perf/CallSites.h"
 #include "engine/perf/FrameLog.h"
 
@@ -113,7 +114,7 @@ void TallyBegin(uint32_t frame) {
     Turn(kAfterMarks);
     g_pass.frame    = frame;
     g_pass.on       = true;
-    g_pass.counting = FrameLog::Detail() && g->passStatistics && MakePool();
+    g_pass.counting = FrameLog::Detail() && !OverdrawOn() && g->passStatistics && MakePool();
     if (!g_pass.counting) return;
     EndScope();
     Open();

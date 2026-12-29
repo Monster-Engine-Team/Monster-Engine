@@ -6,6 +6,7 @@
 #include <cstring>
 #include <numeric>
 
+#include "engine/gfx/Overdraw.h"
 #include "engine/gfx/VkGl.h"
 #include "engine/perf/FrameLog.h"
 
@@ -65,6 +66,7 @@ void GpuMarks::Mark(const char* name) {
     const int c       = count_[slot_]++;
     names_[slot_][c]  = name;
     if (perf::FrameLog::On()) vkgl::PassEnd(name);
+    vkgl::OverdrawMark(name);
     glQueryCounter(queries_[slot_][c + 1], GL_TIMESTAMP);
 }
 

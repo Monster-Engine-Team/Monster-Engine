@@ -231,6 +231,19 @@ uint32_t BlockSize(const Spv& s, uint32_t structId) {
     return (size + 15) & ~15u;
 }
 
+// What of a fragment shader the counting of overdraw has to know, from its code: its text also has what its #ifdefs leave out.
+void NoteFragment(Program& p, const std::vector<uint32_t>& words) {
+    constexpr uint32_t kHeader = 5, kExecutionMode = 16, kDepthReplacing = 12, kImageWrite = 99, kFirstAtomic = 227, kLastAtomic = 242;
+    constexpr uint32_t kKill = 252, kTerminate = 4416, kDemote = 5380;
+    p.writesDepth = p.cutsOut = p.stores = false;
+    for (size_t i = kHeader; i < words.size() && words[i] >> 16; i += words[i] >> 16) {
+        const uint32_t op = words[i] & 0xffff;
+        p.writesDepth |= op == kExecutionMode && words[i + 2] == kDepthReplacing;
+        p.cutsOut |= op == kKill || op == kTerminate || op == kDemote;
+        p.stores |= op == kImageWrite || (op >= kFirstAtomic && op <= kLastAtomic);
+    }
+}
+
 StageReflection Reflect(const std::vector<uint32_t>& words, bool vertexStage) {
     Spv             s(words);
     StageReflection r;
@@ -665,6 +678,11 @@ void CompileShader(ShaderObj& s) {
 
 void DestroyProgram(Program& p) {
     ++g->programEpoch;
+    if (p.counting) {
+        DestroyProgram(*p.counting);
+        if (g->boundGraphics == p.counting.get()) g->boundGraphics = nullptr;
+        p.counting.reset();
+    }
     VkShaderEXT           shaders[3] = {p.vs, p.fs, p.cs};
     VkDescriptorSetLayout sl         = p.setLayout;
     VkPipelineLayout      pl         = p.layout;
@@ -681,6 +699,20 @@ void DestroyProgram(Program& p) {
 }
 
 void LinkProgram(Program& p) {
+    std::vector<std::string> sources;
+    std::vector<GLenum>      types;
+    for (GLuint n : p.shaders) {
+        auto it = g->shaderObjs.find(n);
+        if (it == g->shaderObjs.end()) continue;
+        types.push_back(it->second->type);
+        sources.push_back(it->second->source);
+    }
+    LinkSources(p, types, sources);
+    if (!p.linked || p.compute || !g->interlock) return;
+    for (size_t i = 0; i < types.size(); ++i) (types[i] == GL_VERTEX_SHADER ? p.vertexSource : p.fragmentSource) = std::move(sources[i]);
+}
+
+void LinkSources(Program& p, const std::vector<GLenum>& types, const std::vector<std::string>& sources) {
     ++g->programEpoch;
     if (!g_glslangReady) g_glslangReady = glslang::InitializeProcess();
     if (p.linked || p.vs || p.cs) DestroyProgram(p);
@@ -694,14 +726,8 @@ void LinkProgram(Program& p) {
     p.compute      = false;
 
     SE_LOAD_SCOPE("vk: program link");
-    std::vector<std::string> sources;
     std::vector<EShLanguage> stages;
-    for (GLuint n : p.shaders) {
-        auto it = g->shaderObjs.find(n);
-        if (it == g->shaderObjs.end()) continue;
-        stages.push_back(StageOf(it->second->type));
-        sources.push_back(it->second->source);
-    }
+    for (GLenum type : types) stages.push_back(StageOf(type));
     for (EShLanguage st : stages) {
         if (st == EShLangCount || st == EShLangGeometry) {
             p.log = "shader stage not supported by the Vulkan backend";
@@ -734,6 +760,7 @@ void LinkProgram(Program& p) {
     for (auto& [st, words] : spirv) {
         StageReflection r = Reflect(words, st == EShLangVertex);
         if (st == EShLangVertex) p.inputs = r.inputs;
+        if (st == EShLangFragment) NoteFragment(p, words);
         if (r.defaultBlockSize > blockSize) {
             blockSize = r.defaultBlockSize;
             p.leaves  = r.leaves;

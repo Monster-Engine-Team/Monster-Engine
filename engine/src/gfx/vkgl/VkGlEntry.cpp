@@ -21,6 +21,8 @@
 #include "engine/perf/CallSites.h"
 #include "engine/perf/FrameLog.h"
 #include "VkGlCore.h"
+#include "VkGlOverdraw.h"
+#include "engine/gfx/Overdraw.h"
 #include "VkGlQueue.h"
 #include "engine/Log.h"
 
@@ -1213,6 +1215,12 @@ void PassesBegin(uint32_t frame) {
 }
 void PassEnd(const char* name) {
     if (g) RunQueued<&TallyEnd>(name);
+}
+void PauseOverdraw(bool paused) {
+    if (g && OverdrawOn()) RunQueued<&OverdrawPauseNow>(paused);
+}
+void OverdrawMark(const char* name) {
+    if (g && OverdrawOn()) RunQueued<&OverdrawMarkNow>(name);
 }
 void LogMemory(bool last) {
     if (g) RunQueued<&TallyMemory>(last);

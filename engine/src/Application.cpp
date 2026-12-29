@@ -15,6 +15,7 @@
 #include "engine/debug/DebugConfig.h"
 #include "engine/debug/DebugTools.h"
 #include "engine/perf/FrameLog.h"
+#include "engine/renderer/OverdrawView.h"
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/events/Events.h"
 #include "engine/input/InputManager.h"
@@ -188,6 +189,7 @@ int Application::Run() {
     SE_LOG_INFO("Application main loop started");
 
     StartFrameLog(*renderer_);
+    OverdrawView::Get().Start(*renderer_);
     while (running_) {
         perf::FrameLog::Get().NextFrame();
         // Check for window close
@@ -292,6 +294,7 @@ int Application::Run() {
             SE_PROFILE_SCOPE_COLOR("EndFrame", ProfilerColors::Clouds);
             renderer_->EndFrame();
         }
+        OverdrawView::Get().Draw(width, height);
 
         // Native UI (console, retained widgets) over the finished frame, under ImGui.
         ui::NativeUiRenderer::Get().Render();
@@ -344,6 +347,7 @@ int Application::Run() {
         }
     }
 
+    OverdrawView::Get().Stop();
     perf::FrameLog::Get().Stop();
     SE_LOG_INFO("Application main loop ended");
     return 0;

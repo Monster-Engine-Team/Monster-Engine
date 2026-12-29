@@ -13,6 +13,7 @@
 
 #if SE_HAS_VULKAN
 #include "VkGlCore.h"
+#include "VkGlOverdraw.h"
 #define GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
@@ -233,6 +234,19 @@ bool PickDevice() {
     return true;
 }
 
+// What VkGlOverdraw.cpp's shaders use.
+bool CanCountOverdraw(const std::vector<VkExtensionProperties>& extensions) {
+    if (!HasExt(extensions, VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME)) return false;
+    VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT inter{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
+    VkPhysicalDeviceFeatures2                          features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &inter};
+    vkGetPhysicalDeviceFeatures2(g->phys, &features);
+    VkPhysicalDeviceVulkan11Properties groups{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES};
+    VkPhysicalDeviceProperties2        props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &groups};
+    vkGetPhysicalDeviceProperties2(g->phys, &props);
+    return inter.fragmentShaderPixelInterlock && features.features.fragmentStoresAndAtomics &&
+           (groups.subgroupSupportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) && (groups.subgroupSupportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT);
+}
+
 bool CreateDevice() {
     // What the device has, then only what the backend uses switched on (each enabled feature can
     // add state that must be set before a draw with shader objects).
@@ -342,6 +356,14 @@ bool CreateDevice() {
         while (last->pNext) last = last->pNext;
         last->pNext     = reinterpret_cast<VkBaseOutStructure*>(&estats);
         g->shaderStats = true;
+    }
+
+    VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT einter{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
+    if (CanCountOverdraw(avail)) {
+        exts.push_back(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME);
+        einter.fragmentShaderPixelInterlock = VK_TRUE;
+        einter.pNext = e2.pNext, e2.pNext = &einter;
+        g->interlock = true;
     }
 
     const float             prio = 1.0f;
@@ -895,6 +917,7 @@ void PresentFrame(int w, int h, bool queued, uint32_t logged) {
         if (r != VK_SUCCESS) g->swapDirty = true;
     }
     acquired = since();
+    overdraw::FrameEnd();
     VkCommandBuffer c = Cmd();
     if (have) {
         Barrier();
@@ -948,6 +971,7 @@ void PresentFrame(int w, int h, bool queued, uint32_t logged) {
     }
     FrameBegin();
     TallyCollect(n);
+    overdraw::Collect(g->frameIndex, n.logged);
     for (auto& fn : n.deletes) fn();
     n.deletes.clear();
     vkResetCommandPool(g->dev, n.pool, 0);
@@ -961,6 +985,7 @@ void PresentFrame(int w, int h, bool queued, uint32_t logged) {
     if (w > 0 && h > 0) BackbufferResize(static_cast<uint32_t>(w), static_cast<uint32_t>(h));
     FrameTimestamp(false);
     PromoteStableBuffers();
+    overdraw::FrameBegin(static_cast<uint32_t>(std::max(w, 0)), static_cast<uint32_t>(std::max(h, 0)));
     AddPresentTime(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStart).count());
 }
 
@@ -984,6 +1009,7 @@ void Shutdown() {
     if (g->dev) {
         if (g->cmd) Flush(true);
         vkDeviceWaitIdle(g->dev);
+        overdraw::Release();
         DestroyAll();
         for (FrameRes& f : g->frames) {
             for (auto& fn : f.deletes) fn();
