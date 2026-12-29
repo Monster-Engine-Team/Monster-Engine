@@ -2159,7 +2159,12 @@ void SceneRenderer::RunPost(int giView, uint32_t framebuffer, int width, int hei
     // (The probes' views that are colours, not light: the same from frame to frame, whatever the
     // exposure does.)
     const bool colours = giView > 0 && !ScreenProbeGather::ViewIsLight(giView);
-    if (auto* tone = postProcessPipeline_->GetPass<TonemappingPass>()) tone->SetFixedExposure(colours ? 1.0f : 0.0f);
+    if (auto* tone = postProcessPipeline_->GetPass<TonemappingPass>()) {
+        tone->SetFixedExposure(colours ? 1.0f : 0.0f);
+        const bool seen = gbufferDrawn_ && gbuffer_ && giView <= 0;
+        tone->SetSurfaces(seen ? TonemappingPass::Surfaces{gbuffer_->GetDepthTexture(), gbuffer_->GetAlbedoTexture(), gbuffer_->GetSurfaceTexture()}
+                               : TonemappingPass::Surfaces{});
+    }
     if (bloomPass && (debugMode_ > 0 || colours)) bloomPass->SetEnabled(false);
     postProcessPipeline_->Marks = giMarks_.On ? &giMarks_ : nullptr;
     if (LensFlare::Wanted() && gbuffer_) {

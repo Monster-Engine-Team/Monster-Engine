@@ -3,13 +3,24 @@
 #include <imgui.h>
 
 #include <cmath>
+#include <cstdlib>
 
 #include "engine/Log.h"
 #include "engine/core/Time.h"
+#include "engine/renderer/StageDump.h"
 
 namespace se {
 
 namespace {
+// (SE_METER_LIGHT=0: the exposure follows how bright the picture is, whatever its surfaces are.)
+bool MetersLight() {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_METER_LIGHT");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+constexpr GLenum kSurfaceUnit = GL_TEXTURE0 + 46;  // (model.frag's)
 constexpr int kLuminanceSize = 64, kLuminanceLastMip = 6;
 // The local exposure's grid: 16 x 16 cells over the screen, 32 steps of brightness over 24 stops
 // round the adapted luminance (0.75 stop a step), and the blurred luminance's share of the base
@@ -54,7 +65,7 @@ void TonemappingPass::Init(uint32_t width, uint32_t height) {
     adaptShader_     = Shader::CreateFromFiles("assets/shaders/postprocess/fullscreen_quad.vert", "assets/shaders/postprocess/adapt_luminance.frag");
     glGenTextures(1, &luminanceTex_);
     glBindTexture(GL_TEXTURE_2D, luminanceTex_);
-    glTexStorage2D(GL_TEXTURE_2D, kLuminanceLastMip + 1, GL_RG16F, kLuminanceSize, kLuminanceSize);
+    glTexStorage2D(GL_TEXTURE_2D, kLuminanceLastMip + 1, GL_RGBA16F, kLuminanceSize, kLuminanceSize);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -109,11 +120,22 @@ void TonemappingPass::Adapt(GLuint inputTexture) {
     luminanceShader_->bind();
     luminanceShader_->setInt("uTexture", 0);
     luminanceShader_->setVec2("uCell", glm::vec2(1.0f / kLuminanceSize));
+    const bool known = MetersLight() && surfaces_.depth && surfaces_.albedo && surfaces_.surface;
+    luminanceShader_->setInt("uKnowsSurfaces", known ? 1 : 0);
+    if (known) {
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, surfaces_.depth);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, surfaces_.albedo);
+        glActiveTexture(kSurfaceUnit);
+        glBindTexture(GL_TEXTURE_2D, surfaces_.surface);
+    }
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, inputTexture);
     RenderQuad();
     glBindTexture(GL_TEXTURE_2D, luminanceTex_);
     glGenerateMipmap(GL_TEXTURE_2D);
+    if (StageDump::Active()) StageDump::Write("meter", luminanceTex_, GL_TEXTURE_2D, 0, 4);
 
     const int to = 1 - adaptNow_;
     glBindFramebuffer(GL_FRAMEBUFFER, adaptFBO_[to]);
@@ -121,6 +143,7 @@ void TonemappingPass::Adapt(GLuint inputTexture) {
     adaptShader_->bind();
     adaptShader_->setInt("uLogLuminance", 0);
     adaptShader_->setInt("uPrevious", 1);
+    adaptShader_->setInt("uSpares", known ? 1 : 0);
     adaptShader_->setFloat("uLastMip", static_cast<float>(kLuminanceLastMip));
     adaptShader_->setFloat("uBlend", snapNext_ ? 1.0f : 1.0f - std::exp(-dt * 2.5f));      // into the light: about half a second
     adaptShader_->setFloat("uBlendDown", snapNext_ ? 1.0f : 1.0f - std::exp(-dt * 1.0f));  // into the dark: slower

@@ -63,6 +63,12 @@ public:
         maxExposure_  = maxExposure;
     }
     bool IsAutoExposure() const { return autoExposure_; }
+    // What the picture's surfaces are made of, for this frame: the exposure then follows the light on them, not
+    // how dark they are (a wood in the sun is not opened up as if it stood in the shade). surface 0: not known.
+    struct Surfaces {
+        GLuint depth = 0, albedo = 0, surface = 0;  // GBufferPass's
+    };
+    void SetSurfaces(const Surfaces& surfaces) { surfaces_ = surfaces; }
     // The next frame's exposure adapted at once to the picture, not eased towards it (a cut, a
     // level just shown: no seconds of the eye coming round from where it was before).
     void SnapAdaptation() { snapNext_ = true; }
@@ -102,9 +108,10 @@ private:
     bool  autoExposure_ = false;
     float key_ = 0.18f, minExposure_ = 0.5f, maxExposure_ = 3.0f;
     glm::vec2 localContrast_{1.0f, 1.0f};
+    Surfaces  surfaces_;
     std::shared_ptr<Shader> gridShader_;
     GLuint gridFBO_ = 0, gridTex_ = 0;
-    // The scene's log luminance at 64 x 64 with mips, and the adapted luminance (two 1 x 1
+    // The scene's log luminance and the light's at 64 x 64 with mips, and the adapted luminance (two 1 x 1
     // textures, one read while the other is written).
     GLuint luminanceFBO_ = 0, luminanceTex_ = 0;
     GLuint adaptFBO_[2] = {0, 0}, adaptTex_[2] = {0, 0};
