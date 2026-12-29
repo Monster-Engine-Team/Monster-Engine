@@ -232,8 +232,9 @@ class ClusterRenderer {
     enum ViewMode { kViewOff, kViewTriangles, kViewClusters, kViewGroups, kViewLevels, kViewModes };
     static int&        View();
     static const char* ViewName(int mode);
-    // Clusters drawn by indices made on the GPU (1.5 KB each). Lists with room for more index what fits, of what is one-sided.
-    static constexpr size_t kIndexRoom = 49152;
+    // Clusters drawn by indices made on the GPU (1.5 KB each). Lists with room for more index what fits.
+    static constexpr size_t kIndexRoom       = 49152;
+    static constexpr size_t kCameraIndexRoom = 65536;  // the camera's: 96 MB
     static constexpr int    kViews    = 48;     // shadow maps culled a frame
     static constexpr size_t kViewRoom = 65536;  // clusters a shadow list may have room for and still be culled for all of them
     // Past that, as many maps as these pairs hold (8 bytes each), the sun's four before any lamp's;

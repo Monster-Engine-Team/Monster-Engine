@@ -47,6 +47,7 @@ Copies that have stood where they are for 30 frames are drawn into the sun cache
 | `SE_AUTO_CLUSTER_MIN=<n>` | Skip meshes with fewer than n triangles (default 1). |
 | `SE_AUTO_CLUSTER_THREADS=<n>` | Builder threads (default 2). |
 | `SE_AUTO_CLUSTER_LOG=1` | Print each mesh built or refused, and why. |
+| `SE_CLUSTER_INDEX_LEAVES=0` | In large scenes, two-sided materials drawn without the index buffer that leaves out triangles under a pixel (to compare). |
 | `SE_CLUSTER_SUN_CACHE=0` | Every cluster drawn into the sun's maps in every frame. |
 | `SE_SUN_CACHE=2` | What the sun cache keeps drawn anew in every frame, to compare: the picture must be the same. |
 | `SE_SKINNED_CLUSTERS=1` | Experimental: skinned meshes too. |

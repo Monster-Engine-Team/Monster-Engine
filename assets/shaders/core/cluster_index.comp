@@ -8,8 +8,8 @@
 //   step 1  a group a cluster: the corners of its triangles kept, in their order.
 // For the G-buffer (uMerged) the lists that need no map and no state of their own go into one command
 // more, after the others', its indices after all of theirs.
-// Where the lists have room for more clusters than the index buffer (uPartial), only those whose far sides are
-// never seen are indexed, and of them those that fit: the others keep their command without indices.
+// Where the lists have room for more clusters than the index buffer (uPartial), only those that fit are indexed
+// (without uAll, only of those whose far sides are never seen): the others keep their command without indices.
 // An index is the cluster's place in its material's list times 512, plus the corner: the first of
 // the cluster's corners that is that vertex (seClusterFetch takes it apart again).
 layout(local_size_x = 64) in;
@@ -35,6 +35,7 @@ uniform int   uBackCull;
 uniform int   uMerged;   // 1: the one-sided lists in one command
 uniform int   uRoom;     // clusters the index buffer has room for (the merged ones' follow)
 uniform int   uPartial;  // 1: the lists may hold more than that
+uniform int   uAll;      // 1: ... and those whose far sides are seen are indexed too
 
 const uint kAcross = 1024u;  // step 1's groups in a row: a dispatch takes no more than 65,535 one way
 
@@ -54,15 +55,19 @@ void placeLists() {
         if (fits) seCommand[4 * uView + 1] = 0u;
         return;
     }
-    uint last = uint(uLists) - 1u, clusters = (sePairs[last] - uint(uBase)) / 2u + seCommand[4u * last + 1u], used = 0u;
+    // The merged command's indices follow the lists' own; between them they fill the buffer once.
+    uint last = uint(uLists) - 1u, clusters = (sePairs[last] - uint(uBase)) / 2u + seCommand[4u * last + 1u], used = 0u, own = 0u;
     for (int b = 0; b < uLists; ++b) {
-        uint n    = seCommand[4 * b + 1], at = 4u + 5u * uint(b);
-        bool fits = seTints[b].w > 0.5 && used + n <= uint(uRoom);
-        seIndexed[at] = 0u, seIndexed[at + 1u] = fits ? 1u : 0u, seIndexed[at + 2u] = used * 384u, seIndexed[at + 3u] = 0u, seIndexed[at + 4u] = 0u;
-        if (fits) used += n, seCommand[4 * b + 1] = 0u;
+        uint n     = seCommand[4 * b + 1], at = 4u + 5u * uint(b);
+        bool front = seTints[b].w > 0.5;
+        bool fits  = (front || uAll == 1) && used + n <= uint(uRoom);
+        seIndexed[at] = 0u, seIndexed[at + 1u] = fits ? 1u : 0u, seIndexed[at + 2u] = own * 384u, seIndexed[at + 3u] = 0u, seIndexed[at + 4u] = 0u;
+        if (!fits) continue;
+        used += n, seCommand[4 * b + 1] = 0u;
+        if (uMerged == 0 || !front) own += n;
     }
     uint at = 4u + 5u * uint(uLists);
-    seIndexed[at] = 0u, seIndexed[at + 1u] = 1u, seIndexed[at + 2u] = uint(uRoom) * 384u, seIndexed[at + 3u] = 0u, seIndexed[at + 4u] = 0u;
+    seIndexed[at] = 0u, seIndexed[at + 1u] = 1u, seIndexed[at + 2u] = own * 384u, seIndexed[at + 3u] = 0u, seIndexed[at + 4u] = 0u;
     groupsFor(clusters);
 }
 
@@ -129,7 +134,7 @@ void main() {
         if (past || seIndexed[5u + 5u * b] == 0u) tris = 0u;
         room = seIndexed[6u + 5u * b] / 384u;
     }
-    if (uMerged == 1 && seTints[list].w > 0.5) b = uint(uLists), from = 0u, room = uint(uRoom);
+    if (uMerged == 1 && seTints[list].w > 0.5) b = uint(uLists), from = 0u, room = seIndexed[6u + 5u * b] / 384u;
     bool          skinned = (copy.mesh.z >> 1u) != 0u;  // (where its pose puts it is not known here)
     bool          backCull = uBackCull == 1 && seTints[list].w > 0.5;
     if (t < 4u) seKeep[t] = 0u;

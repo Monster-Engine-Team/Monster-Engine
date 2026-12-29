@@ -924,6 +924,15 @@ void ClusterRenderer::SetMerged(const std::vector<uint32_t>& merged) {
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
+// SE_CLUSTER_INDEX_LEAVES=0: in large scenes what is seen from both sides is drawn without indices (to compare).
+static bool IndexLeaves() {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_CLUSTER_INDEX_LEAVES");
+        return !v || v[0] != '0';
+    }();
+    return on;
+}
+
 // The index buffer the camera's list `of`, or the shadow maps' view `of`, is drawn with from here on.
 void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, const glm::vec2& size) {
     static const bool on = [] {
@@ -933,7 +942,8 @@ void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, 
     Indexed& x = indexed_[which];
     x.of       = -1;
     const size_t holds = which == 1 ? viewRoom_ : lists_[of].capacity, lists = which == 1 ? 1 : buckets_.size();
-    const size_t room  = std::min(holds, kIndexRoom);
+    const bool   partial = which == 0 ? 2 * holds > kCameraIndexRoom : holds > kIndexRoom;
+    const size_t room  = which == 0 ? (partial ? kCameraIndexRoom : holds) : std::min(holds, kIndexRoom);
     if (!on || View() != 0 || room == 0 || size.x <= 0.0f) return;  // (the debug view tells triangles by their corners)
     if (!index_) {
         index_ = std::make_shared<ComputeShader>(ShaderPreprocessor::ProcessFile("assets/shaders/core/cluster_index.comp"));
@@ -942,10 +952,11 @@ void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, 
     }
     if (!index_->IsValid()) return;
     x.merged  = which == 0 && (of == kFirst || of == kSecond);
-    x.partial = holds > kIndexRoom;
-    if (x.room < room) {
-        x.room = room;
-        Fill(x.index, nullptr, (which == 0 ? 2 : 1) * room * 384 * sizeof(uint32_t), GL_DYNAMIC_COPY);
+    x.partial = partial;
+    const size_t buffer = which == 0 && !partial ? 2 * room : room;  // (the merged ones' indices after the lists' own)
+    if (x.room < buffer) {
+        x.room = buffer;
+        Fill(x.index, nullptr, buffer * 384 * sizeof(uint32_t), GL_DYNAMIC_COPY);
     }
     if (x.lists < lists + 1) {
         x.lists = lists + 256;
@@ -963,8 +974,10 @@ void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, 
     index_->SetVec2("uSize", size);
     index_->SetInt("uBackCull", which == 0 ? 1 : 0);  // (a lamp's and the sun's maps hold both sides)
     index_->SetInt("uMerged", x.merged ? 1 : 0);
-    index_->SetInt("uRoom", static_cast<int>(x.room));
+    index_->SetInt("uRoom", static_cast<int>(partial ? room : which == 0 ? x.room / 2 : x.room));
     index_->SetInt("uPartial", x.partial ? 1 : 0);
+    // (The scene pass draws none of the leaves the G-buffer kept: SceneRenderer::KeepsSurface.)
+    index_->SetInt("uAll", x.merged && IndexLeaves() ? 1 : 0);
     index_->SetInt("uStep", 0);
     index_->Dispatch(static_cast<uint32_t>((lists + 1 + kGroupSize - 1) / kGroupSize), 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
