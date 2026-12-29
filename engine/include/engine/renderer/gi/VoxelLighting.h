@@ -115,6 +115,7 @@ class VoxelLighting {
         glm::vec3 Albedo{0.5f}, Glow{0.0f};
         glm::vec4 Sphere{0.0f, 0.0f, 0.0f, -1.0f};
         uint64_t  Id = 0;  // the same for as long as its place, colour and glow are
+        uint32_t  AtLevel[kMaxLevels] = {~0u, ~0u, ~0u, ~0u};  // at most so many of its indices go into each level
     };
     // What moves and is as big as a door, or glows, where it is now: rays meet it as a box (Box: from a cube
     // of -1 to 1 to the world), for it is not in the voxels. Moved: it has since the last frame. For

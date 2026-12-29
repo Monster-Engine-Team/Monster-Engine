@@ -105,6 +105,8 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     // Sunlight through it from behind (a leaf, paper): the share of what falls on its back that
     // comes out of its front, coloured by its own colour. 0: none.
     float Translucency = 0.0f;
+    // What is drawn with it is not put into the indirect light's voxels: a stand-in is (SceneRenderer::SetGiPlants).
+    bool GiStandIn = false;
     // How the normal map is stored (bits): 1 two channels (x, y: BC5), z made from them; 2 green
     // pointing down the picture (DirectX's convention). 0: three channels, green up.
     int NormalFormat = 0;

@@ -21,6 +21,7 @@
 #include <unordered_set>
 #include <glad/glad.h>
 #include <stb_image.h>
+#include "engine/renderer/gi/PlantStandIn.h"
 
 #include <gtc/matrix_transform.hpp>
 #include <gtc/type_ptr.hpp>
@@ -1049,7 +1050,7 @@ void SceneRenderer::RenderLightPasses() {
                 for (const Submission& s : sceneData_.Submissions) {
                     if (!s.vertex_array || s.Cluster >= 0 || IsGlass(s)) continue;
                     const TextureMaterial* tm = s.textureMaterial.get();
-                    if (tm && (tm->AlphaCutoff > 0.0f || tm->Shading == TextureMaterial::kShadingFoliage || tm->Shading == TextureMaterial::kShadingImpostor)) continue;
+                    if (tm && (tm->GiStandIn || tm->AlphaCutoff > 0.0f || tm->Shading == TextureMaterial::kShadingFoliage || tm->Shading == TextureMaterial::kShadingImpostor)) continue;
                     // (the colour as the G-buffer pass takes it, times the map's mean where there is one)
                     glm::vec3 albedo = s.UseCustomPBR ? glm::vec3(s.BaseColor) : tm ? (tm->HasAlbedo() ? glm::vec3(1.0f) : glm::vec3(tm->BaseColor)) : glm::vec3(0.5f);
                     if (tm && tm->HasAlbedo()) albedo *= voxelLighting_->MeanColour(tm->Albedo->GetId()) * tm->Tint;
@@ -1070,6 +1071,9 @@ void SceneRenderer::RenderLightPasses() {
                     for (const InstanceData& copy : batch.instancedMesh->Instances())
                         add(batch.instancedMesh->GetVertexArray(), copy.Transform, glm::vec3(copy.Color), batch.EmissiveColor * batch.EmissiveFactor, unknown);
                 }
+                MakeGiPlantMeshes();
+                plain.insert(plain.end(), giPlantMeshes_.begin(), giPlantMeshes_.end());
+                for (const auto& m : giPlantMeshes_) plainSignature += m.Id;
                 was.swap(is), stoodWas.swap(stoodIs);
                 std::stable_sort(movers.begin(), movers.end(), [&](const auto& a, const auto& b) { return a.Rests != b.Rests ? b.Rests : glm::distance(glm::vec3(a.Box[3]), eyeAt) < glm::distance(glm::vec3(b.Box[3]), eyeAt); });
                 // (two places are kept free for what begins to move: the furthest of those at rest yield)
@@ -3207,6 +3211,29 @@ void SceneRenderer::SetLocalGi(const std::vector<LocalGiPatch>& patches, const V
 // A tree of boxes round boxes over the shapes, laid out for traced_shadow.glsl: each node's first
 // child is the node after it, its second at `next`, and count = -1 - the axis it is cut along; a
 // leaf (count > 0) holds the shapes from `next` on.
+void SceneRenderer::MakeGiPlantMeshes() {
+    const auto&     config = voxelLighting_->Config();
+    const glm::vec2 voxels(config.FinestVoxel, static_cast<float>(config.Levels));
+    if (giPlants_.empty() || (!giPlantMeshes_.empty() && voxels == giPlantVoxels_)) return;
+    giPlantVoxels_ = voxels;
+    giPlantMeshes_.clear();
+    for (const GiPlant& plant : giPlants_)
+        for (const gi::PlantStandIn::Part& part : plant.Model->Parts()) {
+            const auto&                    vertices = part.Mesh->GetVertexBuffers()[0];
+            gi::VoxelLighting::PlainMesh m;
+            m.Vertices   = vertices->GetId();
+            m.Indices    = part.Mesh->GetIndexBuffer()->GetId();
+            m.IndexCount = part.Mesh->GetIndexBuffer()->GetCount();
+            m.Stride     = vertices->GetLayout().GetStride() / 4;
+            m.World      = plant.World;
+            m.Sphere     = plant.Sphere;
+            if (part.Look) m.Albedo = glm::min(part.Look->HasAlbedo() ? voxelLighting_->MeanColour(part.Look->Albedo->GetId()) * part.Look->Tint : glm::vec3(part.Look->BaseColor), glm::vec3(1.0f));
+            m.Id = (giPlantMeshes_.size() + 1) * 0x9E3779B97F4A7C15ull;
+            for (int k = 0; k < config.Levels; ++k) m.AtLevel[k] = part.IndicesAt(voxelLighting_->VoxelSize(k), plant.Scale);
+            giPlantMeshes_.push_back(m);
+        }
+}
+
 void SceneRenderer::SetStaticOccluders(const std::vector<Occluder>& shapes) {
     ++occluderStamp_;
     occluderGlows_.clear();

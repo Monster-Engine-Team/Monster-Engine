@@ -1621,11 +1621,11 @@ void VoxelLighting::FillPlain(int level, const Box& of, const glm::ivec3& from, 
     voxelizePlain_->SetVec4("uBox", glm::vec4(lo, s));
     constexpr uint32_t kGroups = 65535, kThreads = 128;
     for (const PlainMesh& m : *plain_) {
-        if (!m.Vertices || !m.Indices || m.IndexCount < 3 || m.Stride < 6) continue;
+        const uint32_t triangles = std::min(m.IndexCount, m.AtLevel[level]) / 3;
+        if (!m.Vertices || !m.Indices || triangles == 0 || m.Stride < 6) continue;
         if (m.Sphere.w >= 0.0f && (glm::any(glm::lessThan(glm::vec3(m.Sphere) + m.Sphere.w, of.lo)) || glm::any(glm::greaterThan(glm::vec3(m.Sphere) - m.Sphere.w, of.hi)))) continue;
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m.Vertices);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m.Indices);
-        const uint32_t triangles = m.IndexCount / 3;
         voxelizePlain_->SetInt("uStride", static_cast<int>(m.Stride));
         voxelizePlain_->SetInt("uNormalAt", static_cast<int>(m.NormalAt));
         voxelizePlain_->SetInt("uTriCount", static_cast<int>(triangles));

@@ -34,6 +34,7 @@
 
 namespace se {
 namespace gi {
+class PlantStandIn;
 class FogGiVolume;
 class AirLight;
 class AirLightCheck;
@@ -357,6 +358,15 @@ class SceneRenderer {
         bool      ColorDrawn = false;             // Color is what is drawn of it all over (no picture on it): the indirect light goes by it
     };
     void SetStaticOccluders(const std::vector<Occluder>& shapes);
+    // The plants that stand in the place, near and far, seen or not: the indirect light's voxels hold a stand-in of each
+    // (PlantStandIn.h). What is drawn of them has TextureMaterial::GiStandIn set, and is left out.
+    struct GiPlant {
+        std::shared_ptr<const gi::PlantStandIn> Model;
+        glm::mat4                               World{1.0f};
+        float                                   Scale = 1.0f;
+        glm::vec4                               Sphere{0.0f};  // all of it, in the world
+    };
+    void SetGiPlants(std::vector<GiPlant> plants) { giPlants_ = std::move(plants), giPlantMeshes_.clear(); }
     // The bounce of light that moves (LocalGiPass.h): what such light falls on this frame, as
     // patches; the point the probes follow; the seconds since the last call. Call it every frame
     // while anything is lit (and after, with none, for the light to fade out).
@@ -869,6 +879,10 @@ class SceneRenderer {
     bool RunScreenLight(const ScreenProbeGather::Inputs& from);
     // The post passes over hdrColorTexture_ into a framebuffer, set for a view of the probes (0: the picture).
     void RunPost(int giView, uint32_t framebuffer, int width, int height);
+    std::vector<GiPlant>                giPlants_;
+    std::vector<gi::VoxelLighting::PlainMesh> giPlantMeshes_;  // the same for the voxels, by their size (none: to be made)
+    glm::vec2                           giPlantVoxels_{0.0f};
+    void                                MakeGiPlantMeshes();
     std::unique_ptr<gi::VoxelLighting>  voxelLighting_;
     // The lamps as the GI last saw them, in the order given (the same lamp at the same place in the
     // list: else it moved), and the voxel levels lit since a lamp was last switched on or off.
