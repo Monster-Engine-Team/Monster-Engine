@@ -26,6 +26,13 @@ struct PcmData {
 bool DecodeWav(const uint8_t* bytes, size_t size, PcmData& out, std::string* error = nullptr);
 bool DecodeWavFile(const std::string& path, PcmData& out, std::string* error = nullptr);
 
+// Reads an Ogg Vorbis image: about a tenth of the same sound as WAV, for music and long sounds.
+bool DecodeOgg(const uint8_t* bytes, size_t size, PcmData& out, std::string* error = nullptr);
+
+// Either of them, told apart by the first bytes, not by the file's name.
+bool DecodeSound(const uint8_t* bytes, size_t size, PcmData& out, std::string* error = nullptr);
+bool DecodeSoundFile(const std::string& path, PcmData& out, std::string* error = nullptr);
+
 // Averages the channels into one. OpenAL places only one-channel sounds in 3D; a stereo clip plays
 // as it was recorded, wherever its source is.
 void MixToMono(PcmData& pcm);

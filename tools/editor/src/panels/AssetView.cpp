@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "Platform.h"
+#include "engine/audio/Audio.h"
 #include "engine/ui/ImGuiTheme.h"
 
 namespace fs = std::filesystem;
@@ -272,6 +273,14 @@ void AssetView::Clips() {
     ImGui::EndDisabled();
 }
 
+// (Windows plays .wav files alone.)
+static bool PlayFile(const std::filesystem::path& file) {
+    if (file.extension() == ".wav") return PlayWav(file);
+    se::PcmData pcm;
+    return se::DecodeSoundFile(ToUtf8(file), pcm) &&
+           PlaySamples(pcm.samples, pcm.channels, pcm.sampleRate);
+}
+
 void AssetView::Buttons(Editor& editor) {
     State&     s      = *state_;
     const auto look   = LookOf(s.path, s.folder);
@@ -284,7 +293,7 @@ void AssetView::Buttons(Editor& editor) {
         if (ui::TextButton(on ? "Stop" : "Play", on ? ui::Icon::Stop : ui::Icon::Play)) {
             if (on) {
                 StopWav(), s.soundFrom = -1.0;
-            } else if (PlayWav(s.path)) {
+            } else if (PlayFile(s.path)) {
                 s.soundFrom = ImGui::GetTime();
             }
         }

@@ -22,7 +22,7 @@ AudioClip* AudioManager::Load(const std::string& path, bool mono) {
     if (!AudioSystem::GetAudioSystem()) return nullptr;
     PcmData     pcm;
     std::string why;
-    if (!DecodeWavFile(path, pcm, &why)) {
+    if (!DecodeSoundFile(path, pcm, &why)) {
         if (Logger()) SE_LOG_WARN("Audio: cannot read '{}': {}", path, why);
         return nullptr;
     }

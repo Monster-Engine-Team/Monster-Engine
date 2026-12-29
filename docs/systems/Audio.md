@@ -27,7 +27,7 @@ void OnUpdate(float dt) override {
 ## Play a sound
 
 ```cpp
-const se::AudioClip* boom = se::AudioManager::Load("assets/sounds/boom.wav");   // WAV only, mono by default
+const se::AudioClip* boom = se::AudioManager::Load("assets/sounds/boom.wav");   // .wav or .ogg, mono by default
 
 se::SoundDesc s;
 s.clip     = boom;
@@ -37,6 +37,8 @@ s.pitch    = 1.0f;
 s.maxDistance = 200.0f;
 se::SoundId id = audio->Play(s);
 ```
+
+Use `.ogg` (Vorbis) for music and long sounds: about a tenth of the size of `.wav`. Both are decoded whole into memory when loaded, so short sounds gain little.
 
 Mono clips are placed in 3D. Load with `mono = false` for music and UI (then also set `s.relative = true` and `s.attenuate = false`).
 

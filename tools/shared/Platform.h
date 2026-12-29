@@ -2,8 +2,10 @@
 /**
  * Platform.h - what the tools ask the system for: file dialogs, other programs, the file manager.
  */
+#include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -27,6 +29,8 @@ bool MoveToTrash(const std::filesystem::path& path);
 
 // Plays a .wav file in the background, in place of the one that plays.
 bool PlayWav(const std::filesystem::path& file);
+// The same with samples in memory, their channels interleaved.
+bool PlaySamples(std::span<const int16_t> samples, int channels, int rate);
 void StopWav();
 
 // A message in a window of its own, for a program that has none yet.
