@@ -3,6 +3,7 @@
 #include "engine/resources/IModelLoader.h"
 #include "engine/resources/ModelData.h"
 
+#include <glm.hpp>
 #include <string>
 #include <vector>
 
@@ -22,11 +23,12 @@ class AssimpModelLoader : public IModelLoader {
     bool SupportsFormat(const std::string& extension) const override;
 
    private:
-    void ProcessNode(const aiNode* node, const aiScene* scene, ModelData& modelData);
+    void ProcessNode(const aiNode* node, const aiScene* scene, const glm::mat4& parent, ModelData& modelData);
     SubMeshData ProcessMesh(const aiMesh* mesh, const aiScene* scene);
-    MaterialData ProcessMaterial(const aiMaterial* material, const std::string& directory);
-    
+    MaterialData ProcessMaterial(const aiMaterial* material, const aiScene* scene, const std::string& directory);
+
     std::string directory_;
+    bool        gltf_ = false;  // its meshes are put where their nodes stand, its materials read by its rules
 };
 
 }  // namespace se

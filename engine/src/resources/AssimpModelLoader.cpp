@@ -6,12 +6,49 @@
 #include <assimp/scene.h>
 
 #include <filesystem>
+#include <fstream>
 #include <algorithm>
+#include <utility>
+
+#include <gtc/type_ptr.hpp>
 
 #include "engine/Log.h"
+#include "engine/core/DiskCache.h"
 #include "engine/resources/ModelData.h"
 
 namespace se {
+
+namespace {
+
+// Moves a mesh, whose vertices are its node's own, to where that node stands in the model.
+void Place(SubMeshData& mesh, const glm::mat4& world) {
+    const glm::mat3 turn(world);
+    const glm::mat3 normals = glm::transpose(glm::inverse(turn));
+    auto            unit    = [](const glm::vec3& v) { return glm::dot(v, v) > 0.0f ? glm::normalize(v) : v; };
+    for (ModelVertex& v : mesh.Vertices) {
+        v.Position  = glm::vec3(world * glm::vec4(v.Position, 1.0f));
+        v.Normal    = unit(normals * v.Normal);
+        v.Tangent   = unit(turn * v.Tangent);
+        v.Bitangent = unit(turn * v.Bitangent);
+    }
+    if (glm::determinant(turn) < 0.0f)  // mirrored: its triangles would show their backs
+        for (size_t i = 0; i + 2 < mesh.Indices.size(); i += 3) std::swap(mesh.Indices[i + 1], mesh.Indices[i + 2]);
+}
+
+// The file of a picture held inside a model (.glb), written to the disk cache under a name made from its bytes. Empty: it cannot be read.
+std::string EmbeddedTexture(const aiTexture& picture) {
+    if (picture.mHeight != 0) return "";  // bare pixels, not an image file
+    const uint64_t              key  = Hash64(picture.pcData, picture.mWidth);
+    const std::filesystem::path file = DiskCache::Dir() / "embedded" / (fmt::format("{:016x}.", key) + picture.achFormatHint);
+    std::error_code             ec;
+    if (std::filesystem::file_size(file, ec) == picture.mWidth && !ec) return file.string();
+    std::filesystem::create_directories(file.parent_path(), ec);
+    std::ofstream out(file, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(picture.pcData), picture.mWidth);
+    return out.good() ? file.string() : "";
+}
+
+}  // namespace
 
 std::unique_ptr<ModelData> AssimpModelLoader::Load(const std::string& path) {
     SE_LOG_INFO("AssimpModelLoader: Loading model from '{}'", path);
@@ -23,6 +60,12 @@ std::unique_ptr<ModelData> AssimpModelLoader::Load(const std::string& path) {
                          aiProcess_FlipUVs |           // Flip Y-axis of texture coords for OpenGL
                          aiProcess_CalcTangentSpace |  // Calculate tangent and bitangent
                          aiProcess_SortByPType;        // Split meshes by primitive type
+
+    // (Of the other formats scenes have models that were set up without it.)
+    std::string kind = std::filesystem::path(path).extension().string();
+    std::transform(kind.begin(), kind.end(), kind.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    gltf_ = kind == ".gltf" || kind == ".glb";
+    if (gltf_) flags |= aiProcess_TransformUVCoords;  // a picture repeated or moved by its material (KHR_texture_transform)
 
     const aiScene* scene = nullptr;
     {
@@ -46,10 +89,10 @@ std::unique_ptr<ModelData> AssimpModelLoader::Load(const std::string& path) {
                 scene->mNumMeshes, scene->mNumMaterials);
 
     for (unsigned int i = 0; i < scene->mNumMaterials; ++i) {
-        modelData->Materials.push_back(ProcessMaterial(scene->mMaterials[i], directory_));
+        modelData->Materials.push_back(ProcessMaterial(scene->mMaterials[i], scene, directory_));
     }
 
-    ProcessNode(scene->mRootNode, scene, *modelData);
+    ProcessNode(scene->mRootNode, scene, glm::mat4(1.0f), *modelData);
 
     modelData->Bounds.Min = glm::vec3(std::numeric_limits<float>::max());
     modelData->Bounds.Max = glm::vec3(std::numeric_limits<float>::lowest());
@@ -94,14 +137,16 @@ bool AssimpModelLoader::SupportsFormat(const std::string& extension) const {
     return false;
 }
 
-void AssimpModelLoader::ProcessNode(const aiNode* node, const aiScene* scene, ModelData& modelData) {
+void AssimpModelLoader::ProcessNode(const aiNode* node, const aiScene* scene, const glm::mat4& parent, ModelData& modelData) {
+    const glm::mat4 world = parent * glm::transpose(glm::make_mat4(&node->mTransformation.a1));  // (assimp's are row by row)
     for (unsigned int i = 0; i < node->mNumMeshes; ++i) {
         aiMesh* mesh = scene->mMeshes[node->mMeshes[i]];
         modelData.SubMeshes.push_back(ProcessMesh(mesh, scene));
+        if (gltf_) Place(modelData.SubMeshes.back(), world);
     }
 
     for (unsigned int i = 0; i < node->mNumChildren; ++i) {
-        ProcessNode(node->mChildren[i], scene, modelData);
+        ProcessNode(node->mChildren[i], scene, world, modelData);
     }
 }
 
@@ -167,7 +212,7 @@ SubMeshData AssimpModelLoader::ProcessMesh(const aiMesh* mesh, const aiScene* sc
     return submesh;
 }
 
-MaterialData AssimpModelLoader::ProcessMaterial(const aiMaterial* material, const std::string& directory) {
+MaterialData AssimpModelLoader::ProcessMaterial(const aiMaterial* material, const aiScene* scene, const std::string& directory) {
     MaterialData matData;
 
     aiString name;
@@ -195,6 +240,7 @@ MaterialData AssimpModelLoader::ProcessMaterial(const aiMaterial* material, cons
     auto extractTexture = [&](aiTextureType type) -> std::string {
         aiString texPath;
         if (material->GetTexture(type, 0, &texPath) == AI_SUCCESS) {
+            if (const aiTexture* inside = scene->GetEmbeddedTexture(texPath.C_Str())) return EmbeddedTexture(*inside);
             std::filesystem::path fullPath = std::filesystem::path(directory) / texPath.C_Str();
             if (std::filesystem::exists(fullPath)) {
                 return fullPath.string();
@@ -224,6 +270,14 @@ MaterialData AssimpModelLoader::ProcessMaterial(const aiMaterial* material, cons
     matData.EmissiveTexturePath = extractTexture(aiTextureType_EMISSIVE);
     matData.RoughnessTexturePath = extractTexture(aiTextureType_DIFFUSE_ROUGHNESS);
     matData.MetallicTexturePath = extractTexture(aiTextureType_METALNESS);
+    if (gltf_) {
+        material->Get(AI_MATKEY_METALLIC_FACTOR, matData.Metallic);
+        material->Get(AI_MATKEY_ROUGHNESS_FACTOR, matData.Roughness);
+        material->Get(AI_MATKEY_TRANSMISSION_FACTOR, matData.Transmission);
+        matData.PackedTexturePath = std::exchange(matData.RoughnessTexturePath, "");
+        matData.MetallicTexturePath.clear();
+        return matData;  // (it names its pictures itself: none is to be guessed from the folder)
+    }
 
     // Auto-discovery: If no textures found, try to find them by naming convention
     // Common patterns: *_Albedo.*, *_Diffuse.*, *_Normal.*, *_Roughness.*, *_AO.*, *_Occlusion.*, etc.

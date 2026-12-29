@@ -74,6 +74,7 @@ struct MaterialData {
     float Shininess = 32.0f;
     float Metallic = 0.0f;
     float Roughness = 0.5f;
+    float Transmission = 0.0f;  // of the light that meets it, what goes through: glass
     
     std::string DiffuseTexturePath;
     std::string NormalTexturePath;
@@ -82,6 +83,7 @@ struct MaterialData {
     std::string EmissiveTexturePath;
     std::string RoughnessTexturePath;
     std::string MetallicTexturePath;
+    std::string PackedTexturePath;  // glTF's: roughness green, metalness blue, in place of the two above
 };
 
 struct SubMeshData {

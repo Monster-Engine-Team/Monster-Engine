@@ -120,6 +120,11 @@ struct PBRVertex {
     glm::vec3 Bitangent;
 };
 
+static std::shared_ptr<Texture> White() {
+    constexpr uint8_t pixel[4] = {255, 255, 255, 255};
+    return Texture::CreateFromMemory(pixel, 1, 1, 4, "white");
+}
+
 std::shared_ptr<TextureMaterial> ModelManager::CreateTextureMaterial(const MaterialData& matData) {
     auto texMat = std::make_shared<TextureMaterial>();
     
@@ -127,6 +132,8 @@ std::shared_ptr<TextureMaterial> ModelManager::CreateTextureMaterial(const Mater
     texMat->MetallicFactor = matData.Metallic;
     texMat->RoughnessFactor = matData.Roughness;
     texMat->Shininess = matData.Shininess;
+    texMat->Glass = matData.Transmission;
+    if (matData.Transmission > 0.0f) texMat->GlassTint = glm::vec3(matData.DiffuseColor);
     texMat->EmissiveColor = matData.EmissiveColor;
     
     if (!matData.DiffuseTexturePath.empty()) {
@@ -176,6 +183,11 @@ std::shared_ptr<TextureMaterial> ModelManager::CreateTextureMaterial(const Mater
         if (texMat->Metallic) {
             SE_LOG_INFO("ModelManager: Loaded metallic texture '{}'", matData.MetallicTexturePath);
         }
+    }
+
+    if (!matData.PackedTexturePath.empty()) {
+        texMat->Packed = TextureManager::Load(matData.PackedTexturePath);
+        if (!texMat->AO) texMat->AO = White();  // (its red is occlusion only where the file says so)
     }
     
     return texMat;
