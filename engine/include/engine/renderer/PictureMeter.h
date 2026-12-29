@@ -66,13 +66,14 @@ class PictureMeter : public PostProcessPass {
     void MeasureLight(GLuint light);
     void SetExposure(const TonemappingPass::Applied& tone, float grading);
 
-    // A scope as last drawn (0: none yet), and the numbers, read back twice a second.
+    // A scope as last drawn (0: none yet), and the numbers, some frames late: nothing waits for the GPU.
     GLuint                      Drawing(Scope scope) const { return drawings_[static_cast<size_t>(scope)].texture; }
     static constexpr glm::ivec2 kSizes[] = {{512, 160}, {512, 256}, {256, 256}};
     const Reading&              Last() const { return reading_; }
-    void                        ReadNow();  // waits for the GPU
+    void                        ReadNow();  // waits for the GPU: for a check of one picture
 
    private:
+    struct Summary;
     struct Target {
         GLuint texture = 0, fbo = 0;
     };
@@ -86,6 +87,8 @@ class PictureMeter : public PostProcessPass {
     void DrawQuad() const;
     void DrawReadings() const;
     void DrawExposure() const;
+    void ReadLate();
+    void Keep(const Summary& summary);
 
     std::shared_ptr<ComputeShader> count_;
     std::shared_ptr<Shader>        scope_, copy_, falseColour_;
@@ -102,6 +105,8 @@ class PictureMeter : public PostProcessPass {
     float                          grading_  = 1.0f;
     double                         nextRead_ = 0.0;  // s
     Reading                        reading_;
+    LateReadback                   late_;
+    Source                         asked_ = Source::Light;  // what the numbers under way are of
     bool                           failed_ = false;
 };
 

@@ -38,6 +38,7 @@ void ForgetWindow(GLFWwindow*) {}
 void SetSwapInterval(int) {}
 void Shutdown() {}
 void PassesBegin(uint32_t) {}
+void ReadLater(unsigned, const std::shared_ptr<Arrival>&) {}
 void PassEnd(const char*) {}
 void LogMemory(bool) {}
 }  // namespace se::vkgl

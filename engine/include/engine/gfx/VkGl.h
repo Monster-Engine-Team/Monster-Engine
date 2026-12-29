@@ -4,7 +4,10 @@
 // instead of a GL driver. Only the part of GL the engine uses is there: a call outside it is
 // logged once by name and does nothing. docs/renderer/vulkan_port.md has the mapping.
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
+#include <vector>
 
 struct GLFWwindow;
 
@@ -47,6 +50,14 @@ struct Overlap {
 // (primitives, pixels shaded, compute invocations), which breaks the render passes at each mark and so costs time.
 void PassesBegin(uint32_t frame);
 void PassEnd(const char* name);  // a literal
+// What a buffer's contents arrive in: written by the thread of the backend, which then sets `there`.
+struct Arrival {
+    std::vector<uint8_t> bytes;
+    std::atomic<bool>    there{false};
+};
+// A GL buffer copied as the commands before leave it, into `out` (as many bytes as it has room for) once the GPU has done
+// that frame: two frames later, and nobody waits. For LateReadback.
+void ReadLater(unsigned buffer, const std::shared_ptr<Arrival>& out);
 // Who holds the video memory: into the frame log. `last`: names not yet looked up are waited for.
 void LogMemory(bool last);
 

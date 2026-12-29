@@ -998,30 +998,60 @@ void ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, int w, 
     DeferDelete([buf, alloc]() { vmaDestroyBuffer(g->vma, buf, alloc); });
 }
 
-void ReadBuffer(Buffer& b, GLintptr offset, GLsizeiptr size, void* dst) {
-    SE_FRAME_SCOPE("wait: buffer read back");
-    if (!b.cur.buf || size <= 0 || !dst) return;
+namespace {
+
+struct HostCopy {
+    VkBuffer      buf    = VK_NULL_HANDLE;
+    VmaAllocation alloc  = nullptr;
+    const void*   mapped = nullptr;
+};
+
+// The buffer copied, by the commands of this frame, to where the CPU will read it.
+HostCopy CopyToHost(Buffer& b, VkDeviceSize offset, VkDeviceSize size) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size  = static_cast<VkDeviceSize>(size);
+    bi.size  = size;
     bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     VmaAllocationCreateInfo ac{};
     ac.usage = VMA_MEMORY_USAGE_AUTO;
     ac.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-    VkBuffer          buf   = VK_NULL_HANDLE;
-    VmaAllocation     alloc = nullptr;
+    HostCopy          out;
     VmaAllocationInfo info{};
-    if (vmaCreateBuffer(g->vma, &bi, &ac, &buf, &alloc, &info) != VK_SUCCESS) return;
+    if (vmaCreateBuffer(g->vma, &bi, &ac, &out.buf, &out.alloc, &info) != VK_SUCCESS) return {};
+    out.mapped = info.pMappedData;
     EndScope();
     Barrier();
     VkBufferCopy region{};
-    region.srcOffset = b.cur.offset + static_cast<VkDeviceSize>(offset);
-    region.size      = static_cast<VkDeviceSize>(size);
-    vkCmdCopyBuffer(Cmd(), b.cur.buf, buf, 1, &region);
+    region.srcOffset = b.cur.offset + offset;
+    region.size      = size;
+    vkCmdCopyBuffer(Cmd(), b.cur.buf, out.buf, 1, &region);
     MarkWritten();
+    return out;
+}
+
+}  // namespace
+
+void ReadBuffer(Buffer& b, GLintptr offset, GLsizeiptr size, void* dst) {
+    SE_FRAME_SCOPE("wait: buffer read back");
+    if (!b.cur.buf || size <= 0 || !dst) return;
+    const HostCopy copy = CopyToHost(b, static_cast<VkDeviceSize>(offset), static_cast<VkDeviceSize>(size));
+    if (!copy.buf) return;
     Flush(true);
-    vmaInvalidateAllocation(g->vma, alloc, 0, VK_WHOLE_SIZE);
-    std::memcpy(dst, info.pMappedData, static_cast<size_t>(size));
-    DeferDelete([buf, alloc]() { vmaDestroyBuffer(g->vma, buf, alloc); });
+    vmaInvalidateAllocation(g->vma, copy.alloc, 0, VK_WHOLE_SIZE);
+    std::memcpy(dst, copy.mapped, static_cast<size_t>(size));
+    DeferDelete([copy]() { vmaDestroyBuffer(g->vma, copy.buf, copy.alloc); });
+}
+
+// (What a frame defers runs once its fence has been passed: the copy is done by then.)
+void ReadBufferLater(Buffer& b, const std::shared_ptr<Arrival>& out) {
+    if (!b.cur.buf || out->bytes.empty()) return;
+    const HostCopy copy = CopyToHost(b, 0, out->bytes.size());
+    if (!copy.buf) return;
+    DeferDelete([copy, out]() {
+        vmaInvalidateAllocation(g->vma, copy.alloc, 0, VK_WHOLE_SIZE);
+        std::memcpy(out->bytes.data(), copy.mapped, out->bytes.size());
+        out->there.store(true, std::memory_order_release);
+        vmaDestroyBuffer(g->vma, copy.buf, copy.alloc);
+    });
 }
 
 void CopyImage(Texture& src, GLint srcLevel, GLint sx, GLint sy, GLint sz, Texture& dst, GLint dstLevel, GLint dx,

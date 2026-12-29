@@ -8,6 +8,8 @@
 #include <memory>
 #include <vector>
 
+#include "engine/renderer/LateReadback.h"
+
 namespace se {
 
 class ComputeShader;
@@ -33,13 +35,19 @@ class PatchReader {
     bool Any() const { return !quads_.empty(); }
     void Measure(GLuint picture, const glm::uvec2& size, Point point);
     void Read();  // waits for the GPU
+    // The same without waiting: asked for now, and taken once it is there (true).
+    void AskLate();
+    bool TakeLate();
     void Release();
 
     const Mean& At(Point point, int quad) const { return means_[static_cast<size_t>(point)][static_cast<size_t>(quad)]; }
 
    private:
+    void Keep(const std::vector<glm::vec4>& all);
+
     std::shared_ptr<ComputeShader>                                             shader_;
     GLuint                                                                     buffer_ = 0;
+    LateReadback                                                               late_;
     std::vector<Quad>                                                          quads_;
     std::array<std::array<Mean, kMost>, static_cast<size_t>(Point::Count)> means_;
 };

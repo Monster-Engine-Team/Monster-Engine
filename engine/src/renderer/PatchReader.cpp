@@ -10,6 +10,7 @@ namespace se {
 
 namespace {
 constexpr int    kPoints = static_cast<int>(PatchReader::Point::Count);
+constexpr size_t kMeans  = static_cast<size_t>(kPoints * PatchReader::kMost);
 constexpr GLuint kSlot   = 0;
 }  // namespace
 
@@ -18,7 +19,7 @@ void PatchReader::Measure(GLuint picture, const glm::uvec2& size, Point point) {
     if (!shader_) shader_ = std::make_shared<ComputeShader>(ShaderPreprocessor::ProcessFile("assets/shaders/postprocess/meter_patches.comp"));
     if (!shader_->IsValid()) return;
     if (!buffer_) {
-        const std::vector<glm::vec4> none(static_cast<size_t>(kPoints * kMost), glm::vec4(0.0f));
+        const std::vector<glm::vec4> none(kMeans, glm::vec4(0.0f));
         glGenBuffers(1, &buffer_);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer_);
         glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(none.size() * sizeof(glm::vec4)), none.data(), GL_DYNAMIC_COPY);
@@ -42,14 +43,30 @@ void PatchReader::Measure(GLuint picture, const glm::uvec2& size, Point point) {
 
 void PatchReader::Read() {
     if (!buffer_) return;
-    std::array<glm::vec4, static_cast<size_t>(kPoints* kMost)> all;
+    std::vector<glm::vec4> all(kMeans);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer_);
-    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(all), all.data());
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(kMeans * sizeof(glm::vec4)), all.data());
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    Keep(all);
+}
+
+void PatchReader::AskLate() {
+    if (buffer_) late_.Ask(buffer_, kMeans * sizeof(glm::vec4));
+}
+
+bool PatchReader::TakeLate() {
+    std::vector<glm::vec4> all(kMeans);
+    if (!late_.Take(all.data(), kMeans * sizeof(glm::vec4))) return false;
+    Keep(all);
+    return true;
+}
+
+void PatchReader::Keep(const std::vector<glm::vec4>& all) {
     for (size_t i = 0; i < all.size(); ++i) means_[i / kMost][i % kMost] = {glm::vec3(all[i]), all[i].w > 0.0f && !quads_.empty()};
 }
 
 void PatchReader::Release() {
+    late_.Forget();
     if (buffer_) glDeleteBuffers(1, &buffer_);
     buffer_ = 0;
     shader_.reset();
