@@ -39,13 +39,15 @@ It works at a quarter of the size (down, a Gaussian each way, up). UI drawn afte
 
 ## Measure the picture
 
-`PictureMeter` is a histogram and an exposure readout, off by default. It reads the scene's light before the colour
+`PictureMeter` draws a histogram, a waveform, a vectorscope and a map of false colour, and says what the exposure is.
+It is off by default. It reads the scene's light before the colour
 grading and the tone curve, in stops about middle grey, or the final picture, in display codes.
 
 ```cpp
 auto* meter = renderer.GetPostProcessPipeline()->GetPass<se::PictureMeter>();
 meter->SetEnabled(true);
 meter->SetSource(se::PictureMeter::Source::Light);
+meter->Shows().waveform = true;     // only what is shown is counted
 meter->RenderUI();                  // the scopes, inside an ImGui window of yours
 float ev = std::log2(meter->Last().exposure);
 ```
