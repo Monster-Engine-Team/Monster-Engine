@@ -4003,6 +4003,7 @@ void SceneRenderer::RenderGBufferPass() {
         TestFigures();
         bound = nullptr;
         drawSubmissions(true);
+        if (keepSurfaces_) DrawKeptSurfaces(cull ? &view : nullptr, true), bound = nullptr;
         giMarks_.Mark("gbuffer");
     }
 
@@ -5394,6 +5395,7 @@ bool SceneRenderer::RenderCSMPass() {
                 ClusterRenderer::ViewPlanes(lightSpaceMatrix, planes);
                 planes[4] = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);  // (towards the sun: no end, as InLightView)
                 clusterView = CullShadowClusters(planes, lightSpaceMatrix, csm_->GetResolution(), cascade);
+                if (clusters_) clusters_->CullLists(planes, lightSpaceMatrix, sunReach_.get(), sunTilesTold_ ? cascade : -1, clusterView < 0);
                 DrawShadowClusters(clusterView, lightSpaceMatrix);
             }
             for (const auto& submission : sceneData_.Submissions) {
@@ -5442,6 +5444,7 @@ bool SceneRenderer::RenderCSMPass() {
                     DrawGeometry(cut, submission, &batchCascade_);
                 }
             }
+            if (clusters_) clusters_->EndLists();
         };
         auto cullBatches = [&](const std::function<bool(const glm::vec3&, float)>& keep) {
             if (!batches_.empty()) CullBatches(batchCascade_, [&](const glm::vec4& c) { return keep(glm::vec3(c), c.w); }, true);

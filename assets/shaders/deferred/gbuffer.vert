@@ -17,7 +17,7 @@ out vec2 v_TexCoord;
 out vec2 v_Atlas2;        // an impostor: the next picture's place
 flat out float v_Share2;  // ... and its share (model.vert)
 #ifdef SE_MATERIAL
-out mat3 v_TBN;  // an impostor's: its card's frame (no other mesh drawn so has tangents: SceneRenderer::KeepsSurface)
+out mat3 v_TBN;  // an impostor's: its card's frame; a cluster's: its tangents (no other mesh drawn so has any: SceneRenderer::KeepsSurface)
 #endif
 
 uniform mat4 uModel;
@@ -117,6 +117,9 @@ void main() {
 
     mat3 normalMatrix = transpose(inverse(mat3(model)));
     v_Normal = normalize(normalMatrix * inNormal);
+#if defined(SE_MATERIAL) && defined(SE_CLUSTERS)
+    v_TBN = mat3(normalize(normalMatrix * inTangent), normalize(normalMatrix * inBitangent), v_Normal);  // (as model.vert's)
+#endif
 
     v_Color = vec3(1.0);
     v_TexCoord = inTexCoord;

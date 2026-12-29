@@ -6,6 +6,7 @@
 #include <gtc/matrix_transform.hpp>
 
 #include "engine/renderer/Buffer.h"
+#include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/Frustum.h"
 #include "engine/renderer/GBufferPass.h"
 #include "engine/renderer/Material.h"
@@ -46,8 +47,10 @@ bool SceneRenderer::CanKeepSurfaces() const {
 }
 
 bool SceneRenderer::KeepsSurface(const Submission& s) const {
-    if (!keepSurfaces_ || s.Batch < 0 || !s.vertex_array || !s.material || !s.Seen || !s.ReceiveShadows || s.UseCustomPBR) return false;
-    if (!s.textureMaterial || !Plain(*s.textureMaterial) || !WithoutTangents(*s.vertex_array)) return false;
+    // (Of the cluster lists what is cut out: a tree's leaves. The others are drawn many lists at once, without their maps.)
+    const bool clusters = s.Cluster >= 0 && IsCutout(s) && ClusterRenderer::View() == 0;
+    if (!keepSurfaces_ || (s.Batch < 0 && !clusters) || !s.vertex_array || !s.material || !s.Seen || !s.ReceiveShadows || s.UseCustomPBR) return false;
+    if (!s.textureMaterial || !Plain(*s.textureMaterial) || !(clusters || WithoutTangents(*s.vertex_array))) return false;
     const std::shared_ptr<Shader> shader = s.material->GetShader();
     return shader && shader->Variant("SE_RESOLVE");  // (without it there is nothing to light them with)
 }
@@ -119,7 +122,7 @@ void SceneRenderer::BindSurfaceMaps(const Shader& shader, const TextureMaterial&
     shader.setFloat("uNormalScale", 1.0f);
 }
 
-void SceneRenderer::DrawKeptSurfaces(const Frustum* view) {
+void SceneRenderer::DrawKeptSurfaces(const Frustum* view, bool clustersOnly) {
     const std::shared_ptr<Shader> whole = gbufferShader_->Variant("SE_MATERIAL"), cut = gbufferShader_->Variant("SE_CUTOUT")->Variant("SE_MATERIAL");
     if (!whole || !cut) {
         keepSurfaces_ = false;
@@ -128,9 +131,9 @@ void SceneRenderer::DrawKeptSurfaces(const Frustum* view) {
     const Shader*   bound  = nullptr;
     const GLboolean culled = glIsEnabled(GL_CULL_FACE);
     for (const Submission& s : sceneData_.Submissions) {
-        if (!KeepsSurface(s) || (view && s.BoundsKnown && !view->IsSphereInside(s.Center, s.BoundingRadius + 0.25f))) continue;  // (OffScreen's test)
+        if ((clustersOnly && s.Cluster < 0) || !KeepsSurface(s) || (view && s.BoundsKnown && !view->IsSphereInside(s.Center, s.BoundingRadius + 0.25f))) continue;  // (OffScreen's test)
         const TextureMaterial& look   = *s.textureMaterial;
-        Shader&                shader = IsCutout(s) ? *cut : *whole;
+        Shader&                shader = ShaderFor(IsCutout(s) ? *cut : *whole, s);
         if (!bound) gbuffer_->SetKeepSurface(true);
         if (&shader != bound) {
             bound = &shader;

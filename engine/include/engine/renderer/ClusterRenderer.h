@@ -39,6 +39,7 @@
 #include <glm.hpp>
 
 #include "engine/renderer/MotionTracker.h"
+#include "engine/renderer/ClusterCutBound.h"
 #include "engine/renderer/ClusterMesh.h"
 
 namespace se {
@@ -146,6 +147,10 @@ class ClusterRenderer {
     int  CullView(const glm::vec4 planes[6], const glm::mat4& viewProjection, int size, const class SunReach* sun = nullptr, int sunTiles = -1);
     void DrawView(Shader& shader, int view);
     // A projection x view's six planes, as CullView takes them.
+    // The lists CullView's view does not hold (`all`: every list), culled as it culls: from here to EndLists the
+    // shadows' Draw draws only what is left of them. False: not culled (the whole lists are drawn).
+    bool CullLists(const glm::vec4 planes[6], const glm::mat4& viewProjection, const class SunReach* sun, int sunTiles, bool all);
+    void EndLists() { culledLists_ = false; }
     static void ViewPlanes(const glm::mat4& viewProjection, glm::vec4 out[6]);
     // Hidden clusters left out, in two phases (cluster_occlude.comp; Nanite's way). Off with
     // SE_CLUSTER_OCCLUSION=0. After Select, with the projection x view the G-buffer is drawn with:
@@ -200,7 +205,7 @@ class ClusterRenderer {
     enum ViewMode { kViewOff, kViewTriangles, kViewClusters, kViewGroups, kViewLevels, kViewModes };
     static int&        View();
     static const char* ViewName(int mode);
-    // Clusters a list may have room for and still be drawn by indices made on the GPU (1.5 KB each).
+    // Clusters drawn by indices made on the GPU (1.5 KB each). Lists with room for more index what fits, of what is one-sided.
     static constexpr size_t kIndexRoom = 49152;
     static constexpr int    kViews    = 48;     // shadow maps culled a frame
     static constexpr size_t kViewRoom = 65536;  // clusters a shadow list may have room for and still be culled for all of them
@@ -234,6 +239,7 @@ class ClusterRenderer {
         uint64_t  triangles = 0;
         glm::vec4 sphere{0.0f};  // around all of it, in its own space
         bool      dead = false;  // Removed
+        ClusterCutBound most{};
     };
     // A mesh's material lists for one look: mesh, shading, texture, emissive, factor, receives shadows.
     using LookKey = std::tuple<int, const void*, const void*, float, float, float, float, bool>;
@@ -251,6 +257,12 @@ class ClusterRenderer {
     uint32_t LookLists(int mesh, const Look& look);  // its first list for `look`, made the first time
     void PlaceAt(int mesh, uint32_t firstBucket, const glm::mat4& world, bool castsShadows, uint32_t bones = 0, const glm::vec4* sphere = nullptr);
     void Grow(List& list, size_t capacity, size_t limit);
+    // What this frame's copies can have drawn at most: for the camera, and for the shadows.
+    struct Room {
+        size_t camera = 0, shadows = 0;
+    };
+    Room RoomNeeded(const glm::mat4& view, float cameraScale, float shadowScale, float nearPlane, const glm::vec4 planes[6]) const;
+    void BindViewCull(const glm::vec4 planes[6], const glm::mat4& viewProjection, const class SunReach* sun, int sunTiles);
     void Run(List& list, bool shadow, const glm::mat4& view, float lodScale, float nearPlane, const glm::vec4* planes, const glm::vec3& eye, float reach);
 
     std::vector<GpuVertex>  vertices_;
@@ -297,8 +309,9 @@ class ClusterRenderer {
     uint32_t                vertexBuf_ = 0, extraBuf_ = 0, indexBuf_ = 0, clusterBuf_ = 0, copyBuf_ = 0, boneBuf_ = 0;
     // The camera's, the shadows'; then the camera's clusters the first phase, the second and the
     // scene pass draw (OccludeFirst).
-    enum { kFirst = 2, kSecond, kScene, kLists };
+    enum { kFirst = 2, kSecond, kScene, kCulled, kLists };  // (kCulled: CullLists')
     List                    lists_[kLists];
+    bool                    culledLists_ = false;  // the shadows' Draw draws CullLists' lists
     int                     camera_ = 0;  // which of them the camera's passes draw now
     uint64_t                tested_ = 0, fullTriangles_ = 0, leafTotal_ = 0;
     uint32_t                skinnedCopies_ = 0;
@@ -318,6 +331,7 @@ class ClusterRenderer {
         size_t   room = 0, lists = 0;
         int      of = -1;  // the list, or the view, it was made for this frame
         bool     merged = false;  // its one-sided lists in one command (Merges)
+        bool     partial = false;  // some of its clusters may have no indices: their lists' own commands draw them
     };
     Indexed                        indexed_[2];  // the camera's, the shadow maps'
     std::vector<uint16_t>          corners_;
