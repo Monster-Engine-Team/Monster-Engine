@@ -31,7 +31,7 @@ namespace se::vkgl {
 constexpr int kFrames         = 2;
 constexpr int kMaxUnits       = 48;  // texture units
 constexpr int kMaxImageUnits  = 16;
-constexpr int kMaxBufferSlots = 16;  // indexed UBO / SSBO binding points
+constexpr int kMaxBufferSlots = 24;  // indexed UBO / SSBO binding points (GL has 16; past them the backend's own, OverdrawShaders.h)
 constexpr int kMaxAttribs     = 16;
 constexpr int kMaxDrawBuffers = 8;
 
@@ -222,6 +222,9 @@ struct Program {
     std::string               label;      // glObjectLabel's, if one was given
     uint64_t                  uses = 0;   // draws and dispatches (SE_VK_SHADER_STATS)
     bool                      measured = false;
+    std::string               vertexSource, fragmentSource;  // for `counting`
+    bool                      writesDepth = false, cutsOut = false, stores = false;  // what its fragment shader does
+    std::unique_ptr<Program>  counting;  // the same draws counted (VkGlOverdraw.cpp), made when first asked for
     std::vector<std::pair<int, std::vector<uint32_t>>> spirvKept;  // each stage's code (SE_VK_SHADER_STATS)
 };
 
@@ -296,6 +299,7 @@ struct FrameRes {
 
 struct Scope {
     bool     active = false;
+    uint32_t serial = 0;  // another one each time
     GLuint   fb     = 0;
     uint32_t generation = 0;
     uint32_t width = 0, height = 0;
@@ -318,6 +322,7 @@ struct Ctx {
     VkPhysicalDeviceProperties props{};
     float            maxAniso = 1.0f;
     bool             customBorder = false;
+    bool             interlock     = false;  // fragment shader interlock and quad operations: what counting overdraw needs
     bool             blockTextures = false;  // the device reads BC1 to BC7 (textureCompressionBC)
     // window
     struct GLFWwindow* window = nullptr;
@@ -486,6 +491,7 @@ VertexArray* Vao(GLuint name);
 // --- VkGlProgram.cpp --------------------------------------------------------------------------
 void        CompileShader(ShaderObj& s);
 void        LinkProgram(Program& p);
+void        LinkSources(Program& p, const std::vector<GLenum>& types, const std::vector<std::string>& sources);
 void        PrintShaderStats();
 void        FrameTimestamp(bool end);      // the frame's first (end=false) or last command
 void        FrameTimeCollect(FrameRes& f);  // after its fence: the frame's GPU time into the totals
@@ -536,6 +542,7 @@ void        DrawElementsIndirect(GLenum mode, GLenum indexType, Buffer* commands
 // With `commands` (the bound GL_DISPATCH_INDIRECT_BUFFER): the groups' counts read by the GPU from it
 // at byte `offset`, not x, y, z.
 void        Dispatch(GLuint x, GLuint y, GLuint z, Buffer* commands = nullptr, GLintptr offset = 0);
+void        DispatchProgram(Program& p, GLuint x, GLuint y, GLuint z);
 void        Clear(GLbitfield mask);
 void        ClearBuffer(GLenum buffer, GLint drawbuffer, const GLfloat* value);
 void        ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void* dst);

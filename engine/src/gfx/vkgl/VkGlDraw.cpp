@@ -12,6 +12,7 @@
 
 #include "engine/perf/FrameLog.h"
 #include "VkGlCore.h"
+#include "VkGlOverdraw.h"
 #include "engine/Log.h"
 
 namespace se::vkgl {
@@ -659,6 +660,7 @@ void EndScope() {
     vkCmdEndRendering(Cmd());
     g->scope.active = false;
     MarkWritten();
+    if (overdraw::Counting()) overdraw::ScopeEnded();
 }
 
 bool EnsureScope() {
@@ -748,7 +750,9 @@ bool EnsureScope() {
               g->st.viewport[0], g->st.viewport[1], g->st.viewport[2], g->st.viewport[3], cs.c_str(),
               fb->depth.tex ? TexDesc(fb->depth.tex).c_str() : "-");
     }
+    static uint32_t scopes = 0;
     sc.active     = true;
+    sc.serial     = ++scopes;
     sc.fb         = g->st.drawFb;
     sc.generation = fb->generation;
     sc.width      = w;
@@ -782,98 +786,133 @@ void PrintDrawSections() {
     std::fflush(stdout);
 }
 
-void Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, const void* indices, GLsizei instances,
-          GLint baseVertex, bool indexed) {
-    if (count <= 0 || instances <= 0) return;
-    auto pit = g->programs.find(g->st.program);
-    if (pit == g->programs.end() || !pit->second->linked || pit->second->compute) return;
-    Program& p = *pit->second;
-    if (g->skipProgram == g->st.program) return;
-    ++g_drawCount;
-    TallyDraw(mode, static_cast<uint64_t>(count), static_cast<uint64_t>(instances));
-    { SectionTimer t(0); Prepare(p); }
-    Buffer* ib = nullptr;
-    if (indexed) {
-        VertexArray* va = Vao(g->st.vao);
-        ib              = va && va->elementBuffer ? Buf(va->elementBuffer) : nullptr;
-        if (!ib || !ib->cur.buf) {
-            LogOnce("indexed draw without an element buffer skipped");
-            return;
-        }
-        UseBuffer(*ib);
+namespace {
+
+// One draw as GL asked for it, to be recorded with its own program and, when overdraw is counted, with the counting one before.
+struct DrawCall {
+    GLenum       mode      = GL_TRIANGLES;
+    GLenum       indexType = GL_UNSIGNED_INT;
+    Buffer*      indices   = nullptr;  // null: not indexed
+    VkDeviceSize indexAt   = 0;
+    GLint        first = 0, baseVertex = 0;
+    GLsizei      count = 0, instances = 0;
+    Buffer*      commands  = nullptr;  // the GPU sizes it
+    VkDeviceSize commandAt = 0;
+};
+
+void Issue(const DrawCall& d) {
+    VkCommandBuffer c = Cmd();
+    if (d.indices) {
+        const VkIndexType it = d.indexType == GL_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16
+                             : d.indexType == GL_UNSIGNED_BYTE ? VK_INDEX_TYPE_UINT8 : VK_INDEX_TYPE_UINT32;
+        vkCmdBindIndexBuffer(c, d.indices->cur.buf, d.indices->cur.offset + d.indexAt, it);
+        if (d.commands) vkCmdDrawIndexedIndirect(c, d.commands->cur.buf, d.commands->cur.offset + d.commandAt, 1, 5 * sizeof(uint32_t));
+        else vkCmdDrawIndexed(c, static_cast<uint32_t>(d.count), static_cast<uint32_t>(d.instances), 0, d.baseVertex, 0);
+        return;
     }
+    if (d.commands) vkCmdDrawIndirect(c, d.commands->cur.buf, d.commands->cur.offset + d.commandAt, 1, 4 * sizeof(uint32_t));
+    else vkCmdDraw(c, static_cast<uint32_t>(d.count), static_cast<uint32_t>(d.instances), static_cast<uint32_t>(d.first), 0);
+}
+
+// `measured`: with the GPU's own count of what it runs.
+bool Record(Program& p, const DrawCall& d, bool measured = false) {
+    { SectionTimer t(0); Prepare(p); }
+    if (d.commands) UseBuffer(*d.commands);
+    if (d.indices) UseBuffer(*d.indices);
     {
         SectionTimer t(1);
-        if (!EnsureScope()) return;
+        if (!EnsureScope()) return false;
     }
     if (g->tracing) TraceDraw(g->st.program, p);
-    VkCommandBuffer c = Cmd();
-    { SectionTimer t(2); ApplyState(mode); }
+    { SectionTimer t(2); ApplyState(d.mode); }
     { SectionTimer t(3); BindGraphicsShaders(p); }
     { SectionTimer t(4); BindVertexInput(p); }
     {
         SectionTimer t(5);
-        if (!BindDescriptors(p, VK_PIPELINE_BIND_POINT_GRAPHICS)) return;
+        if (!BindDescriptors(p, VK_PIPELINE_BIND_POINT_GRAPHICS)) return false;
     }
     SectionTimer t(6);
-    if (indexed) {
-        const VkIndexType it = indexType == GL_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16
-                             : indexType == GL_UNSIGNED_BYTE ? VK_INDEX_TYPE_UINT8 : VK_INDEX_TYPE_UINT32;
-        vkCmdBindIndexBuffer(c, ib->cur.buf, ib->cur.offset + reinterpret_cast<uintptr_t>(indices), it);
-        vkCmdDrawIndexed(c, static_cast<uint32_t>(count), static_cast<uint32_t>(instances), 0, baseVertex, 0);
-    } else {
-        vkCmdDraw(c, static_cast<uint32_t>(count), static_cast<uint32_t>(instances), static_cast<uint32_t>(first), 0);
-    }
+    if (measured) overdraw::HardwareBegin();
+    Issue(d);
+    if (measured) overdraw::HardwareEnd();
+    return true;
 }
 
-static void DrawIndirect(GLenum mode, GLenum indexType, bool indexed, Buffer* cmd, GLintptr offset) {
-    auto pit = g->programs.find(g->st.program);
-    if (pit == g->programs.end() || !pit->second->linked || pit->second->compute) return;
-    Program& p = *pit->second;
-    if (g->skipProgram == g->st.program) return;
+void RecordCounted(Program& p, const DrawCall& d) {
+    const bool fullScreen = !d.indices && !d.commands && d.count <= 6 && d.instances == 1 && (!g->st.depthWrite || p.writesDepth);
+    overdraw::CountDraw(p, {.fullScreen = fullScreen, .record = [&](Program& counting) { return Record(counting, d); }});
+    Record(p, d, true);
+}
+
+// The program in use, if it can draw.
+Program* DrawingProgram() {
+    auto it = g->programs.find(g->st.program);
+    if (it == g->programs.end() || !it->second->linked || it->second->compute || g->skipProgram == g->st.program) return nullptr;
+    return it->second.get();
+}
+
+Buffer* BoundIndices() {
+    VertexArray* va = Vao(g->st.vao);
+    Buffer*      ib = va && va->elementBuffer ? Buf(va->elementBuffer) : nullptr;
+    if (ib && ib->cur.buf) return ib;
+    LogOnce("indexed draw without an element buffer skipped");
+    return nullptr;
+}
+
+void DrawOnce(Program& p, const DrawCall& d) {
+    ++g_drawCount;
+    if (overdraw::Counting()) RecordCounted(p, d);
+    else Record(p, d);
+}
+
+void DrawIndirect(GLenum mode, GLenum indexType, bool indexed, Buffer* cmd, GLintptr offset) {
+    Program* p = DrawingProgram();
+    if (!p) return;
     if (!cmd || !cmd->cur.buf) {
         LogOnce("indirect draw without a GL_DRAW_INDIRECT_BUFFER skipped");
         return;
     }
-    Buffer* ib = nullptr;
-    if (indexed) {
-        VertexArray* va = Vao(g->st.vao);
-        ib              = va && va->elementBuffer ? Buf(va->elementBuffer) : nullptr;
-        if (!ib || !ib->cur.buf) {
-            LogOnce("indexed indirect draw without an element buffer skipped");
-            return;
-        }
-    }
-    ++g_drawCount;
+    DrawCall d{.mode = mode, .indexType = indexType, .commands = cmd, .commandAt = static_cast<VkDeviceSize>(offset)};
+    if (indexed && !(d.indices = BoundIndices())) return;
     ++g_tally.indirect;
-    { SectionTimer t(0); Prepare(p); }
-    UseBuffer(*cmd);
-    if (ib) UseBuffer(*ib);
-    {
-        SectionTimer t(1);
-        if (!EnsureScope()) return;
-    }
-    if (g->tracing) TraceDraw(g->st.program, p);
-    VkCommandBuffer c = Cmd();
-    { SectionTimer t(2); ApplyState(mode); }
-    { SectionTimer t(3); BindGraphicsShaders(p); }
-    { SectionTimer t(4); BindVertexInput(p); }
-    {
-        SectionTimer t(5);
-        if (!BindDescriptors(p, VK_PIPELINE_BIND_POINT_GRAPHICS)) return;
-    }
-    SectionTimer t(6);
-    if (ib) {
-        const VkIndexType it = indexType == GL_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : indexType == GL_UNSIGNED_BYTE ? VK_INDEX_TYPE_UINT8 : VK_INDEX_TYPE_UINT32;
-        vkCmdBindIndexBuffer(c, ib->cur.buf, ib->cur.offset, it);
-        vkCmdDrawIndexedIndirect(c, cmd->cur.buf, cmd->cur.offset + static_cast<VkDeviceSize>(offset), 1, 5 * sizeof(uint32_t));
-        return;
-    }
-    vkCmdDrawIndirect(c, cmd->cur.buf, cmd->cur.offset + static_cast<VkDeviceSize>(offset), 1, 4 * sizeof(uint32_t));
+    DrawOnce(*p, d);
+}
+
+}  // namespace
+
+void Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, const void* indices, GLsizei instances,
+          GLint baseVertex, bool indexed) {
+    if (count <= 0 || instances <= 0) return;
+    Program* p = DrawingProgram();
+    if (!p) return;
+    TallyDraw(mode, static_cast<uint64_t>(count), static_cast<uint64_t>(instances));
+    DrawCall d{.mode = mode, .indexType = indexType, .indexAt = indexed ? reinterpret_cast<uintptr_t>(indices) : 0, .first = first, .baseVertex = baseVertex,
+               .count = count, .instances = instances};
+    if (indexed && !(d.indices = BoundIndices())) return;
+    DrawOnce(*p, d);
 }
 
 void DrawArraysIndirect(GLenum mode, Buffer* cmd, GLintptr offset) { DrawIndirect(mode, 0, false, cmd, offset); }
 void DrawElementsIndirect(GLenum mode, GLenum indexType, Buffer* cmd, GLintptr offset) { DrawIndirect(mode, indexType, true, cmd, offset); }
+
+static bool BindCompute(Program& p) {
+    if (g->boundCompute != &p) {
+        const VkShaderStageFlagBits stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        g->CmdBindShadersEXT(Cmd(), 1, &stage, &p.cs);
+        g->boundCompute = &p;
+    }
+    return BindDescriptors(p, VK_PIPELINE_BIND_POINT_COMPUTE);
+}
+
+// One of the backend's own, not GL's program in use.
+void DispatchProgram(Program& p, GLuint x, GLuint y, GLuint z) {
+    Prepare(p);
+    EndScope();
+    Barrier();
+    if (!BindCompute(p)) return;
+    vkCmdDispatch(Cmd(), x, y, z);
+    MarkWritten();
+}
 
 void Dispatch(GLuint x, GLuint y, GLuint z, Buffer* cmd, GLintptr offset) {
     auto pit = g->programs.find(g->st.program);
@@ -898,12 +937,7 @@ void Dispatch(GLuint x, GLuint y, GLuint z, Buffer* cmd, GLintptr offset) {
         Trace("dispatch prog %u groups %u %u %u images %s", g->st.program, x, y, z, im.c_str());
     }
     VkCommandBuffer c = Cmd();
-    if (g->boundCompute != &p) {
-        const VkShaderStageFlagBits stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        g->CmdBindShadersEXT(c, 1, &stage, &p.cs);
-        g->boundCompute = &p;
-    }
-    if (!BindDescriptors(p, VK_PIPELINE_BIND_POINT_COMPUTE)) return;
+    if (!BindCompute(p)) return;
     if (cmd) vkCmdDispatchIndirect(c, cmd->cur.buf, cmd->cur.offset + static_cast<VkDeviceSize>(offset));
     else vkCmdDispatch(c, x, y, z);
     if (g->overlap) g->overlapWritten = true;
@@ -937,6 +971,7 @@ void Clear(GLbitfield mask) {
     if ((mask & GL_DEPTH_BUFFER_BIT) && g->scope.hasDepth && st.depthWrite) ds |= VK_IMAGE_ASPECT_DEPTH_BIT;
     if ((mask & GL_STENCIL_BUFFER_BIT) && g->scope.hasStencil) ds |= VK_IMAGE_ASPECT_STENCIL_BIT;
     if (ds) {
+        overdraw::DepthCleared();
         VkClearAttachment& a = atts[n++];
         a.aspectMask         = ds;
         a.clearValue.depthStencil = {st.clearDepth, 0};
@@ -963,6 +998,7 @@ void ClearBuffer(GLenum buffer, GLint drawbuffer, const GLfloat* value) {
         std::memcpy(a.clearValue.color.float32, value, 16);
     } else if (buffer == GL_DEPTH) {
         if (!g->scope.hasDepth) return;
+        overdraw::DepthCleared();
         a.aspectMask              = VK_IMAGE_ASPECT_DEPTH_BIT;
         a.clearValue.depthStencil = {value[0], 0};
     } else {
