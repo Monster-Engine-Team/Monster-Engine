@@ -742,6 +742,7 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
     Fill(copyBuf_, copies_.data(), copies_.size() * sizeof(GpuCopy), GL_STREAM_DRAW);
     FindMoved();
     SendBones();
+    Mark("plants: poses");
     // A copy's cut holds no more clusters than its mesh's level 0 (each level has fewer than the one
     // below). SE_CLUSTER_CAPACITY: fewer (a test of a list too short).
     static const size_t cap = [] {
@@ -781,9 +782,11 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
     room.shadows            = std::max(room.shadows, stillRoom_);
     for (int l = 0; l < kLists; ++l) Grow(lists_[l], std::min(l == 1 || l == kCulled || l == kSun ? room.shadows : room.camera, cap), cap);
     Run(lists_[0], false, levelsFrom_.view, lodScale, nearPlane, planes, eye, 0.0f);
+    Mark("clusters: chosen for the camera");
     chosen_ = {levelsFrom_.view, eye, shadowScale, nearPlane, shadowReach};
     Run(lists_[1], true, levelsFrom_.view, shadowScale, nearPlane, nullptr, eye, shadowReach);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+    Mark("clusters: chosen for the shadows");
     if (reportAsked_) {
         reportAsked_ = false;
         report_      = ReadStats();

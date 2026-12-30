@@ -315,7 +315,7 @@ void SceneRenderer::RunPost(uint32_t picture, int giView, uint32_t framebuffer, 
     const bool colours = giView > 0 && !ScreenProbeGather::ViewIsLight(giView);
     if (auto* tone = postProcessPipeline_->GetPass<TonemappingPass>()) tone->SetFixedExposure(colours ? 1.0f : 0.0f);
     if (bloomPass && (debugMode_ > 0 || colours)) bloomPass->SetEnabled(false);
-    postProcessPipeline_->Marks = giMarks_.On ? &giMarks_ : nullptr;
+    postProcessPipeline_->Marks = &giMarks_;
     if (LensFlare::Wanted() && gbuffer_) {
         const DirectionalLightData& sun = sceneData_.directional_light;
         const Vector3 light = sun.Active ? sun.Color * sun.Intensity : Vector3(0.0f);

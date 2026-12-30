@@ -751,8 +751,10 @@ void SceneRenderer::RenderLightPasses() {
     if (lightPassesDone_) return;
     SE_PROFILE_SCOPE("SceneRenderer::RenderLightPasses");
     lightPassesDone_ = true;
+    giMarks_.Frame();
     if (submitHook_) submitHook_(*this);  // what the caller streams in itself, before anything is drawn
     TextureStreaming::Update();
+    giMarks_.Mark("streamed in");
     GLint target = 0, viewport[4];
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
     glGetIntegerv(GL_VIEWPORT, viewport);
@@ -790,7 +792,6 @@ void SceneRenderer::RenderLightPasses() {
         }
         clusters_->SetMerged(mergedLists);
     }
-    giMarks_.Frame();  // (from here: the sun's cascades are marked too)
     if (unlit_) {
         BuildDecalBuffers();
         SetScenePassState();
