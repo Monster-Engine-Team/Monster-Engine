@@ -938,145 +938,9 @@ void SceneRenderer::RenderLightPasses() {
                     if (changed) screenProbes_->ResetHistory();  // (and its world probes with it: they hold the old voxels' light)
                 }
             }
-            // What is not cluster geometry goes into the voxels from its own buffers, if it has stood where
-            // it stands for 30 frames (a weapon in a guard's hand is drawn twice at one place between two
-            // steps of the game's clock: taken as still for that, every level was filled again and again,
-            // 25 ms each time). What moves is left to the screen's rays, as skinned meshes
-            // are. They are the submissions, each copy of a batch, each copy of the instanced ones. Not glass,
-            // water, what is cut out by a map's alpha, foliage or impostors.
-            static thread_local std::vector<gi::VoxelLighting::PlainMesh> plain;
-            uint64_t plainSignature = 0;
-            plain.clear();
-            if (voxelLighting_->Ready()) {
-                SE_PROFILE_SCOPE("voxels: what stands still");
-                struct Stood {
-                    glm::mat4 world;
-                    int       frames;
-                    bool      moves = false;  // it has moved since it came
-                };
-                // What is as big as a door and moves is a box to the rays while it does and for 5 s after, a panel
-                // for good while there is room: the voxels, thicker than it, close 9 mm of the gap it leaves
-                // (left out till it had stood for 30 frames, the sun came through a hatch half a second
-                // after it was shut, and in all at once as it began to open). SE_GI_MOVERS=0: left out.
-                static const bool moversOn = [] { const char* v = std::getenv("SE_GI_MOVERS"); return !(v && v[0] == '0'); }();
-                static thread_local std::vector<gi::VoxelLighting::Mover> movers;
-                movers.swap(moversNow_);  // (those placed as cluster geometry: TrackMover)
-                moversNow_.clear();
-                for (const auto& [lo, hi] : moverRefresh_) voxelLighting_->Refresh(lo, hi);
-                moverRefresh_.clear();
-                const glm::vec3 eyeAt = glm::vec3(glm::inverse(sceneData_.ViewMatrix)[3]);
-                constexpr int kMoverStill = 300;
-                constexpr int kStill = 30;
-                static thread_local std::unordered_map<uint64_t, Stood> was, is;
-                static thread_local std::unordered_map<const void*, uint64_t> times;
-                // For how long something has stood at each place, whichever of its levels of detail is drawn, and what of it
-                // is counted: a tree at the edge of two levels fell out of the voxels, and back in, as the eye swayed.
-                // SE_GI_BY_PLACE=0: each level of detail a thing of its own, as before, for checks.
-                static const bool byPlace = [] { const char* v = std::getenv("SE_GI_BY_PLACE"); return !(v && v[0] == '0'); }();
-                static thread_local std::unordered_map<uint64_t, int> stoodWas, stoodIs;
-                static thread_local std::unordered_set<uint64_t> counted;
-                is.clear(), times.clear(), stoodIs.clear(), counted.clear();
-                static thread_local bool wasEmpty = true;
-                const bool opened = wasEmpty && !stoodWas.empty();  // (the second frame of a scene: what has not moved since the first)
-                wasEmpty          = stoodWas.empty();
-                const auto mix = [](uint64_t h, const float* of, int count) {
-                    for (int i = 0; i < count; ++i) h = (h ^ std::bit_cast<uint32_t>(of[i])) * 1099511628211ull;
-                    return h;
-                };
-                auto yields = [&](const glm::mat4& box) { return std::find(moverYields_.begin(), moverYields_.end(), box) != moverYields_.end(); };
-                auto add = [&](const std::shared_ptr<VertexArray>& va, const glm::mat4& world, const glm::vec3& albedo, const glm::vec3& glow, const glm::vec4& sphere) {
-                    if (!va || va->GetVertexBuffers().empty() || !va->GetIndexBuffer()) return;
-                    const auto& vb       = va->GetVertexBuffers()[0];
-                    const auto& elements = vb->GetLayout().GetElements();
-                    if (vb->IsDynamic() || elements.size() < 2 || elements[0].Type != ShaderDataType::Float3 || vb->GetLayout().GetStride() % 4 != 0) return;
-                    const uint64_t key = reinterpret_cast<uint64_t>(va.get()) * 0x9E3779B97F4A7C15ull + times[va.get()]++;
-                    const auto before  = was.find(key);
-                    const uint64_t place = mix(1469598103934665603ull, &world[0][0], 16);
-                    const auto     stood = stoodWas.find(place);
-                    // (In a scene just opened what has not moved in a frame stands: lit for half a second without its trees, a wood kept the sky's light half a minute.)
-                    const int      since = !byPlace || stood == stoodWas.end() ? 0 : opened ? kStill : std::min(stood->second + 1, kStill);
-                    // (Another copy's place, where that one stood already: the batch's order has changed, nothing moved.)
-                    const bool known = before != was.end() && (before->second.world == world || since < kStill), moved = known && before->second.world != world;
-                    const int  frames  = !known || moved ? 0 : std::min(before->second.frames + 1, kMoverStill);
-                    bool       moves   = moved || (known && before->second.moves && frames < kMoverStill);
-                    if (((known && before->second.moves) || moves) && moversOn && va->HasLocalBounds()) {
-                        const glm::vec3 mid = 0.5f * (va->LocalBoundsMin() + va->LocalBoundsMax()), half = 0.5f * (va->LocalBoundsMax() - va->LocalBoundsMin());
-                        const glm::vec3 size(half.x * glm::length(glm::vec3(world[0])), half.y * glm::length(glm::vec3(world[1])), half.z * glm::length(glm::vec3(world[2])));
-                        const float     least = std::min({size.x, size.y, size.z}), most = std::max({size.x, size.y, size.z}), middle = size.x + size.y + size.z - least - most;
-                        if (middle >= (glm::dot(glow, glow) > 0.0f ? 0.05f : 0.35f) && glm::distance(glm::vec3(world * glm::vec4(mid, 1.0f)), eyeAt) < 30.0f) {
-                            const glm::mat4 box = glm::translate(glm::mat4(1.0f), mid) * glm::scale(glm::mat4(1.0f), glm::max(half, glm::vec3(1e-3f)));
-                            moves = moves || (least <= 0.15f && !yields(world * box));
-                            if (moves) {
-                                movers.push_back({world * box, (known ? before->second.world : world) * box, moved, least <= 0.15f, frames >= kMoverStill, glm::min(albedo, glm::vec3(1.0f)), glow});
-                                is[key] = {world, frames, true};
-                                return;
-                            }
-                        }
-                    }
-                    is[key] = {world, frames, moves};
-                    const int still = std::max(frames, since);
-                    stoodIs[place]  = std::max(stoodIs[place], std::min(still, kStill));
-                    if (still < kStill) return;
-                    gi::VoxelLighting::PlainMesh m;
-                    m.Vertices   = vb->GetId();
-                    m.Indices    = va->GetIndexBuffer()->GetId();
-                    m.IndexCount = va->GetIndexBuffer()->GetCount();
-                    m.Stride     = vb->GetLayout().GetStride() / 4;
-                    m.NormalAt   = elements[1].Offset / 4;
-                    for (const BufferElement& e : elements)
-                        if (e.Type == ShaderDataType::Float3 && e.Name.find("ormal") != std::string::npos) {
-                            m.NormalAt = e.Offset / 4;
-                            break;
-                        }
-                    m.World  = world;
-                    m.Albedo = glm::dot(albedo, albedo) < 1e-4f ? glm::vec3(0.5f) : glm::min(albedo, glm::vec3(1.0f));
-                    m.Glow   = glow;
-                    m.Sphere = sphere;
-                    // (and its colour and glow: changed in place, the voxels kept sending the old light)
-                    const uint64_t h = mix(mix(place, &m.Albedo[0], 3), &m.Glow[0], 3);
-                    m.Id = h;
-                    plain.push_back(m);
-                    if (!byPlace || counted.insert(h).second) plainSignature += h;
-                };
-                const glm::vec4 unknown(0.0f, 0.0f, 0.0f, -1.0f);
-                for (const Submission& s : sceneData_.Submissions) {
-                    if (!s.vertex_array || s.Cluster >= 0 || IsGlass(s)) continue;
-                    const TextureMaterial* tm = s.textureMaterial.get();
-                    if (tm && (tm->AlphaCutoff > 0.0f || tm->Shading == TextureMaterial::kShadingFoliage || tm->Shading == TextureMaterial::kShadingImpostor)) continue;
-                    // (the colour as the G-buffer pass takes it, times the map's mean where there is one)
-                    glm::vec3 albedo = s.UseCustomPBR ? glm::vec3(s.BaseColor) : tm ? (tm->HasAlbedo() ? glm::vec3(1.0f) : glm::vec3(tm->BaseColor)) : glm::vec3(0.5f);
-                    if (tm && tm->HasAlbedo()) albedo *= voxelLighting_->MeanColour(tm->Albedo->GetId()) * tm->Tint;
-                    const glm::vec3 glow = s.EmissiveColor * s.EmissiveFactor;
-                    if (s.Batch >= 0 && s.Batch < static_cast<int>(batches_.size())) {
-                        const BatchRun& run = batches_[s.Batch];
-                        for (uint32_t i = 0; i < run.count; ++i) {
-                            glm::mat4 world = batchTransforms_[run.first + i];
-                            world[0][3] = world[1][3] = world[2][3] = 0.0f;  // (a copy's fade is kept there)
-                            add(s.vertex_array, world, albedo, glow, batchSpheres_[run.first + i]);
-                        }
-                    } else {
-                        add(s.vertex_array, s.Transform, albedo, glow, s.BoundsKnown ? glm::vec4(s.Center, s.BoundingRadius) : unknown);
-                    }
-                }
-                for (const InstancedSubmission& batch : instancedSubmissions_) {
-                    if (!batch.instancedMesh) continue;
-                    for (const InstanceData& copy : batch.instancedMesh->Instances())
-                        add(batch.instancedMesh->GetVertexArray(), copy.Transform, glm::vec3(copy.Color), batch.EmissiveColor * batch.EmissiveFactor, unknown);
-                }
-                was.swap(is), stoodWas.swap(stoodIs);
-                std::stable_sort(movers.begin(), movers.end(), [&](const auto& a, const auto& b) { return a.Rests != b.Rests ? b.Rests : glm::distance(glm::vec3(a.Box[3]), eyeAt) < glm::distance(glm::vec3(b.Box[3]), eyeAt); });
-                // (two places are kept free for what begins to move: the furthest of those at rest yield)
-                moverYields_.clear();
-                for (size_t i = gi::VoxelLighting::kMaxMovers - 2; i < movers.size(); ++i)
-                    if (movers[i].Rests) moverYields_.push_back(movers[i].Box);
-                voxelLighting_->SetGlows(occluderGlows_);
-                voxelLighting_->SetMovers(movers);
-                panelsMoved_.clear();
-                for (const auto& m : movers)
-                    if (m.Moved && m.Panel && panelsMoved_.size() < 2) panelsMoved_.push_back(glm::vec3(m.Box[3]));
-            }
+            if (voxelLighting_->Ready()) GatherStill();
             const bool clusterGeometry = clusters_ && clusters_->Copies() > 0 && ClusterRenderer::Enabled();
-            const bool voxels          = voxelLighting_->Ready() && (clusterGeometry || !plain.empty());
+            const bool voxels          = voxelLighting_->Ready() && (clusterGeometry || !still_.Meshes().empty());
             // Lamps switched on or off since the last frame: the list grew or shrank at its end (the
             // game puts the lamps that last a moment there, a shot's flash for one frame). Each level
             // of voxels lit since the last switch keeps the old light until its turn comes again, so
@@ -1104,7 +968,7 @@ void SceneRenderer::RenderLightPasses() {
                     voxelLighting_->SetSunGlass(glassShadowsOn_ ? glassShadowColour_ : glassShadowNoneColour_, glassShadowsOn_ ? glassShadowDepth_ : glassShadowNoneDepth_, cascades,
                                                 glassShadowsOn_);
                 }
-                voxelLighting_->SetPlain(&plain, plainSignature);
+                voxelLighting_->SetPlain(&still_.Meshes(), still_.Signature());
                 // (The sky as it is, as many rays meet it. Smeared, as a surface of roughness 0.35 has it, what a window showed of it was
                 // the dark under the horizon too: a room lit by one window had 15 % less light.)
                 voxelLighting_->SetSky(iblData_.PrefilteredCubemap, 0.0f, iblData_.Intensity);
@@ -1990,13 +1854,12 @@ void SceneRenderer::Submit(const std::shared_ptr<VertexArray>& vertexArray,
 // Whether a copy placed as cluster geometry is one that moves: as big as a door (or it glows), and not where it was
 // within the last kMoverStill frames. Those are kept out of the GI's voxels, which are filled once and
 // held a door where it stood then, and met by its rays as boxes (gi::VoxelLighting::SetMovers). A thin
-// one stays a box at rest while there is room (moverYields_). Where
+// one stays a box at rest while there is room (StillMeshes::Yields). Where
 // one leaves, or comes to rest, the voxels are filled again. SE_GI_MOVERS=0: none.
 bool SceneRenderer::TrackMover(VertexArray& mesh, const glm::mat4& world, const TextureMaterial* look, const glm::vec3& glow) {
-    static const bool on = [] { const char* v = std::getenv("SE_GI_MOVERS"); return !(v && v[0] == '0'); }();
-    constexpr int     kMoverStill = 300;
-    constexpr float   kPanelHalf  = 0.15f;  // m
-    if (!on || !screenProbeGi_ || !mesh.HasLocalBounds()) return false;
+    constexpr int   kMoverStill = gi::StillMeshes::kRest;
+    constexpr float kPanelHalf   = 0.15f;  // m
+    if (!gi::StillMeshes::MoversOn() || !screenProbeGi_ || !mesh.HasLocalBounds()) return false;
     const glm::vec3 mid = 0.5f * (mesh.LocalBoundsMin() + mesh.LocalBoundsMax()), half = 0.5f * (mesh.LocalBoundsMax() - mesh.LocalBoundsMin());
     const glm::vec3 size(half.x * glm::length(glm::vec3(world[0])), half.y * glm::length(glm::vec3(world[1])), half.z * glm::length(glm::vec3(world[2])));
     const float middle = size.x + size.y + size.z - std::min({size.x, size.y, size.z}) - std::max({size.x, size.y, size.z});
@@ -2025,7 +1888,7 @@ bool SceneRenderer::TrackMover(VertexArray& mesh, const glm::mat4& world, const 
     bool       moved = false;
     if (was) {
         is.frames = std::min(was->frames + 1, kMoverStill);
-        is.moves  = was->moves && (is.frames < kMoverStill || (panel && std::find(moverYields_.begin(), moverYields_.end(), world * toBox) == moverYields_.end()));
+        is.moves  = was->moves && (is.frames < kMoverStill || (panel && !still_.Yields(world * toBox)));
         if (was->moves && !is.moves) stale(world);
     } else {
         float nearest = 0.5f;

@@ -25,6 +25,7 @@
 #include "engine/renderer/SparseRadianceCascades.h"
 #include "engine/renderer/SSGIPass.h"
 #include "engine/renderer/ScreenProbeGather.h"
+#include "engine/renderer/gi/StillMeshes.h"
 #include "engine/renderer/gi/VoxelLighting.h"
 #include "engine/renderer/SSAOPass.h"
 #include "engine/renderer/CascadedShadowMap.h"
@@ -784,8 +785,9 @@ class SceneRenderer {
     std::shared_ptr<Shader> ClusterVariant(const Shader& shader) const;
 
     bool TrackMover(VertexArray& mesh, const glm::mat4& world, const TextureMaterial* look, const glm::vec3& glow);
+    void GatherStill();
+    gi::StillMeshes                              still_;
     std::vector<gi::VoxelLighting::Mover>       moversNow_;     // this frame's
-    std::vector<glm::mat4>                       moverYields_;   // boxes at rest that go back to the voxels, others needing their place
     std::vector<std::pair<glm::vec3, glm::vec3>> moverRefresh_;  // boxes of the voxels to fill again
     uint64_t                                    placeFrame_ = 1;
     std::vector<glm::vec3>                      panelsMoved_;  // doors that moved this frame, for the screen probes
