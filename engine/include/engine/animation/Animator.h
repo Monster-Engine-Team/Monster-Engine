@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "engine/animation/AnimationClip.h"
+#include "engine/animation/BoneMatrices.h"
 #include "engine/animation/advanced/Pose.h"
 #include "engine/resources/ModelData.h"
 
@@ -57,9 +58,7 @@ public:
 private:
     void CalculateBoneTransforms();
     void CalculateBoneTransformsBlended();
-    void ProcessBoneHierarchy(int boneIndex, const glm::mat4& parentTransform);
-    void ProcessBoneHierarchyBlended(int boneIndex, const glm::mat4& parentTransform);
-    void ProcessBoneHierarchyFromPose(int boneIndex, const glm::mat4& parentTransform, const anim::Pose& pose);
+    glm::mat4 BlendedLocal(const BoneInfo& bone) const;
     glm::mat4 GetBoneLocalTransform(const AnimationClip* clip, const std::string& boneName, float time) const;
     
     const SkinnedModelData* modelData_ = nullptr;
@@ -80,6 +79,7 @@ private:
     // Bone matrices
     std::vector<glm::mat4> finalBoneMatrices_;
     std::vector<glm::mat4> localTransforms_;
+    BoneMatrices           matrices_;
     
     // Playback state
     float speed_ = 1.0f;

@@ -1,6 +1,5 @@
 #include "engine/animation/Animator.h"
 
-#include <gtc/matrix_transform.hpp>
 #include <gtx/quaternion.hpp>
 #include <gtx/matrix_decompose.hpp>
 
@@ -8,13 +7,7 @@
 
 namespace se {
 
-Animator::Animator(const SkinnedModelData* modelData) : modelData_(modelData) {
-    if (modelData_) {
-        size_t boneCount = modelData_->Bones.size();
-        finalBoneMatrices_.resize(boneCount, glm::mat4(1.0f));
-        localTransforms_.resize(boneCount, glm::mat4(1.0f));
-    }
-}
+Animator::Animator(const SkinnedModelData* modelData) { SetModelData(modelData); }
 
 void Animator::SetModelData(const SkinnedModelData* modelData) {
     modelData_ = modelData;
@@ -22,6 +15,7 @@ void Animator::SetModelData(const SkinnedModelData* modelData) {
         size_t boneCount = modelData_->Bones.size();
         finalBoneMatrices_.resize(boneCount, glm::mat4(1.0f));
         localTransforms_.resize(boneCount, glm::mat4(1.0f));
+        matrices_.SetBones(modelData_->Bones);
     }
 }
 
@@ -153,47 +147,17 @@ void Animator::Update(float deltaTime) {
 
 void Animator::CalculateBoneTransforms() {
     if (!modelData_ || !currentClip_) return;
-    
-    for (size_t i = 0; i < modelData_->Bones.size(); ++i) {
-        if (modelData_->Bones[i].ParentIndex < 0) {
-            ProcessBoneHierarchy(static_cast<int>(i), glm::mat4(1.0f));
-        }
-    }
+    for (size_t i = 0; i < modelData_->Bones.size(); ++i) localTransforms_[i] = GetBoneLocalTransform(currentClip_.get(), modelData_->Bones[i].Name, currentTime_);
+    matrices_.Chain(*modelData_, localTransforms_, finalBoneMatrices_);
 }
 
 void Animator::CalculateBoneTransformsBlended() {
     if (!modelData_ || !currentClip_) return;
-    
-    for (size_t i = 0; i < modelData_->Bones.size(); ++i) {
-        if (modelData_->Bones[i].ParentIndex < 0) {
-            ProcessBoneHierarchyBlended(static_cast<int>(i), glm::mat4(1.0f));
-        }
-    }
+    for (size_t i = 0; i < modelData_->Bones.size(); ++i) localTransforms_[i] = BlendedLocal(modelData_->Bones[i]);
+    matrices_.Chain(*modelData_, localTransforms_, finalBoneMatrices_);
 }
 
-void Animator::ProcessBoneHierarchy(int boneIndex, const glm::mat4& parentTransform) {
-    if (boneIndex < 0 || boneIndex >= static_cast<int>(modelData_->Bones.size())) return;
-    
-    const BoneInfo& bone = modelData_->Bones[boneIndex];
-    glm::mat4 localTransform = GetBoneLocalTransform(currentClip_.get(), bone.Name, currentTime_);
-    
-    glm::mat4 globalTransform = parentTransform * localTransform;
-    
-    finalBoneMatrices_[boneIndex] = modelData_->GlobalInverseTransform * globalTransform * bone.OffsetMatrix;
-    localTransforms_[boneIndex] = localTransform;
-    
-    for (size_t i = 0; i < modelData_->Bones.size(); ++i) {
-        if (modelData_->Bones[i].ParentIndex == boneIndex) {
-            ProcessBoneHierarchy(static_cast<int>(i), globalTransform);
-        }
-    }
-}
-
-void Animator::ProcessBoneHierarchyBlended(int boneIndex, const glm::mat4& parentTransform) {
-    if (boneIndex < 0 || boneIndex >= static_cast<int>(modelData_->Bones.size())) return;
-    
-    const BoneInfo& bone = modelData_->Bones[boneIndex];
-    
+glm::mat4 Animator::BlendedLocal(const BoneInfo& bone) const {
     // Get transforms from both animations
     glm::mat4 fromTransform = blendFromClip_ 
         ? GetBoneLocalTransform(blendFromClip_.get(), bone.Name, blendFromTime_)
@@ -215,21 +179,7 @@ void Animator::ProcessBoneHierarchyBlended(int boneIndex, const glm::mat4& paren
     glm::quat blendedRot = glm::slerp(fromRot, toRot, blendWeight_);
     glm::vec3 blendedScale = glm::mix(fromScale, toScale, blendWeight_);
     
-    // Reconstruct blended local transform
-    glm::mat4 localTransform = glm::translate(glm::mat4(1.0f), blendedPos)
-                             * glm::toMat4(blendedRot)
-                             * glm::scale(glm::mat4(1.0f), blendedScale);
-    
-    glm::mat4 globalTransform = parentTransform * localTransform;
-    
-    finalBoneMatrices_[boneIndex] = modelData_->GlobalInverseTransform * globalTransform * bone.OffsetMatrix;
-    localTransforms_[boneIndex] = localTransform;
-    
-    for (size_t i = 0; i < modelData_->Bones.size(); ++i) {
-        if (modelData_->Bones[i].ParentIndex == boneIndex) {
-            ProcessBoneHierarchyBlended(static_cast<int>(i), globalTransform);
-        }
-    }
+    return BoneLocal(blendedPos, blendedRot, blendedScale);
 }
 
 glm::mat4 Animator::GetBoneLocalTransform(const AnimationClip* clip, const std::string& boneName, float time) const {
@@ -255,11 +205,7 @@ glm::mat4 Animator::GetBoneLocalTransform(const AnimationClip* clip, const std::
     glm::quat rotation = channel->GetRotation(time);
     glm::vec3 scale = channel->GetScale(time);
     
-    glm::mat4 translationMatrix = glm::translate(glm::mat4(1.0f), position);
-    glm::mat4 rotationMatrix = glm::toMat4(rotation);
-    glm::mat4 scaleMatrix = glm::scale(glm::mat4(1.0f), scale);
-    
-    return translationMatrix * rotationMatrix * scaleMatrix;
+    return BoneLocal(position, rotation, scale);
 }
 
 glm::mat4 Animator::GetBoneWorldMatrix(int boneIndex) const {
@@ -306,38 +252,8 @@ void Animator::ApplyPose(const anim::Pose& pose) {
         return;
     }
     
-    // Process hierarchy from root bones
-    for (size_t i = 0; i < modelData_->Bones.size(); ++i) {
-        if (modelData_->Bones[i].ParentIndex < 0) {
-            ProcessBoneHierarchyFromPose(static_cast<int>(i), glm::mat4(1.0f), pose);
-        }
-    }
-}
-
-void Animator::ProcessBoneHierarchyFromPose(int boneIndex, const glm::mat4& parentTransform, const anim::Pose& pose) {
-    if (boneIndex < 0 || boneIndex >= static_cast<int>(modelData_->Bones.size())) {
-        return;
-    }
-    
-    const auto& boneInfo = modelData_->Bones[boneIndex];
-    const auto& transform = pose[boneIndex];
-    
-    // Build local transform from BoneTransform
-    glm::mat4 localTransform = glm::translate(glm::mat4(1.0f), transform.position)
-                             * glm::toMat4(transform.rotation)
-                             * glm::scale(glm::mat4(1.0f), transform.scale);
-    
-    glm::mat4 globalTransform = parentTransform * localTransform;
-    
-    finalBoneMatrices_[boneIndex] = modelData_->GlobalInverseTransform * globalTransform * boneInfo.OffsetMatrix;
-    localTransforms_[boneIndex] = localTransform;
-    
-    // Process children
-    for (size_t i = 0; i < modelData_->Bones.size(); ++i) {
-        if (modelData_->Bones[i].ParentIndex == boneIndex) {
-            ProcessBoneHierarchyFromPose(static_cast<int>(i), globalTransform, pose);
-        }
-    }
+    for (size_t i = 0; i < modelData_->Bones.size(); ++i) localTransforms_[i] = BoneLocal(pose[i].position, pose[i].rotation, pose[i].scale);
+    matrices_.Chain(*modelData_, localTransforms_, finalBoneMatrices_);
 }
 
 void Animator::SampleCurrentPose(anim::Pose& outPose) const {
