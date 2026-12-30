@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "engine/renderer/BlockTexture.h"
+#include "engine/renderer/UsedTexels.h"
 
 namespace se {
 
@@ -58,6 +59,10 @@ class Texture {
 
     static std::shared_ptr<Texture> Create(const std::string& path, TextureUse use = TextureUse::Colour);
     
+    // The same for a picture of which a mesh shows only a part (UsedTexels.h): the rest stays out of its mip levels.
+    // `light`: it is a colour. Not cached; null if it cannot be read.
+    static std::shared_ptr<Texture> CreateUsed(const std::string& path, std::shared_ptr<const UsedTexels> used, bool light);
+
     static std::shared_ptr<Texture> CreateFromMemory(
         const uint8_t* data,
         uint32_t width,

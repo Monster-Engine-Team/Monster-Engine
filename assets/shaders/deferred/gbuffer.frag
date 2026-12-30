@@ -96,7 +96,7 @@ void main() {
     if (uTwoSided == 1 && !gl_FrontFacing) bent = -bent;
     through = uTranslucency;
 #endif
-    m.roughness = specularAntiAliasing(m.roughness, bent);
+    m.roughness = specularAntiAliasing(m.roughness, bent, v_Share2);
     gSurface    = packSurface(m, bent, through, gl_FragCoord.z);
 #endif
 }

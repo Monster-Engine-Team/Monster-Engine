@@ -14,6 +14,8 @@ class TextureManager {
     static void Shutdown();
 
     static std::shared_ptr<Texture> Load(const std::string& path, TextureUse use = TextureUse::Colour);
+    // Texture::CreateUsed, kept by its path and what of it is used.
+    static std::shared_ptr<Texture> LoadUsed(const std::string& path, const std::shared_ptr<const UsedTexels>& used, bool light);
     static std::shared_ptr<Texture> Get(const std::string& name);
     static bool Has(const std::string& name);
     static bool FileExists(const std::string& path);

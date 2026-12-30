@@ -41,6 +41,26 @@ struct SeClusterExtra {
 };
 layout(std430, binding = 3) readonly buffer SeClusterExtras { SeClusterExtra seClusterExtras[]; };
 
+// A normal of the leaves in a voxel as the eye sees them: each as likely as what it covers from there is large, so that
+// a voxel far off is lit as its leaves are (Heitz, Dupuy, Crassin, Dachsbacher: The SGGX Microflake Distribution, 2015).
+// `xx` to `yz`: what the leaves cover, as an ellipsoid; `ray`: from the eye. The voxel's place picks the one of them,
+// which turns with the eye without a jump. `own`: where nothing is covered.
+vec3 seSeenNormal(float xx, float yy, float zz, float xy, float xz, float yz, vec3 ray, vec3 place, vec3 own) {
+    if (xx + yy + zz < 1e-8) return own;
+    float least = 1e-6 * (xx + yy + zz);
+    float a = sqrt(max(xx, least)), b = xy / a, c = xz / a;
+    float d = sqrt(max(yy - b * b, least)), e = (yz - b * c) / d, f = sqrt(max(zz - c * c - e * e, least));
+    mat3  root = mat3(vec3(a, b, c), vec3(0.0, d, e), vec3(0.0, 0.0, f));  // (times its transpose: the ellipsoid)
+    uvec3 h = floatBitsToUint(place) * uvec3(0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
+    uint  n = h.x ^ (h.y >> 7u) ^ (h.y << 9u) ^ h.z;
+    n = (n ^ (n >> 16u)) * 0x7FEB352Du, n = (n ^ (n >> 15u)) * 0x846CA68Bu, n ^= n >> 16u;
+    float z = 2.0 * (float(n & 0xFFFFu) + 0.5) / 65536.0 - 1.0, turn = 6.2831853 * float(n >> 16u) / 65536.0;
+    vec3  any = vec3(sqrt(1.0 - z * z) * vec2(cos(turn), sin(turn)), z);
+    // (A direction plus any point of the unit sphere: one round it by its cosine.)
+    vec3  seen = root * (normalize(transpose(root) * -ray) + 0.9999 * any);
+    return dot(seen, seen) > 0.0 ? normalize(seen) : own;
+}
+
 // A voxel (LeafVoxels.h): one triangle turned to the eye of `m`, what the picture projects by, as
 // large as what the leaves in it cover from there. LeafVoxels::Side does the same sum.
 // `apart`: how far its corner is from `position`, which moves there; both in the mesh's space.
@@ -58,7 +78,8 @@ void seVoxel(mat4 m, mat4 world, SeClusterExtra covers, uint corner, inout vec3 
     vec3  v    = normalize(transpose(turn) * ray);  // (a copy may be turned and scaled, not skewed)
     vec2  a = unpackHalf2x16(floatBitsToUint(covers.lightUV.x)), b = unpackHalf2x16(floatBitsToUint(covers.lightUV.y));
     vec2  c = unpackHalf2x16(covers.skin.x), d = unpackHalf2x16(covers.skin.y);  // d: the cell's side, the share of one leaf
-    if (dot(normal, v) > 0.0) normal = -normal;  // (a leaf has the same look on both sides)
+    if (d.x < 0.0) normal = dot(normal, v) > 0.0 ? -normal : normal;
+    else normal = seSeenNormal(a.x, a.y, b.x, b.y, c.x, c.y, v, position, normal);
     bool  cube = d.y >= 2.0;  // (kCube in LeafVoxels.cpp)
     if (cube) d.y -= 2.0;
     float all  = sqrt(max(a.x * v.x * v.x + a.y * v.y * v.y + b.x * v.z * v.z + 2.0 * (b.y * v.x * v.y + c.x * v.x * v.z + c.y * v.y * v.z), 0.0));
@@ -99,6 +120,13 @@ uint seClusterVertex = 0u;
 // ... and how far the corner of its voxel is from it, in its mesh's space (0: a triangle's vertex).
 vec3 seClusterOut = vec3(0.0);
 bool seClusterVoxels = false;
+// How many ways the leaves in the voxel read last are turned: 0 all one way, 1 evenly every way.
+float seClusterSpread() {
+    SeClusterExtra e = seClusterExtras[seClusterVertex];
+    vec2 a = unpackHalf2x16(floatBitsToUint(e.lightUV.x)), b = unpackHalf2x16(floatBitsToUint(e.lightUV.y)), c = unpackHalf2x16(e.skin.x);
+    float sum = a.x + a.y + b.x, squares = a.x * a.x + a.y * a.y + b.x * b.x + 2.0 * (b.y * b.y + c.x * c.x + c.y * c.y);
+    return unpackHalf2x16(e.skin.y).x < 0.0 || squares <= 0.0 ? 0.0 : clamp(0.5 * (sum * sum / squares - 1.0), 0.0, 1.0);  // (a box: one way)
+}
 vec2 seClusterLightUV() { return seClusterVoxels ? vec2(-1.0) : seClusterExtras[seClusterVertex].lightUV; }
 #ifdef SE_CLUSTER_TINT
 // Each material list's tint (TextureMaterial::Tint): a draw may hold lists that differ in it alone.

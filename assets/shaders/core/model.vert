@@ -56,7 +56,7 @@ out vec2 v_LightUV;
 flat out float v_LodFade;
 flat out vec3  v_Tint;     // what the colour map is multiplied by
 out vec2 v_Atlas2;         // an impostor: the next picture's place, blended in by
-flat out float v_Share2;   // its share (0: the one picture alone; impostor.glsl)
+flat out float v_Share2;   // its share (0: the one picture alone; under 0: a voxel; impostor.glsl)
 flat out uvec4 v_ClusterViz;  // cluster geometry: cluster, triangle, group, level (the debug view; all ones: not a cluster)
 // (The same depth as the G-buffer's shader works out: what is cut out is laid into the depth by it
 // first and shaded here where it is the nearest, SceneRenderer::SetCutoutDepthPrepass.)
@@ -97,6 +97,9 @@ void main() {
 #endif
     v_Atlas2  = vec2(0.0);
     v_Share2  = 0.0;
+#ifdef SE_CLUSTERS
+    if (uClusters >= 1 && seClusterVoxels) v_Share2 = -seClusterSpread();
+#endif
     v_ViewPos = uEyePos;
     // An impostor: its card turned to the eye, lit by its picture's normals (the card's frame:
     // across, up, towards the eye).

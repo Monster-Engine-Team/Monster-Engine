@@ -27,7 +27,7 @@ class ModelManager {
 
    private:
     static std::shared_ptr<Model> CreateModelFromData(const ModelData& data);
-    static std::shared_ptr<TextureMaterial> CreateTextureMaterial(const MaterialData& matData);
+    static std::shared_ptr<TextureMaterial> CreateTextureMaterial(const MaterialData& matData, const std::shared_ptr<const class UsedTexels>& used = nullptr);
 
     static std::unique_ptr<IModelLoader> loader_;
     static std::unordered_map<std::string, std::shared_ptr<Model>> cache_;

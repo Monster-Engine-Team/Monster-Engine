@@ -77,6 +77,9 @@ void main() {
 #endif
     v_Atlas2 = vec2(0.0);
     v_Share2 = 0.0;
+#ifdef SE_CLUSTERS
+    if (uClusters >= 1 && seClusterVoxels) v_Share2 = -seClusterSpread();
+#endif
 #ifdef SE_MATERIAL
     v_TBN = mat3(0.0);
 #endif

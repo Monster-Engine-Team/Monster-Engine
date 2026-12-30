@@ -462,6 +462,7 @@ struct Texture::Pending {
     bool                              cutout   = false;
     float                             coverage = 0.0f;
     std::vector<std::vector<uint8_t>> levels;
+    int                               lastLevel = -1;  // the coarsest one read (none said: all are)
     // A picture compressed here, or found in the cache of those.
     BlockPicture blocks;
 
@@ -486,6 +487,23 @@ struct Texture::Pending {
             if (use == TextureUse::NormalXY) MakeNormalsUnit(rgba);
             const BlockEffort effort = use == TextureUse::Fine ? BlockEffort::Best : BlockEffort::Quick;
             blocks = MakeBlockPicture(key, rgba, w, h, {.format = FormatOf(use, channels), .channels = channels, .floor = kBlockPsnrFloor, .effort = effort});
+        }
+        w = blocks.w, h = blocks.h, channels = blocks.channels;
+    }
+
+    // The picture with mip levels of its used texels alone: from the cache, else made (as blocks, or as they are).
+    void ReadUsed(const std::string& path, const UsedTexels& used, bool light, bool asBlocks, bool onWorker) {
+        uint64_t          key = 0;
+        const std::string how = (light ? "used 2 light " : "used 2 ") + std::to_string(used.Key());
+        ok = asBlocks && BlockPictureKey({path}, how, {}, key) && ReadBlockPicture(key, blocks);
+        if (!ok) {
+            DecodePlain(path, onWorker);
+            if (!ok) return;
+            levels = UsedMipLevels(ToRgba(raw.get(), w, h, channels), w, h, used, light);
+            raw.reset();
+            if (!asBlocks) return;
+            blocks = MakeBlockPicture(key, levels, w, h, {.format = FormatOf(TextureUse::Colour, channels), .channels = channels, .floor = kBlockPsnrFloor});
+            levels.clear();
         }
         w = blocks.w, h = blocks.h, channels = blocks.channels;
     }
@@ -614,6 +632,35 @@ std::shared_ptr<Texture> Texture::Create(const std::string& path, TextureUse use
     return texture;
 }
 
+std::shared_ptr<Texture> Texture::CreateUsed(const std::string& path, std::shared_ptr<const UsedTexels> used, bool light) {
+    if (!used || used->Empty() || IsDds(path)) return Create(path);
+    auto texture   = std::make_shared<Texture>();
+    texture->path_ = path;
+    if (!stbi_info(path.c_str(), &texture->width_, &texture->height_, &texture->channels_)) {
+        SE_LOG_ERROR("Texture: Failed to load image '{}'", path);
+        return nullptr;
+    }
+    const bool asBlocks = BlockTexturesOn() && BlockSized(texture->width_, texture->height_);
+    auto       p        = std::make_shared<Pending>();
+    const auto read     = [p, path, used, light, asBlocks](bool onWorker) {
+        try {
+            p->ReadUsed(path, *used, light, asBlocks, onWorker);
+        } catch (...) {
+            p->ok = false;
+        }
+        p->done.set_value();
+    };
+    p->lastLevel     = used->LastLevel(texture->width_, texture->height_);
+    const bool later = AsyncLoads();
+    SE_LOG_INFO("Texture: '{}': mip levels of what the mesh uses, 0 to {}", path, p->lastLevel);
+    if (later) LoadJobs().Submit([read] { read(true); });
+    else read(false);
+    texture->pending_ = std::move(p);
+    Register(texture.get());
+    if (!later) texture->Complete();
+    return texture->IsValid() ? texture : nullptr;
+}
+
 void Texture::Bind(uint32_t slot) const {
     if (pending_) Complete();
     glActiveTexture(GL_TEXTURE0 + slot);
@@ -731,6 +778,10 @@ void Texture::Complete() const {
         id_ = UploadPlain(p->raw.get(), p->w, p->h, p->channels);
         if (p->channels < 1 || p->channels > 4) SE_LOG_WARN("Texture: Unsupported channel count {} for '{}', treating as RGB", p->channels, path_);
         SE_LOG_INFO("Texture: Loaded '{}' ({}x{}, {} channels)", path_, p->w, p->h, p->channels);
+    }
+    if (id_ != 0 && p->lastLevel >= 0) {
+        glBindTexture(GL_TEXTURE_2D, id_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, p->lastLevel);
     }
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(bound));
     if (id_ == 0) return;

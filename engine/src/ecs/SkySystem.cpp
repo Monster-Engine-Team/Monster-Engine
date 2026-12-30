@@ -1,5 +1,6 @@
 #include "engine/ecs/SkySystem.h"
 
+#include <cstdlib>
 #include <memory>
 
 #include "engine/ecs/Scene.h"
@@ -74,6 +75,25 @@ void Use(State& s, SceneRenderer& renderer) {
     renderer.SetEnvironmentLighting(s.making);
 }
 
+// SE_EXPOSURE: the one the picture keeps, so that the light of two pictures can be compared. 0: it follows the picture.
+float FixedExposure() {
+    static const float fixed = [] {
+        const char* set = std::getenv("SE_EXPOSURE");
+        return set ? static_cast<float>(std::atof(set)) : 0.0f;
+    }();
+    return fixed;
+}
+
+void SetExposure(TonemappingPass& tone) {
+    if (const float fixed = FixedExposure(); fixed > 0.0f) {
+        tone.SetAutoExposure(true, 0.22f, fixed, fixed);
+        tone.SetLocalExposure(1.0f, 1.0f);
+        return;
+    }
+    tone.SetAutoExposure(true, 0.22f, 0.45f, 8.0f);
+    tone.SetLocalExposure(0.8f, 0.6f);  // shade beside sunlit ground stays readable
+}
+
 void PutBack(State& s, SceneRenderer& renderer) {
     renderer.SetAtmosphere(s.air);
     renderer.SetEnvironmentLighting(s.light);
@@ -143,8 +163,7 @@ void SkySystem::Apply(Scene& scene, SceneRenderer& renderer) {
     if (auto* tone = Tone(renderer)) {
         tone->SetOutputSrgb(true);
         tone->SetOperator(TonemapOperator::PbrNeutral);
-        tone->SetAutoExposure(true, 0.22f, 0.45f, 8.0f);
-        tone->SetLocalExposure(0.8f, 0.6f);  // shade beside sunlit ground stays readable
+        SetExposure(*tone);
         if (first) tone->SnapAdaptation();
     }
 }

@@ -67,6 +67,19 @@ std::shared_ptr<Texture> TextureManager::Load(const std::string& path, TextureUs
     return texture;
 }
 
+std::shared_ptr<Texture> TextureManager::LoadUsed(const std::string& path, const std::shared_ptr<const UsedTexels>& used, bool light) {
+    if (!initialized_ || !used || used->Empty()) return Load(path);
+    const std::string name = path + (light ? "|light|" : "|") + std::to_string(used->Key());
+    if (const auto it = cache_.find(name); it != cache_.end()) return it->second;
+    if (!FileExists(path)) {
+        SE_LOG_WARN("TextureManager: Texture file not found '{}'", path);
+        return nullptr;
+    }
+    auto texture = Texture::CreateUsed(path, used, light);
+    if (texture) cache_[name] = texture;
+    return texture;
+}
+
 std::shared_ptr<Texture> TextureManager::Get(const std::string& name) {
     auto it = cache_.find(name);
     if (it != cache_.end()) {

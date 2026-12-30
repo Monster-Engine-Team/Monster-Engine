@@ -58,7 +58,7 @@ in vec4 v_LightSpacePos;
 in mat3 v_TBN;
 in vec2 v_LightUV;   // the mesh's place in the baked light's map (negative: none)
 in vec2 v_Atlas2;        // an impostor seen between two pictures: the next one's place,
-flat in float v_Share2;  // and its share (impostor.glsl; 0: the one picture alone)
+flat in float v_Share2;  // and its share (impostor.glsl; 0: the one picture alone; under 0: a voxel)
 flat in vec3 v_Tint;  // TextureMaterial::Tint (a cluster's own material's)
 #endif
 out vec4 FragColor;
@@ -380,7 +380,7 @@ void main() {
     return;
 #endif
 #ifndef SE_RESOLVE  // (kept so: the pixels beside it may be of other surfaces)
-    material.roughness = specularAntiAliasing(material.roughness, normal);
+    material.roughness = specularAntiAliasing(material.roughness, normal, v_Share2);
 #endif
     
     // 3. Initialize ShadingData

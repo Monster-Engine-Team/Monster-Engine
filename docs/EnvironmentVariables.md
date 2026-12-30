@@ -20,6 +20,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 
 | Variable | Default | Values |
 |----------|---------|--------|
+| `SE_EXPOSURE` | off | `<n>`: a scene with a sky keeps this exposure and has no local one, so that the light of two pictures can be compared |
 | `SE_FRAME_LOG` | off | `<file>`: each frame's times on every thread and the GPU's passes, read by `tools/frame_log.py` ([Frame log](FrameLog.md)) |
 | `SE_FRAME_DETAIL` | off | `1`: with `SE_FRAME_LOG`, every small part, its allocations and what the GPU ran in each pass (slower) |
 | `SE_MEMORY_LOG` | off | `1`: with `SE_FRAME_LOG`, which function holds the RAM at the end (much slower to load) |
@@ -49,6 +50,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_CLUSTER_VIEW` | off | `triangles`, `clusters`, `groups`, `levels`, `voxels` |
 | `SE_LEAF_LIGHT` | on | `0`: a glTF model's leaves are drawn as solid walls, one-sided and with no sun through them |
 | `SE_LEAF_CUBES` | off | `1`: a voxel of leaves is a cube, not one triangle turned to the camera |
+| `SE_USED_MIPS` | on | `0`: the unused parts of a leaf sheet mix into its mip levels, and leaves cut out as geometry darken far off |
 | `SE_LEAF_VOXELS` | off | `1`: crowns of many small leaves become voxels far off ([Leaf voxels](renderer/LeafVoxels.md)) |
 | `SE_CLUSTER_CAPACITY` | per mesh | test: shorter cluster list |
 | `SE_CLUSTER_SHADOW_PIXELS` | same as view | test: other error for shadows |

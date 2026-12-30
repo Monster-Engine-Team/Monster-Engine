@@ -134,7 +134,30 @@ static bool LeafLight() {
     return on;
 }
 
-std::shared_ptr<TextureMaterial> ModelManager::CreateTextureMaterial(const MaterialData& matData) {
+static bool UsedMips() {
+    static const bool on = [] {
+        const char* set = std::getenv("SE_USED_MIPS");
+        return !(set && std::string(set) == "0");
+    }();
+    return on;
+}
+
+// What the model's parts show of a leaf material's pictures; null for any other material.
+static std::shared_ptr<const UsedTexels> LeafTexels(const ModelData& data, int material) {
+    if (!data.Materials[material].Leaf || !UsedMips()) return nullptr;
+    auto used = std::make_shared<UsedTexels>();
+    for (const auto& part : data.SubMeshes) {
+        if (part.MaterialIndex != material) continue;
+        for (size_t i = 0; i + 2 < part.Indices.size(); i += 3) {
+            const auto &a = part.Vertices[part.Indices[i]], &b = part.Vertices[part.Indices[i + 1]], &c = part.Vertices[part.Indices[i + 2]];
+            used->Add(a.TexCoord, b.TexCoord, c.TexCoord, 0.5f * glm::length(glm::cross(b.Position - a.Position, c.Position - a.Position)));
+        }
+    }
+    return used;
+}
+
+std::shared_ptr<TextureMaterial> ModelManager::CreateTextureMaterial(const MaterialData& matData, const std::shared_ptr<const UsedTexels>& used) {
+    const auto load = [&](const std::string& path, bool light) { return used ? TextureManager::LoadUsed(path, used, light) : TextureManager::Load(path); };
     auto texMat = std::make_shared<TextureMaterial>();
     
     texMat->BaseColor = matData.DiffuseColor;
@@ -147,56 +170,56 @@ std::shared_ptr<TextureMaterial> ModelManager::CreateTextureMaterial(const Mater
     if (matData.Leaf && LeafLight()) texMat->TwoSided = true, texMat->Translucency = TextureMaterial::kLeafTranslucency;
     
     if (!matData.DiffuseTexturePath.empty()) {
-        texMat->Albedo = TextureManager::Load(matData.DiffuseTexturePath);
+        texMat->Albedo = load(matData.DiffuseTexturePath, true);
         if (texMat->Albedo) {
             SE_LOG_INFO("ModelManager: Loaded albedo texture '{}'", matData.DiffuseTexturePath);
         }
     }
     
     if (!matData.NormalTexturePath.empty()) {
-        texMat->Normal = TextureManager::Load(matData.NormalTexturePath);
+        texMat->Normal = load(matData.NormalTexturePath, false);
         if (texMat->Normal) {
             SE_LOG_INFO("ModelManager: Loaded normal texture '{}'", matData.NormalTexturePath);
         }
     }
     
     if (!matData.SpecularTexturePath.empty()) {
-        texMat->Specular = TextureManager::Load(matData.SpecularTexturePath);
+        texMat->Specular = load(matData.SpecularTexturePath, false);
         if (texMat->Specular) {
             SE_LOG_INFO("ModelManager: Loaded specular texture '{}'", matData.SpecularTexturePath);
         }
     }
     
     if (!matData.AOTexturePath.empty()) {
-        texMat->AO = TextureManager::Load(matData.AOTexturePath);
+        texMat->AO = load(matData.AOTexturePath, false);
         if (texMat->AO) {
             SE_LOG_INFO("ModelManager: Loaded AO texture '{}'", matData.AOTexturePath);
         }
     }
     
     if (!matData.EmissiveTexturePath.empty()) {
-        texMat->Emissive = TextureManager::Load(matData.EmissiveTexturePath);
+        texMat->Emissive = load(matData.EmissiveTexturePath, true);
         if (texMat->Emissive) {
             SE_LOG_INFO("ModelManager: Loaded emissive texture '{}'", matData.EmissiveTexturePath);
         }
     }
     
     if (!matData.RoughnessTexturePath.empty()) {
-        texMat->Roughness = TextureManager::Load(matData.RoughnessTexturePath);
+        texMat->Roughness = load(matData.RoughnessTexturePath, false);
         if (texMat->Roughness) {
             SE_LOG_INFO("ModelManager: Loaded roughness texture '{}'", matData.RoughnessTexturePath);
         }
     }
     
     if (!matData.MetallicTexturePath.empty()) {
-        texMat->Metallic = TextureManager::Load(matData.MetallicTexturePath);
+        texMat->Metallic = load(matData.MetallicTexturePath, false);
         if (texMat->Metallic) {
             SE_LOG_INFO("ModelManager: Loaded metallic texture '{}'", matData.MetallicTexturePath);
         }
     }
 
     if (!matData.PackedTexturePath.empty()) {
-        texMat->Packed = TextureManager::Load(matData.PackedTexturePath);
+        texMat->Packed = load(matData.PackedTexturePath, false);
         if (!texMat->AO) texMat->AO = White();  // (its red is occlusion only where the file says so)
     }
     
@@ -261,7 +284,7 @@ std::shared_ptr<Model> ModelManager::CreateModelFromData(const ModelData& data) 
         std::shared_ptr<TextureMaterial> textureMaterial = nullptr;
         if (submeshData.MaterialIndex >= 0 && 
             submeshData.MaterialIndex < static_cast<int>(data.Materials.size())) {
-            textureMaterial = CreateTextureMaterial(data.Materials[submeshData.MaterialIndex]);
+            textureMaterial = CreateTextureMaterial(data.Materials[submeshData.MaterialIndex], LeafTexels(data, submeshData.MaterialIndex));
         }
 
         // (Glass and cut-out leaves are never clusters of a plant: AutoClusters::StartPlant.)
