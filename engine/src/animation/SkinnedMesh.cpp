@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "engine/Log.h"
+#include "engine/animation/SkinnedVertexFormat.h"
 #include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/AutoLod.h"
 #include "engine/renderer/MeshLod.h"
@@ -13,54 +14,9 @@
 
 namespace se {
 
-// Vertex layout for skinned mesh:
-// Position (3) + Normal (3) + TexCoord (2) + Tangent (3) + Bitangent (3) + BoneIds (4i) + BoneWeights (4f) = 22 floats + 4 ints
-struct SkinnedVertexGPU {
-    glm::vec3 Position;
-    glm::vec3 Normal;
-    glm::vec2 TexCoord;
-    glm::vec3 Tangent;
-    glm::vec3 Bitangent;
-    int BoneIds[4];
-    float BoneWeights[4];
-};
-
 namespace {
-// The attributes of the bound vertex buffer, into the bound vertex array.
-void SetVertexAttributes() {
-    constexpr GLsizei stride = sizeof(SkinnedVertexGPU);
-    
-    // Position (location 0)
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Position));
-    
-    // Normal (location 1)
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Normal));
-    
-    // TexCoord (location 2)
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, TexCoord));
-    
-    // Tangent (location 3)
-    glEnableVertexAttribArray(3);
-    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Tangent));
-    
-    // Bitangent (location 4)
-    glEnableVertexAttribArray(4);
-    glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Bitangent));
-    
-    // BoneIds (location 5) - integer attribute
-    glEnableVertexAttribArray(5);
-    glVertexAttribIPointer(5, 4, GL_INT, stride, (void*)offsetof(SkinnedVertexGPU, BoneIds));
-    
-    // BoneWeights (location 6)
-    glEnableVertexAttribArray(6);
-    glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, BoneWeights));
-}
-
 // A level of detail over the vertices in `vbo`: its own list of triangles.
-SkinnedMeshLevel MakeLevel(uint32_t vbo, const MeshLodLevel& level) {
+SkinnedMeshLevel MakeLevel(uint32_t vbo, const SkinnedVertexFormat& format, const MeshLodLevel& level) {
     SkinnedMeshLevel made{.count = static_cast<uint32_t>(level.Indices.size()), .error = level.Error};
     glGenVertexArrays(1, &made.vao);
     glGenBuffers(1, &made.ebo);
@@ -68,7 +24,7 @@ SkinnedMeshLevel MakeLevel(uint32_t vbo, const MeshLodLevel& level) {
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, made.ebo);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(level.Indices.size() * sizeof(uint32_t)), level.Indices.data(), GL_STATIC_DRAW);
-    SetVertexAttributes();
+    format.SetAttributes();
     glBindVertexArray(0);
     return made;
 }
@@ -94,24 +50,9 @@ void SkinnedMesh::Create(const SkinnedSubMeshData& loaded) {
     }
     const SkinnedSubMeshData data = JoinSameVertices(loaded);
     
-    // Convert to GPU format
-    std::vector<SkinnedVertexGPU> gpuVertices;
-    gpuVertices.reserve(data.Vertices.size());
-    
-    for (const auto& v : data.Vertices) {
-        SkinnedVertexGPU gpuV;
-        gpuV.Position = v.Position;
-        gpuV.Normal = v.Normal;
-        gpuV.TexCoord = v.TexCoord;
-        gpuV.Tangent = v.Tangent;
-        gpuV.Bitangent = v.Bitangent;
-        for (int i = 0; i < 4; ++i) {
-            gpuV.BoneIds[i] = v.BoneIds[i];
-            gpuV.BoneWeights[i] = v.BoneWeights[i];
-        }
-        gpuVertices.push_back(gpuV);
-    }
-    
+    SkinnedVertexFormat        format;
+    const std::vector<uint8_t> vertices = PackSkinnedVertices(data.Vertices, SkinnedVertexFormat::CompactEnabled(), format);
+
     // Create VAO
     glGenVertexArrays(1, &vaoId_);
     glGenBuffers(1, &vboId_);
@@ -121,13 +62,13 @@ void SkinnedMesh::Create(const SkinnedSubMeshData& loaded) {
     
     // VBO
     glBindBuffer(GL_ARRAY_BUFFER, vboId_);
-    glBufferData(GL_ARRAY_BUFFER, gpuVertices.size() * sizeof(SkinnedVertexGPU), gpuVertices.data(), GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size()), vertices.data(), GL_STATIC_DRAW);
     
     // EBO
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, eboId_);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, data.Indices.size() * sizeof(uint32_t), data.Indices.data(), GL_STATIC_DRAW);
     
-    SetVertexAttributes();
+    format.SetAttributes();
     glBindVertexArray(0);
     
     indexCount_ = static_cast<uint32_t>(data.Indices.size());
@@ -141,15 +82,15 @@ void SkinnedMesh::Create(const SkinnedSubMeshData& loaded) {
     // The coarser levels: the same vertices (so the same skinning), fewer triangles each.
     FreeLods();
     for (const MeshLodLevel& level : AutoLod::SkinnedLevels(data)) {
-        const SkinnedMeshLevel made = MakeLevel(vboId_, level);
+        const SkinnedMeshLevel made = MakeLevel(vboId_, format, level);
         lodVaos_.push_back(made.vao);
         lodEbos_.push_back(made.ebo);
         lodCounts_.push_back(made.count);
         lodErrors_.push_back(level.Error);
     }
-    for (const MeshLodLevel& level : AutoLod::CasterLevels(data)) casters_.push_back(MakeLevel(vboId_, level));
+    for (const MeshLodLevel& level : AutoLod::CasterLevels(data)) casters_.push_back(MakeLevel(vboId_, format, level));
 
-    SE_LOG_INFO("SkinnedMesh::Create: '{}' - {} vertices, {} indices", name_, gpuVertices.size(), indexCount_);
+    SE_LOG_INFO("SkinnedMesh::Create: '{}' - {} vertices, {} indices", name_, data.Vertices.size(), indexCount_);
 }
 
 const SkinnedMeshLevel* SkinnedMesh::Caster(float error) const {

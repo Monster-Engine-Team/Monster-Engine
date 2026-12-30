@@ -125,4 +125,5 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_UPDATE_URL` | the last release on GitHub | address the hub asks for [updates](Editor.md#updates), for tests: `https`, or `http://127.0.0.1` |
 | `SE_TEXTURE_BC` | on | `0`: PNG, JPG and TGA textures stay uncompressed |
 | `SE_TEXTURE_BC_SKINNED` | on | skinned models' textures compressed with the encoder's best effort, normal maps as BC5 with z worked out in the shader. `maps`: normal maps left exact; `0`: all left exact |
+| `SE_COMPACT_VERTICES` | on | `0`: the vertices of skinned meshes in floats and 32-bit integers, 88 bytes each instead of 40 or 44 |
 | `SE_CONSOLE_OPEN` | off | `1`: console open at start |
