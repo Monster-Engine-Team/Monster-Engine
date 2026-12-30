@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -115,6 +116,7 @@ class Texture {
     struct Pending;
     bool LoadFromFile(const std::string& path, TextureUse use);
     bool LoadFromMemory(const uint8_t* data, uint32_t width, uint32_t height, uint8_t channels);
+    bool Start(std::shared_ptr<Pending> pending, std::function<void(bool onWorker)> read);
     void Release();
     void Complete() const;  // the pending picture to the GPU
 
