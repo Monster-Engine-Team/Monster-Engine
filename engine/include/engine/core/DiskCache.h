@@ -100,8 +100,8 @@ class DiskCache {
     static bool      Read(const char* kind, uint32_t version, uint64_t key, std::vector<uint8_t>& out);
     static bool      Write(const char* kind, uint32_t version, uint64_t key, const void* data, size_t size);
 
-    // The hash of a file's bytes (remembered for the run by its path, size and time: a file read
-    // twice is hashed once). False if it cannot be read.
+    // The hash of a file's bytes (kept in the cache's folder by its path, size and time of last writing: a
+    // file that has not changed is not read again, in this run or the next). False if it cannot be read.
     static bool FileHash(const std::string& path, uint64_t& hash);
 
     // Deletes the files least recently written until the cache holds no more than `maxBytes`.

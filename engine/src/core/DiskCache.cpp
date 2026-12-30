@@ -1,10 +1,11 @@
 #include "engine/core/DiskCache.h"
 #include "engine/core/Project.h"
 
+#include "FileHashes.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
-#include <map>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -98,8 +99,8 @@ struct State {
     std::atomic<uint64_t> hits{0}, misses{0}, rejected{0}, writes{0}, bytesRead{0}, bytesWritten{0};
     std::atomic<uint64_t> results{0}, digest{0};
     std::atomic<uint64_t> tempCount{0};
-    // FileHash's memory: path -> (size, time, hash).
-    std::map<std::string, std::tuple<uintmax_t, fs::file_time_type, uint64_t>> hashes;
+    FileHashes            hashes;
+    bool                  hashesOpen = false;
 };
 
 State& S() {
@@ -176,7 +177,7 @@ DiskCache::Mode DiskCache::GetMode() {
 void DiskCache::SetMode(Mode mode) {
     State&                      s = S();
     std::lock_guard<std::mutex> g(s.lock);
-    s.mode = mode, s.modeRead = true;
+    s.mode = mode, s.modeRead = true, s.hashesOpen = false;
 }
 
 fs::path DiskCache::Dir() {
@@ -193,7 +194,7 @@ fs::path DiskCache::Dir() {
 void DiskCache::SetDir(const fs::path& dir) {
     State&                      s = S();
     std::lock_guard<std::mutex> g(s.lock);
-    s.dir = dir, s.dirRead = true;
+    s.dir = dir, s.dirRead = true, s.hashesOpen = false;
 }
 
 fs::path DiskCache::PathFor(const char* kind, uint32_t version, uint64_t key) {
@@ -306,27 +307,22 @@ bool DiskCache::Write(const char* kind, uint32_t version, uint64_t key, const vo
 }
 
 bool DiskCache::FileHash(const std::string& path, uint64_t& hash) {
-    std::error_code ec;
-    const uintmax_t size = fs::file_size(path, ec);
-    if (ec) return false;
-    const fs::file_time_type time = fs::last_write_time(path, ec);
-    if (ec) return false;
+    const auto stamp = FileHashes::StampOf(path);
+    if (!stamp) return false;
     State& s = S();
     {
+        const fs::path              list = GetMode() == Mode::On ? Dir() / "file_hashes_v1.bin" : fs::path();
         std::lock_guard<std::mutex> g(s.lock);
-        auto                        it = s.hashes.find(path);
-        if (it != s.hashes.end() && std::get<0>(it->second) == size && std::get<1>(it->second) == time) {
-            hash = std::get<2>(it->second);
-            return true;
-        }
+        if (!s.hashesOpen) s.hashes.Open(list), s.hashesOpen = true;
+        if (const auto known = s.hashes.Find(*stamp)) return hash = *known, true;
     }
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
-    std::vector<uint8_t> bytes(static_cast<size_t>(size));
-    if (size && !in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size))) return false;
+    std::vector<uint8_t> bytes(static_cast<size_t>(stamp->size));
+    if (!bytes.empty() && !in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) return false;
     hash = Hasher().Add(bytes.data(), bytes.size()).Value();
     std::lock_guard<std::mutex> g(s.lock);
-    s.hashes[path] = {size, time, hash};
+    s.hashes.Add(*stamp, hash);
     return true;
 }
 
