@@ -29,6 +29,7 @@ UNNAMED = "(unnamed)"
 LOGS_MB = 300  # raw logs kept in the history: the oldest go first, their numbers stay
 MAIN_THREADS = ("main", "vulkan")  # the others idle most of the time: what they do not name is no news
 MEMORY = ("VRAM: ", "RAM: ")  # counts that are a state, not a frame's work
+LOOK_STARTS = ("RAM: MB of the process", "VRAM: MB used")  # what a look at the memory writes first
 SLOWER_MS, SLOWER_SHARE = 0.3, 0.05  # compare: a rise has to pass both
 
 
@@ -77,6 +78,8 @@ class Log:
         for frame, owner, name, value in counts:
             key = (self.names[owner - 1] if owner else "", self.names[name])
             if key[1].startswith(MEMORY):
+                if key[1] in LOOK_STARTS and not owner:  # (a run that ends on the frame of a look takes two in it: the second alone counts)
+                    self.memory = {k: v for k, v in self.memory.items() if v[0] != frame or k[1].split(":")[0] != key[1].split(":")[0]}
                 if key not in self.memory or self.memory[key][0] <= frame: self.memory[key] = (frame, value + (self.memory[key][1] if key in self.memory and self.memory[key][0] == frame else 0.0))
                 continue
             if frame in self.frames: self.frames[frame]["asked"][key] += value
@@ -209,12 +212,26 @@ def drop_oldest_logs(db):
         if room < 0: db.execute("UPDATE runs SET log = NULL WHERE id = ?", (run,))
 
 
+def tell_crowded(log, run=""):
+    """Past what the system gives the game of the card's memory, some of it lies in the RAM, and a few passes take many times as long."""
+    used, room = (log.memory.get(("", f"VRAM: MB {what}"), 0.0) for what in ("used", "there is room for"))
+    if room and used > room: print(f"{run}{': ' if run else ''}TIMES DO NOT COUNT: the game held {used:.0f} MB of the card's memory, {room:.0f} were free for it; close what holds the rest")
+
+
+def tell_crowded_runs(db, *runs):
+    for run in runs:
+        log = db.execute("SELECT log FROM runs WHERE id = ?", (run,)).fetchone()[0]
+        if log: tell_crowded(Log(zlib.decompress(log)), f"run {run}")
+
+
 # --- the commands: each returns what it found and prints it, or its JSON ---
 
 def show(a):
-    s = open_log(a.log).summary()
+    log = open_log(a.log)
+    s = log.summary()
     if not s["frames"]: raise SystemExit("no whole frame in it")
     if a.json: return flat(s)
+    tell_crowded(log)
     line = lambda name, v: print(f"{name:44} {v['p50']:8.2f} {v['p99']:8.2f} {v['max']:8.2f} {v['mean']:8.2f}")
     print(f"{s['frames']} frames{'':33} {'p50':>8} {'p99':>8} {'max':>8} {'mean':>8}")
     line("frame", s["frame"])
@@ -313,6 +330,7 @@ def compare(a):
     slower = [r[0] for r in rows[:2] if rises(r[1], r[3]) or rises(r[2], r[4])]
     if a.json: return {"slower": slower, "rows": [dict(zip(("part", "p50_before", "p99_before", "p50_after", "p99_after"), r)) for r in rows]}
     for r, h in head.items(): print(f"{r}: {h[0]} {h[1]} [{h[2]}]")
+    tell_crowded_runs(db, a.before, a.after)
     print(f"{'':44} {'p50':>16} {'':8} {'p99':>16}")
     for name, p50, p99, n50, n99 in rows: print(f"{name:44} {p50:7.2f} {n50:7.2f} {n50 - p50:+8.2f}  {p99:7.2f} {n99:7.2f} {n99 - p99:+8.2f}")
     print("SLOWER: " + ", ".join(slower) if slower else "not slower")
@@ -323,6 +341,7 @@ def check(a):
     db = history()
     run = db.execute("SELECT view, args, p50, p99, gpu50 FROM runs WHERE id = ?", (a.run,)).fetchone()
     if not run: raise SystemExit(f"run {a.run} is not in the history")
+    if not a.json: tell_crowded_runs(db, a.run)
     view, args, *now = run
     earlier = db.execute("SELECT id, p50, p99, gpu50 FROM runs WHERE view = ? AND args = ? AND id < ? ORDER BY id DESC LIMIT ?", (view, args, a.run, a.last)).fetchall()
     if not earlier:
