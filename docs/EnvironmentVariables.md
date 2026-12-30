@@ -46,7 +46,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_AUTO_CLUSTER_LOG` | off | `1`: print each mesh built or refused |
 | `SE_SKINNED_CLUSTERS` | off | `1`: skinned meshes too (experimental) |
 | `SE_KEEP_SURFACES` | on | `0`: each triangle of a batch lit by itself, not each pixel once (`KeptSurfaces.cpp`) |
-| `SE_FIXED_PASS` | on | `0`: what nearly every frame has is asked at every pixel of the scene pass, not compiled in (`pass_facts.glsl`) |
+| `SE_FIXED_PASS` | off | `1`: what nearly every frame has is compiled into the scene pass, not asked at every pixel (`pass_facts.glsl`): 0.26 ms less in the bistro, 0.17 to 0.23 ms more in the city and the hall |
 | `SE_TAA_LEAN` | on | `0`: the temporal pass over the picture also looks at the surfaces round each pixel, which only the indirect light needs (`TemporalResolve.cpp`) |
 | `SE_FLARE_PICK` | on | `0`: a quad for every pixel of the small picture, and the lens flares' ghosts drawn with nothing in them (`FlarePixels.h`) |
 | `SE_LEND_PICTURE` | on | `0`: the temporal pass's picture is copied twice, for the passes after it and for the next frame, not read where it is (`PictureHistory.h`) |

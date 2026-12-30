@@ -1018,7 +1018,7 @@ class SceneRenderer {
     static void BindSurfaceMaps(const Shader& shader, const TextureMaterial& look);  // surface_maps.glsl's maps
     bool        keepSurfaces_ = false, lightingKept_ = false;
     // Whether the scene pass is lit as nearly every one is, with what pass_facts.glsl takes as given: its opaque draws then use
-    // model.frag's SE_FIXED_PASS, without the code of what is off. SE_FIXED_PASS=0: never.
+    // model.frag's SE_FIXED_PASS, without the code of what is off. Only with SE_FIXED_PASS=1.
     bool PassIsUsual() const;
     bool passIsUsual_ = false;
     // Whether a submission is laid into the depth before the scene pass shades it (SetCutoutDepthPrepass):
