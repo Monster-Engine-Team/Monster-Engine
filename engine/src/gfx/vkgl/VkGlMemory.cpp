@@ -1,6 +1,7 @@
 // What the GL-on-Vulkan backend's pictures and buffers take of the card's memory.
 #if SE_HAS_VULKAN
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -10,6 +11,29 @@
 #include "VkGlCore.h"
 
 namespace se::vkgl {
+
+namespace {
+std::atomic<uint64_t> g_used{0}, g_budget{0};  // (written by the backend's thread, read by any)
+}
+
+void AskMemoryBudget() {
+    constexpr uint64_t kEvery = 16;  // frames: the driver's answer takes a call into the system
+    if (g->frameSerial % kEvery != 1) return;
+    vmaSetCurrentFrameIndex(g->vma, static_cast<uint32_t>(g->frameSerial));
+    VmaBudget                               budgets[VK_MAX_MEMORY_HEAPS] = {};
+    const VkPhysicalDeviceMemoryProperties* memory                       = nullptr;
+    vmaGetHeapBudgets(g->vma, budgets);
+    vmaGetMemoryProperties(g->vma, &memory);
+    // The largest heap on the card. (A small second one, on cards without the whole of it in the CPU's reach, is a window into it.)
+    uint32_t best = VK_MAX_MEMORY_HEAPS;
+    for (uint32_t i = 0; i < memory->memoryHeapCount; ++i)
+        if ((memory->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && (best == VK_MAX_MEMORY_HEAPS || memory->memoryHeaps[i].size > memory->memoryHeaps[best].size)) best = i;
+    if (best == VK_MAX_MEMORY_HEAPS) return;
+    g_used.store(budgets[best].usage, std::memory_order_relaxed);
+    g_budget.store(budgets[best].budget, std::memory_order_relaxed);
+}
+
+MemoryUse MemoryBudget() { return {g_used.load(std::memory_order_relaxed), g_budget.load(std::memory_order_relaxed)}; }
 
 // SE_VK_MEMORY=<frame>: at that frame, what holds the card's memory, the like added up, the most first.
 void PrintMemory() {

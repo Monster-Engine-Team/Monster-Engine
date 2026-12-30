@@ -42,6 +42,7 @@ void PassesBegin(uint32_t) {}
 void ReadLater(unsigned, const std::shared_ptr<Arrival>&) {}
 void PassEnd(const char*) {}
 void LogMemory(bool) {}
+MemoryUse MemoryBudget() { return {}; }
 }  // namespace se::vkgl
 #else
 
@@ -378,6 +379,7 @@ bool Install(GLFWwindow* window) {
     }
     if (const char* s = std::getenv("SE_VK_SKIP")) g->skipProgram = static_cast<GLuint>(std::strtoul(s, nullptr, 10));
     if (const char* s = std::getenv("SE_VK_PROFILE")) g->profile = s[0] == '1';
+    AskMemoryBudget();
     StartQueue();
     if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(&GetProc))) {
         SE_LOG_ERROR("[vkgl] glad refused the Vulkan backend's GL entry points");
@@ -588,6 +590,7 @@ void PresentFrame(int w, int h, bool queued, uint32_t logged) {
         Trace("end of frame %llu", static_cast<unsigned long long>(g->frameSerial));
     }
     ++g->frameSerial;
+    AskMemoryBudget();
     PrintMemory();
     g->tracing = g->traceFrame && g->frameSerial == g->traceFrame;
     if (g->tracing) Trace("frame %llu (backbuffer t%u, front t%u)", static_cast<unsigned long long>(g->frameSerial), g->backColor, g->frontColor);
