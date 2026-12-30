@@ -1285,6 +1285,15 @@ class SceneRenderer {
         // SE_SUN_CACHE_MIN of them (the copy back costs 0.2 ms a cascade: under it, drawing them is cheaper).
         uint64_t  triangles = 0;
         bool      worth     = false;
+        // What came or went since the cascade was last drawn (its frames may be skipped).
+        std::vector<glm::vec4> owed;
+        bool                   owedUnbounded = false;  // ... one of them with no bounds
+        void Owe(const std::vector<glm::vec4>& changed, bool unbounded) {
+            constexpr size_t kMost = 4096;  // (past it, drawn again whole)
+            valid = valid && owed.size() + changed.size() <= kMost;
+            if (!valid) owed.clear(), owedUnbounded = false;
+            else owed.insert(owed.end(), changed.begin(), changed.end()), owedUnbounded = owedUnbounded || unbounded;
+        }
     };
     void                      PrepareSunCache();
     enum class SunCasters { All, Still, Moving };

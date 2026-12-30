@@ -56,6 +56,17 @@ works is in `docs/` (the wiki).
   viewport's *Debug* menu (`tools/editor/src/DebugViews.cpp`), with a legend of its colours and a row in `docs/Editor.md`.
 - Only engine code lives here. A game uses the engine as a library from its own repository.
 
+## Ways of working
+
+Read the skill (`SKILL.md` in the folder of that name) before the work it is about:
+
+- `frame-cost`: what a frame costs, and making it cheaper.
+- `render-fault`: a wrong picture.
+- `light-truth`: whether light and colour are right.
+- `vulkan-check`: whether a change draws right on Vulkan, the backend that counts.
+- `engine-feature`: what a new feature needs before it is done.
+- `research-first`: a new method, or a value from the real world.
+
 ## Models
 
 - `assets/models/sponza/` is not in the repository and must never be committed: Crytek's licence.

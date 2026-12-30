@@ -45,8 +45,9 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_KEEP_SURFACES` | on | `0`: each triangle of a batch lit by itself, not each pixel once (`KeptSurfaces.cpp`) |
 | `SE_CLUSTER_SEEN` | on | `0`: hidden triangles are drawn too, to compare |
 | `SE_SUN_FAR` | 1600 | how far the sun's shadows go, in metres; `0`: no further than the near cascades |
-| `SE_SUN_VOXELS` | 2 | how many times as large a plant's voxels may be in the sun's maps |
+| `SE_SUN_VOXELS` | 3 near, 2 far | how many times as large a plant's voxels may be in the sun's maps |
 | `SE_WIND` | 4 | wind over plants made into voxels, in m/s; `0`: still |
+| `SE_WIND_TIME` | off | test: the wind held at that second |
 | `SE_CLUSTER_VIEW` | off | `triangles`, `clusters`, `groups`, `levels`, `voxels` |
 | `SE_LEAF_LIGHT` | on | `0`: a glTF model's leaves are drawn as solid walls, one-sided and with no sun through them |
 | `SE_LEAF_CUBES` | off | `1`: a voxel of leaves is a cube, not one triangle turned to the camera |

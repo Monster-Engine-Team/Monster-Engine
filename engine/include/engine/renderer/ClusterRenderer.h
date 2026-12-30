@@ -28,6 +28,7 @@
  * chosen from the bind pose's spheres, and its clusters are not culled one by one (where they
  * are depends on the pose), only the copy, by the sphere it is given.
  */
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -163,17 +164,24 @@ class ClusterRenderer {
     // same wherever the eye goes: SceneRenderer's sun cache keeps them). Moving: the others. False: there are none.
     enum class Casters { All, Still, Moving };
     static constexpr uint32_t kStillFrames = 30;
+    static constexpr int      kSunCascades = 6;  // (CASCADE_COUNT)
+    // A copy that sways stands still for the cascades of which it moves no further than half a texel.
     bool ChooseForSun(int cascade, const glm::vec4 planes[6], float texel, Casters which = Casters::All);
     // Whether the copies that stand still can be drawn apart from the others (after SetMerged). SE_CLUSTER_SUN_CACHE=0: no.
     bool KeepsStill() const;
     // The most clusters Still would choose, and whether the lists hold them (if not, they do from the next frame on).
-    uint32_t StillIn(const glm::vec4 planes[6], float texel) const;
+    uint32_t StillIn(int cascade, const glm::vec4 planes[6], float texel) const;
+    // Whether plants sway too far to stand still for a cascade: all its frames then cost, cache or not.
+    bool SwaysIn(int cascade) const { return swayingCasters_[cascade] > 0; }
     bool     RoomForStill(uint32_t clusters);
     struct StillCopy {
         uint64_t  mesh;  // with its materials
+        uint32_t  cascades;  // those it stands still for, a bit each
         glm::mat4 world;
         glm::vec4 sphere;
     };
+    // The sides of a texel of each cascade (m), before Select: the last frame's will do.
+    void SetSunTexels(const std::array<float, kSunCascades>& texels) { sunTexels_ = texels; }
     void StillCopies(std::vector<StillCopy>& out) const;  // those that cast shadows
     void EndSun() { shadowFrom_ = 1; }
     // What a report's frame and the next one drew into each cascade, added up (RequestReport).
@@ -377,13 +385,18 @@ class ClusterRenderer {
     int                     shadowFrom_ = 1;  // the list the shadow maps are culled from
     Chosen                  chosen_;
     void                    TellSun(uint32_t from, size_t at, uint32_t& first, uint32_t* second);
-    std::vector<uint32_t>   stillFlags_;  // a copy: 1 where the sun's cache keeps it
-    uint32_t                stillBuf_ = 0, movingCasters_ = 0;
+    std::vector<uint32_t>   stillFlags_;  // a copy: a bit for each cascade whose cache keeps it
+    std::vector<uint32_t>   stillSent_;   // ... as the GPU reads them: a cascade's (StillRow apart), 1 or 0 a copy
+    std::vector<std::pair<uint32_t, float>> swayed_;  // the copies that sway and how far, m
+    std::array<float, kSunCascades>    sunTexels_{};
+    std::array<uint32_t, kSunCascades> movingCasters_{}, swayingCasters_{};  // (the second: of the first, those that only sway)
+    uint32_t                stillBuf_ = 0;
+    size_t                  StillRow() const { return (copies_.size() + 63) / 64 * 64; }  // (256 bytes: a buffer's part starts at a multiple of it)
     size_t                  stillRoom_ = 0;  // clusters RoomForStill asked for
     int                     sunCascade_ = -1;  // being drawn
     int                     sunAsked_ = 0;  // frames still to be told
     bool                    sunReady_ = false;
-    SunStats                sunStats_[6];  // (CASCADE_COUNT)
+    SunStats                sunStats_[kSunCascades];
     int                     camera_ = 0;  // which of them the camera's passes draw now
     uint64_t                tested_ = 0, fullTriangles_ = 0, leafTotal_ = 0;
     uint32_t                skinnedCopies_ = 0;
@@ -406,10 +419,6 @@ class ClusterRenderer {
         bool     partial = false;  // some of its clusters may have no indices: their lists' own commands draw them
     };
     Indexed                        indexed_[2];  // the camera's, the shadow maps'
-    std::vector<uint16_t>          corners_;
-    size_t                         cornersOf_ = 0;  // clusters corners_ holds
-    uint32_t                       cornerBuf_ = 0;
-    Sent                           sentCorners_;
     glm::vec2                      size_{0.0f};
     std::shared_ptr<ComputeShader> index_;
     // behind: 1: what the last frame's depth hides is left out, and looked at again by AddLate; 2: what this frame's does.
@@ -434,7 +443,24 @@ class ClusterRenderer {
     std::vector<Surface> surfaces_, sentSurfaces_;
     uint32_t             surfaceBuf_ = 0;
     void BuildFurthest(uint32_t depth, int width, int height);
-    std::vector<glm::vec4>         boxes_;  // each cluster's centre and half size
+    struct GpuBox {  // what a cluster of a plant at rest lies in, and the bones it follows (BonesIn)
+        glm::vec3 centre;
+        uint32_t  bones0;
+        glm::vec3 half;
+        uint32_t  bones1;
+    };
+    struct VoxelSource {  // what Add was given, with the voxels after the triangles' vertices
+        const ModelVertex* vertices;
+        const glm::vec2*   covers01;  // LeafVoxels::PackCover, its first half as floats
+        const glm::uvec2*  covers23;
+        const uint32_t*    follows;
+    };
+    void AddTriangles(const uint32_t* corners, uint32_t count, uint32_t baseVertex);
+    void AddVoxels(const VoxelSource& from, const ClusterMeshCluster& c, const uint32_t* corners);
+    template <typename Each>
+    void ForVoxels(const GpuCluster& cluster, const Each& each) const;
+    glm::uvec2                     BonesIn(const GpuCluster& cluster) const;
+    std::vector<GpuBox>            boxes_;
     Sent                           sentBoxes_;
     uint32_t                       boxBuf_ = 0, seenBuf_ = 0, furthest_ = 0;
     size_t                         seenRoom_ = 0;

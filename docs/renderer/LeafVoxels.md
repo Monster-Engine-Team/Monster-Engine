@@ -35,9 +35,26 @@ Measured in a forest at 95, 150 and 270 m, from the sun's side and the shaded on
 
 `Wind::Speed()` is in m/s, 10 m above the ground (4 at the start, 0 stills everything), `Wind::Way()` where it blows to. In the editor: *Debug > Mesh clusters*, or `wind <m/s> [degrees]` in the console. `plant_bones_check <model>` tells the bones found and how far the top moves.
 
-The GPU works out the poses (`SwayPass`, `plant_sway.comp`); `PlantSway::Pose` is the same sum on the CPU, for the check. A swaying tree still costs more than a still one: the sun cache cannot keep its shadow.
+The GPU works out the poses (`SwayPass`, `plant_sway.comp`); `PlantSway::Pose` is the same sum on the CPU, for the check. `SE_WIND_TIME=<s>` holds the wind at one moment, to compare pictures.
 
-In the sun's maps a voxel may be twice as large again (`SE_SUN_VOXELS`). Against voxels of half a texel, in a forest with the sun at three angles, the shadow on the ground keeps its share (off by 0.07 points at most) and the light on the trees is within 0.8 %.
+The sun cache keeps a swaying tree's shadow in each cascade where the tree moves half a texel at most, so mostly in the far ones; in the near ones it is drawn again. What is hidden is told from the box of a cluster posed by its own bones (`ClusterRenderer::BonesIn`).
+
+In the sun's maps a voxel may be larger again: three times in the first three cascades, twice in the others (`SE_SUN_VOXELS` sets one number for all). Against maps drawn with a quarter of the error, in and above a forest with the sun at two angles, the light on the ground is within 0.1 % and on the trees within 0.2 %. Three times in the fourth cascade too made the trees seen from above 1.8 % lighter.
+
+## On the GPU
+
+A voxel is 24 bytes (`VoxelRecord`), six words in `ClusterRenderer`'s index buffer:
+
+| Word | Bits from the lowest |
+|---|---|
+| 0 | place in the cluster's sphere, the lower 10 bits of x, y and z; kind (0 leaves, 1 box, 2 cube) 2 |
+| 1 | normal on an octahedron 12 + 12; the tangent's angle about it 8 |
+| 2 | texture coordinates, two half floats |
+| 3 | bones 22 (`PlantBones::Pack`); side of the bitangent 1; the upper 3 bits of x, y and z |
+| 4 | what is covered, xx, yy and zz 8 each; their scale 8. A box: half its size in x and y, 16 each |
+| 5 | xy, xz and yz 8 each, signed; the share of one leaf 8. A box: z 16 |
+
+A cluster of voxels begins with a word that says how many of them are of one triangle; those come first, then the ones of six. `VoxelRecord::Pack` and `seVoxelAt` in `cluster_fetch.glsl` must agree. `leaf_voxels_check` says what the packing loses.
 
 ## Look at them
 
