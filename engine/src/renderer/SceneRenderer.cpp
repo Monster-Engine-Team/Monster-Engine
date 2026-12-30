@@ -3737,7 +3737,7 @@ void SceneRenderer::RenderScenePass() {
             occlusionCuller_.EndQuery();
         }
 
-        // Collect results immediately (blocking) to use this frame
+        // (The answers the GPU has by now, of frames before: none is waited for.)
         occlusionCuller_.CollectResults();
     }
 

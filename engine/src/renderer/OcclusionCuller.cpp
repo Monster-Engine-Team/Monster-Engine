@@ -80,13 +80,18 @@ void OcclusionCuller::Init() {
     SE_LOG_INFO("OcclusionCuller initialized successfully");
 }
 
+void OcclusionCuller::UsePool(std::unique_ptr<OcclusionQueryPool> pool) {
+    queryPool_   = std::move(pool);
+    initialized_ = true;
+}
+
 void OcclusionCuller::Shutdown() {
     if (!initialized_) return;
 
     SE_LOG_INFO("Shutting down OcclusionCuller");
 
-    activeQueries_.clear();
-    previousFrameVisibility_.clear();
+    pending_.clear(), open_.reset();
+    known_.clear();
     boundingBoxVA_.reset();
     occlusionShader_.reset();
     queryPool_.reset();
@@ -108,25 +113,24 @@ bool OcclusionCuller::IsAABBVisible(const Vector3& min, const Vector3& max) cons
 }
 
 bool OcclusionCuller::WasVisibleLastFrame(uint32_t objectId) const {
-    auto it = previousFrameVisibility_.find(objectId);
-    if (it != previousFrameVisibility_.end()) { return it->second; }
-    return true;  // Assume visible if no previous data
+    const auto it = known_.find(objectId);
+    return it == known_.end() || it->second.visible;
 }
 
 void OcclusionCuller::BeginQuery(uint32_t objectId) {
     if (!enabled_ || !queryPool_ || !initialized_) return;
 
-    auto query = queryPool_->Acquire();
-    if (query) {
-        query->Begin();
-        activeQueries_[objectId] = query;
-        currentQueryObjectId_    = objectId;
-        queriesIssued_++;
-    }
+    Known& known = known_.try_emplace(objectId, Known{true, frame_, frame_}).first->second;
+    known.asked  = frame_;
+    open_ = queryPool_->Acquire();
+    if (!open_) return;
+    open_->Begin();
+    pending_.push_back({objectId, frame_, open_});
+    queriesIssued_++;
 }
 
 void OcclusionCuller::RenderBoundingBox(const Vector3& center, const Vector3& halfExtents) {
-    if (!boundingBoxVA_ || !occlusionShader_ || !initialized_) return;
+    if (!open_ || !boundingBoxVA_ || !occlusionShader_ || !initialized_) return;
 
     // Create model matrix for the bounding box
     Matrix4 model = glm::translate(Matrix4(1.0f), center);
@@ -150,38 +154,31 @@ void OcclusionCuller::RenderBoundingBox(const Vector3& center, const Vector3& ha
 void OcclusionCuller::EndQuery() {
     if (!enabled_ || !initialized_) return;
 
-    auto it = activeQueries_.find(currentQueryObjectId_);
-    if (it != activeQueries_.end() && it->second) { it->second->End(); }
+    if (open_) open_->End();
+    open_.reset();
 }
 
 void OcclusionCuller::BeginFrame() {
-    // Release all queries back to pool (but keep previousFrameVisibility_ intact!)
     if (!queryPool_) return;  // Not initialized yet
-    
-    for (auto& [id, query] : activeQueries_) {
-        if (query) { queryPool_->Release(query); }
-    }
-    activeQueries_.clear();
+    ++frame_;
+    CollectResults();  // (first: an object whose answer came is asked about again in this frame)
+    // What was not asked about in the last frame (out of view, or gone) is taken as seen when it comes back.
+    std::erase_if(known_, [&](const auto& k) { return k.second.asked + 1 < frame_; });
 }
 
 void OcclusionCuller::CollectResults() {
     if (!enabled_ || !initialized_) return;
 
-    // Create new visibility map from this frame's queries
-    std::unordered_map<uint32_t, bool> newVisibility;
-
-    for (auto& [objectId, query] : activeQueries_) {
-        if (query) {
-            // For best accuracy, wait for result (blocking but correct)
-            bool visible            = query->GetResultBlocking() > 0;
-            newVisibility[objectId] = visible;
-
-            if (!visible) { occludedCount_++; }
-        }
-    }
-
-    // Replace previous frame visibility with this frame's results
-    previousFrameVisibility_ = std::move(newVisibility);
+    // (Oldest first: the last answer read of an object is the one that holds.)
+    std::erase_if(pending_, [&](const Pending& p) {
+        if (!p.query->IsResultAvailable()) return false;
+        const bool visible = p.query->GetResult() > 0;
+        // (An answer from before the object was last out of view is of a view it has left.)
+        if (const auto k = known_.find(p.object); k != known_.end() && p.frame >= k->second.since) k->second.visible = visible;
+        if (!visible) occludedCount_++;
+        queryPool_->Release(p.query);
+        return true;
+    });
 }
 
 }  // namespace se

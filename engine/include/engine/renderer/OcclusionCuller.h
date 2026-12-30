@@ -16,9 +16,9 @@ class Shader;
 /**
  * OcclusionCuller - GPU-based occlusion culling using hardware queries.
  *
- * Uses temporal coherence: objects visible last frame are rendered first,
- * then we test occluded objects with bounding box queries.
- * Results from current frame are used next frame to avoid GPU stalls.
+ * Each object's box is tested against the depth of the frame it is asked in. The answer is read when the
+ * GPU has it, some frames later, and never waited for: waiting held the CPU for the whole frame's GPU work.
+ * Until an answer comes an object counts as seen; one that was hidden shows that many frames late.
  */
 class OcclusionCuller {
    public:
@@ -29,6 +29,8 @@ class OcclusionCuller {
     OcclusionCuller& operator=(const OcclusionCuller&) = delete;
 
     void Init();
+    // In place of Init, for checks without a graphics device: queries of the caller's own, no boxes drawn.
+    void UsePool(std::unique_ptr<OcclusionQueryPool> pool);
     void Shutdown();
 
     // Set the view-projection matrix for frustum extraction
@@ -45,7 +47,7 @@ class OcclusionCuller {
     // Test if an AABB is visible (frustum only, fast)
     bool IsAABBVisible(const Vector3& min, const Vector3& max) const;
 
-    // Check if object was visible in previous frame (for temporal coherence)
+    // What the last answer read said of the object; true while there is none, or it was not asked about last frame.
     bool WasVisibleLastFrame(uint32_t objectId) const;
 
     // Begin occlusion query for an object's bounding box
@@ -57,7 +59,7 @@ class OcclusionCuller {
     // End current query
     void EndQuery();
 
-    // Collect query results at end of frame
+    // Takes the answers the GPU has by now. Never waits.
     void CollectResults();
 
     // Reset for new frame
@@ -98,12 +100,20 @@ class OcclusionCuller {
     std::shared_ptr<VertexArray> boundingBoxVA_;
     std::shared_ptr<Shader>      occlusionShader_;
 
-    // Previous frame visibility results
-    std::unordered_map<uint32_t, bool> previousFrameVisibility_;
-
-    // Current frame active queries
-    std::unordered_map<uint32_t, std::shared_ptr<IOcclusionQuery>> activeQueries_;
-    uint32_t                                                       currentQueryObjectId_ = 0;
+    struct Known {
+        bool     visible = true;
+        uint64_t since   = 0;  // the first of the frames in a row BeginQuery named it in
+        uint64_t asked   = 0;  // ... and the last
+    };
+    struct Pending {
+        uint32_t                         object = 0;
+        uint64_t                         frame  = 0;
+        std::shared_ptr<IOcclusionQuery> query;
+    };
+    std::unordered_map<uint32_t, Known> known_;
+    std::vector<Pending>                pending_;  // queries without an answer yet, oldest first
+    std::shared_ptr<IOcclusionQuery>                               open_;     // between BeginQuery and EndQuery
+    uint64_t                                                       frame_ = 0;
 
     // Statistics
     uint32_t queriesIssued_ = 0;
