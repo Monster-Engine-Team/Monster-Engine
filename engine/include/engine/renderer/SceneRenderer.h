@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/renderer/GpuMarks.h"
+#include "engine/renderer/LightCells.h"
 #include "engine/renderer/MotionTracker.h"
 #include "engine/renderer/AtmospherePass.h"
 #include "engine/renderer/CloudPass.h"
@@ -248,8 +249,8 @@ class SceneRenderer {
     // then the lists. A cell is a tile of the picture (y from the bottom) by a slice of depth, the
     // slices from kClusterNear to kClusterFar each as much deeper than the last. False for a view
     // that is not a perspective.
-    static constexpr int   kClusterX = 16, kClusterY = 9, kClusterZ = 16;
-    static constexpr float kClusterNear = 0.1f, kClusterFar = 100.0f;
+    static constexpr int   kClusterX = light_cells::kX, kClusterY = light_cells::kY, kClusterZ = light_cells::kZ;
+    static constexpr float kClusterNear = light_cells::kNear, kClusterFar = light_cells::kFar;
     static bool ClusterLights(const Matrix4& view, const Matrix4& projection, const std::vector<PointLightData>& lights, std::vector<uint32_t>& data);
     // The angle between two unit directions (rad): 0 for a direction and itself, for the GI to
     // tell a lamp that turned from one that did not.
