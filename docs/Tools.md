@@ -33,4 +33,8 @@ Load a map in a game with `MapLoader::Load(scene, path)` ([Resources](systems/Re
 | `scripts/create_shortcut.ps1 [-Build]` | Puts a shortcut to the hub on the desktop. `-Build` builds the hub and the editor first. |
 | `scripts/make_installer.ps1 [-Build]` | Makes the [installer](Editor.md#install) and its SHA-256 file. `-Build` builds the engine first. |
 | `scripts/publish_wiki.py --out <wiki clone> [--push]` | Builds the GitHub wiki from `docs/`. |
+| `tools/frame_log.py` | Reads what a frame costs ([Frame log](FrameLog.md)). |
+| `tools/picture_diff.py <a> <b>` | How far two pictures, or two folders of them, are from each other. |
+| `tools/vulkan_check.py --out <folder> -- <game> --frames 120 --shot {shot}` | Whether a frame is right on [Vulkan](renderer/Backends.md): validation layers, run to run, no 24-bit depth. |
+| `tools/gpu_capture/gpu_capture.py` | Takes one frame through RenderDoc; lists its events by GPU time and saves what they wrote. |
 | `scripts/format-all-project.bat` | clang-format on every source file. |
