@@ -65,6 +65,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_VOXEL` | 0.25 m, or what the scene asks for (`SetSceneGiVoxel`) | finest voxel's size |
 | `SE_GI_VOXEL_RES` | 128 | voxels along a level's side, 16 to 256 |
 | `SE_GI_VOXEL_SURFACE` | on | `0`: light voxels at their centre, not at the surface |
+| `SE_GI_GATHER_LEAN` | off, not yet compared in picture or memory | `1`: the screen probes' textures for debug views, for the world's rays and for the unsplit probes are made only once asked for |
 | `SE_GI_SPLIT` | on | `0`: screen probes without the split radiance cascades |
 | `SE_GI_SPLIT_TILE` | 10 | pixels between probes |
 | `SE_GI_SPLIT_EVERY` | 2 | `1`: every ray each frame, `2`: half of them |

@@ -257,6 +257,9 @@ class ScreenProbeGather {
    private:
     bool Init();
     void Resize(int width, int height);
+    void MakeUnsplitTargets();
+    void MakeWorldTargets();
+    void MakeViewTargets();
     void Destroy();
     int  Tile() const { return config_.Split ? (config_.SplitTile > 4 ? config_.SplitTile : 4) : (config_.TileSize > 4 ? config_.TileSize : 4); }
     bool GatherWorld(const Inputs& in, const gi::VoxelLighting& voxels);

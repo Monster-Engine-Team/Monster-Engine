@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <unordered_map>
 
@@ -122,27 +123,43 @@ void ScreenProbeGather::Resize(int width, int height) {
     // AdaptiveProbeAllocationFraction.)
     totalY_ = probesY_ + (probesY_ + 1) / 2;
     for (uint32_t& p : probePos_) p = Make2D(GL_RGBA32F, probesX_, totalY_);
-    rayInfo_     = Make2D(GL_R32UI, probesX_ * 8, totalY_ * 8);
     probeNormal_ = Make2D(GL_RGBA16F, probesX_, totalY_);
     probeScreen_ = Make2D(GL_RG32F, probesX_, totalY_);
     tileHeader_  = Make2D(GL_R32UI, probesX_, probesY_);
     tileList_    = Make2D(GL_R32UI, probesX_ * 4, probesY_ * 2);
     placeMask_   = Make2D(GL_R32UI, probesX_, probesY_);
-    for (uint32_t& r : rays_) r = Make2D(GL_RGBA16F, probesX_ * 8, totalY_ * 8);
+    for (int i = 0; i < 2; ++i) rays_[i] = Make2D(GL_RGBA16F, probesX_ * 8, totalY_ * 8);
     sh_  = Make2D(GL_RGBA16F, probesX_ * 3, totalY_ * 3);
     now_ = Make2D(GL_RGBA16F, width, height);
     for (int i = 0; i < 2; ++i) history_[i] = Make2D(GL_RGBA16F, width, height), geo_[i] = Make2D(GL_RGBA16F, width, height), frames_[i] = Make2D(GL_R16F, width, height);
     aoNow_ = Make2D(GL_R16F, width, height);
     moving_ = Make2D(GL_R8, probesX_ * 8, totalY_ * 8);
     source_ = Make2D(GL_R8, probesX_ * 8, totalY_ * 8);
-    debug_  = Make2D(GL_RGBA16F, width, height);
-    view_    = Make2D(GL_RGBA16F, width, height);
-    viewOut_ = Make2D(GL_RGBA16F, width, height);
-    probeMoving_ = Make2D(GL_R16F, probesX_, totalY_);
     specNow_ = Make2D(GL_RGBA16F, width, height);
-    for (uint32_t& t : near_) t = Make2D(GL_RGBA16F, width, height);
     for (uint32_t& s : spec_) s = Make2D(GL_RGBA16F, width, height);
     historyValid_ = false;
+    if (!split_) MakeUnsplitTargets();
+    // (SE_GI_GATHER_LEAN=1: the other textures only once something asks for them.)
+    static const bool lean = [] { const char* v = std::getenv("SE_GI_GATHER_LEAN"); return v && v[0] == '1'; }();
+    if (lean) return;
+    if (split_) MakeUnsplitTargets();
+    MakeWorldTargets(), MakeViewTargets(), debug_ = Make2D(GL_RGBA16F, width, height);
+}
+
+// What only the probes without the split cascades use.
+void ScreenProbeGather::MakeUnsplitTargets() {
+    rayInfo_ = Make2D(GL_R32UI, probesX_ * 8, totalY_ * 8);
+    for (int i = 2; i < 4; ++i) rays_[i] = Make2D(GL_RGBA16F, probesX_ * 8, totalY_ * 8);
+    probeMoving_ = Make2D(GL_R16F, probesX_, totalY_);
+}
+
+void ScreenProbeGather::MakeWorldTargets() {
+    if (!near_[0])
+        for (uint32_t& t : near_) t = Make2D(GL_RGBA16F, width_, height_);
+}
+
+void ScreenProbeGather::MakeViewTargets() {
+    if (!view_) view_ = Make2D(GL_RGBA16F, width_, height_), viewOut_ = Make2D(GL_RGBA16F, width_, height_);
 }
 
 static uint32_t hitFrame = 0;
@@ -170,6 +187,7 @@ bool ScreenProbeGather::GatherWorld(const Inputs& in, const gi::VoxelLighting& v
         worldNear_ = Make(common + gi::WorldCascades::Glsl() + Glsl("probe_world_near.comp"), "world: near a pixel");
     }
     if (!worldRays_ || !worldStarts_ || !worldPixels_ || !worldOn_ || !worldMirror_ || !worldNear_) return false;
+    MakeWorldTargets();
     worldVoxels_ = &voxels, worldScale_ = in.HistoryScale;
     const glm::mat4 viewProj = in.Projection * in.View, inv = glm::inverse(viewProj);
     const glm::vec2 proj(in.Projection[2][2], in.Projection[3][2]);
@@ -625,7 +643,9 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     glBindImageTexture(1, geo_[cur_], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
     glBindImageTexture(2, frames_[cur_], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
     glBindImageTexture(3, spec_[cur_], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-    glBindImageTexture(4, debug_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    if ((config_.KeepTraced || config_.DebugView > 0) && !debug_) debug_ = Make2D(GL_RGBA16F, width, height);
+    if (debug_) glBindImageTexture(4, debug_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    temporal_->SetInt("uKeepDebug", debug_ ? 1 : 0);
     Bind2D(7, specNow_), Bind2D(8, spec_[prev]);
     temporal_->SetInt("uNowSpec", 7), temporal_->SetInt("uHistorySpec", 8);
     Bind2D(0, now_), Bind2D(1, history_[prev]), Bind2D(2, geo_[prev]), Bind2D(3, in.Depth), Bind2D(4, in.Normal);
@@ -767,6 +787,7 @@ void ScreenProbeGather::DrawReference(const Inputs& in, const gi::VoxelLighting&
 
 // The voxels where each surface is, into view_ (view 0: counted only).
 void ScreenProbeGather::DrawVoxels(const Inputs& in, const gi::VoxelLighting& voxels, int view, bool count) {
+    MakeViewTargets();
     surface_->Bind();
     voxels.Bind(*surface_, 6);
     glActiveTexture(GL_TEXTURE8);
@@ -806,7 +827,8 @@ bool ScreenProbeGather::DrawCache(const Inputs& in, int view) {
 
 uint32_t ScreenProbeGather::DrawView(const Inputs& in, uint32_t picture, uint32_t gi, uint32_t age, int view, const gi::VoxelLighting* voxels) {
     if (view <= 0) view = config_.DebugView;
-    if (view <= 0 || !gatherView_ || !ready_ || !picture || !gi) return 0;
+    if (view <= 0 || !gatherView_ || !ready_ || !picture || !gi || !width_) return 0;
+    MakeViewTargets();
     if (view >= 18 && view <= 20 && !DrawCache(in, view)) return 0;  // (no cache: the picture as it is)
     if (gi::StageViews::Has(view)) {
         const gi::StageViews::Inputs stage{in.Depth, in.Normal, picture, viewOut_, glm::inverse(in.Projection * in.View), width_, height_};
