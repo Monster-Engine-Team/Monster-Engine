@@ -139,8 +139,8 @@ void ScreenProbeGather::Resize(int width, int height) {
     for (uint32_t& s : spec_) s = Make2D(GL_RGBA16F, width, height);
     historyValid_ = false;
     if (!split_) MakeUnsplitTargets();
-    // (SE_GI_GATHER_LEAN=1: the other textures only once something asks for them.)
-    static const bool lean = [] { const char* v = std::getenv("SE_GI_GATHER_LEAN"); return v && v[0] == '1'; }();
+    // (The other textures only once something asks for them; SE_GI_GATHER_LEAN=0: all now.)
+    static const bool lean = [] { const char* v = std::getenv("SE_GI_GATHER_LEAN"); return !v || v[0] != '0'; }();
     if (lean) return;
     if (split_) MakeUnsplitTargets();
     MakeWorldTargets(), MakeViewTargets(), debug_ = Make2D(GL_RGBA16F, width, height);

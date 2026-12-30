@@ -64,7 +64,7 @@ void RecordBarrier(const VkMemoryBarrier2& mb) {
 bool WaitsTracked() {
     static const bool on = [] {
         const char* v = std::getenv("SE_VK_HAZARDS");
-        return v && v[0] == '1';
+        return !v || v[0] != '0';
     }();
     return on && !overdraw::Counting();
 }

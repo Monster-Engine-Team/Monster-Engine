@@ -192,7 +192,7 @@ void main() {
 bool LeanWanted() {
     static const bool wanted = [] {
         const char* v = std::getenv("SE_TAA_LEAN");
-        return v && v[0] == '1';
+        return !v || v[0] != '0';
     }();
     return wanted;
 }

@@ -293,7 +293,7 @@ void AskVersions(const DeviceFeatures& has, DeviceFeatures& on) {
 // What to keep on the card when it is full: with the second one the driver moves single allocations, not the program's all.
 void AskMemoryPriority(const std::vector<VkExtensionProperties>& there, DeviceFeatures& on, std::vector<const char*>& extensions) {
     const char* asked = std::getenv("SE_VK_MEMORY_PRIORITY");
-    if (!(asked && asked[0] == '1') || !HasExt(there, VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME)) return;
+    if ((asked && asked[0] == '0') || !HasExt(there, VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME)) return;
     extensions.push_back(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME);
     on.priority.memoryPriority = VK_TRUE;
     on.Chain(on.priority);

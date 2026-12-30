@@ -118,7 +118,7 @@ void StreamedPicture::Send(int first) {
 bool TextureStreaming::Enabled() {
     static const bool on = [] {
         const char* v = std::getenv("SE_TEXTURE_STREAM");
-        return v && v[0] == '1' && DiskCache::GetMode() == DiskCache::Mode::On;
+        return (!v || v[0] != '0') && DiskCache::GetMode() == DiskCache::Mode::On;
     }();
     return on && vkgl::Active();
 }

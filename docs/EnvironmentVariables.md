@@ -14,9 +14,9 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_VK_SKIP` | none | `<program id>`: skip draws with that shader |
 | `SE_VK_NO_D24` | off | `1`: draw as on a GPU without 24-bit depth (AMD) |
 | `SE_VK_OVERLAP` | on | `0`: compute passes that may run at the same time (`vkgl::Overlap`) wait for each other |
-| `SE_VK_HAZARDS` | off | `1`: each GPU command waits only for those before it whose pictures and buffers it touches, not for all. Off until a forest picture and a log of its barriers are checked again |
-| `SE_VK_MEMORY_PRIORITY` | off | `1`: the driver is told which memory to keep on the card when it is full. Off until measured on a full card |
-| `SE_VK_IMAGE_USES` | off | `1`: an image is made only for the uses it has, and anew when another shows up, not for all its format allows. Off until its picture and times are checked |
+| `SE_VK_HAZARDS` | on | `0`: each GPU command waits for all those before it, not only for those whose pictures and buffers it touches |
+| `SE_VK_MEMORY_PRIORITY` | on | `0`: the driver is not told which memory to keep on the card when it is full |
+| `SE_VK_IMAGE_USES` | on | `0`: an image is made for every use its format allows, not only for those it has |
 | `SE_TEXTURE_ASYNC` | on | `0`: decode textures in place |
 
 ## Timing
@@ -46,8 +46,8 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_AUTO_CLUSTER_LOG` | off | `1`: print each mesh built or refused |
 | `SE_SKINNED_CLUSTERS` | off | `1`: skinned meshes too (experimental) |
 | `SE_KEEP_SURFACES` | on | `0`: each triangle of a batch lit by itself, not each pixel once (`KeptSurfaces.cpp`) |
-| `SE_FIXED_PASS` | off | `1`: the scene pass with what nearly every frame has compiled in, not asked at every pixel (`pass_facts.glsl`). Not proven: faster in the bistro, slower in the city |
-| `SE_TAA_LEAN` | off | `1`: the temporal pass over the picture leaves out what only the indirect light's needs, the surfaces round each pixel (`TemporalResolve.cpp`). Not proven: no gain seen yet |
+| `SE_FIXED_PASS` | on | `0`: what nearly every frame has is asked at every pixel of the scene pass, not compiled in (`pass_facts.glsl`) |
+| `SE_TAA_LEAN` | on | `0`: the temporal pass over the picture also looks at the surfaces round each pixel, which only the indirect light needs (`TemporalResolve.cpp`) |
 | `SE_FLARE_PICK` | on | `0`: a quad for every pixel of the small picture, and the lens flares' ghosts drawn with nothing in them (`FlarePixels.h`) |
 | `SE_LEND_PICTURE` | on | `0`: the temporal pass's picture is copied twice, for the passes after it and for the next frame, not read where it is (`PictureHistory.h`) |
 | `SE_CLUSTER_SEEN` | on | `0`: hidden triangles are drawn too, to compare |
@@ -73,7 +73,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_VOXEL` | 0.25 m, or what the scene asks for (`SetSceneGiVoxel`) | finest voxel's size |
 | `SE_GI_VOXEL_RES` | 128 | voxels along a level's side, 16 to 256 |
 | `SE_GI_VOXEL_SURFACE` | on | `0`: light voxels at their centre, not at the surface |
-| `SE_GI_GATHER_LEAN` | off, not yet compared in picture or memory | `1`: the screen probes' textures for debug views, for the world's rays and for the unsplit probes are made only once asked for |
+| `SE_GI_GATHER_LEAN` | on | `0`: the screen probes' textures for debug views, for the world's rays and for the unsplit probes are made at once, asked for or not |
 | `SE_GI_SPLIT` | on | `0`: screen probes without the split radiance cascades |
 | `SE_GI_SPLIT_TILE` | 10 | pixels between probes |
 | `SE_GI_SPLIT_EVERY` | 2 | `1`: every ray each frame, `2`: half of them |
@@ -133,7 +133,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_USER_DIR` | `%APPDATA%\MonsterEngine` | folder of the hub's project list |
 | `SE_UPDATE_URL` | the last release on GitHub | address the hub asks for [updates](Editor.md#updates), for tests: `https`, or `http://127.0.0.1` |
 | `SE_TEXTURE_BC` | on | `0`: PNG, JPG and TGA textures stay uncompressed |
-| `SE_TEXTURE_STREAM` | off | `1`: only the mip levels that are seen stay on the graphics card (Vulkan only). Off: not yet measured nor compared with all its parts |
+| `SE_TEXTURE_STREAM` | on | `0`: every mip level stays on the graphics card, seen or not (Vulkan only; needs the disk cache) |
 | `SE_TEXTURE_POOL` | `512` | MB of the textures whose levels come and go; when what is seen needs more, all of them lose a level |
 | `SE_TEXTURE_BC_SKINNED` | on | skinned models' textures compressed with the encoder's best effort, normal maps as BC5 with z worked out in the shader. `maps`: normal maps left exact; `0`: all left exact |
 | `SE_COMPACT_VERTICES` | on | `0`: the vertices of skinned meshes in floats and 32-bit integers, 88 bytes each instead of 40 or 44 |

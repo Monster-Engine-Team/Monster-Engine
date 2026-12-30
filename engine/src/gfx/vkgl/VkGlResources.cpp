@@ -56,9 +56,9 @@ GLenum BaseTarget(GLenum target) {
     return target;
 }
 
-// Off: every image is made for every use its format allows.
+// SE_VK_IMAGE_USES=0: every image is made for every use its format allows.
 bool UsesFollowed() {
-    static const bool on = [] { const char* v = std::getenv("SE_VK_IMAGE_USES"); return v && v[0] == '1'; }();
+    static const bool on = [] { const char* v = std::getenv("SE_VK_IMAGE_USES"); return !v || v[0] != '0'; }();
     return on;
 }
 
