@@ -31,6 +31,7 @@
 #include "engine/renderer/LensPass.h"
 #include "engine/renderer/PostProcessPipeline.h"
 #include "engine/renderer/VertexArray.h"
+#include "engine/renderer/VolumetricPass.h"
 
 namespace se {
 namespace gi {
@@ -1225,7 +1226,22 @@ class SceneRenderer {
     bool unlitAsked_ = false, unlit_ = false;  // SetUnlit; as this frame is drawn
     bool Lit() const { return debugMode_ == 0 && !unlit_; }
     void TakeUnlit();
+    // The end of a frame (SceneRendererFinish.cpp).
     void FinishUnlitFrame();
+    void SetUpOcclusion();
+    void SetUpLens();
+    void SetUpClouds();
+    void SetUpAir();
+    void FillAirSun(VolumetricPass::Frame& f) const;
+    void FillAirLamps(VolumetricPass::Frame& f) const;
+    void ResolvePicture();
+    void KeepPicture();
+    void ShowProbeView();
+    // A lamp as the shaders read it (point_lights.glsl's block, air_light.glsl).
+    struct LampRows {
+        Vector4 PosRange, Color, DirCone, Extra;
+    };
+    LampRows LampForShaders(size_t i) const;
     bool RenderCSMPass();  // false: the cascades were not drawn this frame
     // The sun's cascades kept from frame to frame, as Unreal's r.Shadow.CSMCaching keeps them: each
     // cascade's map of what stays put (the level's meshes, the batches' copies) is kept in the
@@ -1288,6 +1304,7 @@ class SceneRenderer {
     
     // HDR Scene Framebuffer (for post-processing input)
     GLuint hdrFBO_ = 0;
+    static constexpr GLint kHdrFormat = GL_RGBA16F;  // the picture before the lens
     GLuint hdrColorTexture_ = 0;
     int hdrWidth_ = 0, hdrHeight_ = 0;  // as it was made
     GLuint hdrDepthRBO_ = 0;
