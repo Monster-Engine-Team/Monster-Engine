@@ -284,14 +284,18 @@ class VoxelLighting {
     void MarkMixed(int finest, const Box* part = nullptr);
     static constexpr int kDistanceCap  = 10;  // voxels
     static constexpr int kDistanceUnit = 30;  // its texture unit in every shader that marches
-    // carried: its voxels moved by this many since its last turn and kept their light; null: it has not moved.
-    void Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps, bool whole, const glm::ivec3* carried = nullptr);
-    // The levels round the eye, taken after it where it has gone (at most one an update, but for those without any light yet).
+    // moved: by how many voxels, since its last turn (they kept their light).
+    void Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps, bool whole, const glm::ivec3& moved = glm::ivec3(0));
+    // The levels round the eye, taken after it where it has gone (one an update, the furthest behind, but for those without any
+    // light yet or about to be so far off that they would be filled whole).
     // Which ones, in `refilled`; by how many voxels each moved, in `carried` (kNotCarried: it is lit anew).
     // The level whose turn it is; counts the turn.
     int NextLevel(int& turn) const;
     // What fills a level: plants by voxels of half its own at most, the rest, from the third on, simplified by an eighth of one.
     ClusterDetail DetailAt(int level) const;
+    // Where a level's middle is to be for this eye, and the level that is the most of its voxels away from there (-1: none).
+    glm::ivec3 PlaceFor(int level, const glm::vec3& eye) const;
+    int        FurthestBehind(const glm::vec3& eye) const;
     int Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (&refilled)[kMaxLevels], glm::ivec3 (&carried)[kMaxLevels]);
     // What each level was last lit by, to tell what has changed since.
     struct LitBy {  // (the lights without the exposure, which drifts)

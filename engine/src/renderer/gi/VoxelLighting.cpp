@@ -323,7 +323,6 @@ ClusterDetail VoxelLighting::DetailAt(int level) const {
 }
 
 void VoxelLighting::FillVoxels(ClusterRenderer& clusters, int level, const glm::ivec3& from, const glm::ivec3& to, bool dark) {
-    const float s = VoxelSize(level);
     clear_->Bind();
     glBindImageTexture(0, mask_, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R32UI);
     glBindImageTexture(3, glow_, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R32UI);
@@ -332,12 +331,12 @@ void VoxelLighting::FillVoxels(ClusterRenderer& clusters, int level, const glm::
     clear_->SetInt("uLevel", level);
     clear_->SetInt("uDark", dark ? 1 : 0);
     FillFrom(*clear_, from, to);
-    const glm::vec3 lo = lowest_[level];
-    const Box       of{lo + glm::vec3(from) * s, lo + glm::vec3(to) * s};
     const glm::ivec3 groups = (to - from + 3) / 4;
     clear_->Dispatch(groups.x, groups.y, groups.z);
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-
+    const float     s  = VoxelSize(level);
+    const glm::vec3 lo = lowest_[level];
+    const Box       of{lo + glm::vec3(from) * s, lo + glm::vec3(to) * s};
     clusters.ClustersIn(of.lo, of.hi, DetailAt(level), work_);
     lastClusters_ += work_.size();
     if (work_.empty()) {
@@ -496,7 +495,7 @@ static int HurryAsked() {
     return asked;
 }
 
-void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps, bool whole, const glm::ivec3* carried) {
+void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps, bool whole, const glm::ivec3& moved) {
     const int r = config_.Resolution, lampCount = static_cast<int>(lamps.size());
     // (SE_GI_LIGHT_SHARE=1: the whole level every time, as before: for checks.)
     static const int shareAsked = [] { const char* v = std::getenv("SE_GI_LIGHT_SHARE"); return v && v[0] ? std::max(std::atoi(v), 1) : 0; }();
@@ -604,7 +603,6 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     lightSelect_->SetInt("uLightTurn", static_cast<int>(lightTurn_[level]++ % static_cast<uint32_t>(kMostShare * directShare)));
     BindTally(*lightSelect_, level, whole ? 1 << 24 : lightBudget);
     lightSelect_->SetInt("uDirectShare", directShare);
-    const glm::ivec3 moved = carried && *carried != kNotCarried ? *carried : glm::ivec3(0);
     glUniform3i(glGetUniformLocation(lightSelect_->GetID(), "uMoved"), moved.x, moved.y, moved.z);
     lightSelect_->SetInt("uDirectAll", directAll ? 1 : 0);
     lightSelect_->SetInt("uChangedCount", directAll ? 0 : count);
@@ -973,22 +971,40 @@ int VoxelLighting::NextLevel(int& turn) const {
     return at < 2 * close ? at % close : close + now / cycle;
 }
 
+glm::ivec3 VoxelLighting::PlaceFor(int level, const glm::vec3& eye) const {
+    constexpr int kStep = 4;  // voxels: whole blocks of those lit together (voxel_light_select.comp), and of the bounced light
+    const float   s     = VoxelSize(level);
+    glm::ivec3    at    = kStep * glm::ivec3(glm::round(eye / (static_cast<float>(kStep) * s)));
+    for (int a = 0; a < 3 && filled_[level]; ++a)
+        if (std::abs(eye[a] / s - static_cast<float>(centre_[level][a])) <= static_cast<float>(config_.RefillMoved)) at[a] = centre_[level][a];
+    return at;
+}
+
+int VoxelLighting::FurthestBehind(const glm::vec3& eye) const {
+    // (SE_GI_FOLLOW_FINEST=1: the finest first, as before, for checks: the others then fell so far behind that they were filled whole.)
+    static const bool finest = NumberAsked("SE_GI_FOLLOW_FINEST", 0) != 0;
+    int               most = 0, which = -1;
+    for (int k = 0; k < config_.Levels; ++k) {
+        const glm::ivec3 gone   = glm::abs(PlaceFor(k, eye) - centre_[k]);
+        const int        behind = again_[k] ? 1 << 20 : std::max(gone.x, std::max(gone.y, gone.z));
+        if (behind > most && !(finest && which >= 0)) most = behind, which = k;
+    }
+    return which;
+}
+
 int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (&refilled)[kMaxLevels], glm::ivec3 (&carried)[kMaxLevels]) {
     // (SE_GI_CARRY=0: a level filled again is lit anew, all of it at once, for checks.)
     static const bool carry   = [] { const char* v = std::getenv("SE_GI_CARRY"); return !(v && v[0] == '0'); }();
-    constexpr int     kStep   = 4;  // voxels: whole blocks of those lit together (voxel_light_select.comp), and of the bounced light
+    const int         turn    = FurthestBehind(eye);
     int               refills = 0;
     for (int k = 0; k < config_.Levels; ++k) {
-        const float      s     = VoxelSize(k);
-        const glm::ivec3 was = centre_[k];
-        glm::ivec3       at  = kStep * glm::ivec3(glm::round(eye / (static_cast<float>(kStep) * s)));
-        for (int a = 0; a < 3 && filled_[k]; ++a)
-            if (std::abs(eye[a] / s - static_cast<float>(was[a])) <= static_cast<float>(config_.RefillMoved)) at[a] = was[a];
+        const float      s   = VoxelSize(k);
+        const glm::ivec3 was = centre_[k], at = PlaceFor(k, eye);
         const glm::ivec3 moved = at - was, gone = glm::abs(moved);
         const int        most  = std::max(gone.x, std::max(gone.y, gone.z));
         const bool       known = filled_[k] && most < config_.Resolution / 4;
         if (known && !again_[k] && most == 0) continue;
-        if (known && refills > 0) continue;  // (at its next update)
+        if (known && (refills > 0 || k != turn) && most < config_.Resolution / 8) continue;  // (at its next update, but for one about to be too far off)
         const bool keeps = carry && known && !again_[k];
         if (!keeps && !again_[k]) settling_ = config_.SettleFor;
         // (A level lit from nothing is like a lamp switched on: what is round the eye comes first.)
@@ -998,6 +1014,7 @@ int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (
         lowest_[k] = (glm::vec3(at) - static_cast<float>(config_.Resolution / 2)) * s;
         filled_[k] = true, again_[k] = false;
         ++fills_;
+        const size_t before = lastClusters_;
         const glm::ivec3 r(config_.Resolution);
         if (!keeps) FillVoxels(clusters, k, glm::ivec3(0), r, false);
         for (int a = 0; a < 3 && keeps; ++a)
@@ -1011,6 +1028,7 @@ int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (
         if (!keeps) AskAgain(k, glm::ivec3(0), r / 2);
         bounceKnown_[k]   = true;
         bounceFresh_[k]   = 2;  // (its next two turns: the list may have had no room at the first)
+        perf::FrameLog::Get().Note("light voxels: level " + std::to_string(k) + " moved, clusters", static_cast<double>(lastClusters_ - before));
         carried[refills]  = keeps ? moved : kNotCarried;
         refilled[refills] = k;
         ++refills;
@@ -1087,7 +1105,7 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
             glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
         }
     } else {
-        for (int i = 0; i < refills; ++i) Light(refilled[i], toSun, sunLight, lamps, carried[i] == kNotCarried, &carried[i]);
+        for (int i = 0; i < refills; ++i) Light(refilled[i], toSun, sunLight, lamps, carried[i] == kNotCarried, carried[i] == kNotCarried ? glm::ivec3(0) : carried[i]);
         lastLitLevels_ = lastRefilled_;
     }
     for (int k = 0; k < config_.Levels; ++k)
@@ -1126,6 +1144,9 @@ void VoxelLighting::BindMarch(ComputeShader& shader, int unit) const {
     shader.SetFloat("uMoverPre", GlowScale());
     BindTexels(shader);
     shader.SetInt("uVoxLevels", config_.Levels);
+    // (SE_GI_CONE_LEVELS: how many levels cones read their light from.)
+    static const int cone = std::max(NumberAsked("SE_GI_CONE_LEVELS", config_.NearLevels), 1);
+    shader.SetInt("uVoxWidest", std::min(cone, config_.Levels) - 1);
     for (int k = 0; k < config_.Levels; ++k) shader.SetVec4("uVoxLevel[" + std::to_string(k) + "]", glm::vec4(lowest_[k], VoxelSize(k)));
     glActiveTexture(GL_TEXTURE0 + unit);
     glBindTexture(GL_TEXTURE_3D, mask_);

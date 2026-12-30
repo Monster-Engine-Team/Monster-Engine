@@ -76,6 +76,8 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_BOUNCE_STEADY` | on | `0`: the bounce's rays change each time while the light changes too |
 | `SE_GI_SUN_WHOLE` | off | `1`: whole voxels stop the sun, one ray a side |
 | `SE_GI_VOXEL` | 0.25 m, or what the scene asks for (`SetSceneGiVoxel`) | finest voxel's size |
+| `SE_GI_CONE_LEVELS` | 4 | how many levels of light voxels a wide ray reads the mean light of |
+| `SE_GI_FOLLOW_FINEST` | off | `1`: the finest level of light voxels goes after the camera first, not the one furthest behind |
 | `SE_GI_FILL_WHOLE` | off | `1`: light voxels filled from the original triangles at every level, not from simpler ones further off |
 | `SE_GI_VOXEL_LEVELS` | 6 | levels of light voxels, 1 to 6, each twice as wide as the one before: 4 reach 128 m from the eye, 6 reach 512 m |
 | `SE_GI_VOXEL_RES` | 128 | voxels along a level's side, 16 to 256 |

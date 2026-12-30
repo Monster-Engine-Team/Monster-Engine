@@ -57,9 +57,11 @@ bool voxLightAt(int k, vec3 p, vec3 d, out vec3 light) {
 // level holds the mean of the finer one where they overlap: a mip chain), blended by how far between
 // two it falls; as Lumen reads its surface cache at the cone's footprint. Where those hold other
 // surfaces too, the coarsest that does not. p: where the ray enters the voxel it meets.
+// uVoxWidest: the coarsest level a cone met in a finer one reads: voxels of 4 and 8 m hold a whole house, and mix its light.
+uniform int uVoxWidest;
 vec3 voxRadianceCone(int k, ivec3 c, vec3 p, vec3 d, float radius) {
     if (k < 0) return voxMoverGlow();
-    float lf = clamp(log2(max(radius, 1e-4) / voxSize(k)), 0.0, float(uVoxLevels - 1 - k));
+    float lf = clamp(log2(max(radius, 1e-4) / voxSize(k)), 0.0, float(max(uVoxWidest - k, 0)));
     int   l0 = k + int(floor(lf));
     vec3  wide, near;
     bool  far = fract(lf) > 0.0 && voxLightAt(l0 + 1, p, d, wide);
