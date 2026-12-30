@@ -1,6 +1,7 @@
 #include "engine/resources/ModelManager.h"
 #include <glm.hpp>
 
+#include <cstdlib>
 #include <filesystem>
 
 #include <glad/glad.h>
@@ -125,6 +126,14 @@ static std::shared_ptr<Texture> White() {
     return Texture::CreateFromMemory(pixel, 1, 1, 4, "white");
 }
 
+static bool LeafLight() {
+    static const bool on = [] {
+        const char* set = std::getenv("SE_LEAF_LIGHT");
+        return !(set && std::string(set) == "0");
+    }();
+    return on;
+}
+
 std::shared_ptr<TextureMaterial> ModelManager::CreateTextureMaterial(const MaterialData& matData) {
     auto texMat = std::make_shared<TextureMaterial>();
     
@@ -135,6 +144,7 @@ std::shared_ptr<TextureMaterial> ModelManager::CreateTextureMaterial(const Mater
     texMat->Glass = matData.Transmission;
     if (matData.Transmission > 0.0f) texMat->GlassTint = glm::vec3(matData.DiffuseColor);
     texMat->EmissiveColor = matData.EmissiveColor;
+    if (matData.Leaf && LeafLight()) texMat->TwoSided = true, texMat->Translucency = 1.0f;
     
     if (!matData.DiffuseTexturePath.empty()) {
         texMat->Albedo = TextureManager::Load(matData.DiffuseTexturePath);

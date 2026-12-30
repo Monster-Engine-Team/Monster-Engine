@@ -146,7 +146,11 @@ int main(int argc, char** argv) {
     if (argc < 2) return std::printf("leaf_voxels_check <model>\n"), 2;
     const auto model = se::AssimpModelLoader().Load(argv[1]);
     if (!model) return std::printf("cannot read %s\n", argv[1]), 2;
-    int crowns = 0;
+    int crowns = 0, wrong = 0;
+    for (const se::MaterialData& m : model->Materials) {
+        const bool foliage = m.Name.find("leaves") != std::string::npos || m.Name.find("twig") != std::string::npos;
+        if (m.Leaf != foliage) std::printf("%s: %s\n", m.Name.c_str(), foliage ? "a leaf read as solid" : "a solid part read as a leaf"), ++wrong;
+    }
     for (const se::SubMeshData& sub : model->SubMeshes) {
         se::ClusterMeshInput in;
         in.Positions = &sub.Vertices[0].Position.x, in.VertexCount = sub.Vertices.size(), in.PositionStride = sizeof(se::ModelVertex);
@@ -164,6 +168,7 @@ int main(int argc, char** argv) {
         for (float away : {10.0f, 30.0f, 60.0f, 120.0f, 250.0f}) CheckCut(crown, away, glm::radians(60.0f), 1080.0f);
         for (uint32_t level = 1; level < crown.voxels.Mesh.Levels.size() && level <= 4; ++level) CheckCover(crown, level);
     }
+    Check(wrong == 0, "leaves, and only leaves, let light through");
     Check(crowns > 0, "the model has a crown");
     std::printf("%s\n", failed ? "FAILED" : "all passed");
     return failed ? 1 : 0;

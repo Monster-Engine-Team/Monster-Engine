@@ -43,6 +43,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_SKINNED_CLUSTERS` | off | `1`: skinned meshes too (experimental) |
 | `SE_KEEP_SURFACES` | on | `0`: each triangle of a batch lit by itself, not each pixel once (`KeptSurfaces.cpp`) |
 | `SE_CLUSTER_VIEW` | off | `triangles`, `clusters`, `groups`, `levels`, `voxels` |
+| `SE_LEAF_LIGHT` | on | `0`: a glTF model's leaves are drawn as solid walls, one-sided and with no sun through them |
 | `SE_LEAF_VOXELS` | off | `1`: crowns of many small leaves become voxels far off ([Leaf voxels](renderer/LeafVoxels.md)) |
 | `SE_CLUSTER_CAPACITY` | per mesh | test: shorter cluster list |
 | `SE_CLUSTER_SHADOW_PIXELS` | same as view | test: other error for shadows |

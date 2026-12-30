@@ -1,6 +1,7 @@
 #include "engine/core/LoadProfile.h"
 #include "engine/resources/AssimpModelLoader.h"
 
+#include <assimp/GltfMaterial.h>
 #include <assimp/Importer.hpp>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
@@ -212,6 +213,16 @@ SubMeshData AssimpModelLoader::ProcessMesh(const aiMesh* mesh, const aiScene* sc
     return submesh;
 }
 
+// Exporters mark trunks as two-sided as well: only what is also cut out or blended, and is neither metal nor glass, is thin.
+static bool IsLeaf(const aiMaterial& material, const MaterialData& data) {
+    int      twoSided = 0;
+    aiString mode;
+    material.Get(AI_MATKEY_TWOSIDED, twoSided);
+    material.Get(AI_MATKEY_GLTF_ALPHAMODE, mode);
+    const std::string alpha = mode.C_Str();
+    return twoSided != 0 && (alpha == "MASK" || alpha == "BLEND") && data.Metallic < 0.5f && data.Transmission == 0.0f && data.DiffuseColor.a > 0.99f;
+}
+
 MaterialData AssimpModelLoader::ProcessMaterial(const aiMaterial* material, const aiScene* scene, const std::string& directory) {
     MaterialData matData;
 
@@ -274,6 +285,7 @@ MaterialData AssimpModelLoader::ProcessMaterial(const aiMaterial* material, cons
         material->Get(AI_MATKEY_METALLIC_FACTOR, matData.Metallic);
         material->Get(AI_MATKEY_ROUGHNESS_FACTOR, matData.Roughness);
         material->Get(AI_MATKEY_TRANSMISSION_FACTOR, matData.Transmission);
+        matData.Leaf                = IsLeaf(*material, matData);
         matData.PackedTexturePath = std::exchange(matData.RoughnessTexturePath, "");
         matData.MetallicTexturePath.clear();
         return matData;  // (it names its pictures itself: none is to be guessed from the folder)
