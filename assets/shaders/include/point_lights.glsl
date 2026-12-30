@@ -74,7 +74,7 @@ float spotTaps(int layer, vec3 p, float z) {
 // the whole number, 0 for all of it, 0.45 for none.
 float shadowFade(float layer1) { return 1.0 - (layer1 - floor(layer1 + 0.5)) / 0.45; }
 
-float spotShadow(int i, vec3 worldPos, vec3 normal, float NoL, out bool sure) {
+float spotShadow(int i, vec3 worldPos, vec3 normal, float NoL, bool twice, out bool sure) {
     sure = uOccluderCount <= 0;
     float layer1 = uPointLightExtra[i].x;
     if (layer1 < 0.5 || uSpotShadowCount == 0) return 1.0;
@@ -91,7 +91,7 @@ float spotShadow(int i, vec3 worldPos, vec3 normal, float NoL, out bool sure) {
         sure = false;
         return mix(1.0, loose, fade);
     }
-    if (sure || (loose > 0.0 && loose < 1.0)) return loose;  // (an edge: not sure, without asking twice)
+    if (sure || !twice || loose < 1.0) return loose;  // (an edge: not sure, without asking twice; dark: no ray is asked for)
     vec4  sq    = uSpotShadowMatrix[layer] * vec4(worldPos, 1.0);
     vec3  q     = sq.xyz / sq.w * 0.5 + 0.5;
     float strict = spotTaps(layer, q, q.z);
@@ -117,7 +117,7 @@ float omniTaps(float layer, vec3 d, float m, float far) {
 
 // (The margin is in metres, not in the depth the cube holds: that depth is far finer near the
 // lamp than at its range, so a margin in it was a millimetre close by and decimetres far off.)
-float omniShadow(int i, vec3 worldPos, vec3 normal, float NoL, out bool sure) {
+float omniShadow(int i, vec3 worldPos, vec3 normal, float NoL, bool twice, out bool sure) {
     sure = uOccluderCount <= 0;
     float layer1 = uPointLightExtra[i].y;
     if (layer1 < 0.5) return 1.0;
@@ -135,7 +135,7 @@ float omniShadow(int i, vec3 worldPos, vec3 normal, float NoL, out bool sure) {
         sure = false;
         return mix(1.0, loose, fade);
     }
-    if (sure || (loose > 0.0 && loose < 1.0)) return loose;
+    if (sure || !twice || loose < 1.0) return loose;
     float strict   = omniTaps(cube, d0, reach - 0.0005, far);
     sure = loose == strict;
     return loose;
@@ -200,14 +200,15 @@ vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, 
         float range   = max(uPointLightPosRange[i].w, 0.01);
         if (dist2 >= range * range) continue;
         vec3  l       = toLight * inversesqrt(max(dist2, 1e-6));
+        float NoL     = saturate(dot(normal, l));
+        if (NoL <= 0.0) continue;  // (before the cone: a light profile is a texture's reading)
         float cone    = spotCone(i, -l);
         if (cone <= 0.0) continue;
         float f       = dist2 / (range * range);
         float window  = saturate(1.0 - f * f);
         Light light   = createDirectionalLight(l, uPointLightColor[i].rgb, uPointLightColor[i].w);
         light.attenuation = cone * window * window / max(dist2, 0.04);
-        light.NoL         = saturate(dot(normal, light.l));
-        if (light.NoL <= 0.0) continue;
+        light.NoL         = NoL;
         if (uPointLightExtra[i].z > 0.5 && uPointLightExtra[i].z < 1.5) {
             // Bounced light: a lit matte patch some 30 cm across, not a bulb. It sends by the
             // cosine off its face (the spot's direction), so never onto its own surface; near it
@@ -226,7 +227,8 @@ vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, 
         if (uPointLightExtra[i].y < -0.5 && lampReachDark(uLampReach, -uPointLightExtra[i].y - 1.0, -toLight)) continue;
 #endif
         bool  sure;
-        float visible = uPointLightDirCone[i].w < 0.5 ? omniShadow(i, worldPos, normal, light.NoL, sure) : spotShadow(i, worldPos, normal, light.NoL, sure);
+        bool  faint   = light.attenuation * uPointLightColor[i].w * light.NoL < kFaintLamp;  // (no ray for it: its map is read once)
+        float visible = uPointLightDirCone[i].w < 0.5 ? omniShadow(i, worldPos, normal, light.NoL, !faint, sure) : spotShadow(i, worldPos, normal, light.NoL, !faint, sure);
         // Where the map cannot tell: a ray from just off the surface to just short of the lamp
         // (5 cm, where its map begins: a lamp's own fitting does not shadow it). Met, dark; else
         // the map's reading stays (it holds what moves, and a shadow's soft edge).
@@ -235,7 +237,7 @@ vec3 evaluatePointLights(PixelParams pixel, ShadingData shading, vec3 worldPos, 
         if (!sure && uPointLightExtra[i].y < -0.5 && lampReachLit(uLampReach, -uPointLightExtra[i].y - 1.0, -toLight, face)) sure = true;
 #endif
         // A lamp that gives the point next to nothing: its map's reading is enough.
-        if (!sure && light.attenuation * uPointLightColor[i].w * light.NoL < kFaintLamp) {
+        if (!sure && faint) {
             float map  = uPointLightExtra[i].x + uPointLightExtra[i].y;
             float seen = map > 0.5 && shadowFade(map) > 0.999 ? 1.0 : -1.0;  // (one that fades leaves what stands still to the ray)
 #ifndef SE_FEW_TEXTURES
