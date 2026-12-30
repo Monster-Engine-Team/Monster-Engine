@@ -6,6 +6,7 @@
 #include <numeric>
 #include <unordered_map>
 
+#include "engine/core/DiskCache.h"
 #include "engine/core/LoadProfile.h"
 #include "meshoptimizer.h"
 
@@ -13,6 +14,7 @@ namespace se {
 
 namespace {
 
+constexpr uint32_t kCacheVersion = 1;  // raised when the same input would give other pieces
 constexpr uint32_t kClusterMax = ClusterMesh::kMaxTriangles;
 constexpr size_t   kGroupSize  = 16;     // clusters simplified together
 constexpr uint32_t kMaxLevels  = 24;
@@ -363,13 +365,40 @@ struct Builder {
     }
 };
 
+uint64_t KeyOf(const ClusterMeshInput& input, const ClusterPiecesOptions& options) {
+    Hasher key;
+    key.Pod(options.MaxGrowth).Pod(options.ErrorScale).Pod(options.MostTriangles).Pod(input.VertexCount).Pod(input.IndexCount).Pod(input.PositionStride);
+    key.Add(input.Positions, (input.VertexCount - 1) * input.PositionStride + 3 * sizeof(float));
+    return key.Add(input.Indices, input.IndexCount * sizeof(uint32_t)).Value();
+}
+
+bool ReadKept(uint64_t key, ClusterPieces& out) {
+    const CacheBlob blob = DiskCache::Open("clusterpieces", kCacheVersion, key);
+    if (!blob) return false;
+    BlobReader in(blob.Data(), blob.Size());
+    in.Vec(out.Mesh.Indices), in.Vec(out.Mesh.Clusters), in.Vec(out.Mesh.Groups), in.Vec(out.Mesh.Levels), in.Vec(out.Source), in.Vec(out.Positions);
+    if (in.AtEnd()) return DiskCache::Tally(blob.Data(), blob.Size()), true;
+    out = {};
+    return false;
+}
+
+void Keep(uint64_t key, const ClusterPieces& made) {
+    BlobWriter out;
+    out.Vec(made.Mesh.Indices), out.Vec(made.Mesh.Clusters), out.Vec(made.Mesh.Groups), out.Vec(made.Mesh.Levels), out.Vec(made.Source), out.Vec(made.Positions);
+    DiskCache::Tally(out.bytes.data(), out.bytes.size());
+    DiskCache::Write("clusterpieces", kCacheVersion, key, out.bytes.data(), out.bytes.size());
+}
+
 }  // namespace
 
 ClusterPieces ClusterPieces::Build(const ClusterMeshInput& input, const ClusterPiecesOptions& options) {
     SE_LOAD_SCOPE("ClusterPieces::Build");
     ClusterPieces out;
     if (!input.Positions || !input.Indices || input.VertexCount < 3 || input.IndexCount < 3) return out;
+    const uint64_t key = KeyOf(input, options);
+    if (ReadKept(key, out)) return out;
     Builder{input, options, out}.Run();
+    Keep(key, out);
     return out;
 }
 
