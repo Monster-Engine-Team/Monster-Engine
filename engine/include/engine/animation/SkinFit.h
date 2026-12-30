@@ -68,6 +68,8 @@ struct SkinRepairs {
     int loose = 0, stray = 0, stiff = 0, soft = 0, eased = 0, heels = 0, twist = 0;
 };
 SkinRepairs RepairSkin(SkinnedModelData& data, RetargetBody& body);
+// The same, read from the disk cache when this skin was mended before (a second of work for a person of 60 000 vertices).
+SkinRepairs RepairSkinOnce(SkinnedModelData& data, RetargetBody& body);
 
 // A twist bone (its name has "twist" in it) of a limb: how much of the driver's turn it takes, by where
 // it sits along the limb. False: not one.
