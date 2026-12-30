@@ -39,6 +39,8 @@ VertexArray::~VertexArray() {
 }
 
 void VertexArray::Bind() const {
+    for (const auto& buffer : vertexBuffers_) buffer->Wake();
+    if (indexBuffer_) indexBuffer_->Wake();
     glBindVertexArray(rendererId_);
 }
 

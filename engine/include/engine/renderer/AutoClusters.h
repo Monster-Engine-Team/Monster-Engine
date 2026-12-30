@@ -9,7 +9,7 @@
  * clusters are built on a worker thread (ClusterMesh::Build, kept in the DiskCache). Until they are
  * ready the mesh is drawn as before. From then on each copy is placed in the ClusterRenderer with
  * the look it was submitted with, and drawn in every pass with its detail chosen cluster by
- * cluster on the GPU; the copies of the buffers are let go.
+ * cluster on the GPU; its own buffers leave the GPU (BufferParking.h).
  *
  * Never made cluster geometry: a mesh whose vertices change (VertexBuffer::IsDynamic), one laid out
  * otherwise than model.vert reads, one without indices or with an instance buffer, a coarser level
@@ -38,6 +38,7 @@
 
 #include <glm.hpp>
 
+#include "engine/renderer/BufferParking.h"
 #include "engine/renderer/ClusterMesh.h"
 #include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/VertexArray.h"
@@ -161,6 +162,7 @@ class AutoClusters {
 
     std::unique_ptr<ThreadPool>                   pool_;
     std::vector<Job>                              jobs_;
+    BufferParking                                 parking_;
     std::unordered_map<const Shader*, bool>       readsClusters_;
     std::unordered_multimap<size_t, Swayed>       swayed_;  // this frame's
     AutoClusterStats                              stats_;
