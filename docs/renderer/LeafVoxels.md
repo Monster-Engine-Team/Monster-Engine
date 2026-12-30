@@ -13,7 +13,7 @@ A model with a part made of 1,000 separate pieces or more, most of them smaller 
 - what is in it covers from any direction, as an ellipsoid of six numbers;
 - the part, the texture coordinates and, for a box, the normal of one point in it, picked at random. What shows from outside the plant counts, not all there is (`SeenArea`): by area alone the branches inside the crown made far trees darker and redder.
 
-Leaves are one triangle turned to the camera, of the size that covers as much. `SE_LEAF_CUBES=1` draws cubes instead: six times the triangles, for much the same picture. *Debug > Leaf cubes fill their cells* in the editor (`LeafVoxels::WholeCubes`) keeps each cube as large as its cell from every side: the crown closes more than its leaves do.
+Leaves are one triangle turned to the camera, of the size that covers as much. `SE_LEAF_CUBES=1` draws cubes instead: six times the triangles, for much the same picture. *Debug > Leaf voxels fill their cells* in the editor (`LeafVoxels::Whole`) draws each voxel of leaves, triangle or cube, as large as its cell from every side: the crown closes more than its leaves do.
 
 A solid part, such as a trunk, is simplified as other meshes are for as long as that errs less. It gives way to voxels where they are fewer than its triangles, or where the triangles have lost a tenth of its surface. A thin branch loses that at once and is voxels from the first level. Where a trunk fills its cells, its voxels are boxes that meet, so nothing shows through. A cell with a thinner branch in it may become leaves.
 

@@ -1343,7 +1343,7 @@ void ClusterRenderer::BindIndexing(const glm::mat4& viewProjection, const glm::v
     index_->SetInt("uFurthest", 0);
     index_->SetInt("uLevels", furthestLevels_);
     index_->SetMat4("uViewProj", furthestViewProj_);
-    index_->SetInt("uVoxelWhole", LeafVoxels::WholeCubes() ? 1 : 0);  // (the triangles tested must be the ones drawn)
+    index_->SetInt("uVoxelWhole", LeafVoxels::Whole() ? 1 : 0);  // (the triangles tested must be the ones drawn)
     if (depth == 0) return;
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, depth);
@@ -1573,7 +1573,7 @@ void ClusterRenderer::DrawFrom(Shader& shader, uint32_t draws, uint32_t commands
     shader.setInt("uClusters", indexed ? 2 : 1);
     shader.setInt("uClusterBucket", bucket);
     shader.setInt("uClusterView", View());
-    shader.setInt("uVoxelWhole", LeafVoxels::WholeCubes() ? 1 : 0);
+    shader.setInt("uVoxelWhole", LeafVoxels::Whole() ? 1 : 0);
     if (indexed) {
         glBindVertexArray(indexed->vao);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexed->index);

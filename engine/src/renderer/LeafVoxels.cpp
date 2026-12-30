@@ -774,7 +774,7 @@ bool LeafVoxels::Cubes() {
     return on;
 }
 
-bool& LeafVoxels::WholeCubes() {
+bool& LeafVoxels::Whole() {
     static bool whole = false;
     return whole;
 }
