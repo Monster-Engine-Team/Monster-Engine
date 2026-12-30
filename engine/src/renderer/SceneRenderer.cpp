@@ -5610,7 +5610,7 @@ bool SceneRenderer::RenderCSMPass() {
                 const glm::vec2 now = glm::vec2(lightSpaceMatrix * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
                 const glm::vec2 t   = (now - was) * (0.5f * static_cast<float>(res));
                 shift               = glm::ivec2(glm::round(t));
-                const float kept    = static_cast<float>((res - std::abs(shift.x)) * (res - std::abs(shift.y))) / static_cast<float>(res * res);
+                const float kept    = CascadedShadowMap::KeptShare(t, res);
                 why                 = glm::length(t - glm::vec2(shift)) > 0.01f ? 4 : kept < 0.75f ? 5 : -1;  // (Unreal's r.Shadow.CSMScrollingOverlapAreaThrottle)
                 again               = why >= 0;
                 const glm::vec4 at  = glm::vec4(slice.Center, 1.0f);

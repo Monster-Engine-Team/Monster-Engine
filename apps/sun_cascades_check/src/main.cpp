@@ -1,6 +1,6 @@
 // sun_cascades_check: every point of a cascade's slice is in its map, with room towards the sun for
 // what shades it; the near four are the same whether the far ones are there or not; and there are
-// none where the shadows end with the near.
+// none where the shadows end with the near. And what is left of a map kept from the last frame.
 #include <cmath>
 #include <cstdio>
 #include <gtc/matrix_transform.hpp>
@@ -70,6 +70,13 @@ int main() {
     Check(shades, "... and as much again towards the sun");
     Check(same, "the near maps do not change with the far ones");
     Check(spreads, "each goes further than the one before");
+    using Map = se::CascadedShadowMap;
+    Check(Map::KeptShare({0.0f, 0.0f}, 2048) == 1.0f && Map::KeptShare({-512.0f, 0.0f}, 2048) == 0.75f,
+          "a map moved a quarter over keeps the rest");
+    Check(Map::KeptShare({2048.0f, 0.0f}, 2048) == 0.0f &&
+              Map::KeptShare({-2658.0f, 9000.0f}, 2048) == 0.0f &&
+              Map::KeptShare({1e12f, -1e12f}, 2048) == 0.0f,
+          "... and nothing once moved past its edge, on both sides at once too");
     std::printf(failed ? "%d failed\n" : "all passed\n", failed);
     return failed ? 1 : 0;
 }

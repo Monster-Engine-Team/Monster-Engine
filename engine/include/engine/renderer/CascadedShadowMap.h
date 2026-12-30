@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <glm.hpp>
 
 class Camera;  // Global namespace
@@ -51,6 +53,11 @@ public:
         cascadeData_[index] = was, cascadeData_[index].SplitDepth = split;
     }
     int GetResolution() const { return resolution_; }
+    // How much of a map of `resolution` texels a side is still in it once moved by `texels` (0: moved past its edge).
+    static float KeptShare(const glm::vec2& texels, int resolution) {
+        const float side = static_cast<float>(resolution);
+        return std::max(1.0f - std::abs(texels.x) / side, 0.0f) * std::max(1.0f - std::abs(texels.y) / side, 0.0f);
+    }
     
     void SetSplitLambda(float lambda) { splitLambda_ = lambda; }
     float GetSplitLambda() const { return splitLambda_; }
