@@ -140,7 +140,7 @@ layout(binding = 31) uniform sampler2D uGlassBehind;
 // one level of detail to another (TextureMaterial::Cutout, SceneRenderer::SubmitFaded).
 uniform float uAlphaCutoff;   // 0: drawn whole
 uniform int   uTwoSided;      // 1: the back face lit from its own side
-uniform float uTranslucency;  // the share of the sun on its back that comes out of its front
+uniform float uTranslucency;  // what comes through of the sun on its back, over what its front would reflect
 #define seTranslucency uTranslucency
 // 0: whole; > 0: the share of the pixels this level draws; < 0: the rest (uLodFade, or a batch's
 // copy's own: model.vert).
@@ -483,17 +483,21 @@ void main() {
     light.NoL = saturate(dot(normal, light.l));
     
     // 6. Calculate shadow
+    vec3 sunSide = normal;  // the face the sun is on: a leaf with the sun behind it is lit on its back
+#if defined(SE_CUTOUT) || defined(SE_RESOLVE)
+    if (seTranslucency > 0.0 && dot(normal, light.l) < 0.0) sunSide = -normal;
+#endif
     float shadow = 0.0;
     if (uReceiveShadows > 0.5 && uShadowsEnabled > 0.5) {
         if (uUseCSM == 1) {
             float viewDepth = abs((uView * vec4(v_FragPos, 1.0)).z);
-            shadow = CalculateCascadedShadow(v_FragPos, viewDepth, normal, light.l);
+            shadow = CalculateCascadedShadow(v_FragPos, viewDepth, sunSide, light.l);
         } else {
-            shadow = CalculateShadow(v_LightSpacePos, normal, light.l);
+            shadow = CalculateShadow(v_LightSpacePos, sunSide, light.l);
         }
     }
     float visibility = 1.0 - shadow * sunShadowStrength();
-    if (uReceiveShadows > 0.5 && uShadowsEnabled > 0.5 && uUseCSM == 1) light.colorIntensity.rgb *= SunThroughGlass(v_FragPos, normal);
+    if (uReceiveShadows > 0.5 && uShadowsEnabled > 0.5 && uUseCSM == 1) light.colorIntensity.rgb *= SunThroughGlass(v_FragPos, sunSide);
     // The last centimetres of the sun's shadow, where things touch (contact_shadow.glsl).
     if (visibility > 0.0 && light.NoL > 0.0) visibility *= mix(1.0, contactLit(v_FragPos, normal, light.l, 1e6, 10), sunShadowStrength() * smoothstep(0.08, 0.35, light.NoL));
 
@@ -543,10 +547,10 @@ void main() {
     if (uPhysical == 0) directLight = min(directLight, uLightColor * (uLightIntensity * 4.0));
 #if defined(SE_CUTOUT) || defined(SE_RESOLVE)
     // The sun on its back face, through it: spread out as it goes (Lambert on the far side),
-    // coloured by the leaf on the way, stopped by what shades the back.
+    // stopped by what shades the back.
     if (seTranslucency > 0.0) {
         float back = saturate(dot(-normal, light.l));
-        directLight += SE_LIT.diffuseColor * sqrt(max(material.baseColor.rgb, vec3(0.0))) * light.colorIntensity.rgb *
+        directLight += SE_LIT.diffuseColor * light.colorIntensity.rgb *
                        (light.colorIntensity.w * back * (1.0 - shadow * sunShadowStrength()) * seTranslucency * (1.0 / 3.14159265));
     }
 #endif

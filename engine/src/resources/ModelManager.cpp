@@ -144,7 +144,7 @@ std::shared_ptr<TextureMaterial> ModelManager::CreateTextureMaterial(const Mater
     texMat->Glass = matData.Transmission;
     if (matData.Transmission > 0.0f) texMat->GlassTint = glm::vec3(matData.DiffuseColor);
     texMat->EmissiveColor = matData.EmissiveColor;
-    if (matData.Leaf && LeafLight()) texMat->TwoSided = true, texMat->Translucency = 1.0f;
+    if (matData.Leaf && LeafLight()) texMat->TwoSided = true, texMat->Translucency = TextureMaterial::kLeafTranslucency;
     
     if (!matData.DiffuseTexturePath.empty()) {
         texMat->Albedo = TextureManager::Load(matData.DiffuseTexturePath);

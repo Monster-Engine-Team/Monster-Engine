@@ -102,9 +102,12 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     // it (ClusterScene::Options::glowIsLamps): the lantern's glass would stand between its lamp and
     // all the lamp lights.
     bool CastsShadows = true;
-    // Sunlight through it from behind (a leaf, paper): the share of what falls on its back that
-    // comes out of its front, coloured by its own colour. 0: none.
+    // Sunlight through it from behind (a leaf, paper): what comes through over what its front
+    // would reflect, in its own colour. 0: none.
     float Translucency = 0.0f;
+    // Leaves and needles measured from 400 to 700 nm let through 0.50 to 0.75 of what they reflect
+    // (Majasalmi and Bright 2019, doi 10.5194/gmd-12-3923-2019, table 3: the mean of its seven rows).
+    static constexpr float kLeafTranslucency = 0.6f;
     // How the normal map is stored (bits): 1 two channels (x, y: BC5), z made from them; 2 green
     // pointing down the picture (DirectX's convention). 0: three channels, green up.
     int NormalFormat = 0;

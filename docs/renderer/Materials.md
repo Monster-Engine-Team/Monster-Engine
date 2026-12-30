@@ -47,7 +47,7 @@ mesh.customTextureMaterial = gold;
 | `Anisotropy` | -1..1 | Brushed metal. |
 | `Glass` | 0..1 | Share of the background let through (window glass ~0.9). Drawn last, blended, casts no shadow. |
 | `AlphaCutoff` | 0..1 | Cut where albedo alpha is below it: leaves, grass, fences. Shadows cut too. |
-| `Translucency` | 0..1 | Sun through the back face: leaves, paper. |
+| `Translucency` | 0..1 | Sun through the back face, over what the front reflects: leaves (`kLeafTranslucency`, 0.6), paper. |
 
 `TextureMaterial` is marked `[[deprecated]]` (a `MaterialInstance` system will replace it), so using it raises warning C4996. It is still what the renderer reads for primitives and models.
 

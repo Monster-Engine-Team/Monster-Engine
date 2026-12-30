@@ -27,7 +27,7 @@ struct ImpostorOptions {
     int   views        = 16;    // directions round it
     int   cellWidth    = 256;   // pixels across each picture (its height as the model is tall)
     float cutoff       = 0.5f;  // the colour's alpha under which the card is cut away
-    float translucency = 0.35f; // the sun through it from behind (leaves)
+    float translucency = 0.6f;  // the sun through it from behind (TextureMaterial::kLeafTranslucency)
     float roughness    = 0.85f;
 };
 
