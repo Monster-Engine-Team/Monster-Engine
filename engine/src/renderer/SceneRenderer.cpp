@@ -3977,11 +3977,12 @@ void SceneRenderer::RenderGBufferPass() {
         gbufferSkinnedShader_->bind();
         gbufferSkinnedShader_->setMat4("uView", sceneData_.ViewMatrix);
         gbufferSkinnedShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
-        // Where each was last frame (told by its first bone's place: MotionTracker), with its bones then.
+        // Where each was last frame (told by its first bone's place: MotionTracker), with its bones then. (By its own mesh:
+        // models of one body share what is on the graphics card, and a level of detail has a vertex array of its own.)
         skinnedMotion_.Begin();
         for (const auto& skinned : skinnedSubmissions_) {
             if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
-            skinnedMotion_.Add(skinned.vaoId, skinned.hasBones && !skinned.bones->empty() ? skinned.transform * (*skinned.bones)[0] : skinned.transform);
+            skinnedMotion_.Add(reinterpret_cast<uintptr_t>(skinned.mesh), skinned.hasBones && !skinned.bones->empty() ? skinned.transform * (*skinned.bones)[0] : skinned.transform);
         }
         skinnedMotion_.Match();
         if (!lastBoneBuffer_) glGenBuffers(1, &lastBoneBuffer_);

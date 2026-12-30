@@ -126,5 +126,6 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_TEXTURE_BC` | on | `0`: PNG, JPG and TGA textures stay uncompressed |
 | `SE_TEXTURE_BC_SKINNED` | on | skinned models' textures compressed with the encoder's best effort, normal maps as BC5 with z worked out in the shader. `maps`: normal maps left exact; `0`: all left exact |
 | `SE_COMPACT_VERTICES` | on | `0`: the vertices of skinned meshes in floats and 32-bit integers, 88 bytes each instead of 40 or 44 |
+| `SE_SHARE_SKINS` | on | `0`: each skinned model has its own copy of its vertices and indices, alike or not |
 | `SE_PARK_BUFFERS` | on | `0`: the vertices and indices of meshes drawn as cluster geometry stay in GPU memory |
 | `SE_CONSOLE_OPEN` | off | `1`: console open at start |
