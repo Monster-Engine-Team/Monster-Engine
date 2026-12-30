@@ -147,7 +147,7 @@ class AutoClusters {
         uint32_t         pose  = 0;
         float            reach = 0.0f;
     };
-    const Swayed& Sway(ClusterRenderer& clusters, PlantSway& plant, const glm::mat4& world);
+    const Swayed& Sway(ClusterRenderer& clusters, const std::shared_ptr<PlantSway>& plant, const glm::mat4& world);
     // With voxels far off if the parts of its model, or it alone, are a plant. False: they cannot be.
     bool StartPlant(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look);
     void Start(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look);
@@ -163,7 +163,6 @@ class AutoClusters {
     std::vector<Job>                              jobs_;
     std::unordered_map<const Shader*, bool>       readsClusters_;
     std::unordered_multimap<size_t, Swayed>       swayed_;  // this frame's
-    std::vector<glm::mat4>                        pose_;
     AutoClusterStats                              stats_;
     double                                        lastHandOver_ = 0.0;
 };

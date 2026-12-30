@@ -1,0 +1,71 @@
+#version 430 core
+// plant_sway.comp - where the wind has each plant's bones now (Wind.h): PlantSway::Pose, a group a plant.
+layout(local_size_x = 96) in;  // (PlantBones::kMost)
+
+const int kWaves = 12;  // (Wind::kWaves)
+
+struct Bone {
+    vec4 from;     // it turns about this point; w: its parent's number (0: the foot of the trunk, which stands still)
+    vec4 towards;  // from there to the middle of what it carries; w: radians in the steady wind
+    vec4 answers[kWaves / 2];  // to each wave, a complex number each
+};
+struct Plant {
+    mat4  world;
+    uvec4 bones;  // its first in seBones, how many, its first pose; the most a bone turns, a float
+};
+layout(std430, binding = 0) writeonly buffer SePose { mat4 sePose[]; };
+layout(std430, binding = 1) readonly buffer SeBones { Bone seBones[]; };
+layout(std430, binding = 2) readonly buffer SePlants { Plant sePlants[]; };
+
+uniform int   uFirst;         // where the poses start in sePose
+uniform vec3  uTo;             // where the wind blows
+uniform float uSpeed;         // metres a second
+uniform float uAcross;        // how strong the gusts across it are, of those along it
+uniform vec4 uWaves[kWaves];  // cycles a second; the turns it made since the start, a fraction; its phase along and across the wind
+
+const float kTurn = 6.28318530718;
+
+shared vec4 seGust[kWaves];  // along (a complex number) and across
+shared vec4 seTurned[96];    // a quaternion
+shared vec3 seMoved[96];
+
+vec3 turnedBy(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+vec4 after(vec4 a, vec4 b) { return vec4(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz)); }
+
+void main() {
+    Plant plant = sePlants[gl_WorkGroupID.x];
+    uint  t = gl_LocalInvocationIndex, count = plant.bones.y;
+    vec3  side = vec3(-uTo.z, 0.0, uTo.x), at = plant.world[3].xyz;
+    if (t < uint(kWaves)) {
+        vec4  w      = uWaves[t];
+        // The gusts travel with the wind; across it two plants side by side do not feel the same.
+        float turn   = w.y - fract(dot(at, uTo) / uSpeed * w.x), beside = fract(dot(at, side) / uSpeed * w.x);
+        float along  = kTurn * (turn + beside) + w.z, across = kTurn * (turn - beside) + w.w;
+        seGust[t]    = vec4(cos(along), sin(along), uAcross * cos(across), uAcross * sin(across));
+    }
+    barrier();
+    if (t < count) {
+        Bone b = seBones[plant.bones.x + t];
+        mat3 back = transpose(mat3(plant.world));
+        vec3 along = normalize(back * uTo), across = normalize(back * side);
+        float on = b.towards.w, aside = 0.0, most = uintBitsToFloat(plant.bones.w);
+        for (int i = 0; i < kWaves; ++i) {
+            vec2 a = (i & 1) == 0 ? b.answers[i >> 1].xy : b.answers[i >> 1].zw;
+            on    += a.x * seGust[i].x - a.y * seGust[i].y;
+            aside += a.x * seGust[i].z - a.y * seGust[i].w;
+        }
+        vec3  turn  = cross(b.towards.xyz, on * along + aside * across);
+        float asked = length(turn), angle = most * tanh(asked / most);
+        seTurned[t] = t > 0u && angle > 1e-6 ? vec4(sin(0.5 * angle) * turn / asked, cos(0.5 * angle)) : vec4(0.0, 0.0, 0.0, 1.0);
+        seMoved[t]  = b.from.xyz - turnedBy(seTurned[t], b.from.xyz);
+    }
+    barrier();
+    if (t >= count) return;
+    vec4 q = seTurned[t];
+    vec3 p = seMoved[t];
+    for (uint up = uint(seBones[plant.bones.x + t].from.w); up > 0u; up = uint(seBones[plant.bones.x + up].from.w)) {
+        p = turnedBy(seTurned[up], p) + seMoved[up];
+        q = after(seTurned[up], q);
+    }
+    sePose[uint(uFirst) + plant.bones.z + t] = mat4(vec4(turnedBy(q, vec3(1.0, 0.0, 0.0)), 0.0), vec4(turnedBy(q, vec3(0.0, 1.0, 0.0)), 0.0), vec4(turnedBy(q, vec3(0.0, 0.0, 1.0)), 0.0), vec4(p, 1.0));
+}

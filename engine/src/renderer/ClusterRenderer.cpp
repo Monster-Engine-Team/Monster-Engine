@@ -9,6 +9,10 @@
 
 #include <glad/glad.h>
 
+#include "engine/renderer/GpuMarks.h"
+#include "SwayPass.h"
+#include "engine/core/Time.h"
+
 #include "engine/Log.h"
 #include "engine/Shader.h"
 #include "engine/ShaderPreprocessor.h"
@@ -75,7 +79,7 @@ static bool SeenOn() {
     return on;
 }
 
-ClusterRenderer::ClusterRenderer() = default;
+ClusterRenderer::ClusterRenderer() : sway_(std::make_unique<SwayPass>()) {}
 
 ClusterRenderer::~ClusterRenderer() {
     GLuint bufs[] = {vertexBuf_, extraBuf_, indexBuf_, clusterBuf_, copyBuf_, boneBuf_, movedAtBuf_, movedBuf_, lastBoneBuf_, stillBuf_, mergedBuf_, groupBuf_, tintBuf_, viewCommands_, viewDraws_, boxBuf_, seenBuf_};
@@ -363,6 +367,26 @@ uint32_t ClusterRenderer::PushBones(const glm::mat4* bones, size_t boneCount) {
     return first + 1u;
 }
 
+uint32_t ClusterRenderer::PushSway(const std::shared_ptr<PlantSway>& plant, const glm::mat4& world) { return sway_->Add(plant, world) + 1u; }
+
+size_t ClusterRenderer::Bones() const { return bones_.size() + sway_->Bones(); }
+
+// The poses: the last frame's are kept as they are on the GPU, this frame's sent (bones_) and worked out (sway_) into the other buffer.
+void ClusterRenderer::SendBones() {
+    std::swap(boneBuf_, lastBoneBuf_), std::swap(boneRoom_, lastBoneRoom_);
+    const size_t all = std::max<size_t>(Bones(), 1);  // (a buffer even with no skinned copy: the draws' shaders declare it)
+    if (!boneBuf_ || boneRoom_ < all) {
+        boneRoom_ = all + all / 4;
+        Fill(boneBuf_, nullptr, boneRoom_ * sizeof(glm::mat4), GL_DYNAMIC_COPY);
+    }
+    if (!bones_.empty()) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, boneBuf_);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(bones_.size() * sizeof(glm::mat4)), bones_.data());
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
+    sway_->Run(boneBuf_, static_cast<uint32_t>(bones_.size()), Time::GetTime());
+}
+
 void ClusterRenderer::PlaceSkinned(int mesh, const glm::mat4& world, uint32_t bones, const glm::vec4& worldSphere, bool castsShadows, const Look& look) {
     if (mesh < 0 || static_cast<size_t>(mesh) >= meshes_.size() || meshes_[static_cast<size_t>(mesh)].dead || !look.Shading || bones == 0) return;
     PlaceAt(mesh, LookLists(mesh, look), world, castsShadows, bones, &worldSphere);
@@ -375,6 +399,7 @@ void ClusterRenderer::PlaceSwaying(int mesh, const glm::mat4& world, uint32_t bo
     const glm::vec4 around(glm::vec3(world * glm::vec4(glm::vec3(m.sphere), 1.0f)), m.sphere.w * MaxScale(world) + reach);
     PlaceAt(mesh, LookLists(mesh, look), world, castsShadows, bones, &around);
     if (reach <= kMostReach) copies_.back().mesh.z |= std::max(static_cast<uint32_t>(std::ceil(reach * 32.0f)), 1u) << kReachShift;
+    swaying_.push_back(static_cast<uint32_t>(copies_.size() - 1));
     ++skinnedCopies_;
 }
 
@@ -456,6 +481,8 @@ void ClusterRenderer::BeginScene() {
     copies_.clear();
     moving_.clear();
     bones_.clear();
+    sway_->Begin();
+    swaying_.clear();
     skinnedCopies_ = 0;
     for (int b : drawnBuckets_) bucketUsed_[static_cast<size_t>(b)] = 0;
     drawnBuckets_.clear();
@@ -598,10 +625,8 @@ void ClusterRenderer::FindMoved() {
         }
     }
     if (moved_.empty()) return;
-    static const glm::mat4 identity(1.0f);
     Fill(movedAtBuf_, movedAt_.data(), movedAt_.size() * sizeof(uint32_t), GL_STREAM_DRAW);
     Fill(movedBuf_, moved_.data(), moved_.size() * sizeof(GpuWas), GL_STREAM_DRAW);
-    Fill(lastBoneBuf_, lastBones_.empty() ? &identity : lastBones_.data(), std::max<size_t>(lastBones_.size(), 1) * sizeof(glm::mat4), GL_STREAM_DRAW);
 }
 
 void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection, float viewportHeight, float shadowReach) {
@@ -613,11 +638,11 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
     }
     if (!select_->IsValid()) return;
     Upload();
+    for (const uint32_t i : swaying_) copies_[i].mesh.z += static_cast<uint32_t>(bones_.size()) << 1;  // (their poses come after bones_)
+    swaying_.clear();
     Fill(copyBuf_, copies_.data(), copies_.size() * sizeof(GpuCopy), GL_STREAM_DRAW);
     FindMoved();
-    lastBones_ = bones_;
-    static const glm::mat4 identity(1.0f);  // (a buffer even with no skinned copy: the draws' shaders declare it)
-    Fill(boneBuf_, bones_.empty() ? &identity : bones_.data(), std::max<size_t>(bones_.size(), 1) * sizeof(glm::mat4), GL_STREAM_DRAW);
+    SendBones();
     // A copy's cut holds no more clusters than its mesh's level 0 (each level has fewer than the one
     // below). SE_CLUSTER_CAPACITY: fewer (a test of a list too short).
     static const size_t cap = [] {
@@ -833,12 +858,16 @@ void ClusterRenderer::Occlude(int to, int phase) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, furthest_);
     occlude_->Dispatch(static_cast<uint32_t>((lists_[0].capacity + kGroupSize - 1) / kGroupSize), 1, 1);
-    if (phase == 1 && lateReady_) AddLate(list);
+    const bool late = phase == 1 && lateReady_;
+    Mark("hidden clusters: test");
+    if (late) AddLate(list), Mark("hidden triangles: test again");
 
     select_->Bind();
     bind(kVisible, list.visible), bind(kBuckets, list.buckets), bind(kCommands, list.commands);
+    if (late) bind(6, lateBuf_), bind(kGroups, groupBuf_), bind(kDraws, list.draws);
     Finish(list);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+    Mark("hidden clusters: lists");
     const bool was = furthest_ != 0 && furthestLevels_ > 0 && wasDepth_ != 0 && wasDepthSize_ == glm::ivec2(size_);
     Index(0, to, viewProj_, size_, !SeenOn() ? 0 : phase > 0 ? 2 : was ? 1 : 0);
     camera_ = to;
@@ -900,6 +929,7 @@ bool ClusterRenderer::OccludeFirst(const glm::mat4& viewProjection, int width, i
 
 void ClusterRenderer::OccludeSecond(uint32_t depth, int width, int height) {
     BuildFurthest(depth, width, height);
+    Mark("depth pyramid");
     isDepth_ = depth;
     Occlude(kSecond, 1);
 }
@@ -925,6 +955,7 @@ void ClusterRenderer::OccludeFigures(uint32_t commands, uint32_t boxes, int coun
 }
 void ClusterRenderer::OccludeScene(uint32_t depth, int width, int height, const std::vector<int>& leftOut) {
     BuildFurthest(depth, width, height);
+    Mark("depth pyramid");
     isDepth_ = depth;
     leftOut_.assign(leftOut.empty() ? 0 : buckets_.size(), 0u);
     for (const int list : leftOut)
@@ -932,6 +963,7 @@ void ClusterRenderer::OccludeScene(uint32_t depth, int width, int height, const 
     if (!leftOut_.empty()) Fill(leftOutBuf_, leftOut_.data(), leftOut_.size() * sizeof(uint32_t), GL_STREAM_DRAW);
     Occlude(kScene, 2);
     KeepDepth(depth, width, height);
+    Mark("depth kept");
 }
 
 void ClusterRenderer::SceneNeedsAll() {
@@ -988,6 +1020,10 @@ void ClusterRenderer::SetMerged(const std::vector<uint32_t>& merged) {
     cullView_->SetInt("uRoom", static_cast<int>(viewRoom_));
     cullView_->Dispatch((kViews + kGroupSize - 1) / kGroupSize, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+}
+
+void ClusterRenderer::Mark(const char* name) {
+    if (marks_) marks_->Mark(name);
 }
 
 // The buffers list or view `which` is indexed with, as large as `clusters` and `lists` ask for.
@@ -1067,6 +1103,7 @@ void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, 
             index_->Dispatch(step == 0 ? static_cast<uint32_t>((lists + 1 + kGroupSize - 1) / kGroupSize) : 1, 1, 1);
         }
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT | GL_ELEMENT_ARRAY_BARRIER_BIT);
+        if (which == 0 && (step & 1)) Mark(step == 1 ? "hidden triangles: test" : "hidden triangles: indices");
     }
     LeaveDepth();
     lateReady_ = behind == 1;
@@ -1234,7 +1271,8 @@ void ClusterRenderer::DrawFrom(Shader& shader, uint32_t draws, uint32_t commands
     // (Only the G-buffer's shader asks what moved; the bindings 1 and 2 are the selection's too.)
     if (!shadow && shader.getUniformLocation("uClusterMotion") >= 0) {
         shader.setInt("uClusterMotion", moved_.empty() ? 0 : 1);
-        if (!movedAtBuf_) Fill(movedAtBuf_, nullptr, 0, GL_STREAM_DRAW), Fill(movedBuf_, nullptr, 0, GL_STREAM_DRAW), Fill(lastBoneBuf_, nullptr, 0, GL_STREAM_DRAW);
+        if (!movedAtBuf_) Fill(movedAtBuf_, nullptr, 0, GL_STREAM_DRAW), Fill(movedBuf_, nullptr, 0, GL_STREAM_DRAW);
+        if (!lastBoneBuf_) Fill(lastBoneBuf_, nullptr, sizeof(glm::mat4), GL_DYNAMIC_COPY), lastBoneRoom_ = 1;
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kMovedAt, movedAtBuf_);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kMoved, movedBuf_);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kLastBones, lastBoneBuf_);

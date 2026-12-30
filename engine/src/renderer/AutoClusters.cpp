@@ -180,7 +180,7 @@ bool AutoClusters::Place(ClusterRenderer& clusters, const std::shared_ptr<Vertex
         return false;
     }
     if (slot.sway && Wind::Speed() > 0.0f) {
-        const Swayed& s = Sway(clusters, *slot.sway, world);
+        const Swayed& s = Sway(clusters, slot.sway, world);
         clusters.PlaceSwaying(slot.mesh, world, s.pose, s.reach, castsShadows, look);
     } else {
         clusters.Place(slot.mesh, world, castsShadows, look);
@@ -189,14 +189,14 @@ bool AutoClusters::Place(ClusterRenderer& clusters, const std::shared_ptr<Vertex
     return true;
 }
 
-const AutoClusters::Swayed& AutoClusters::Sway(ClusterRenderer& clusters, PlantSway& plant, const glm::mat4& world) {
-    const size_t key = std::hash<const void*>()(&plant) ^ std::hash<float>()(world[3].x) * 31 ^ std::hash<float>()(world[3].z) * 131;
+const AutoClusters::Swayed& AutoClusters::Sway(ClusterRenderer& clusters, const std::shared_ptr<PlantSway>& plant, const glm::mat4& world) {
+    const size_t key = std::hash<const void*>()(plant.get()) ^ std::hash<float>()(world[3].x) * 31 ^ std::hash<float>()(world[3].z) * 131;
     const auto   had = swayed_.equal_range(key);
     for (auto it = had.first; it != had.second; ++it)
-        if (it->second.plant == &plant && it->second.world == world) return it->second;
-    Swayed s{&plant, world};
-    s.reach = plant.Pose(world, Time::GetTime(), pose_);
-    s.pose  = clusters.PushBones(pose_.data(), pose_.size());
+        if (it->second.plant == plant.get() && it->second.world == world) return it->second;
+    Swayed s{plant.get(), world};
+    s.reach = plant->Reach() * glm::length(glm::vec3(world[0]));
+    s.pose  = clusters.PushSway(plant, world);
     return swayed_.emplace(key, s)->second;
 }
 

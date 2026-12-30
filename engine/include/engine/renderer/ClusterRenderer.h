@@ -45,7 +45,10 @@
 namespace se {
 
 class ComputeShader;
+class GpuMarks;
 class Material;
+class PlantSway;
+class SwayPass;
 class Shader;
 struct TextureMaterial;
 class VertexArray;
@@ -120,9 +123,11 @@ class ClusterRenderer {
     // A copy whose bones move it by no more than `reach` metres in the world (a plant in the wind): culled cluster by
     // cluster, as one that stands still. kMostReach at most, or it is placed as PlaceSkinned does.
     static constexpr float kMostReach = 255.0f / 32.0f;
+    // `bones` is PushSway's: the plant's pose in the wind, worked out on the GPU.
+    uint32_t PushSway(const std::shared_ptr<PlantSway>& plant, const glm::mat4& world);
     void   PlaceSwaying(int mesh, const glm::mat4& world, uint32_t bones, float reach, bool castsShadows, const Look& look);
     size_t Copies() const { return copies_.size(); }
-    size_t Bones() const { return bones_.size(); }  // the poses' matrices this frame (PushBones)
+    size_t Bones() const;  // the poses' matrices this frame (PushBones)
     size_t Meshes() const { return meshes_.size() - deadMeshes_; }  // added and not removed
     size_t Vertices() const { return vertices_.size(); }
     void   BeginScene();  // the last frame's copies go
@@ -196,6 +201,8 @@ class ClusterRenderer {
     // `leftOut`: lists the scene pass will not draw (SceneRenderer::KeepsSurface). SceneNeedsAll: it draws them after all.
     void OccludeScene(uint32_t depth, int width, int height, const std::vector<int>& leftOut = {});
     void SceneNeedsAll();
+    // Where the time of these is told, step by step (GpuMarks); null: nowhere.
+    void SetMarks(GpuMarks* marks) { marks_ = marks; }
     // The G-buffer's draws of the camera's lists: those Merges says yes to are all drawn by one
     // DrawMerged, each surface's colour and glow (uBaseColor, uMirror, uBaked, the glow) read from a
     // table in place of the shader's uniforms. Surfaces: the table brought up to date, once a frame.
@@ -329,7 +336,10 @@ class ClusterRenderer {
     MotionTracker          motion_;
     std::vector<uint32_t>  movedAt_;
     std::vector<GpuWas>    moved_;
-    std::vector<glm::mat4> lastBones_;
+    std::unique_ptr<SwayPass> sway_;
+    std::vector<uint32_t>     swaying_;  // copies whose bones are of sway_'s: after bones_ in the buffer
+    size_t                    boneRoom_ = 0, lastBoneRoom_ = 0;
+    void SendBones();
     uint32_t               movedAtBuf_ = 0, movedBuf_ = 0, lastBoneBuf_ = 0;
     void                   FindMoved();
     std::vector<uint8_t>    bucketUsed_;
@@ -409,6 +419,8 @@ class ClusterRenderer {
     void BindIndexing(const glm::mat4& viewProjection, const glm::vec2& size, uint32_t depth);
     void AddLate(const List& list);
     void KeepDepth(uint32_t depth, int width, int height);
+    GpuMarks*             marks_ = nullptr;
+    void                  Mark(const char* name);
     std::vector<uint32_t> leftOut_;  // OccludeScene's, a flag a list; empty: none
     uint32_t   leftOutBuf_ = 0;
     uint32_t   lateBuf_ = 0, wasDepth_ = 0, isDepth_ = 0;  // the clusters AddLate looks at; the last frame's depth, this frame's

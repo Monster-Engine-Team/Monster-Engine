@@ -104,9 +104,10 @@ void CheckWind(const se::PlantBones& plant) {
     for (size_t b = 1; b < plant.Bones.size(); ++b)
         if (plant.Bones[b].To.y > plant.Bones[top].To.y) top = b;
     float before = 0.0f;
-    bool  more = true, within = true, smooth = true;
+    bool  more = true, within = true, bound = true, smooth = true;
     for (float speed : {0.0f, 2.0f, 4.0f, 8.0f, 16.0f, 30.0f}) {
         se::Wind::Speed() = speed;
+        const float reaches = sway.Reach();
         float     most = 0.0f, told = 0.0f, jump = 0.0f;
         glm::vec3 mean(0.0f), last(0.0f);
         int       turns = 0;
@@ -116,7 +117,7 @@ void CheckWind(const se::PlantBones& plant) {
             const glm::vec3 at    = plant.Bones[top].To,
                             now   = glm::vec3(pose[top] * glm::vec4(at, 1.0f)) - at;
             most = std::max(most, glm::length(now)), told = std::max(told, reach),
-            within = within && glm::length(now) <= reach + 1e-4f;
+            within = within && glm::length(now) <= reach + 1e-4f, bound = bound && reach <= reaches + 1e-4f;
             if (frame > 0) {
                 const float step = glm::dot(now - last, se::Wind::Direction());
                 jump  = std::max(jump, glm::length(now - last)), turns += step * slope < 0.0f,
@@ -126,8 +127,8 @@ void CheckWind(const se::PlantBones& plant) {
         }
         std::printf(
             "  wind of %4.1f m/s: the top %.3f m off on the mean, %.3f m at most, comes back %.2f "
-            "times a second; reach told %.2f m; fastest %.2f m/s\n",
-            speed, glm::length(mean), most, turns / 120.0f, told, jump * 60.0f);
+            "times a second; reach told %.2f m, %.2f m whenever; fastest %.2f m/s\n",
+            speed, glm::length(mean), most, turns / 120.0f, told, reaches, jump * 60.0f);
         more   = more && (speed == 0.0f ? most == 0.0f : most > before),
         smooth = smooth && (speed == 0.0f || jump * 60.0f < speed);
         before = most;
@@ -144,6 +145,7 @@ void CheckWind(const se::PlantBones& plant) {
                     sway.Beams()[b].bend, sway.Beams()[b].frequency);
     Check(more, "still without wind, and further off its place in more");
     Check(within, "never further than the reach told");
+    Check(bound, "never further than the reach told for any time");
     Check(smooth, "the top never goes faster than the wind");
 }
 

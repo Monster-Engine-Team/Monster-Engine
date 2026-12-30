@@ -30,6 +30,10 @@ struct Wind {
     // wind's speed.
     static float Frequency(int wave);
     static float Strength(int wave);
+    static float Phase(int wave);  // radians at the start, of the gusts along the wind
+    static float PhaseAcross(int wave);
+    static constexpr float kAcross = 0.75f;  // how strong those across it are
+    static constexpr float kLeast  = 0.1f;   // m/s the gusts travel at, at the least
 };
 
 class PlantSway {
@@ -42,6 +46,20 @@ class PlantSway {
     // Each bone's matrix, from where the plant grew to where the wind has it, in the plant's own
     // space. Returns how far from its place any of it is, in the world.
     float Pose(const glm::mat4& world, double time, std::vector<glm::mat4>& pose);
+
+    // The most Pose returns in the wind there is now, for a copy that is not scaled.
+    float Reach();
+    // Radians a bone may turn.
+    float Most() const {
+        return most_;
+    }
+    // plant_sway.comp's, for the wind there is now.
+    struct GpuBone {
+        glm::vec4 from;     // PlantBone::From, its parent's number
+        glm::vec4 towards;  // Beam::towards, Beam::bend
+        glm::vec2 answers[Wind::kWaves];
+    };
+    void Write(std::vector<GpuBone>& out);
 
     struct Beam {
         glm::vec3 towards{0.0f};     // from its foot to the middle of what it carries
@@ -58,6 +76,7 @@ class PlantSway {
     std::vector<float> force_;  // the steady wind's bend for each N/m2 it presses with, of a bone
     std::vector<std::complex<float>> answers_;           // a bone's to each wave
     float                            most_     = 1.0f;   // radians a bone may turn
+    float                            reach_    = 0.0f;
     float                            answered_ = -1.0f;  // the wind's speed those are for
 };
 

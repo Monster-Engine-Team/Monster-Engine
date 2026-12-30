@@ -3930,6 +3930,7 @@ void SceneRenderer::RenderGBufferPass() {
     const bool cull = frustumCullingEnabled_;
     keepSurfaces_   = CanKeepSurfaces();
     // The clusters hidden last frame wait until the rest has left its depth (OccludeFirst).
+    if (clusters_) clusters_->SetMarks(&giMarks_);
     const bool occlusion = clusters_ && clusters_->OccludeFirst(sceneData_.ProjectionMatrix * sceneData_.ViewMatrix, screenWidth_, screenHeight_);
     giMarks_.Mark("hidden clusters");
     // The plain cluster lists in one draw (ClusterRenderer::DrawMerged): no map is read here, and what

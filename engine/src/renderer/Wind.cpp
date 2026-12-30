@@ -16,7 +16,6 @@ constexpr float kMostWave  = 5.0f;   // ... and the fastest
 constexpr float kHeight    = 10.0f;  // metres: where the wind's speed is told
 constexpr float kRough =
     0.3f;  // metres, the ground's roughness length: country with trees and hedges
-constexpr float kAcross = 0.75f;  // how strong the gusts across the wind are, of those along it
 constexpr float kAir    = 1.2f;   // kg/m3
 constexpr float kDrag =
     0.7f;  // of a crown's front in a light wind (Vollsinger et al., 2005: 0.5 to 1.1 at 4 m/s)
@@ -91,6 +90,13 @@ float Wind::Strength(int wave) {
     return TheWaves().strength[static_cast<size_t>(wave)];
 }
 
+float Wind::Phase(int wave) {
+    return TheWaves().phase[static_cast<size_t>(wave)];
+}
+float Wind::PhaseAcross(int wave) {
+    return TheWaves().phaseAcross[static_cast<size_t>(wave)];
+}
+
 PlantSway::PlantSway(std::vector<PlantBone> bones) : bones_(std::move(bones)) {
     const size_t           count = bones_.size();
     std::vector<float>     own(count);
@@ -151,29 +157,63 @@ void PlantSway::Answer() {
     }
 }
 
+float PlantSway::Reach() {
+    if (answered_ == Wind::Speed()) return reach_;
+    Answer();
+    // Every wave at its most at once, and every bone before it turned the same way.
+    std::vector<float> turns(bones_.size(), 0.0f);
+    reach_ = 0.0f;
+    for (size_t b = 1; b < bones_.size(); ++b) {
+        float swing = 0.0f;
+        for (int i = 0; i < Wind::kWaves; ++i) swing += std::abs(answers_[b * Wind::kWaves + i]);
+        const float asked  = glm::length(glm::vec2(beams_[b].bend + swing, Wind::kAcross * swing));
+        turns[b]           = most_ * std::tanh(asked / most_);
+        const auto& sphere = bones_[b].Sphere;
+        float       off    = 0.0f;
+        for (int up = static_cast<int>(b); up > 0; up = bones_[static_cast<size_t>(up)].Parent)
+            off += turns[static_cast<size_t>(up)] *
+                   (glm::length(glm::vec3(sphere) - bones_[static_cast<size_t>(up)].From) + sphere.w);
+        reach_ = std::max(reach_, off);
+    }
+    return reach_;
+}
+
+void PlantSway::Write(std::vector<GpuBone>& out) {
+    if (answered_ != Wind::Speed()) Reach();
+    for (size_t b = 0; b < bones_.size(); ++b) {
+        GpuBone g{glm::vec4(bones_[b].From, static_cast<float>(std::max(bones_[b].Parent, 0))),
+                  glm::vec4(beams_[b].towards, beams_[b].bend)};
+        for (int i = 0; i < Wind::kWaves; ++i) {
+            const std::complex<float> a = answers_[b * Wind::kWaves + i];
+            g.answers[i]                = {a.real(), a.imag()};
+        }
+        out.push_back(g);
+    }
+}
+
 const std::vector<PlantSway::Beam>& PlantSway::Beams() {
-    if (answered_ != Wind::Speed()) Answer();
+    if (answered_ != Wind::Speed()) Reach();
     return beams_;
 }
 
 float PlantSway::Pose(const glm::mat4& world, double time, std::vector<glm::mat4>& pose) {
-    if (answered_ != Wind::Speed()) Answer();
+    if (answered_ != Wind::Speed()) Reach();
     const Waves&    waves = TheWaves();
     const glm::vec3 to    = Wind::Direction(), side(-to.z, 0.0f, to.x);
     const float     scale = glm::length(glm::vec3(world[0]));
     const glm::mat3 back  = glm::transpose(glm::mat3(world)) / std::max(scale * scale, 1e-12f);
     const glm::vec3 along = glm::normalize(back * to), across = glm::normalize(back * side);
     // The gusts travel with the wind.
-    const double behind = time - glm::dot(glm::vec3(world[3]), to) / std::max(Wind::Speed(), 0.1f);
+    const double behind = time - glm::dot(glm::vec3(world[3]), to) / std::max(Wind::Speed(), Wind::kLeast);
     std::complex<float> gust[Wind::kWaves], gustAcross[Wind::kWaves];
     for (int i = 0; i < Wind::kWaves; ++i) {
         const float turn =
             static_cast<float>(std::fmod(behind * waves.frequency[i], 1.0)) * 2.0f * kPi;
         // (Across the wind two plants side by side do not feel the same.)
         const float beside = glm::dot(glm::vec3(world[3]), side) * waves.frequency[i] /
-                             std::max(Wind::Speed(), 0.1f);
+                             std::max(Wind::Speed(), Wind::kLeast);
         gust[i]       = std::polar(1.0f, turn + waves.phase[i] + 2.0f * kPi * beside);
-        gustAcross[i] = std::polar(kAcross, turn + waves.phaseAcross[i] - 2.0f * kPi * beside);
+        gustAcross[i] = std::polar(Wind::kAcross, turn + waves.phaseAcross[i] - 2.0f * kPi * beside);
     }
     pose.assign(bones_.size(), glm::mat4(1.0f));
     std::vector<float> turned(bones_.size(), 0.0f);

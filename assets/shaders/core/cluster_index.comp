@@ -8,7 +8,8 @@
 //   step 1  a group a cluster: which of its triangles are kept, and how many each list has;
 //   step 2  one thread: where each list's indices start;
 //   step 3  a group a cluster: the corners of the kept triangles;
-//   step 4  a group a cluster of which the last frame's depth hid triangles in step 1: drawn after all if one shows.
+//   step 4  a group a cluster of which the last frame's depth hid triangles in step 1: listed again if one shows, and
+//           step 1 of that list then takes the triangles found here in place of looking at them all.
 // For the G-buffer (uMerged) the lists that need no map and no state of their own go into one command
 // more, after the others'. A list whose indices do not fit in the buffer keeps its command without indices.
 // An index is the cluster's place in its material's list times 512, plus the corner: the first of
@@ -25,12 +26,12 @@ layout(std430, binding = 2) buffer SeClusterCommands { uint seCommand[]; };     
 layout(std430, binding = 3) readonly buffer SeClusterTints { vec4 seTints[]; };  // w: 1 where a material list's far sides are never seen (else 0, or -1)
 layout(std430, binding = 4) writeonly buffer SeClusterIndexOut { uint seIndex[]; };
 layout(std430, binding = 5) buffer SeClusterMasks { uvec4 seMask[]; };  // a cluster's kept triangles, a bit each
-layout(std430, binding = 6) buffer SeClusterLate { uint seLate[]; };    // step 4's groups (3), its clusters; then (copy, cluster, hidden triangles' 4 words) each
+layout(std430, binding = 6) buffer SeClusterLate { uint seLate[]; };    // step 4's groups (3), its clusters; then (copy, cluster, 4 words) each: the triangles hidden, after step 4 those of them that show
 layout(std430, binding = 7) buffer SeClusterKept { uint seKept[]; };    // cluster_occlude.comp's: clusters, triangles, 2 spare; then (copy, cluster) pairs
 layout(std430, binding = 8) readonly buffer SeClusterBones { mat4 seBone[]; };  // as the draws read them (cluster_fetch.glsl)
 layout(std430, binding = 9) readonly buffer SeClusterExtrasIn { SeClusterExtra seExtra[]; };
 layout(std430, binding = 10) readonly buffer SeClusterGroups { uint seGroup[]; };
-layout(std430, binding = 15) readonly buffer SeClusterDrawsIn { uint sePairs[]; };
+layout(std430, binding = 15) buffer SeClusterDrawsIn { uint sePairs[]; };
 
 uniform int       uStep;
 uniform int       uLists;    // material lists; 0: one of a shadow map's views (cluster_view.comp)
@@ -44,6 +45,7 @@ uniform int       uRoom;     // indices the buffer has room for
 uniform int       uBehind;   // what is behind uDepth is left out; 1: it is the last frame's, what it hides is kept for step 4; 0: nothing to test against
 uniform sampler2D uDepth;    // drawn with uViewProj, every pixel (uFurthest: its pyramid)
 
+const uint kSeLate = 0x80000000u;  // (cluster_select.comp)
 const uint kAcross = 1024u;  // groups in a row: a dispatch takes no more than 65,535 one way
 
 shared uint seKeep[4];
@@ -200,7 +202,8 @@ void main() {
         barrier();
         if (t != 0u || (seKeep[0] | seKeep[1] | seKeep[2] | seKeep[3]) == 0u) return;
         uint at = 4u + 2u * atomicAdd(seKept[0], 1u);
-        seKept[at] = ci, seKept[at + 1u] = cluster;
+        seKept[at] = kSeLate | p, seKept[at + 1u] = cluster;
+        for (uint k = 0u; k < 4u; ++k) seLate[from + 2u + k] = seKeep[k];
         atomicAdd(seKept[1], c.bits >> 24u);
         atomicAdd(seCommand[2u * seGroup[copy.mesh.w + (c.bits & 0xFFFFFu)]], 1u);
         return;
@@ -208,6 +211,9 @@ void main() {
     bool          past = p >= seIndexed[3];  // (the last row's end)
     if (past) p = 0u;
     uint          ci   = sePairs[uint(uBase) + 2u * p], cluster = sePairs[uint(uBase) + 2u * p + 1u];
+    bool          late = (ci & kSeLate) != 0u;
+    uint          from4 = 4u + 6u * (ci & ~kSeLate);
+    if (late) ci = seLate[from4];
     SeClusterCopy copy = seClusterCopies[ci];
     SeCluster     c    = seClusters[cluster];
     uint          tris = past ? 0u : c.bits >> 24u, list = copy.mesh.w + (c.bits & 0xFFFFFu);
@@ -215,10 +221,11 @@ void main() {
     if (uMerged == 1 && seTints[list].w > 0.5) b = uint(uLists), from = 0u;
     uint          at   = 4u + 5u * b;
     if (uStep == 1) {
-        look(t, copy, c, tris, uBackCull == 1 && seTints[list].w > 0.5, uvec4(0xFFFFFFFFu));
+        if (!late) look(t, copy, c, tris, uBackCull == 1 && seTints[list].w > 0.5, uvec4(0xFFFFFFFFu));
         barrier();
         if (t != 0u || past) return;
-        uvec4 keep = uvec4(seKeep[0], seKeep[1], seKeep[2], seKeep[3]), hide = uvec4(seHide[0], seHide[1], seHide[2], seHide[3]);
+        if (late) sePairs[uint(uBase) + 2u * p] = ci;  // (as the draws read it)
+        uvec4 keep = late ? uvec4(seLate[from4 + 2u], seLate[from4 + 3u], seLate[from4 + 4u], seLate[from4 + 5u]) : uvec4(seKeep[0], seKeep[1], seKeep[2], seKeep[3]), hide = uvec4(seHide[0], seHide[1], seHide[2], seHide[3]);
         seMask[p]  = keep;
         atomicAdd(seIndexed[at], 3u * countOf(keep));
         if (uBehind == 1 && any(notEqual(hide, uvec4(0u)))) {
