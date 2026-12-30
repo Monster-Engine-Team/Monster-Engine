@@ -2,18 +2,19 @@
 // Light kept in voxels around the eye, for the GI's rays to find what the screen does not show
 // (Lumen's surface cache, kept in voxel clipmaps as Unreal 5.0 lit its voxels).
 //
-// Levels of 128^3 voxels around the eye, each twice as coarse as the one before (0.25 m to 2 m:
-// from 16 to 128 m each way; Lumen's global distance field has 252 a side, 0.2 m to 25 m). With 64
+// Levels of 128^3 voxels around the eye, each twice as coarse as the one before (0.25 m to 8 m:
+// from 16 to 512 m each way: past the last the ground knew of no trees, and the light in their
+// shadow jumped by up to 40 % as the eye went off; Lumen's global distance field has 252 a side, 0.2 m to 25 m). With 64
 // a side the voxels were 1 m wide from 16 m on, and the light there changed as the eye came near.
 // Each voxel keeps its six sides apart (a wall's two faces are not one surface): which sides it
-// has, each side's colour, normal and place in the voxel (from the clusters' original triangles,
-// with the material's mean colour), and the light each side sends back. That light is the sun and
+// has, each side's colour, normal and place in the voxel (from the clusters, simpler
+// ones for the coarser levels, with the material's mean colour), and the light each side sends back. That light is the sun and
 // the lamps on it at the surface's own place, each shadowed by a ray through the voxels, sent on by
 // a matt surface (colour / pi), plus what the voxel gives off itself.
 //
 // A level goes after the eye when it has gone more than RefillMoved of its voxels from the middle: what stays in the
 // level stays where it is in the textures, and only the voxels that come into it are filled and lit, in the same frame
-// (as Lumen scrolls its clipmaps). Otherwise the levels are lit again one a frame, in turn.
+// (as Lumen scrolls its clipmaps). Otherwise the levels are lit again one a frame, in turn, the two furthest less often.
 // Skinned meshes are left out (they move): the screen's rays see them.
 //
 // Meshes that are not cluster geometry go in as well (SetPlain): each from its own vertex and index
@@ -32,12 +33,14 @@ namespace se { class GpuMarks; }
 
 namespace se {
 class ClusterRenderer;
+struct ClusterDetail;
 class ComputeShader;
 namespace gi {
 
 struct VoxelLightingConfig {
     int   Resolution  = 128;   // voxels along a level's side
-    int   Levels      = 4;     // at most kMaxLevels
+    int   Levels      = 6;     // at most kMaxLevels
+    int   NearLevels  = 4;     // the ones lit in turn; those past them have one turn in nine: far light is seen small
     float FinestVoxel = 0.25f; // m, the first level's voxel; each next level's is twice
     int   RefillMoved = 4;     // voxels the eye goes along an axis before a level goes after it
     bool  Mips        = true;  // each level's voxels inside the finer one hold its mean light
@@ -94,7 +97,7 @@ struct VoxelLightingConfig {
 
 class VoxelLighting {
    public:
-    static constexpr int kMaxLevels = 4;
+    static constexpr int kMaxLevels = 6;  // (as the arrays of voxel_march.glsl and voxel_bounce_read.glsl)
     // A lamp as point_lights.glsl reads it (pre-exposed): position and range; colour and
     // intensity; the way it points and 2 + its cone's cosine (w 0: all round); its kind and core.
     struct Lamp {
@@ -285,6 +288,10 @@ class VoxelLighting {
     void Light(int level, const glm::vec3& sunDir, const glm::vec3& sunLight, const std::vector<Lamp>& lamps, bool whole, const glm::ivec3* carried = nullptr);
     // The levels round the eye, taken after it where it has gone (at most one an update, but for those without any light yet).
     // Which ones, in `refilled`; by how many voxels each moved, in `carried` (kNotCarried: it is lit anew).
+    // The level whose turn it is; counts the turn.
+    int NextLevel(int& turn) const;
+    // What fills a level: plants by voxels of half its own at most, the rest, from the third on, simplified by an eighth of one.
+    ClusterDetail DetailAt(int level) const;
     int Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (&refilled)[kMaxLevels], glm::ivec3 (&carried)[kMaxLevels]);
     // What each level was last lit by, to tell what has changed since.
     struct LitBy {  // (the lights without the exposure, which drifts)

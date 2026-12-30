@@ -315,6 +315,13 @@ void VoxelLighting::NextParts(const glm::vec3& eye) {
     parts_.erase(parts_.begin(), parts_.begin() + static_cast<std::ptrdiff_t>(count));
 }
 
+// (SE_GI_FILL_WHOLE=1: from the original triangles at every level, for checks.)
+ClusterDetail VoxelLighting::DetailAt(int level) const {
+    static const bool whole = NumberAsked("SE_GI_FILL_WHOLE", 0) != 0;
+    if (whole || level == 0) return {};
+    return {0.5f * VoxelSize(level), level > 1 ? 0.125f * VoxelSize(level) : 0.0f};
+}
+
 void VoxelLighting::FillVoxels(ClusterRenderer& clusters, int level, const glm::ivec3& from, const glm::ivec3& to, bool dark) {
     const float s = VoxelSize(level);
     clear_->Bind();
@@ -331,7 +338,7 @@ void VoxelLighting::FillVoxels(ClusterRenderer& clusters, int level, const glm::
     clear_->Dispatch(groups.x, groups.y, groups.z);
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 
-    clusters.LeafClustersIn(of.lo, of.hi, work_);
+    clusters.ClustersIn(of.lo, of.hi, DetailAt(level), work_);
     lastClusters_ += work_.size();
     if (work_.empty()) {
         FillPlain(level, of, from, to);
@@ -959,6 +966,13 @@ glm::ivec3 VoxelLighting::NewTo(const glm::ivec3& moved, int axis) const {
     return to;
 }
 
+int VoxelLighting::NextLevel(int& turn) const {
+    const int close = std::min(config_.NearLevels, config_.Levels), away = config_.Levels - close, cycle = 2 * close + (away > 0 ? 1 : 0);
+    const int now = turn, at = now % cycle;
+    turn          = (turn + 1) % (cycle * std::max(away, 1));
+    return at < 2 * close ? at % close : close + now / cycle;
+}
+
 int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (&refilled)[kMaxLevels], glm::ivec3 (&carried)[kMaxLevels]) {
     // (SE_GI_CARRY=0: a level filled again is lit anew, all of it at once, for checks.)
     static const bool carry   = [] { const char* v = std::getenv("SE_GI_CARRY"); return !(v && v[0] == '0'); }();
@@ -1054,7 +1068,7 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     const int  urgent = HurryLevel();
     const bool first  = urgent >= 0 && ++hurryTurn_ % 4 != 0;
     if (refills == 0) {
-        const int level = first ? urgent : nextLight_;
+        const int level = first ? urgent : NextLevel(nextLight_);
         Light(level, toSun, sunLight, lamps, false);
         lastLit_       = level;
         lastLitLevels_ = 1 << level;
@@ -1072,7 +1086,6 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
             bouncesOnly_ = false;
             glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
         }
-        if (!first) nextLight_ = (nextLight_ + 1) % config_.Levels;
     } else {
         for (int i = 0; i < refills; ++i) Light(refilled[i], toSun, sunLight, lamps, carried[i] == kNotCarried, &carried[i]);
         lastLitLevels_ = lastRefilled_;
@@ -1101,10 +1114,9 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     }
     if (marks_) marks_->Mark("voxels: coarser");
     if (config_.Bounce) {
-        const int level = first ? urgent : nextBounce_;
+        const int level = first ? urgent : NextLevel(nextBounce_);
         steadyFor_      = !hurried_.empty() && still_ < freshFor_ ? steadyFor_ + 1 : 0;
         RunBounce(level, 0, glm::ivec3(0));
-        if (!first) nextBounce_ = (nextBounce_ + 1) % config_.Levels;
     }
 }
 

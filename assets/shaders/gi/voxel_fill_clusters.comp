@@ -10,6 +10,23 @@ layout(std430, binding = 3) readonly buffer VoxP { Cpy cpy[]; };
 layout(std430, binding = 4) readonly buffer VoxW { uvec2 work[]; };
 layout(std430, binding = 5) readonly buffer VoxM { vec4 mats[]; };
 uniform int uWorkFirst, uWorkCount;
+#define SE_VOXEL_WORD(i) idx[i]
+#include "../include/voxel_record.glsl"
+// Triangle t of a cluster of a plant's voxels (LeafVoxels.h): leaves as one across their normal, as large as what they
+// cover from there; a solid part's box as one on each of its six faces. The normal of it.
+vec3 voxelTriangle(Clu c, uint t, out vec3 p[3]) {
+    SeVoxel x    = seVoxelIn(c.firstIndex, c.bounds, -c.errors.x, 3u * t);
+    vec3    n    = x.normal, u = x.tangent, v = cross(n, u);
+    float   size = 1.0;
+    if (x.kind == kSeVoxelBox) {
+        uint face = x.corner / 3u, a = face >> 1u;
+        n = vec3(0.0), u = vec3(0.0), v = vec3(0.0);
+        n[a] = (face & 1u) != 0u ? 1.0 : -1.0, u[(a + 1u) % 3u] = 2.0 * x.own[(a + 1u) % 3u], v[(a + 2u) % 3u] = 2.0 * x.own[(a + 2u) % 3u];
+        x.position += n * x.own[a];
+    } else size = seVoxelSide(x, n);
+    for (int k = 0; k < 3; ++k) p[k] = x.position + size * (kSeVoxelLeaf[k].x * u + kSeVoxelLeaf[k].y * v);
+    return n;
+}
 void main() {
     uint w = uint(uWorkFirst) + gl_WorkGroupID.x;
     if (w >= uint(uWorkCount)) return;
@@ -22,6 +39,11 @@ void main() {
     vec4 albedo = mats[2u * bucket];
     if (albedo.a < 0.5) return;
     vec3 glow = mats[2u * bucket + 1u].rgb;
+    if (c.errors.x < 0.0) {
+        vec3 p[3], n = voxelTriangle(c, t, p);
+        voxWrite((cp.world * vec4(p[0], 1.0)).xyz, (cp.world * vec4(p[1], 1.0)).xyz, (cp.world * vec4(p[2], 1.0)).xyz, mat3(cp.world) * n, albedo.rgb, glow);
+        return;
+    }
     uint i0 = idx[c.firstIndex + 3u * t], i1 = idx[c.firstIndex + 3u * t + 1u], i2 = idx[c.firstIndex + 3u * t + 2u];
     vec3 p0 = (cp.world * vec4(vtx[i0].posU.xyz, 1.0)).xyz;
     vec3 p1 = (cp.world * vec4(vtx[i1].posU.xyz, 1.0)).xyz;

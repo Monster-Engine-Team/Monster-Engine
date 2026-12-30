@@ -6,11 +6,11 @@
 // mantissas, a shared exponent): what a 32-bit image can hold without losing the bright lamps.
 uniform int  uVoxRes;
 uniform int  uVoxLevels;
-uniform vec4 uVoxLevel[4];  // xyz: the level's lowest corner (m), w: its voxel's size (m)
+uniform vec4 uVoxLevel[6];  // xyz: the level's lowest corner (m), w: its voxel's size (m)
 uniform usampler3D uVoxMask;
 // A level's texels go round: a voxel's is its place in the world modulo the level's width, and what stays in the
 // level as it goes after the eye stays where it is (Follow). uVoxTurn: the texel of the level's lowest voxel.
-uniform ivec3 uVoxTurn[4];
+uniform ivec3 uVoxTurn[6];
 // (Without a sign, what is below the width less the width is past every other number: the least of the two is the place.)
 ivec3 voxRound(ivec3 at) { return ivec3(min(uvec3(at), uvec3(at - uVoxRes))); }
 ivec3 voxTexel(int k, ivec3 c) { return voxRound(c + uVoxTurn[k]) + ivec3(0, 0, k * uVoxRes); }

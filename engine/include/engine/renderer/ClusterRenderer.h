@@ -39,6 +39,7 @@
 
 #include <glm.hpp>
 
+#include "engine/renderer/ClusterCuts.h"
 #include "engine/renderer/MotionTracker.h"
 #include "engine/renderer/ClusterCutBound.h"
 #include "engine/renderer/ClusterMesh.h"
@@ -236,10 +237,10 @@ class ClusterRenderer {
         uint32_t Vertices = 0, Indices = 0, Clusters = 0, Copies = 0;
     };
     GpuBuffers Buffers() const { return {vertexBuf_, indexBuf_, clusterBuf_, copyBuf_.Id()}; }
-    // The clusters of original triangles (level 0) of this frame's copies that are not skinned and
+    // The clusters that stand at this detail for this frame's copies that are not skinned, and
     // whose sphere reaches the box lo..hi: (copy, cluster) pairs.
-    void   LeafClustersIn(const glm::vec3& lo, const glm::vec3& hi, std::vector<glm::uvec2>& out) const;
-    // The copy placed last moves: LeafClustersIn leaves it out, till the next BeginScene.
+    void   ClustersIn(const glm::vec3& lo, const glm::vec3& hi, const ClusterDetail& detail, std::vector<glm::uvec2>& out) const;
+    // The copy placed last moves: ClustersIn leaves it out, till the next BeginScene.
     // What was placed between the two, as it is: PlaceAgain places it in another frame (StillParts.h). None of it skinned.
     struct Placed;
     Placed BeginPlaced();
@@ -362,6 +363,7 @@ class ClusterRenderer {
     std::vector<glm::mat4>  bones_;   // this frame's skinned copies', one after the other
     std::vector<uint32_t>   indices_;
     std::vector<GpuCluster> clusters_;
+    mutable ClusterCuts     cuts_;  // of clusters_, for ClustersIn
     std::vector<MeshInfo>   meshes_;
     std::vector<Bucket>     buckets_;
     std::vector<GpuCopy>    copies_;

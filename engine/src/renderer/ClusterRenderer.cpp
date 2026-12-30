@@ -313,7 +313,7 @@ void ClusterRenderer::Clear() {
     BeginScene();
     boxes_.clear();
     vertices_.clear(), extras_.clear(), indices_.clear(), clusters_.clear(), meshes_.clear(), buckets_.clear(), bucketUsed_.clear();
-    bucketLo_.clear(), bucketHi_.clear(), looks_.clear();
+    bucketLo_.clear(), bucketHi_.clear(), looks_.clear(), cuts_.Clear();
     Regroup();
     deadMeshes_ = deadVertices_ = deadBuckets_ = 0;
     sentVertices_.bytes = sentExtras_.bytes = sentIndices_.bytes = sentClusters_.bytes = sentBoxes_.bytes = 0;
@@ -396,7 +396,7 @@ void ClusterRenderer::Compact() {
         m.firstVertex = v0, m.firstIndex = i0, m.firstCluster = c0;
     }
     vertices_ = std::move(vertices), extras_ = std::move(extras), indices_ = std::move(indices), clusters_ = std::move(clusters);
-    boxes_.clear();
+    boxes_.clear(), cuts_.Clear();
     // Their lists: those of the meshes gone go, the others close up (a mesh's, or a look's, stay together).
     std::vector<uint32_t> remap(buckets_.size(), 0);
     std::vector<Bucket>   buckets;
@@ -573,7 +573,7 @@ void ClusterRenderer::UseLists(uint32_t first, uint32_t count, const glm::vec3& 
     }
 }
 
-void ClusterRenderer::LeafClustersIn(const glm::vec3& lo, const glm::vec3& hi, std::vector<glm::uvec2>& out) const {
+void ClusterRenderer::ClustersIn(const glm::vec3& lo, const glm::vec3& hi, const ClusterDetail& detail, std::vector<glm::uvec2>& out) const {
     out.clear();
     auto apart = [&](const glm::vec3& c, float r) { return glm::any(glm::lessThan(c + r, lo)) || glm::any(glm::greaterThan(c - r, hi)); };
     size_t moves = 0;
@@ -585,9 +585,8 @@ void ClusterRenderer::LeafClustersIn(const glm::vec3& lo, const glm::vec3& hi, s
         }
         if (Loose(c.mesh.z) || apart(glm::vec3(c.sphere), c.sphere.w)) continue;  // skinned: where it is depends on the pose
         const float scale = MaxScale(c.world);
-        for (uint32_t k = c.mesh.x; k < c.mesh.x + c.mesh.y; ++k) {
+        for (const uint32_t k : cuts_.Of(c.mesh.x, c.mesh.y, scale, detail, [&](uint32_t at) { return clusters_[at].errors; })) {
             const GpuCluster& g = clusters_[k];
-            if (((g.packed >> 20) & 15u) != 0) continue;
             if (!apart(glm::vec3(c.world * glm::vec4(glm::vec3(g.bounds), 1.0f)), g.bounds.w * scale)) out.emplace_back(static_cast<uint32_t>(i), k);
         }
     }

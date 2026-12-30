@@ -56,6 +56,10 @@ A voxel is 24 bytes (`VoxelRecord`), six words in `ClusterRenderer`'s index buff
 
 A cluster of voxels begins with a word that says how many of them are of one triangle; those come first, then the ones of six. `VoxelRecord::Pack` and `seVoxelAt` in `cluster_fetch.glsl` must agree. `leaf_voxels_check` says what the packing loses.
 
+## In the light's voxels
+
+The GI keeps the scene in voxels round the eye (`gi/VoxelLighting.h`). A plant fills them with leaf voxels of half their side at most (`ClusterRenderer::ClustersIn`), not with all of its leaves. In a forest of 200,000 trees the worst frame of a walk went from 1.2 s to 0.11 s. `SE_GI_FILL_WHOLE=1` takes every leaf again.
+
 ## Look at them
 
 In the editor, *Debug > Mesh clusters > Leaf voxels* paints voxels orange and triangles grey, and *Detail* has their size in pixels. `leaf_voxels_check <model>` compares what the voxels cover with what the plant does, tells how much shows of the bark and of the leaves, and looks for holes in the trunk.

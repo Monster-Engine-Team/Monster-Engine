@@ -926,6 +926,7 @@ void SceneRenderer::RenderLightPasses() {
                 if (giVoxelScene_ > 0.0f) voxelConfig.FinestVoxel = giVoxelScene_;
                 if (const char* v = std::getenv("SE_GI_VOXEL")) voxelConfig.FinestVoxel = std::max(0.02f, static_cast<float>(std::atof(v)));
                 if (const char* v = std::getenv("SE_GI_BOUNCE")) voxelConfig.Bounce = v[0] != '0';  // (0: no light from surface to surface)
+                if (const char* v = std::getenv("SE_GI_VOXEL_LEVELS")) voxelConfig.Levels = std::atoi(v);
                 if (const char* v = std::getenv("SE_GI_VOXEL_RES")) voxelConfig.Resolution = std::clamp(std::atoi(v), 16, 256);
                 if (giVoxelSize_ > 0.0f) voxelConfig.FinestVoxel = std::max(0.02f, giVoxelSize_);
                 if (giVoxelRes_ > 0) voxelConfig.Resolution = std::clamp(giVoxelRes_, 16, 256);

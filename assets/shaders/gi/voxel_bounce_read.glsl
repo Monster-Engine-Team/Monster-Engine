@@ -5,8 +5,8 @@
 // here): the next level's.
 uniform sampler3D uBounce;
 uniform int   uBounceOn;
-uniform ivec4 uBounceFirst[4];
-uniform float uBounceScale[4];
+uniform ivec4 uBounceFirst[6];
+uniform float uBounceScale[6];
 vec4 voxBlock(int q, ivec3 B, int side) {
     int   h   = uVoxRes / 2;
     ivec3 in1 = B - (uBounceFirst[q].xyz >> 1);

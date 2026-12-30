@@ -10,6 +10,7 @@
 #include <glm.hpp>
 #include <gtc/matrix_transform.hpp>
 
+#include "engine/renderer/ClusterCuts.h"
 #include "engine/renderer/LeafVoxels.h"
 #include "engine/renderer/VoxelRecord.h"
 #include "engine/resources/AssimpModelLoader.h"
@@ -227,6 +228,35 @@ double CheckShown(const std::vector<Crown>& drawn, const glm::vec4& all, float c
     return worst;
 }
 
+// What fills the light's voxels (ClusterCuts) for a copy half as large: covers what the plant does, with fewer clusters the coarser.
+void CheckCuts(const std::vector<Crown>& drawn, const glm::vec4& all, float finest) {
+    constexpr float kScale = 0.5f;
+    size_t          before = SIZE_MAX;
+    bool            fewer = true, covers = true;
+    for (float cell = finest; cell < 0.2f * all.w; cell *= 2.0f) {
+        Picture truth({0.6f, -0.3f, 0.7f}, all, cell), ours = truth;
+        size_t  number = 0;
+        for (const Crown& part : drawn) {
+            const se::ClusterMesh& mesh = part.voxels.Mesh;
+            for (uint32_t c = 0; c < mesh.Clusters.size(); ++c)
+                if (mesh.Clusters[c].Level == 0) part.Draw(truth, mesh, c);
+            se::ClusterCuts cuts;
+            const auto&     cut = cuts.Of(0, static_cast<uint32_t>(mesh.Clusters.size()), kScale, {kScale * cell, 0.25f * kScale * cell}, [&](uint32_t k) {
+                const se::ClusterMeshCluster& c = mesh.Clusters[k];
+                const se::ClusterMeshGroup&   g = mesh.Groups[c.Group];
+                return glm::vec2(c.Voxels ? -c.LodError : c.LodError, g.ParentVoxels ? -g.ParentError : g.ParentError);
+            });
+            for (const uint32_t k : cut) part.Draw(ours, mesh, k);
+            number += cut.size();
+        }
+        covers = covers && std::abs(ours.Covered() / truth.Covered() - 1.0) < 0.1;
+        fewer  = fewer && number <= before;
+        before = number;
+    }
+    Check(covers, "the clusters for the light's voxels cover within a tenth of the plant");
+    Check(fewer, "and are fewer the coarser");
+}
+
 // The whole plant from one side: its parts drawn at the level where voxels of `cell` are, or what stands for them.
 void CheckPlant(const std::vector<se::LeafVoxelPart>& parts, const std::vector<se::LeafVoxelMesh>& plant) {
     std::vector<Crown> drawn;
@@ -264,6 +294,7 @@ void CheckPlant(const std::vector<se::LeafVoxelPart>& parts, const std::vector<s
         before = number[0] + number[1];
     }
     Check(fewer, "the whole plant takes less at each level");
+    if (finest > 0.0f) CheckCuts(drawn, all, finest);
 }
 
 // What the 24 bytes the GPU reads (VoxelRecord) lose of each voxel.
