@@ -58,6 +58,9 @@ struct Arrival {
 // A GL buffer copied as the commands before leave it, into `out` (as many bytes as it has room for) once the GPU has done
 // that frame: two frames later, and nobody waits. For LateReadback.
 void ReadLater(unsigned buffer, const std::shared_ptr<Arrival>& out);
+// The mips of what is drawn on surfaces (textures with anisotropy) taken this much finer (below 0) or coarser: for a
+// picture drawn smaller than it is shown. Does nothing on OpenGL.
+void SetSurfaceLodBias(float bias);
 // The card's memory this program holds and may hold before the system starts to move it out, in bytes; asked every few frames,
 // from any thread. Zeros on OpenGL.
 struct MemoryUse {

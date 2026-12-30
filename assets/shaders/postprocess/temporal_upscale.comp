@@ -1,0 +1,74 @@
+// A picture drawn with fewer pixels than are shown, put together at the shown size from this frame's and the ones
+// before (TemporalUpscale.h). Each frame's pixels stand at other places (the projection's jitter), so that a shown pixel
+// has had one near its middle every few frames: it takes those near it by how near they are, and keeps the rest.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
+layout(r16f, binding = 1) uniform writeonly image2D uOutGathered;  // how many whole pixels each shown one has gathered
+uniform sampler2D uNow, uHistory, uDepth, uMoved, uGathered;
+uniform mat4  uInvViewProj, uPrevViewProj;  // without the jitter
+uniform ivec2 uDrawn, uShown;
+uniform vec2  uJitter;                      // where a drawn pixel's middle stands, from its own middle (drawn pixels)
+uniform float uHistoryScale, uMostStill, uMostMoving;
+uniform int   uHasHistory;
+vec3 toYCoCg(vec3 c) { return vec3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }
+vec3 fromYCoCg(vec3 y) { return vec3(y.x + y.y - y.z, y.x + y.z, y.x - y.y - y.z); }
+bool broken(vec3 c) { return any(isnan(c)) || any(isinf(c)); }
+// (Catmull-Rom in five bilinear reads, as TemporalResolve's: read plainly it softens a little every frame the eye moves.)
+vec3 historyAt(vec2 uv) {
+    vec2 size = vec2(uShown), at = uv * size, c = floor(at - 0.5) + 0.5, f = at - c;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2, t0 = (c - 1.0) / size, t3 = (c + 2.0) / size, t12 = (c + w2 / w12) / size;
+    vec4 sum = vec4(textureLod(uHistory, vec2(t12.x, t0.y), 0.0).rgb, 1.0) * (w12.x * w0.y)
+             + vec4(textureLod(uHistory, vec2(t0.x, t12.y), 0.0).rgb, 1.0) * (w0.x * w12.y)
+             + vec4(textureLod(uHistory, vec2(t12.x, t12.y), 0.0).rgb, 1.0) * (w12.x * w12.y)
+             + vec4(textureLod(uHistory, vec2(t3.x, t12.y), 0.0).rgb, 1.0) * (w3.x * w12.y)
+             + vec4(textureLod(uHistory, vec2(t12.x, t3.y), 0.0).rgb, 1.0) * (w12.x * w3.y);
+    return max(sum.rgb / sum.a, vec3(0.0));
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uShown))) return;
+    vec2  uv    = (vec2(px) + 0.5) / vec2(uShown), at = uv * vec2(uDrawn) - uJitter;  // (in drawn pixels)
+    vec2  finer = vec2(uShown) / vec2(uDrawn);
+    ivec2 mid   = clamp(ivec2(floor(at)), ivec2(0), uDrawn - 1);
+    vec3  m1 = vec3(0.0), m2 = vec3(0.0), lo = vec3(1e30), hi = vec3(-1e30);
+    vec4  sum = vec4(0.0);
+    float near = 0.0;  // how much of a whole pixel for this place the nearest drawn one is
+    for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i) {
+            ivec2 q = clamp(mid + ivec2(i, j), ivec2(0), uDrawn - 1);
+            vec3  c = texelFetch(uNow, q, 0).rgb;
+            if (broken(c)) continue;
+            c = toYCoCg(max(c, vec3(0.0)));
+            vec2  d = (vec2(mid + ivec2(i, j)) + 0.5 - at) * finer;  // (in shown pixels)
+            float w = exp(-1.1 * dot(d, d)) + 1e-5;
+            m1 += c, m2 += c * c, lo = min(lo, c), hi = max(hi, c);
+            sum += vec4(c, 1.0) * (w / (1.0 + c.x));
+            near = max(near, w);
+        }
+    float alpha = texelFetch(uNow, mid, 0).a;
+    vec3  now   = sum.a > 0.0 ? sum.rgb / sum.a : vec3(0.0);
+    near        = min(near, 1.0);
+    vec4  clip = uInvViewProj * vec4(uv * 2.0 - 1.0, texelFetch(uDepth, mid, 0).r * 2.0 - 1.0, 1.0);
+    vec4  was  = uPrevViewProj * vec4(clip.xyz / clip.w - texelFetch(uMoved, mid, 0).xyz, 1.0);
+    vec2  old  = was.xy / max(was.w, 1e-6) * 0.5 + 0.5;
+    bool  lost = uHasHistory == 0 || was.w <= 0.0 || any(lessThan(old, vec2(0.0))) || any(greaterThan(old, vec2(1.0)));
+    vec3  had  = lost ? vec3(0.0) : historyAt(old) * uHistoryScale;
+    if (lost || broken(had)) {
+        imageStore(uOut, px, vec4(max(fromYCoCg(now), vec3(0.0)), alpha));
+        imageStore(uOutGathered, px, vec4(near));
+        return;
+    }
+    // Held within what is round it now: close where it moved, wider where it stands still, whose detail finer than a
+    // drawn pixel is in none of the nine by itself.
+    float moves = clamp(length((old - uv) * vec2(uShown)), 0.0, 1.0);
+    vec3  mean  = m1 / 9.0, dev = sqrt(max(m2 / 9.0 - mean * mean, vec3(0.0))) * mix(1.75, 1.25, moves);
+    vec3  a = max(mean - dev, mix(lo - 0.25 * (hi - lo), lo, moves)), b = min(mean + dev, mix(hi + 0.25 * (hi - lo), hi, moves));
+    vec3  h = toYCoCg(had), held = clamp(h, min(a, b), max(a, b));
+    float most  = mix(uMostStill, uMostMoving, clamp(length((old - uv) * vec2(uShown)) / 40.0, 0.0, 1.0));
+    float kept  = min(textureLod(uGathered, old, 0.0).r, most), share = near / (kept + near);
+    float wn = share / (1.0 + now.x), wh = (1.0 - share) / (1.0 + held.x);
+    imageStore(uOut, px, vec4(max(fromYCoCg((now * wn + held * wh) / (wn + wh)), vec3(0.0)), alpha));
+    imageStore(uOutGathered, px, vec4(kept + near));
+}

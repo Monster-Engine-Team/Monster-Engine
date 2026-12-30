@@ -1,5 +1,6 @@
 #include "engine/renderer/SceneRenderer.h"
 #include "engine/renderer/TemporalResolve.h"
+#include "engine/renderer/TemporalUpscale.h"
 #include "engine/renderer/LampShadowFade.h"
 #include "engine/renderer/gi/FogGiVolume.h"
 #include "engine/renderer/gi/AirLight.h"
@@ -535,8 +536,9 @@ void SceneRenderer::BeginFrame() {
     // Get viewport dimensions (needed by other code)
     GLint viewport[4];
     glGetIntegerv(GL_VIEWPORT, viewport);
-    int width = viewport[2];
-    int height = viewport[3];
+    const glm::ivec2 drawn = DrawnSize(viewport[2], viewport[3]);
+    int width = drawn.x;
+    int height = drawn.y;
     
     // Store original FBO to restore later (used by FinishFrame)
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &originalFBO_);
@@ -565,11 +567,6 @@ void SceneRenderer::BeginFrame() {
             DestroyHDRFramebuffer();
         }
         
-        // Resize post-process pipeline
-        if (postProcessPipeline_ && postProcessPipeline_->IsInitialized()) {
-            postProcessPipeline_->Resize(width, height);
-        }
-        
         // Resize SSAO pass if already initialized
         if (ssaoPass_) {
             ssaoPass_->Resize(width, height);
@@ -580,6 +577,8 @@ void SceneRenderer::BeginFrame() {
         screenHeight_ = height;
     }
     
+    if (postProcessPipeline_ && postProcessPipeline_->IsInitialized()) postProcessPipeline_->Resize(viewport[2], viewport[3]);
+
     // Initialize GBuffer if needed but not yet initialized
     if (width > 0 && height > 0 && gbuffer_ && !gbuffer_->IsInitialized()) {
         gbuffer_->Init(width, height);
@@ -620,7 +619,7 @@ void SceneRenderer::BeginFrame() {
             postProcessPipeline_->AddPass<FXAAPass>();   // Anti-aliasing, on the picture as it is shown (on HDR it misses bright edges)
             postProcessPipeline_->AddPass<ScreenBlurPass>();  // The whole picture blurred under a menu (off until enabled)
             postProcessPipeline_->AddPass<PictureMeter>();  // A histogram and the exposure (off until enabled); last: it reads the picture as shown
-            postProcessPipeline_->Init(screenWidth_, screenHeight_);
+            postProcessPipeline_->Init(viewport[2], viewport[3]);
             SE_LOG_INFO("[PostProcess] Pipeline initialized with Bloom, FXAA, ColorGrading, Tonemapping");
         }
         
@@ -680,22 +679,14 @@ void SceneRenderer::BeginScene(const Camera& camera, const Matrix4& projection) 
     // in turn (Unreal's r.TemporalAASamples 8: Halton points of bases 2 and 3 turned into a normal
     // spread of sigma 0.47 px, kept within half a pixel), for the resolve at the frame's end to average.
     if (taaOn_ && Lit() && screenWidth_ > 0 && screenHeight_ > 0 && projection[3][3] == 0.0f) {
-        const auto halton = [](int index, int base) {
-            float f = 1.0f, r = 0.0f;
-            for (int i = index; i > 0; i /= base) f /= static_cast<float>(base), r += f * static_cast<float>(i % base);
-            return r;
-        };
-        const int   index = static_cast<int>(taaFrame_++ % 8u) + 1;
-        const float u1 = halton(index, 2), u2 = halton(index, 3), sigma = 0.47f;
-        const float inside = std::exp(-0.5f * (0.5f / sigma) * (0.5f / sigma));
-        const float r      = sigma * std::sqrt(-2.0f * std::log((1.0f - u1) * inside + u1));
-        sceneData_.ProjectionMatrix[2][0] += 2.0f * r * std::cos(6.2831853f * u2) / static_cast<float>(screenWidth_);
-        sceneData_.ProjectionMatrix[2][1] += 2.0f * r * std::sin(6.2831853f * u2) / static_cast<float>(screenHeight_);
+        drawnJitter_ = PictureJitter();
+        sceneData_.ProjectionMatrix[2][0] += 2.0f * drawnJitter_.x / static_cast<float>(screenWidth_);
+        sceneData_.ProjectionMatrix[2][1] += 2.0f * drawnJitter_.y / static_cast<float>(screenHeight_);
     }
     sceneData_.view_projection_matrix = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
     sceneData_.CameraPosition         = glm::inverse(sceneData_.ViewMatrix)[3];  // Extract camera world position
     sceneData_.CurrentCamera          = &camera;  // Store for CSM
-    textureWants_.BeginFrame(sceneData_.CameraPosition, sceneData_.ProjectionMatrix, screenHeight_);
+    textureWants_.BeginFrame(sceneData_.CameraPosition, sceneData_.ProjectionMatrix, Upscales() ? storedViewport_[3] : screenHeight_);
     sceneData_.Submissions.clear();
     batchTransforms_.clear(), batchSpheres_.clear(), batches_.clear();
     batchAllReady_ = batchCameraReady_ = false;

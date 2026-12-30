@@ -92,6 +92,7 @@ struct Texture {
         SamplerState from;
         uint32_t     kind    = 0;
         VkSampler    sampler = VK_NULL_HANDLE;
+        float        bias    = 0.0f;
     };
     mutable SamplerCache smpCache[2];  // [shadow]
     struct ViewCache {

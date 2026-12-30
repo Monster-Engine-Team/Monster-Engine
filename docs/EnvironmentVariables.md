@@ -86,6 +86,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_SPLIT_FIRST` | 1.6 | where the first cascade ends, in probe spacings |
 | `SE_GI_SPLIT_PLANE` | 0.25 | how far off a probe's plane another still counts, a share of the distance where its stretch begins |
 | `SE_GI_SPLIT_NEAR` | 1.0 | how near one counts whatever its plane, a share of the same distance |
+| `SE_RENDER_SCALE` | 1 | the share of the picture's width and height the scene is drawn with, 0.5 to 1; under 1 the picture is put together from several frames (needs the temporal anti-aliasing) |
 | `SE_GI_SPLIT_FOLLOW` | on | `0`: light that changes is not read again to correct what was kept |
 | `SE_GI_WORLD` | off | `1`: the cascades' probes stand in the world (`gi::WorldCascades`), not on the screen |
 | `SE_GI_WORLD_CELL` | 14 | pixels across a cell, at the most |
