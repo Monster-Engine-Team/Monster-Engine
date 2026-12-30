@@ -445,7 +445,14 @@ T** IndexSlot(std::vector<T*>& index, GLuint at, bool grow) {
     return &index[at];
 }
 
+// --- VkGlSetup.cpp ----------------------------------------------------------------------------
+bool DeviceUsable();  // one with what the backend needs, looked for before the window exists
+bool CreateInstance(bool validation);
+bool PickDevice();
+bool CreateDevice();
+
 // --- VkGlDevice.cpp ---------------------------------------------------------------------------
+bool            Check(VkResult r, const char* what);  // logs what failed
 VkCommandBuffer Cmd();                     // the command buffer being recorded (begun if needed)
 void            Barrier(bool dispatch = false);  // full memory barrier if anything wrote since the last one (a dispatch between BeginOverlap and EndOverlap does not wait for those before it in there)
 void            MarkWritten();             // the next Barrier() is needed
