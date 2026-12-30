@@ -1,0 +1,107 @@
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba32f, binding = 0) uniform readonly image2D uFrom;
+layout(rgba16f, binding = 1) uniform readonly image2D uFacing;
+layout(rgba16f, binding = 2) uniform writeonly image2D uFoundOut;
+layout(rgba32f, binding = 3) uniform writeonly image2D uOnFromOut;
+layout(rg32ui, binding = 4) uniform readonly uimage2D uWay;
+layout(rgba16f, binding = 5) uniform writeonly image2D uOnFacingOut;
+layout(rgba32f, binding = 6) uniform readonly image2D uLanded;
+layout(rgba16f, binding = 7) uniform readonly image2D uLandedFacing;
+layout(rgba16f, binding = 8) uniform writeonly image2D uThenOut;
+uniform samplerCube uSky;
+uniform vec3  uEyeAt;
+uniform int   uHasSky, uSteps, uOnward;
+uniform float uSkyLod, uSkyScale, uFraction, uThickness, uMaxDistance, uPixelScale, uBack;
+uniform mat4  uInvViewProj;
+uniform ivec2 uScreen;
+// The light of what the ray meets on the screen and how far off it is; 0: nothing told there. from: as far as the
+// screen saw the ray in front of everything.
+float onScreen(vec3 o, vec3 d, vec2 at, out vec3 light, out float from) {
+    float len = uMaxDistance;
+    vec4  c0 = uViewProj * vec4(o, 1.0), c1 = uViewProj * vec4(o + d * len, 1.0);
+    from = 0.0, light = vec3(0.0);
+    if (c1.w < 0.05) len *= (c0.w - 0.05) / max(c0.w - c1.w, 1e-6), c1 = uViewProj * vec4(o + d * len, 1.0);
+    vec2  s0 = c0.xy / c0.w * 0.5 + 0.5, s1 = c1.xy / c1.w * 0.5 + 0.5;
+    float pixels = max(length((s1 - s0) * vec2(uScreen)), 1e-3);
+    float reach  = min(1.0, uFraction * float(max(uScreen.x, uScreen.y)) / pixels), first = min(1.5 / pixels, reach);
+    float grain  = grainAt(at);
+    float w0 = 1.0 / c0.w, w1 = 1.0 / c1.w, dw = c1.w - c0.w, seen = 0.0;
+    #define WAY(u) (abs(dw) > 1e-4 ? len * (1.0 / mix(w0, w1, (u)) - c0.w) / dw : len * (u))
+    for (int i = 0; i < uSteps; ++i) {
+        float u = mix(first, reach, (float(i) + grain) / float(uSteps));
+        vec2  s = mix(s0, s1, u);
+        if (any(lessThan(s, vec2(0.0))) || any(greaterThan(s, vec2(1.0)))) break;
+        float scene = sceneAhead(s), behind = 1.0 / mix(w0, w1, u) - scene;
+        if (behind <= 0.0) { seen = u; continue; }
+        if (behind >= uThickness * scene) break;
+        float a = seen, b = u;
+        for (int k = 0; k < 4; ++k) {
+            float m = 0.5 * (a + b);
+            if (1.0 / mix(w0, w1, m) - sceneAhead(mix(s0, s1, m)) > 0.0) b = m; else a = m;
+        }
+        float th  = WAY(b);
+        vec2  hit = mix(s0, s1, b);
+        // (What stands still is met as it is, not as thick as it may be behind what is shown of it: a ray that passed
+        // behind a slat of 3 cm ended there. By what is shown, not by where the ray is: that is behind it.)
+        vec3 met = o + d * th;
+        vec4 there = uInvViewProj * vec4(hit * 2.0 - 1.0, textureLod(uDepth, hit, 0.0).r * 2.0 - 1.0, 1.0);
+        there.xyz /= there.w;
+        if (!onShape(there.xyz, there.xyz, there.xyz) && shownLight(met, hit, grain, light)) return th;
+        break;
+    }
+    from = WAY(seen);
+    return 0.0;
+}
+void main() {
+    ivec2 ray = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(ray, imageSize(uFrom)))) return;
+    bool goesOn = worldGoesOn(ray) && !worldRepeats(ray / 2);
+    if (goesOn) imageStore(uOnFromOut, ray / 2, vec4(0.0));
+    if (worldRepeats(ray)) grainOf = 1u;
+    vec4 from0 = imageLoad(uFrom, ray), way = worldAimed(imageLoad(uWay, ray).xy), was = vec4(0.0);
+    if (uWorldThenOn == 1) imageStore(uThenOut, ray, was);
+    if (from0.w == 0.0 || way.w <= 0.0) { imageStore(uFoundOut, ray, vec4(0.0)); return; }
+    vec3  p     = from0.xyz, n = imageLoad(uFacing, ray).xyz, d = way.xyz, light;
+    float ahead = max((uViewProj * vec4(p, 1.0)).w, 0.05), bias = max(2.0 * ahead * uPixelScale, 0.005), seen;
+    float dist  = onScreen(p + n * bias, d, vec2(ray), light, seen);
+    voxAlone = uWorldThenOn == 1;
+    if (dist > 0.0 && voxAlone && min(voxMoverAt(p + n * bias, d, 0.0, dist * 1.05 + 0.05, false), voxMoverAt(p + n * bias, d, 0.0, dist * 1.05 + 0.05, true)) < dist * 1.05 + 0.05) dist = 0.0, seen = 0.0;
+    int   src   = 1, lv = -1;
+    ivec3 cell  = ivec3(0);
+    if (dist > 0.0) {
+        vec3 inside = p + n * bias + d * dist;
+        lv = voxLevelAt(inside), voxMet = -1;
+        if (lv >= 0) cell = ivec3(floor((inside + d * 0.05 * voxSize(lv) - uVoxLevel[lv].xyz) / voxSize(lv)));
+    } else {
+        int k = voxLevelAt(p);
+        voxStart = vec4(p + n * (0.0005 + 1e-4 * ahead), 1.0);
+        src = voxelsTell(p + n * bias, d, max(0.0, seen - 2.0 * voxSize(k >= 0 ? k : uVoxLevels - 1)), uMaxDistance, normalize(uEyeAt - p), min(uBack, 0.25 * ahead), worldSize(int(worldLevel(p))),
+                         light, dist, lv, cell);
+        if (src == 3) { imageStore(uFoundOut, ray, uHitExact == 5 ? vec4(1.0, 0.0, 0.0, 0.5) : vec4(0.0)); return; }
+        if (src == 0) light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0), dist = kWorldSky;
+        if (voxAlone) moversTell(voxStart.xyz, d, src, light, dist, lv, was), imageStore(uThenOut, ray, worldHalf(was));
+        if (src == 0) src = 4;
+        // An exact shape, where the screen shows it: with the light of that very place, finer than a voxel's.
+        if (src == 2 && voxExact && uSteps > 0 && uHitExact == 0) {
+            vec3 shown;
+            if (shownAt(voxAt, grainAt(vec2(ray)), shown)) light = shown;
+        }
+    }
+    int side = sideOf(lv, cell, d);
+    if (uHitExact == 8) {  // (R: does not know what it told the last frame, G: does. The same for then as for now, or the change counts it again)
+        light = was.w > 0.0 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), dist = 0.5;
+        imageStore(uThenOut, ray, vec4(light, was.w > 0.0 ? 0.5 : 0.0));
+    }
+    if (uHitExact == 5) light = vec3(0.0, src == 1 ? 1.0 : 0.0, src != 1 ? 1.0 : 0.0), dist = 0.5;  // (it goes on, or the second set has none to count)
+    imageStore(uFoundOut, ray, worldHalf(vec4(max(light, vec3(0.0)), max(dist, 1e-3))));
+    // Where it landed the light goes on from (one in four of these from where the last of them did: so there are probes
+    // out of sight too).
+    if (goesOn) {
+        vec4 from = vec4(0.0), facing = vec4(0.0), last = imageLoad(uLanded, ray / 2);
+        if (uOnward == 0) from.w = 0.0;
+        else if (worldWanders(ray / 2) && last.w > 0.0) from = last, facing = imageLoad(uLandedFacing, ray / 2);
+        else if ((side >= 0 || (src == 2 && onto(lv))) && (src != 2 || voxGives >= uGives)) from = vec4(src == 2 ? voxAt : p + n * bias + d * dist, cameBy(d)), facing = vec4(src == 1 ? voxPlane(lv, cell, side).xyz : voxFaced, 0.0);
+        imageStore(uOnFromOut, ray / 2, from), imageStore(uOnFacingOut, ray / 2, facing);
+    }
+    if (uStatsOn == 1) atomicAdd(uStats[10 + src], 1u);
+}

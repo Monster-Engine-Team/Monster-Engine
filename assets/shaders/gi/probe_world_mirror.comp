@@ -1,0 +1,32 @@
+// What the smooth surfaces mirror: one ray a pixel along the mirrored way, to the exact shapes and the voxels; over the
+// probes' light along it (probe_world_pixels.comp) as the surface is rougher. Alpha 1: told, the whole sky's picture is not asked.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 1) uniform image2D uSpec;
+uniform samplerCube uSky;
+uniform int   uHasSky;
+uniform float uSkyMips, uSkyScale, uMaxDistance, uPixelScale;
+uniform mat4  uInvViewProj;
+uniform vec3  uEyeAt;
+uniform ivec2 uScreen;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uScreen))) return;
+    float depth = texelFetch(uDepth, px, 0).r, rough = texelFetch(uMoved, px, 0).a;
+    if (depth >= 0.99999 || rough >= 0.4) return;
+    vec3 n = texelFetch(uNormal, px, 0).xyz;
+    if (dot(n, n) < 1e-4 || any(isnan(n))) return;
+    n = normalize(n);
+    vec4  w = uInvViewProj * vec4((vec2(px) + 0.5) / vec2(uScreen) * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec3  p = w.xyz / w.w, eye = normalize(uEyeAt - p), d = normalize(reflect(-eye, n)), light, shown;
+    float ahead = uProj.y / (depth * 2.0 - 1.0 + uProj.x), dist;
+    vec4  soft  = imageLoad(uSpec, px);
+    int   lv;
+    ivec3 cell;
+    vec3  o = p + n * max(2.0 * ahead * uPixelScale, 0.005);
+    voxWide = max(rough * rough, 0.01);
+    int src = voxelsTell(o, d, 0.0, uMaxDistance, eye, min(0.15, 0.25 * ahead), worldSize(int(worldLevel(p))), light, dist, lv, cell);
+    if (src == 0) light = uHasSky == 1 ? textureLod(uSky, d, rough * uSkyMips).rgb * uSkyScale : vec3(0.0);
+    else if (src == 3) light = soft.rgb;
+    else if (voxExact && shownAt(o + d * dist, 0.5, shown)) light = shown;
+    imageStore(uSpec, px, vec4(mix(max(light, vec3(0.0)), soft.rgb, clamp((rough - 0.3) / 0.1, 0.0, 1.0)), 1.0));
+}

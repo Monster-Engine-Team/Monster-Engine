@@ -1,0 +1,42 @@
+// 1a. Where a probe of its own is wanted (Lumen's ScreenProbeAdaptivePlacementMarkCS): eight places
+// in each tile; at each, the weights of the four grid probes round it as a pixel there would take them;
+// under 0.01 in all (none of the four lies on its surface), the place is marked.
+layout(local_size_x = 4, local_size_y = 2) in;
+layout(r32ui, binding = 0) uniform writeonly uimage2D uMask;
+uniform sampler2D uDepth, uNormal, uProbePos;
+uniform mat4  uInvViewProj;
+uniform vec2  uProj;
+uniform ivec2 uScreen, uProbes;
+uniform int   uTile;
+shared uint sMask;
+void main() {
+    ivec2 probe = ivec2(gl_WorkGroupID.xy);
+    uint  i     = gl_LocalInvocationIndex;
+    if (i == 0u) sMask = 0u;
+    barrier();
+    ivec2 px = adaptiveSample(probe, i, uTile);
+    if (all(lessThan(px, uScreen))) {
+        vec2  uv    = (vec2(px) + 0.5) / vec2(uScreen);
+        float depth = textureLod(uDepth, uv, 0.0).r;
+        vec3  n     = textureLod(uNormal, uv, 0.0).xyz;
+        if (depth < 0.99999 && dot(n, n) > 1e-4 && !any(isnan(n))) {
+            n = normalize(n);
+            vec4  w     = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+            vec3  p     = w.xyz / w.w;
+            float ahead = uProj.y / (depth * 2.0 - 1.0 + uProj.x);
+            ivec2 c     = max(px - tileJitter(uTile), ivec2(0));
+            ivec2 p0    = min(c / uTile, max(uProbes - 2, ivec2(0)));
+            vec2  f     = clamp(vec2(c - p0 * uTile + 1) / float(uTile + 2), 0.0, 1.0);
+            float ws    = 0.0;
+            for (int k = 0; k < 4; ++k) {
+                ivec2 q  = clamp(p0 + ivec2(k & 1, k >> 1), ivec2(0), uProbes - 1);
+                vec4  qp = texelFetch(uProbePos, q, 0);
+                if (qp.w <= 0.0) continue;
+                ws += ((k & 1) == 1 ? f.x : 1.0 - f.x) * ((k >> 1) == 1 ? f.y : 1.0 - f.y) * exp2(-200.0 * abs(dot(qp.xyz - p, n)) / ahead);
+            }
+            if (ws < 0.01) atomicOr(sMask, 1u << i);
+        }
+    }
+    barrier();
+    if (i == 0u) imageStore(uMask, probe, uvec4(sMask));
+}

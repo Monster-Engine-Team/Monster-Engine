@@ -1,0 +1,66 @@
+// The debug views of the voxels: for each pixel, the voxel its surface lies in (at the surface, or
+// half a voxel in or out along the normal: a surface on a voxel's face is in either), its light (2)
+// or colour (3) on the sides facing the eye, or which level it is in (6). uView 0: counts only.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
+layout(std430, binding = 3) buffer StatsBuffer { uint uStats[20]; };
+uniform sampler2D  uDepth, uNormal;
+uniform sampler3D  uVoxAlbedo;
+uniform mat4  uInvViewProj;
+uniform vec3  uEye;
+uniform ivec2 uScreen;
+uniform int   uView, uStatsOn;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uScreen))) return;
+    vec2  uv    = (vec2(px) + 0.5) / vec2(uScreen);
+    float depth = textureLod(uDepth, uv, 0.0).r;
+    vec4  nw    = textureLod(uNormal, uv, 0.0);
+    vec3  n     = nw.xyz;
+    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) {
+        if (uView != 0) imageStore(uOut, px, vec4(0.0));
+        return;
+    }
+    n = normalize(n);
+    vec4 w = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec3 p = w.xyz / w.w, d = normalize(p - uEye);
+    int  k = voxLevelAt(p);
+    if (k < 0) {  // dark grey: outside every level
+        if (uView != 0) imageStore(uOut, px, vec4(0.03, 0.03, 0.03, 1.0));
+        return;
+    }
+    float s = uVoxLevel[k].w;
+    ivec3 c = ivec3(0);
+    uint  m = 0u;
+    for (int i = 0; i < 3 && m == 0u; ++i) {
+        vec3 q = p + n * ((i == 0 ? 0.0 : i == 1 ? -0.5 : 0.5) * s);
+        c = ivec3(floor((q - uVoxLevel[k].xyz) / s));
+        m = texelFetch(uVoxMask, voxTexel(k, c), 0).r;
+    }
+    // (the G-buffer's speed: what moves is left out of the voxels on purpose)
+    bool moves = max(-nw.w, 0.0) > 0.0005;
+    if (uStatsOn == 1) atomicAdd(uStats[m != 0u ? 17 : moves ? 19 : 18], 1u);
+    if (uView == 0) return;
+    if (m == 0u) {  // no voxel: yellow where the surface moves (meant), red where it stands still (a gap)
+        imageStore(uOut, px, moves ? vec4(1.0, 0.8, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0));
+        return;
+    }
+    vec3 shown = vec3(0.0);
+    if (uView == 6) {  // the level: green the finest, then cyan, blue, violet
+        const vec3 kLevel[4] = vec3[4](vec3(0.1, 0.8, 0.2), vec3(0.1, 0.7, 0.8), vec3(0.2, 0.3, 0.9), vec3(0.6, 0.3, 0.9));
+        ivec3 lines = c & 1;
+        shown = kLevel[clamp(k, 0, 3)] * ((lines.x ^ lines.y ^ lines.z) == 1 ? 1.0 : 0.7);
+    } else if (uView == 2) shown = voxRadiance(k, c, d);
+    else {
+        float ws = 0.0;
+        for (int a = 0; a < 3; ++a) {
+            int side = 2 * a + (d[a] > 0.0 ? 0 : 1);
+            if ((m & (1u << uint(side))) != 0u) {
+                shown += d[a] * d[a] * texelFetch(uVoxAlbedo, voxSideTexel(k, c, side), 0).rgb;
+                ws += d[a] * d[a];
+            }
+        }
+        shown = ws > 1e-3 ? shown / ws : vec3(0.0, 1.0, 1.0);  // cyan: no side faces the eye
+    }
+    imageStore(uOut, px, vec4(shown, 1.0));
+}

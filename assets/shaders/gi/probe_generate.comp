@@ -1,0 +1,118 @@
+// 1b. Where each probe's 64 rays go (Lumen's ScreenProbeGenerateRaysCS, structured importance
+// sampling). Each texel's chance is the BRDF's (the cosine lobes of the pixels round the probe that
+// lie on its plane, as harmonics) times the light's (what the probe's texels held last frame, from the
+// last frame's probes round where it was, if all four lay on its plane; else even). Texels the BRDF
+// gives less than MinPdf are not traced; every three of them go to split the likeliest texel into
+// four of the 16 x 16 map.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(r32ui, binding = 0) uniform writeonly uimage2D uRayInfo;
+uniform sampler2D uProbePos, uProbeNormal, uDepth, uNormal, uHistPos, uHistRays, uProbeScreen;
+uniform sampler2D uMoved;
+uniform mat4  uInvViewProj, uPrevViewProj;
+uniform ivec2 uScreen, uProbes;
+uniform int   uTile, uHasHistory, uImportance;
+uniform uint  uPrevFrame;
+uniform float uHistoryScale, uMinPdf;
+shared float sSH[64][9];
+shared float sValid[64], sLight[64], sBrdf[10];
+shared uvec2 sRays[128];
+shared uint  sSplit;
+uvec2 packRay(uvec2 c, uint level, float pdf) { return uvec2(c.x | (c.y << 8u) | (level << 16u), floatBitsToUint(pdf)); }
+void main() {
+    ivec2 probe = ivec2(gl_WorkGroupID.xy), t = ivec2(gl_LocalInvocationID.xy);
+    uint  i     = gl_LocalInvocationIndex;
+    vec4  pp    = texelFetch(uProbePos, probe, 0);
+    if (pp.w <= 0.0 || uImportance == 0) {
+        imageStore(uRayInfo, probe * 8 + t, uvec4(uint(t.x) | (uint(t.y) << 8u) | (1u << 16u)));
+        return;
+    }
+    vec3 pn = texelFetch(uProbeNormal, probe, 0).xyz;
+
+    ivec2 ppx = ivec2(texelFetch(uProbeScreen, probe, 0).xy);
+    vec2  off = t == ivec2(4) ? vec2(0.0) : ((vec2(t) + 0.5) / 8.0 * 2.0 - 1.0) * float(uTile);
+    vec2  uv  = clamp(vec2(ppx) + 0.5 + off, vec2(0.5), vec2(uScreen) - 0.5) / vec2(uScreen);
+    float dz  = textureLod(uDepth, uv, 0.0).r;
+    vec3  nn  = textureLod(uNormal, uv, 0.0).xyz;
+    for (int k = 0; k < 9; ++k) sSH[i][k] = 0.0;
+    sValid[i] = 0.0;
+    if (dz < 0.99999 && dot(nn, nn) > 1e-4 && !any(isnan(nn))) {
+        nn = normalize(nn);
+        vec4  w   = uInvViewProj * vec4(uv * 2.0 - 1.0, dz * 2.0 - 1.0, 1.0);
+        float rel = abs(dot(pp.xyz - w.xyz / w.w, nn)) / pp.w;
+        if (exp2(-10000.0 * rel * rel) > 0.1 || t == ivec2(4)) {
+            float y[9];
+            shBasis(nn, y);
+            for (int k = 0; k < 9; ++k) sSH[i][k] = y[k] * (k == 0 ? kPi : (k < 4 ? 2.0 * kPi / 3.0 : kPi / 4.0));
+            sValid[i] = 1.0;
+        }
+    }
+
+    float light = 1.0;
+    if (uHasHistory == 1) {
+        vec3 then = pp.xyz - texelFetch(uMoved, ppx, 0).xyz;
+        vec4 was = uPrevViewProj * vec4(then, 1.0);
+        vec2 huv = was.xy / max(was.w, 1e-6) * 0.5 + 0.5;
+        if (was.w > 0.0 && all(greaterThanEqual(huv, vec2(0.0))) && all(lessThanEqual(huv, vec2(1.0)))) {
+            uint  pf = uPrevFrame % 8u;
+            ivec2 pj = ivec2(vec2(float(pf) / 8.0, float(bitfieldReverse(pf) >> 16u) / 65536.0) * float(uTile));
+            ivec2 b  = ivec2(floor((huv * vec2(uScreen) - 0.5 - vec2(pj)) / float(uTile)));
+            vec3  l  = vec3(0.0);
+            float ws = 0.0;
+            for (int k = 0; k < 4; ++k) {
+                ivec2 q  = clamp(b + ivec2(k & 1, k >> 1), ivec2(0), uProbes - 1);
+                vec4  hp = texelFetch(uHistPos, q, 0);
+                if (hp.w <= 0.0) continue;
+                float rel = abs(dot(hp.xyz - then, pn)) / pp.w;
+                if (exp2(-10000.0 * rel * rel) <= 0.1) continue;
+                l += texelFetch(uHistRays, q * 8 + t, 0).rgb * uHistoryScale;
+                ws += 1.0;
+            }
+            if (ws >= 4.0) light = spLum(l / ws);
+        }
+    }
+    sLight[i] = max(light, 0.0);
+    barrier();
+
+    if (i < 9u) {
+        float c = 0.0, n = 0.0;
+        for (int j = 0; j < 64; ++j) c += sSH[j][i], n += sValid[j];
+        sBrdf[i] = c / max(n, 1.0);
+    }
+    if (i == 0u) sSplit = 0u;
+    barrier();
+    float y[9];
+    shBasis(octDir((vec2(t) + 0.5) / 8.0), y);
+    float brdf = 0.0;
+    for (int k = 0; k < 9; ++k) brdf += sBrdf[k] * y[k];
+    brdf = max(brdf, 0.0);
+    float lightSum = 0.0;
+    for (int j = 0; j < 64; ++j) lightSum += sLight[j];
+    float pdf = brdf * sLight[i] / max(lightSum, 1e-4) * 64.0;
+    if (brdf >= uMinPdf) pdf = max(pdf, uMinPdf);
+    sRays[i] = packRay(uvec2(t), 1u, pdf);
+    barrier();
+
+    uint below = 0u;
+    for (uint j = 0u; j < 64u; ++j) {
+        float o = uintBitsToFloat(sRays[j].y);
+        if (o < pdf || (o == pdf && j > i)) ++below;
+    }
+    sRays[64u + below] = sRays[i];
+    barrier();
+
+    uint part = i % 3u, m = i / 3u;
+    uint refine = uint(max(63 - int(m), 0));
+    if (m * 3u + 2u < refine && uintBitsToFloat(sRays[64u + m * 3u + 2u].y) < uMinPdf) {
+        uint  src = sRays[64u + refine].x;
+        uvec2 c   = uvec2(src & 0xFFu, (src >> 8u) & 0xFFu) * 2u + uvec2((part + 1u) % 2u, (part + 1u) / 2u);
+        sRays[64u + i] = packRay(c, 0u, 0.0);
+        if (part == 0u) atomicAdd(sSplit, 1u);
+    }
+    barrier();
+    if (i < sSplit) {
+        uint src = sRays[127u - i].x;
+        sRays[127u - i] = packRay(uvec2(src & 0xFFu, (src >> 8u) & 0xFFu) * 2u, 0u, 0.0);
+    }
+    barrier();
+    imageStore(uRayInfo, probe * 8 + ivec2(int(i % 8u), int(i / 8u)), uvec4(sRays[64u + i].x));
+}

@@ -1,0 +1,47 @@
+// 3. Each ray mixed with the same ray of the four probes beside it (Lumen's FilterRadianceWithGather),
+// as far as their depths agree (exp2(-1000 d^2)) and the neighbour's hit, placed along this ray's
+// own direction at the neighbour's distance (no further than this ray's own), is seen from here
+// within 10 degrees of it: only the parallax between the two probes counts, not their jitters.
+// Where the probe's light is changing (more than 1 % of its rays) the history will be cut short, so
+// more is taken from round about, as Lumen does: twelve probes (two off each way and the diagonals
+// too), by their depths alone.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
+uniform sampler2D uRaysIn, uProbePos, uProbeMoving, uProbeScreen;
+uniform ivec2 uProbes;
+uniform int   uTile;
+uniform float uFilterAngle;
+void main() {
+    ivec2 probe = ivec2(gl_WorkGroupID.xy), t = ivec2(gl_LocalInvocationID.xy), at = probe * 8 + t;
+    vec4  me    = texelFetch(uRaysIn, at, 0);
+    bool  wide  = texelFetch(uProbeMoving, probe, 0).r > 0.01;
+    vec4  pp    = texelFetch(uProbePos, probe, 0);
+    if (pp.w <= 0.0) { imageStore(uOut, at, vec4(0.0)); return; }
+    vec3  d   = rayDir(probe, t);
+    bool  has = me.a > 0.0;
+    vec3  sum = has ? me.rgb : vec3(0.0);
+    float ws  = has ? 1.0 : 0.0;
+    const ivec2 kAround[12] = ivec2[12](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1), ivec2(-2, 0), ivec2(2, 0), ivec2(0, -2), ivec2(0, 2),
+                                        ivec2(-1, 1), ivec2(1, 1), ivec2(-1, -1), ivec2(1, -1));
+    // (an adaptive probe: round the tile it stands in, as Lumen's GetScreenTileCoord of its place)
+    ivec2 tileOf = probe.y < uProbes.y ? probe : clamp((ivec2(texelFetch(uProbeScreen, probe, 0).xy) - tileJitter(uTile)) / uTile, ivec2(0), uProbes - 1);
+    for (int k = 0; k < (wide ? 12 : 4); ++k) {
+        ivec2 q = tileOf + kAround[k];
+        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uProbes))) continue;
+        vec4 qp = texelFetch(uProbePos, q, 0);
+        if (qp.w <= 0.0) continue;
+        vec4 other = texelFetch(uRaysIn, q * 8 + t, 0);
+        if (other.a <= 0.0) continue;
+        float rel  = (qp.w - pp.w) / pp.w;
+        float w    = exp2(-1000.0 * rel * rel);
+        if (!wide) {
+            vec3  hit  = qp.xyz + d * (has ? min(other.a, me.a) : other.a);
+            vec3  to   = hit - pp.xyz;
+            float cosA = dot(to, d) / max(length(to), 1e-6);
+            w *= clamp(1.0 - acos(clamp(cosA, -1.0, 1.0)) / radians(uFilterAngle), 0.0, 1.0);
+        }
+        sum += other.rgb * w;
+        ws += w;
+    }
+    imageStore(uOut, at, vec4(ws > 0.0 ? sum / ws : vec3(0.0), me.a));
+}

@@ -1,0 +1,42 @@
+// 1. A probe for each tile, at the pixel Hammersley picks this frame (8 places in turn).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba32f, binding = 0) uniform writeonly image2D uProbePos;     // world position, depth ahead (0: none)
+layout(rgba16f, binding = 1) uniform writeonly image2D uProbeNormal;
+layout(rg32f, binding = 2) uniform writeonly image2D uProbeScreen;  // the pixel it stands on
+layout(r32ui, binding = 3) uniform writeonly uimage2D uTileHeader;  // how many adaptive probes a tile has
+uniform sampler2D uDepth, uNormal, uMoved;
+uniform mat4  uInvViewProj;
+uniform vec2  uProj;  // the projection's [2][2] and [3][2]
+uniform ivec2 uScreen, uProbes, uTotal;  // uProbes: the grid; uTotal: with the rows of adaptive probes under it
+uniform int   uTile;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, uTotal))) return;
+    if (p.y >= uProbes.y) {  // an adaptive probe's place: none until one is put there
+        imageStore(uProbePos, p, vec4(0.0));
+        imageStore(uProbeNormal, p, vec4(0.0));
+        imageStore(uProbeScreen, p, vec4(0.0));
+        return;
+    }
+    imageStore(uTileHeader, p, uvec4(0u));
+    ivec2 px    = min(p * uTile + tileJitter(uTile), uScreen - 1);
+    imageStore(uProbeScreen, p, vec4(vec2(px), 0.0, 0.0));
+    if (any(greaterThanEqual(p * uTile, uScreen))) {  // (the split cascades' grid goes on past the screen)
+        imageStore(uProbePos, p, vec4(0.0));
+        imageStore(uProbeNormal, p, vec4(0.0));
+        return;
+    }
+    vec2  uv    = (vec2(px) + 0.5) / vec2(uScreen);
+    float depth = textureLod(uDepth, uv, 0.0).r;
+    vec4  nw    = textureLod(uNormal, uv, 0.0);
+    vec3  n     = nw.xyz;
+    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) {
+        imageStore(uProbePos, p, vec4(0.0));
+        imageStore(uProbeNormal, p, vec4(0.0));
+        return;
+    }
+    vec4 w = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    imageStore(uProbePos, p, vec4(w.xyz / w.w, uProj.y / (depth * 2.0 - 1.0 + uProj.x)));
+    // (w: how far its surface went since the last frame, m: a skinned mesh's; else 0)
+    imageStore(uProbeNormal, p, vec4(normalize(n), length(textureLod(uMoved, uv, 0.0).xyz)));
+}

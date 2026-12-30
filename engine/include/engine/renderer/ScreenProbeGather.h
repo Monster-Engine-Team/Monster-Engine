@@ -262,7 +262,7 @@ class ScreenProbeGather {
     bool GatherWorld(const Inputs& in, const gi::VoxelLighting& voxels);
     void GatherProbes(const Inputs& in, const gi::VoxelLighting* voxels, uint32_t jitterFrame);
     void DrawReference(const Inputs& in, const gi::VoxelLighting& voxels);  // over GetTexture
-    static void BindHits(ComputeShader& shader, const gi::VoxelLighting& voxels);  // what kWorldMeets lights a hit by
+    static void BindHits(ComputeShader& shader, const gi::VoxelLighting& voxels);  // what probe_world_meets.glsl lights a hit by
     std::shared_ptr<ComputeShader> referenceWorld_;
     void DrawVoxels(const Inputs& in, const gi::VoxelLighting& voxels, int view, bool count);
     bool DrawCache(const Inputs& in, int view);  // views 18 to 20 into view_ (false: no cache this frame)
