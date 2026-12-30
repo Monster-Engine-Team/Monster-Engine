@@ -33,6 +33,7 @@
 #include "engine/renderer/LensPass.h"
 #include "engine/renderer/PostProcessPipeline.h"
 #include "engine/renderer/VertexArray.h"
+#include "engine/renderer/VolumetricPass.h"
 
 namespace se {
 namespace gi {
@@ -967,6 +968,22 @@ class SceneRenderer {
     // shadow, whatever its CastsShadows says): not water, not a cluster.
     bool PassesSun(const Submission& s) const;
     void        DrawSubmission(const Submission& submission);
+    // What DrawSubmission is made of (SceneRendererDraw.cpp). `pass`: the shader's first draw of the pass.
+    struct Program {
+        std::shared_ptr<Shader> Use;
+        bool Layered = false, Cutout = false, Own = false;  // Own: not the material's shader itself, a variant of it
+    };
+    Program PickProgram(const Submission& submission) const;
+    void    SendShading(Shader& shader, const Submission& submission, bool layered) const;
+    void    SendPass(Shader& shader) const;
+    void    SendLook(Shader& shader, const Submission& submission) const;
+    void    SendOverride(Shader& shader) const;
+    void    SendCustomLook(Shader& shader, const Submission& submission) const;
+    void    BindOcclusion(Shader& shader, bool pass) const;
+    void    BindSky(Shader& shader, bool pass) const;
+    void    BindIndirect(Shader& shader, bool pass) const;
+    void    BindCascades(Shader& shader, bool pass) const;
+    void    DrawShaded(Shader& shader, const Submission& submission, bool cutout);
     void        RenderGlassPass();
     // SceneRendererGlass.cpp: the glass, with what is seen through it by RoughGlass where SE_GLASS=1.
     void                        RenderGlass();
@@ -1228,7 +1245,22 @@ class SceneRenderer {
     bool unlitAsked_ = false, unlit_ = false;  // SetUnlit; as this frame is drawn
     bool Lit() const { return debugMode_ == 0 && !unlit_; }
     void TakeUnlit();
+    // The end of a frame (SceneRendererFinish.cpp).
     void FinishUnlitFrame();
+    void SetUpOcclusion();
+    void SetUpLens();
+    void SetUpClouds();
+    void SetUpAir();
+    void FillAirSun(VolumetricPass::Frame& f) const;
+    void FillAirLamps(VolumetricPass::Frame& f) const;
+    void ResolvePicture();
+    void KeepPicture();
+    void ShowProbeView();
+    // A lamp as the shaders read it (point_lights.glsl's block, air_light.glsl).
+    struct LampRows {
+        Vector4 PosRange, Color, DirCone, Extra;
+    };
+    LampRows LampForShaders(size_t i) const;
     bool RenderCSMPass();  // false: the cascades were not drawn this frame
     // The sun's cascades kept from frame to frame, as Unreal's r.Shadow.CSMCaching keeps them: each
     // cascade's map of what stays put (the level's meshes, the batches' copies) is kept in the
@@ -1291,6 +1323,7 @@ class SceneRenderer {
     
     // HDR Scene Framebuffer (for post-processing input)
     GLuint hdrFBO_ = 0;
+    static constexpr GLint kHdrFormat = GL_RGBA16F;  // the picture before the lens
     GLuint hdrColorTexture_ = 0;
     int hdrWidth_ = 0, hdrHeight_ = 0;  // as it was made
     GLuint hdrDepthRBO_ = 0;
