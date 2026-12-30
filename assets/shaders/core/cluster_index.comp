@@ -6,7 +6,7 @@
 //   step 0  a thread a material list: its glDrawElementsIndirect command, empty; and how many
 //           clusters there are in all, as the groups of steps 1 and 3;
 //   step 1  a group a cluster: which of its triangles are kept, and how many each list has;
-//   step 2  one thread: where each list's indices start;
+//   step 2  one group: where each list's indices start;
 //   step 3  a group a cluster: the corners of the kept triangles;
 //   step 4  a group a cluster of which the last frame's depth hid triangles in step 1: listed again if one shows, and
 //           step 1 of that list then takes the triangles found here in place of looking at them all.
@@ -49,6 +49,8 @@ const uint kAcross = 1024u;  // groups in a row: a dispatch takes no more than 6
 
 shared uint seKeep[4];
 shared uint seHide[4];
+const uint kInMerged = 0x80000000u, kNoRoom = 0xFFFFFFFFu;
+shared uint seLot[64], seUsed, seOne;  // step 2: 64 lists at a time (more shared memory slowed the triangles' test, in steps 1 and 4)
 
 uvec3 groupsFor(uint clusters) { return uvec3(min(clusters, kAcross), (clusters + kAcross - 1u) / kAcross, 1u); }
 
@@ -149,29 +151,44 @@ void startLists() {
 }
 
 // The merged command first, then each list's while there is room. One that is indexed has no instances left in its other command.
+// (All threads read and write the lists, one sums them: by one thread alone it took longer than looking at all the triangles.)
 void placeLists() {
-    if (gl_GlobalInvocationID.x != 0u) return;
-    if (uBehind == 1) {
+    uint t = gl_LocalInvocationIndex, room = uint(uRoom), all = 4u + 5u * uint(uLists);
+    if (t == 0u && uBehind == 1) {
         uvec3 groups = groupsFor(seLate[3]);
         seLate[0] = groups.x, seLate[1] = groups.y;
     }
-    uint used = 0u, room = uint(uRoom);
     if (uLists == 0) {
+        if (t != 0u) return;
         bool fits = seIndexed[4] <= room;
         seIndexed[4] = 0u, seIndexed[5] = fits ? 1u : 0u;
         if (fits) seCommand[4 * uView + 1] = 0u;
         return;
     }
-    uint all = 4u + 5u * uint(uLists);
-    bool one = uMerged == 1 && seIndexed[all] <= room;
-    if (one) used = seIndexed[all];
-    seIndexed[all] = 0u, seIndexed[all + 1u] = one ? 1u : 0u;
-    for (int b = 0; b < uLists; ++b) {
-        uint at = 4u + 5u * uint(b), n = seIndexed[at];
-        bool merged = uMerged == 1 && seTints[b].w > 0.5, fits = merged ? one : used + n <= room;
-        seIndexed[at] = 0u, seIndexed[at + 1u] = fits ? 1u : 0u, seIndexed[at + 2u] = used;
-        if (!fits) continue;
-        used += n, seCommand[4 * b + 1] = 0u;
+    if (t == 0u) {
+        bool one = uMerged == 1 && seIndexed[all] <= room;
+        seOne = one ? 1u : 0u, seUsed = one ? seIndexed[all] : 0u;
+        seIndexed[all] = 0u, seIndexed[all + 1u] = seOne;
+    }
+    barrier();
+    for (uint lot = 0u; lot < uint(uLists); lot += 64u) {
+        uint b = lot + t, at = 4u + 5u * b;
+        bool here = b < uint(uLists);
+        if (here) seLot[t] = seIndexed[at] | (uMerged == 1 && seTints[b].w > 0.5 ? kInMerged : 0u);
+        barrier();
+        for (uint k = 0u; t == 0u && k < min(64u, uint(uLists) - lot); ++k) {
+            uint n = seLot[k] & ~kInMerged;
+            bool fits = (seLot[k] & kInMerged) != 0u ? seOne == 1u : seUsed + n <= room;
+            seLot[k] = fits ? seUsed : kNoRoom;
+            if (fits) seUsed += n;
+        }
+        barrier();
+        if (here) {
+            bool fits = seLot[t] != kNoRoom;
+            seIndexed[at] = 0u, seIndexed[at + 1u] = fits ? 1u : 0u, seIndexed[at + 2u] = fits ? seLot[t] : 0u;
+            if (fits) seCommand[4u * b + 1u] = 0u;
+        }
+        barrier();
     }
 }
 
