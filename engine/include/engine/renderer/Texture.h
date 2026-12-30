@@ -30,6 +30,16 @@ enum class TextureUse {
     Exact,     // never compressed
 };
 
+// A picture worked out in code. `recipe` names all it is made from, the version of that code too: its
+// blocks are kept in the disk cache by it, and `rgba` is called (on a worker) only when they are not there.
+struct MadePicture {
+    std::string                           recipe;
+    int                                   width = 0, height = 0;
+    int                                   channels = 4;  // those that say something: 1 is read as red alone
+    TextureUse                            use = TextureUse::Colour;
+    std::function<std::vector<uint8_t>()> rgba;  // width x height, bottom row first
+};
+
 // What the textures read from files take on the graphics card now, and what they would uncompressed.
 struct TextureMemory {
     uint64_t bytes = 0, uncompressedBytes = 0;
@@ -63,6 +73,8 @@ class Texture {
     // The same for a picture of which a mesh shows only a part (UsedTexels.h): the rest stays out of its mip levels.
     // `light`: it is a colour. Not cached; null if it cannot be read.
     static std::shared_ptr<Texture> CreateUsed(const std::string& path, std::shared_ptr<const UsedTexels> used, bool light);
+
+    static std::shared_ptr<Texture> CreateMade(const MadePicture& what);
 
     static std::shared_ptr<Texture> CreateFromMemory(
         const uint8_t* data,

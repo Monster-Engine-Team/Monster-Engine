@@ -327,6 +327,22 @@ struct Texture::Pending {
         w = blocks.w, h = blocks.h, channels = blocks.channels;
     }
 
+    // A picture worked out in code: from the cache by its recipe, else made (as blocks, or as it is).
+    void ReadMade(const MadePicture& what, bool asBlocks) {
+        w = what.width, h = what.height, channels = what.channels;
+        const uint64_t key = Hasher().Str("made").Pod(kBlockEncoderVersion).Str(what.recipe).Pod(w).Pod(h).Pod(channels).Pod(what.use).Value();
+        ok = asBlocks && ReadBlockPicture(key, blocks) && blocks.w == w && blocks.h == h;
+        if (ok) return;
+        std::vector<uint8_t> rgba = what.rgba();
+        ok = rgba.size() == static_cast<size_t>(w) * h * 4;
+        if (!ok) return;
+        levels = MipLevels(std::move(rgba), w, h);
+        if (!asBlocks) return;
+        if (what.use == TextureUse::NormalXY) MakeNormalsUnit(levels);
+        blocks = MakeBlockPicture(key, levels, w, h, {.format = FormatOf(what.use, channels), .channels = channels, .floor = kBlockPsnrFloor});
+        levels.clear();
+    }
+
     // A BC7 file: its blocks turned bottom first by way of the texels (kept in the cache), or the texels
     // themselves where blocks are not used.
     void ReadBc7Dds(const std::string& path, const DdsInfo& d, bool asBlocks) {
@@ -464,6 +480,19 @@ std::shared_ptr<Texture> Texture::CreateUsed(const std::string& path, std::share
     p->lastLevel        = used->LastLevel(texture->width_, texture->height_);
     SE_LOG_INFO("Texture: '{}': mip levels of what the mesh uses, 0 to {}", path, p->lastLevel);
     texture->Start(p, [p, path, used, light, asBlocks](bool onWorker) { p->ReadUsed(path, *used, light, asBlocks, onWorker); });
+    return texture->IsValid() ? texture : nullptr;
+}
+
+std::shared_ptr<Texture> Texture::CreateMade(const MadePicture& what) {
+    auto texture       = std::make_shared<Texture>();
+    texture->path_     = what.recipe;
+    texture->width_    = what.width;
+    texture->height_   = what.height;
+    texture->channels_ = what.channels;
+    const bool asBlocks = what.use != TextureUse::Exact && BlockTexturesOn() && BlockSized(what.width, what.height);
+    texture->xyOnly_    = asBlocks && what.use == TextureUse::NormalXY;
+    auto p              = std::make_shared<Pending>();
+    texture->Start(p, [p, what, asBlocks](bool) { p->ReadMade(what, asBlocks); });
     return texture->IsValid() ? texture : nullptr;
 }
 
