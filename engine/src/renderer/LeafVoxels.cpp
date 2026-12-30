@@ -774,6 +774,11 @@ bool LeafVoxels::Cubes() {
     return on;
 }
 
+bool& LeafVoxels::WholeCubes() {
+    static bool whole = false;
+    return whole;
+}
+
 // (Seen along v, a cube of side 1 covers |x| + |y| + |z|.)
 bool LeafVoxels::IsCube(const glm::uvec4& cover, const glm::vec3& v, float& half) {
     half = 0.5f * Side(cover, v) / std::sqrt(std::abs(v.x) + std::abs(v.y) + std::abs(v.z));

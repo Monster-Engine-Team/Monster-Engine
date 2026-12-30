@@ -254,6 +254,10 @@ void DebugViews::Menu(se::SceneRenderer& renderer) {
     ui::Tip("Histogram, waveform, vectorscope and false colour of the picture, and its exposure.");
     ImGui::MenuItem("Freeze the levels of detail", nullptr, &se::ClusterRenderer::Frozen());
     ui::Tip("Clusters and leaf voxels stay as they are, to look at them from near.");
+    if (se::LeafVoxels::Cubes()) {
+        ImGui::MenuItem("Leaf cubes fill their cells", nullptr, &se::LeafVoxels::WholeCubes());
+        ui::Tip("A cube of leaves keeps the size of its cell, not the size its leaves cover from the camera.");
+    }
     if (se::gi::VoxelLighting* voxels = renderer.GetVoxelLighting()) {
         if (ImGui::MenuItem("Freeze the GI voxels", nullptr, voxels->Frozen()))
             voxels->SetFrozen(!voxels->Frozen());
