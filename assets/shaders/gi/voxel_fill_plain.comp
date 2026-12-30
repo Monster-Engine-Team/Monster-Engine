@@ -1,0 +1,22 @@
+// A mesh that is not cluster geometry, from its own buffers: the vertices as floats (uStride each,
+// the position first, the normal at uNormalAt), 32-bit indices; one colour and glow for all of it.
+layout(local_size_x = 128) in;
+layout(std430, binding = 0) readonly buffer PlainV { float pv[]; };
+layout(std430, binding = 1) readonly buffer PlainI { uint pidx[]; };
+uniform int  uFirstTri, uTriCount, uStride, uNormalAt;
+uniform mat4 uWorld, uNormalWorld;
+uniform vec3 uColour, uGlowLight;
+vec3 plainAt(uint i, int o) {
+    uint b = i * uint(uStride) + uint(o);
+    return vec3(pv[b], pv[b + 1u], pv[b + 2u]);
+}
+void main() {
+    uint t = uint(uFirstTri) + gl_GlobalInvocationID.x;
+    if (t >= uint(uTriCount)) return;
+    uint i0 = pidx[3u * t], i1 = pidx[3u * t + 1u], i2 = pidx[3u * t + 2u];
+    vec3 p0 = (uWorld * vec4(plainAt(i0, 0), 1.0)).xyz;
+    vec3 p1 = (uWorld * vec4(plainAt(i1, 0), 1.0)).xyz;
+    vec3 p2 = (uWorld * vec4(plainAt(i2, 0), 1.0)).xyz;
+    vec3 nv = mat3(uNormalWorld) * (plainAt(i0, uNormalAt) + plainAt(i1, uNormalAt) + plainAt(i2, uNormalAt));
+    voxWrite(p0, p1, p2, nv, uColour, uGlowLight);
+}

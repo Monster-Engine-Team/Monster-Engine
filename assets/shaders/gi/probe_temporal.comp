@@ -1,0 +1,222 @@
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
+layout(rgba16f, binding = 1) uniform writeonly image2D uOutGeo;
+layout(r16f, binding = 2) uniform writeonly image2D uOutFrames;
+layout(rgba16f, binding = 3) uniform writeonly image2D uOutSpec;
+// r: how much the light shown changed from the history, of the history; g: the frames kept, of
+// uMaxFrames; b: the fast update amount; a: 1 where the history was lost (0.75: and begun from its surroundings').
+layout(rgba16f, binding = 4) uniform writeonly image2D uOutDebug;
+uniform int uKeepDebug;  // the debug views' numbers are wanted
+uniform sampler2D uNow, uHistory, uHistoryGeo, uDepth, uNormal, uAo, uFrames, uNowSpec, uHistorySpec, uMoved, uTurn, uTurnPlace;
+uniform int   uStill;      // the light needs no history here
+uniform int   uTurnOn;     // by how much the last frame's light has changed is known (SplitCascades::TurnTexture)
+uniform float uTurnTile;   // pixels a texel of it
+uniform mat4  uInvViewProj, uPrevViewProj, uPrevInvViewProj;
+uniform int   uBorrow;
+uniform vec2  uProj;
+uniform ivec2 uScreen;
+uniform float uHistoryScale, uHistoryDistance, uFastFraction, uMaxFast;
+uniform int   uCutSwitched;
+uniform vec3  uEye;
+uniform int   uMaxFrames, uHistoryValid;
+uniform float uRound, uYoung;  // the frames roundNow counts as, and the most a pixel begins with
+// This frame's light round about on the surface at p that faces n: one probe's frame of a small bright window is
+// a speck or nothing. The share of the taps that were on that surface.
+float roundNow(ivec2 px, vec3 p, vec3 n, float ahead, float noise, inout vec3 light, inout vec3 spec) {
+    const int kTaps = 16;
+    float some = 1.0;
+    for (int i = 0; i < kTaps; ++i) {
+        if (i == kTaps / 4 && some < 1.5) return 0.0;  // (a leaf, a branch: nothing of the same surface near)
+        float a = 2.39996323 * (float(i) + 16.0 * noise), r = 72.0 * sqrt((float(i) + 0.5) / float(kTaps));
+        ivec2 q = px + ivec2(r * vec2(cos(a), sin(a)));
+        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uScreen))) continue;
+        if (dot(texelFetch(uNormal, q, 0).xyz, n) < 0.95) continue;
+        vec4 h = uInvViewProj * vec4((vec2(q) + 0.5) / vec2(uScreen) * 2.0 - 1.0, texelFetch(uDepth, q, 0).r * 2.0 - 1.0, 1.0);
+        if (abs(dot(h.xyz / h.w - p, n)) > 0.01 * ahead) continue;
+        light += texelFetch(uNow, q, 0).rgb, spec += texelFetch(uNowSpec, q, 0).rgb, some += 1.0;
+    }
+    light /= some, spec /= some;
+    return (some - 1.0) / float(kTaps);
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uScreen))) return;
+    vec2  uv    = (vec2(px) + 0.5) / vec2(uScreen);
+    float depth = textureLod(uDepth, uv, 0.0).r;
+    vec3  n     = textureLod(uNormal, uv, 0.0).xyz;
+    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) {
+        imageStore(uOut, px, vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(uOutGeo, px, vec4(0.0));
+        imageStore(uOutFrames, px, vec4(0.0));
+        imageStore(uOutSpec, px, vec4(0.0));
+        if (uKeepDebug == 1) imageStore(uOutDebug, px, vec4(0.0));
+        return;
+    }
+    n = normalize(n);
+    float aoNow = texelFetch(uAo, px, 0).r;
+    vec4  w     = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec3  p     = w.xyz / w.w;
+    float ahead = uProj.y / (depth * 2.0 - 1.0 + uProj.x);
+    vec4  nowM  = texelFetch(uNow, px, 0);
+    vec3  now   = nowM.rgb;
+    vec4  nowSM = texelFetch(uNowSpec, px, 0);
+    vec3  had   = vec3(0.0), hadS = vec3(0.0), nowS = nowSM.rgb;
+    float frames = 0.0, ws = 0.0, aoHad = 0.0, fastHad = 0.0;
+    // Where the light is changing the history is cut short (Lumen's fast update mode): by the share of
+    // the pixel's light that is changing over FractionOfLightingMovingForFastUpdateMode, no more than
+    // MaxFastUpdateModeAmount; kept a frame on round where what moved was.
+    float fast = clamp(nowM.a / uFastFraction, 0.0, 1.0);
+    fast = clamp(min((fast - 0.2) / 0.8, uMaxFast), 0.0, 1.0);
+    float fastNow = fast;
+    bool  lost = false, borrowed = false;
+    vec3  turn = vec3(0.0);
+    float noise = 0.0;
+    if (uHistoryValid == 1) {
+        // (where the surface was: what moved by itself is followed)
+        vec4 was = uPrevViewProj * vec4(p - texelFetch(uMoved, px, 0).xyz, 1.0);
+        vec2 old = was.xy / max(was.w, 1e-4) * 0.5 + 0.5;
+        noise = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))) + float(uFrame % 64u) * 0.618034);
+        if (was.w > 0.05 && all(greaterThan(old, vec2(0.0))) && all(lessThan(old, vec2(1.0)))) {
+            float limit = uHistoryDistance * mix(0.5, 1.5, noise) / clamp(dot(normalize(uEye - p), n), 0.1, 1.0);
+            vec2  at = old * vec2(uScreen) - 0.5;
+            ivec2 b  = ivec2(floor(at));
+            vec2  f  = at - vec2(b);
+            for (int j = 0; j <= 1; ++j)
+                for (int i = 0; i <= 1; ++i) {
+                    ivec2 q = clamp(b + ivec2(i, j), ivec2(0), uScreen - 1);
+                    vec4  g = texelFetch(uHistoryGeo, q, 0);
+                    if (g.w <= 0.0 || dot(g.xyz, n) < 0.7071 || abs(g.w - was.w) >= limit * was.w) continue;
+                    float k = (i == 1 ? f.x : 1.0 - f.x) * (j == 1 ? f.y : 1.0 - f.y);
+                    vec4  h = texelFetch(uHistory, q, 0);
+                    // (frames kept, and 32 x the fast update amount in fifteenths)
+                    float v = texelFetch(uFrames, q, 0).r, fa = floor(v / 32.0);
+                    hadS += texelFetch(uHistorySpec, q, 0).rgb * k;
+                    had += h.rgb * k, aoHad += h.a * k, frames += (v - 32.0 * fa) * k, fastHad += fa / 15.0 * k, ws += k;
+                }
+        }
+        if (uTurnOn == 1 && was.w > 0.05) {
+            // (from the blocks round where the pixel was, those about as far off first)
+            vec2  g  = old * vec2(uScreen) / uTurnTile - 0.5;
+            ivec2 b  = ivec2(floor(g)), top = textureSize(uTurn, 0) - 1;
+            vec2  f  = g - vec2(b);
+            float ts = 1e-6;
+            for (int i = 0; i < 4; ++i) {
+                ivec2 o = ivec2(i & 1, i >> 1), q = clamp(b + o, ivec2(0), top);
+                float at = texelFetch(uTurnPlace, q, 0).w;
+                if (at <= 0.0) continue;
+                float k = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) * (exp2(-25.0 * abs(at - was.w) / was.w) + 1e-3);
+                turn += texelFetch(uTurn, q, 0).rgb * k, ts += k;
+            }
+            turn /= ts;
+        }
+        lost = ws <= 1e-3;
+        vec3  told = now, toldS = nowS;
+        float share = lost && uRound > 0.0 ? roundNow(px, p, n, ahead, noise, told, toldS) : 0.0;
+        if (lost && uBorrow == 1 && was.w > 0.05) {
+            // Something stood in front of it, or it was off the screen: there is no history of it, and one
+            // frame's light is off by a third in patches. Begun from that alone, each strip a moving body
+            // uncovered stood out beside the wall it belongs to: its outline, again and again behind it.
+            // It is begun from the light the same surface had round about (the same plane and normal),
+            // the nearest and the longest gathered counting most, on five rings of up to 96 pixels.
+            vec3 then = p - texelFetch(uMoved, px, 0).xyz;
+            vec2 mid  = old * vec2(uScreen);
+            float sum = 0.0;
+            for (int r = 0; r < 5; ++r) {
+                float reach = 6.0 * float(1 << r) * mix(0.75, 1.25, fract(noise * 7.31 + 0.37 * float(r)));
+                for (int k = 0; k < 12; ++k) {  // (turned and stretched by chance: the rings do not show)
+                    float a = 6.2831853 * (float(k) + noise + 0.5 * float(r & 1)) / 12.0;
+                    ivec2 q = ivec2(floor(mid + reach * vec2(cos(a), sin(a))));
+                    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uScreen))) continue;
+                    vec4 g = texelFetch(uHistoryGeo, q, 0);
+                    if (g.w <= 0.0 || dot(g.xyz, n) < 0.95) continue;
+                    vec4 h = uPrevInvViewProj * vec4((vec2(q) + 0.5) / vec2(uScreen) * 2.0 - 1.0, uProj.y / g.w - uProj.x, 1.0);
+                    if (abs(dot(h.xyz / h.w - then, n)) > 0.01 * was.w) continue;
+                    float v = texelFetch(uFrames, q, 0).r, kf = v - 32.0 * floor(v / 32.0);
+                    float by = kf * kf / (reach * reach);
+                    had += texelFetch(uHistory, q, 0).rgb * by, hadS += texelFetch(uHistorySpec, q, 0).rgb * by;
+                    frames += kf * by, sum += by;
+                }
+            }
+            if (sum > 1e-5) {
+                // One surface, but not one light: the ground goes on through a door, and what came into
+                // view outside had the room's light on it. The more it differs from this frame's own there (off by
+                // a third at most, but for that) the less of it is kept.
+                vec3  a   = had / sum * uHistoryScale, d = abs(a - told);
+                float off = max(max(d.r, d.g), d.b) / max(max(max(max(a.r, a.g), a.b), max(max(told.r, told.g), told.b)), 1e-5);
+                had /= sum, hadS /= sum, ws = 1.0, borrowed = true;
+                frames = min(frames / sum, uYoung) * (1.0 - smoothstep(0.3, 0.6, off));
+            }
+        }
+        if (share > 0.0) {
+            if (!borrowed) had = hadS = vec3(0.0), frames = 0.0, turn = vec3(0.0);
+            float more = uRound * share, by = more / ((frames + more) * max(uHistoryScale, 1e-12));
+            had = had * (frames / (frames + more)) + told * by, hadS = hadS * (frames / (frames + more)) + toldS * by;
+            frames = min(frames + more, uYoung), ws = 1.0, borrowed = true;
+            now = mix(now, told, share), nowS = mix(nowS, toldS, share);
+        }
+    }
+    vec3  result = now;
+    float kept   = 0.0, ao = aoNow, changed = 0.0;
+    if (ws > 1e-3) {
+        had /= ws;
+        if (uTurnOn == 1) {
+            float before = spLum(had);
+            had *= 1.0 + turn, hadS *= 1.0 + turn;
+            // (half the light come or gone in a frame: another light, not the same one changed)
+            fast = max(fast, smoothstep(0.3, 1.0, abs(log2(max(spLum(had), 1e-7) / max(before, 1e-7)))));
+        }
+        kept = min(floor(frames / ws + 0.5), float(uMaxFrames));
+        fast = max(fast, min(fastHad / ws, uMaxFast));
+        kept = min(kept, (1.0 - fast) * float(uMaxFrames));
+        // Light from a lamp switched on or off (a shot's flash, for one frame): what the history holds
+        // is another light, not the same one moved, so it is cut by the same share but with no frame
+        // kept at the most. (Lumen keeps a frame where the light moves, MaxFastUpdateModeAmount: a
+        // flash's bounce stayed half the next frame and a tenth four frames on.)
+        float gone = uCutSwitched == 1 ? clamp((clamp(nowSM.a / uFastFraction, 0.0, 1.0) - 0.2) / 0.8, 0.0, 1.0) : 0.0;
+        kept = min(kept, (1.0 - gone) * float(uMaxFrames));
+        kept = min(kept, changedKept(p, float(uMaxFrames)));
+        // (What came into view a moment ago, not what is short of history because its light changes.)
+        if (!lost && uRound > 0.0 && kept < float(uMaxFrames) - 0.5 && fast <= 0.0 && gone <= 0.0 && changedKept(p, float(uMaxFrames)) >= float(uMaxFrames)) {
+            vec3  about = now, aboutS = nowS;
+            float part = roundNow(px, p, n, ahead, noise, about, aboutS) * (1.0 - kept / float(uMaxFrames));
+            now = mix(now, about, part), nowS = mix(nowS, aboutS, part);
+        }
+        // (from probes that stand in the world the light has been gathered over the frames there)
+        float part = uStill == 1 ? (nowM.a < 0.0 ? 0.0 : 1.0) : 1.0 / (1.0 + kept);
+        result = mix(had * uHistoryScale, now, part);
+        changed = abs(spLum(result) - spLum(had * uHistoryScale)) / max(spLum(had * uHistoryScale), 0.02);
+        nowS   = mix(hadS / ws * uHistoryScale, nowS, part);
+        // (the AO's history held within one deviation of the new AO round the pixel, as Lumen's
+        // ShortRangeAO.Temporal.NeighborhoodClampScale 1)
+        float m1 = 0.0, m2 = 0.0;
+        for (int j = -1; j <= 1; ++j)
+            for (int i = -1; i <= 1; ++i) {
+                float a = texelFetch(uAo, clamp(px + ivec2(i, j), ivec2(0), uScreen - 1), 0).r;
+                m1 += a, m2 += a * a;
+            }
+        m1 /= 9.0, m2 /= 9.0;
+        float dev = sqrt(max(m2 - m1 * m1, 0.0));
+        if (!borrowed) ao = mix(clamp(aoHad / ws, m1 - dev, m1 + dev), aoNow, 1.0 / (1.0 + kept));
+        if (uStatsOn == 1) {
+            // (Sums, read as one over the other: the change for the light there is, not for the dark.)
+            float h = spLum(had * uHistoryScale);
+            atomicAdd(uStats[5], uint(min(h, 2.0) * 1000.0 + 0.5));
+            if (ws < 0.999) atomicAdd(uStats[2], 1u);
+            atomicAdd(uStats[3], uint(min(abs(spLum(now) - h), 2.0) * 1000.0 + 0.5));
+            atomicAdd(uStats[4], uint(min(abs(spLum(result) - h), 2.0) * 1000.0 + 0.5));
+            if (fast > 0.0) atomicAdd(uStats[16], uint(min(abs(spLum(result) - h), 2.0) * 1000.0 + 0.5));
+        }
+    }
+    if (uStatsOn == 1) {
+        atomicAdd(uStats[0], 1u);
+        atomicAdd(uStats[8], uint(clamp(ao, 0.0, 1.0) * 1000.0 + 0.5));
+        atomicAdd(uStats[9], uint(clamp(aoNow, 0.0, 1.0) * 1000.0 + 0.5));
+        if (lost) atomicAdd(uStats[1], 1u);
+        if (fast > 0.0) atomicAdd(uStats[15], 1u);
+    }
+    if (uKeepDebug == 1) imageStore(uOutDebug, px, vec4(changed, kept / float(uMaxFrames), fast, lost ? (borrowed ? 0.75 : 1.0) : 0.0));
+    imageStore(uOut, px, vec4(result, ao));
+    imageStore(uOutSpec, px, vec4(nowS, uStill == 1 ? nowSM.a : 0.0));  // (a: 1 where a ray told it, probe_world_mirror.comp)
+    imageStore(uOutGeo, px, vec4(n, ahead));
+    imageStore(uOutFrames, px, vec4(floor(min(kept + 1.0, float(uMaxFrames)) + 0.5) + 32.0 * ceil(fastNow * 15.0)));
+}

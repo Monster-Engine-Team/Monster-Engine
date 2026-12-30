@@ -1,0 +1,39 @@
+// How much more light a pixel gets than the cells round it have, for what stands near it: the mean of what its own rays
+// said, as a share of the cells' light, so that it holds while the light comes and goes.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
+uniform sampler2D uDepth, uNormal, uMoved, uSaid, uHad, uHadGeo;
+uniform mat4  uInvViewProj, uPrevViewProj;
+uniform ivec2 uScreen;
+uniform int   uHas;
+uniform float uFrames;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uScreen))) return;
+    float depth = texelFetch(uDepth, px, 0).r;
+    vec3  n     = texelFetch(uNormal, px, 0).xyz;
+    imageStore(uOut, px, vec4(0.0));
+    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) return;
+    n = normalize(n);
+    vec4 w = uInvViewProj * vec4((vec2(px) + 0.5) / vec2(uScreen) * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0), had = vec4(0.0);
+    vec3 p = w.xyz / w.w;
+    if (uHas == 1) {
+        vec4  was = uPrevViewProj * vec4(p - texelFetch(uMoved, px, 0).xyz, 1.0);
+        ivec2 old = ivec2(floor((was.xy / max(was.w, 1e-4) * 0.5 + 0.5) * vec2(uScreen)));
+        if (was.w > 0.05 && all(greaterThanEqual(old, ivec2(0))) && all(lessThan(old, uScreen))) {
+            vec4 geo = texelFetch(uHadGeo, old, 0);
+            if (abs(geo.w - was.w) < 0.02 * was.w && dot(geo.xyz, n) > 0.8) had = texelFetch(uHad, old, 0);
+            if (any(isnan(had)) || any(isinf(had))) had = vec4(0.0);
+        }
+    }
+    ivec2 ray = px / uWorldApart;
+    if (worldPixel(ray) == px) {
+        vec4 said = texelFetch(uSaid, ray, 0);
+        if (said.w > 0.0) {
+            vec4 has = worldLight(p, n, 0);
+            vec3 share = clamp(said.rgb / max(has.rgb, 0.02 * dot(has.rgb, vec3(0.3333)) + 1e-5), vec3(-64.0), vec3(64.0));
+            had.w = min(had.w + said.w, max(uFrames, said.w)), had.rgb += (share - had.rgb) * said.w / had.w;
+        }
+    }
+    imageStore(uOut, px, worldHalf(had));  // (told anew each frame: cut each time, a mean of 32 frames sank by half a hundredth)
+}

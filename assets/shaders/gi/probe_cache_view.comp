@@ -1,0 +1,99 @@
+// The world probes' cache (gi::RadianceCache) as it is after this frame's update, for views 18 to 20.
+// 18: the light it holds for the surface under each pixel: 16 directions spread by the cosine round
+// the normal, each from the probes round the place that exist and are traced, whatever stands between
+// (the gather itself leaves out those its screen probe does not see). Dim magenta: none there.
+// 19: how old that light is: the oldest of the eight probes round the place, green traced this frame,
+// yellow a round of the schedule ago (uRound frames), red two rounds and over, of those that have light;
+// magenta stripes where some of the eight are missing or not yet traced, wider the more (all magenta:
+// none has light yet); dark violet where there is none (nothing reads the cache there); dark grey
+// outside every grid. A cell in two is darker, and each coarser grid.
+// 20: the atlas itself, square in the middle of the screen: the first uShown x uShown probes, a tile
+// each (uRcRes texels a side, octahedral), the tiles of free probes black, texels with no light (met something nearer than the
+// probe's own cell) dark blue.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
+uniform sampler2D uDepth, uNormal;
+uniform mat4  uInvViewProj;
+uniform ivec2 uScreen;
+uniform int   uView, uRound, uShown;
+uniform uint  uFrameNo;
+// A probe of the eight round g (in cells of grid c): its place in the list + 1, 0 none; traced: it has light.
+uint cvProbe(ivec3 a, int c, out bool traced) {
+    traced = false;
+    uint v = rcIndirect[rcSlot(a, c)];
+    if (v == 0u || v == kTaken || rcProbes[v - 1u].cell != ivec4(a, c)) return 0u;
+    traced = rcProbes[v - 1u].state.y != 0u;
+    return v;
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uScreen))) return;
+    if (uView == 20) {
+        // (the first uShown x uShown probes of the list, the lowest first: they are given out from there)
+        int   side = min(uScreen.x, uScreen.y);
+        ivec2 in1  = px - (uScreen - side) / 2;
+        vec3  shown = vec3(0.0);
+        if (all(greaterThanEqual(in1, ivec2(0))) && all(lessThan(in1, ivec2(side)))) {
+            vec2  g  = vec2(in1) * float(uShown) / float(side);
+            ivec2 of = min(ivec2(g), ivec2(uShown - 1));
+            int   q  = of.y * uShown + of.x;
+            ivec2 at = ivec2(q % uRcSide, q / uRcSide) * uRcRes + min(ivec2(fract(g) * float(uRcRes)), ivec2(uRcRes - 1));
+            if (q < uRcSide * uRcSide && rcProbes[q].cell.w >= 0) {
+                vec4 t = texelFetch(uRcAtlasMap, at, 0);
+                shown  = t.a > 0.0 ? t.rgb : vec3(0.0, 0.0, 0.004);
+            }
+        }
+        imageStore(uOut, px, vec4(shown, 1.0));
+        return;
+    }
+    vec2  uv    = (vec2(px) + 0.5) / vec2(uScreen);
+    float depth = textureLod(uDepth, uv, 0.0).r;
+    vec3  n     = textureLod(uNormal, uv, 0.0).xyz;
+    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) { imageStore(uOut, px, vec4(0.0)); return; }
+    n = normalize(n);
+    vec4 w = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    vec3 p = w.xyz / w.w, g;
+    int  c = rcClipmap(p, g);
+    if (c < 0) { imageStore(uOut, px, vec4(0.03, 0.03, 0.03, 1.0)); return; }
+    ivec3 lo = ivec3(floor(g - 0.5));
+    vec3  f  = g - 0.5 - vec3(lo);
+    uint  at8[8];
+    int   none = 0, never = 0;
+    uint  oldest = 0u;
+    for (int k = 0; k < 8; ++k) {
+        bool traced;
+        at8[k] = cvProbe(uRcCorner[c].xyz + lo + ivec3(k & 1, (k >> 1) & 1, k >> 2), c, traced);
+        if (at8[k] == 0u) ++none;
+        else if (!traced) ++never, at8[k] = 0u;
+        else oldest = max(oldest, uFrameNo - rcProbes[at8[k] - 1u].state.y);
+    }
+    vec3 shown;
+    if (uView == 19) {
+        if (none + never == 8) shown = none == 8 ? vec3(0.10, 0.0, 0.14) : vec3(0.9, 0.0, 0.9);
+        else {
+            float t = float(oldest) / float(max(uRound, 1));
+            shown   = t < 1.0 ? vec3(t, 0.8, 0.1) : vec3(0.9, max(0.8 * (2.0 - t), 0.0), 0.05);
+            // (stripes of magenta, wider the more of the eight are missing or not yet traced)
+            if (fract((float(px.x) + float(px.y)) / 16.0) < float(none + never) / 16.0) shown = vec3(0.9, 0.0, 0.9);
+        }
+        ivec3 cell = ivec3(floor(g));
+        if (((cell.x ^ cell.y ^ cell.z) & 1) == 1) shown *= 0.8;
+        shown *= 1.0 - 0.12 * float(c);
+    } else {
+        vec3  u = normalize(abs(n.y) < 0.9 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0))), v = cross(n, u);
+        vec3  sum = vec3(0.0);
+        float all1 = 0.0;
+        for (int i = 0; i < 16; ++i) {
+            float r2 = (float(i % 4) + 0.5) / 4.0, a = 6.2831853 * (float(i / 4) + 0.5) / 4.0;
+            vec3  d  = normalize(sqrt(r2) * (cos(a) * u + sin(a) * v) + sqrt(1.0 - r2) * n);
+            for (int k = 0; k < 8; ++k) {
+                if (at8[k] == 0u) continue;
+                vec3 t = mix(vec3(1.0) - f, f, vec3(k & 1, (k >> 1) & 1, k >> 2));
+                vec4 l = rcProbeLight(at8[k] - 1u, d) * (t.x * t.y * t.z);
+                sum += l.rgb, all1 += l.a;
+            }
+        }
+        shown = all1 > 1e-4 ? sum / all1 : vec3(0.05, 0.0, 0.05);
+    }
+    imageStore(uOut, px, vec4(shown, 1.0));
+}

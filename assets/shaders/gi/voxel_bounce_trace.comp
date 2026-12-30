@@ -1,0 +1,112 @@
+// The light that comes back from all round (Lumen's radiosity: LumenRadiosity.usf): each side of each
+// block of two voxels a side is a probe. It sends 16 rays over the half sphere its surface
+// faces, from one of the block's voxels at random, reads the voxels' light where they meet (the last
+// time's bounces in it: each time round the light goes one bounce further) or the sky, and keeps the
+// mean over the last BounceFrames times. A block's texel is its place in the world modulo the level's
+// width: when the level goes after the eye, what stays in it keeps its light.
+// Two passes: which sides are to be traced, into a list (voxel_bounce_select.comp), then one thread a side of the
+// list and ray (voxel_bounce_trace.comp): in the blocks' own groups of 64 a few threads had rays and the rest
+// waited, and with a side's 16 rays one after the other on a thread the frame waited for the longest
+// sixteen (3.5 ms whatever the number of sides; a ray a thread: see BounceShare).
+layout(local_size_x = 64) in;  // four sides, 16 rays each
+shared vec3 sLight[64];
+shared uint sBack[64];  // the ray came out through a surface's back
+// What comes along d to p: from what stands still where it is, from the rest where the voxels have it.
+vec3 byShapes(vec3 p, vec3 d) {
+    int   lv, shape;
+    ivec3 cell;
+    float th;
+    bool  other = voxMarchElse(p, d, 0.0, uMaxDistance, lv, cell, th);
+    float t     = closestStaticShape(p, d, uMaxDistance, shape);
+    if (other && th < t) return voxRadiance(lv, cell, d);
+    if (shape < 0) return uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
+    vec3 at = p + d * t, n = occNormal(uOccShapes[shape], at), l = vec3(0.0);
+    voxBack = dot(n, d) > 0.0;
+    if (!voxBack) voxHeldAt(at, n, l);
+    return l;
+}
+void main() {
+    uint n0 = gl_WorkGroupID.x * 4u + gl_LocalInvocationID.x / 16u;
+    int  i  = int(gl_LocalInvocationID.x % 16u);
+    sLight[gl_LocalInvocationID.x] = vec3(0.0);
+    sBack[gl_LocalInvocationID.x]  = 0u;
+    bool  here = n0 < min(count.x, uint(jobs.length()));
+    uint  job  = here ? jobs[n0] : 0u;
+    ivec3 b    = ivec3(job & 255u, (job >> 8u) & 255u, (job >> 16u) & 255u);
+    int   side = int(job >> 24u), h = uVoxRes / 2;
+    ivec3 at   = ((((uFirst >> 1) + b) % h) + h) % h;
+    seed = uint(at.x) + 8192u * uint(at.y) + 67108864u * uint(at.z) + uint(side) * 1640531527u + uTurn * 2654435769u;
+    rnd();
+    float s = uVoxLevel[uLevel].w;
+    // One of the voxels that have this side, those with nothing in front of it first.
+    ivec3 step1 = ivec3(0);
+    step1[side / 2] = (side & 1) == 1 ? 1 : -1;
+    ivec3 cell   = ivec3(-1);
+    float chosen = 0.0;
+    for (int j = 0; j < 8; ++j) {
+        ivec3 c = 2 * b + ivec3(j & 1, (j >> 1) & 1, j >> 2);
+        if ((texelFetch(uVoxMask, voxTexel(uLevel, c), 0).r & (1u << uint(side))) == 0u) continue;
+        float w = solid(c + step1) ? 1e-4 : 1.0;
+        chosen += w;
+        if (rnd() * chosen < w) cell = c;
+    }
+    here = here && cell.x >= 0;
+    bool mixed = here && uBuried == 1 && (voxSides(uLevel, cell) & (262144u << uint(side))) != 0u, room = here;
+    vec3 p, n;
+    if (mixed && uDiag != 3) {
+        cell = voxOfBlock(uLevel, 2 * b, side);
+        room = voxAnchor(uLevel, cell, side, p, n);
+        p    = uVoxLevel[uLevel].xyz + (p + n * 0.03) * s;
+    } else if (here) {
+        vec4 nd = texelFetch(uVoxNormal, voxSideTexel(uLevel, cell, side), 0);
+        n  = normalize(nd.xyz * 2.0 - 1.0);
+        p  = uVoxLevel[uLevel].xyz + (vec3(cell) + 0.5 + n * (nd.a * 2.0 - 1.0 + 0.03)) * s;
+    }
+    if (room) {
+        vec3 u  = normalize(abs(n.y) < 0.9 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0))), v = cross(n, u);
+        seed += uint(i) * 2246822519u;
+        rnd();
+        // (4 x 4 cells of the half sphere, each as much of the light that falls; of each cell this block has a
+        // quarter and its three neighbours in a square the others: what is read between the four is 8 x 8)
+        ivec3 B = (uFirst >> 1) + b;
+        int   part = ((B[(side / 2 + 1) % 3] & 1) + 2 * (B[(side / 2 + 2) % 3] & 1) + int(uTurn & 3u)) & 3;
+        float r2 = (float(i % 4) + (float(part & 1) + rnd()) * 0.5) / 4.0, a = 6.2831853 * (float(i / 4) + (float(part >> 1) + rnd()) * 0.5) / 4.0;
+        vec3  d  = normalize(sqrt(r2) * (cos(a) * u + sin(a) * v) + sqrt(1.0 - r2) * n);
+        int   lv;
+        ivec3 hc;
+        float th;
+        vec3  l;
+        // (the voxel's own light, not the mean over the ray's cone: in a coarse voxel the top of a lamp is
+        // averaged with the floor under it, and the floor then gives off the lamp's light over all its width)
+        if (uOccluderCount > 0) l = byShapes(p, d);
+        else if (voxMarchNear(p, d, 1.0e6, 0.0, uMaxDistance, lv, hc, th)) l = voxRadiance(lv, hc, d);
+        else l = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
+        // Do not accumulate escaped light even if the other rays keep this block alive.
+        if (uBuried == 1 && voxBack) l = vec3(0.0);
+        float top = max(max(l.r, l.g), l.b);
+        if (top > uMaxRay) l *= uMaxRay / top;
+        if (!any(isnan(l)) && !any(isinf(l))) sLight[gl_LocalInvocationID.x] = l;
+        sBack[gl_LocalInvocationID.x] = voxBack ? 1u : 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (i != 0 || !here) return;
+    vec3 sum   = vec3(0.0);
+    uint backs = 0u;
+    for (uint j = 0u; j < 16u; ++j) sum += sLight[gl_LocalInvocationID.x + j], backs += sBack[gl_LocalInvocationID.x + j];
+    ivec3 texel = ivec3(at.x + side * h, at.y, at.z + uLevel * h);
+    vec4  was   = imageLoad(uBounceOut, texel);
+    // (alpha: the times in the mean, below nought where the block holds more than one surface)
+    // A voxel inside a wall (the floor under it, the faces of two boxes that touch): its rays leave
+    // through the wall's back and find the sky, which a shut room then had along all its edges. It has
+    // no light (what it had is from before the wall was there).
+    if (uBuried == 1 && (backs >= (uDiag == 2 ? 16u : 12u) || !room)) {
+        imageStore(uBounceOut, texel, vec4(-1.0, 0.0, 0.0, 0.0));
+        return;
+    }
+    float kept  = min(abs(was.a), float(uMaxFrames - 1));
+    // (SE_GI_BOUNCE_DIAG, for checks: 1 the mean over the rays that did not leave through a back; 2 a block is
+    // emptied only when all 16 did; 3 never from the anchor; 4 never marked as holding two surfaces.)
+    float over = uDiag == 1 && uBuried == 1 ? float(max(16u - backs, 1u)) : 16.0;
+    imageStore(uBounceOut, texel, vec4(mix(was.rgb * uScale, sum / over, 1.0 / (kept + 1.0)), mixed && uDiag != 4 ? -kept - 1.0 : kept + 1.0));
+}

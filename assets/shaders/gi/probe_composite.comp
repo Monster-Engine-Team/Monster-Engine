@@ -1,0 +1,50 @@
+// 2b. The rays into the probe's texels (Lumen's ScreenProbeCompositeTracesWithScatterCS): each ray
+// goes to the texel its exact direction is nearest or to a neighbour, at random by how far from the
+// texel centres it is (a bilinear dither, wrapped over the octahedron's edges), and a texel holds the
+// sum of what came to it (0, 1 or more rays) and the shortest hit among them (alpha 0: none came).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
+uniform sampler2D  uRaysIn;
+uniform usampler2D uRayInfo;
+uniform float uMaxRay;
+shared uint sAcc[64][5];
+ivec2 octWrap(ivec2 q) {
+    q += 1;  // in a map of 10 with a border of 1, as Lumen's OctahedralMapWrapBorder
+    if (q.x < 1) { q.x = 1 - q.x; q.y = 9 - q.y; }
+    if (q.x >= 9) { q.x = 9 - (q.x - 8); q.y = 9 - q.y; }
+    if (q.y < 1) { q.y = 1 - q.y; q.x = 9 - q.x; }
+    if (q.y >= 9) { q.y = 9 - (q.y - 8); q.x = 9 - q.x; }
+    return clamp(q - 1, ivec2(0), ivec2(7));
+}
+void main() {
+    ivec2 probe = ivec2(gl_WorkGroupID.xy), t = ivec2(gl_LocalInvocationID.xy);
+    uint  i     = gl_LocalInvocationIndex;
+    sAcc[i][0] = sAcc[i][1] = sAcc[i][2] = sAcc[i][3] = 0u;
+    sAcc[i][4] = floatBitsToUint(60000.0);
+    barrier();
+    vec4 r = texelFetch(uRaysIn, probe * 8 + t, 0);
+    if (r.a > 0.0) {
+        vec2  texel;
+        float mip;
+        rayInfo(texelFetch(uRayInfo, probe * 8 + t, 0).r, texel, mip);
+        vec2  g   = (texel + rayJitter(probe)) * (8.0 / mip) - 0.5;
+        // (the dither: another place of the noise and other steps, so that it does not go with the rays')
+        vec2  rnd = fract(blueNoise(probe + ivec2(17, 11)) + float(uFrame % 1024u) * vec2(0.6180339887, 0.4142135624));
+        ivec2 q   = octWrap(ivec2(floor(g)) + ivec2(greaterThanEqual(fract(g), rnd)));
+        uint  k   = uint(q.y * 8 + q.x);
+        vec3  l   = r.rgb * (8.0 / mip) * (8.0 / mip);
+        float top = max(max(l.r, l.g), l.b);
+        if (top > uMaxRay) l *= uMaxRay / top;
+        uvec3 ql = uvec3(l * (4294967295.0 / 64.0 / uMaxRay));
+        atomicAdd(sAcc[k][0], ql.r);
+        atomicAdd(sAcc[k][1], ql.g);
+        atomicAdd(sAcc[k][2], ql.b);
+        atomicOr(sAcc[k][3], 1u);
+        atomicMin(sAcc[k][4], floatBitsToUint(r.a));
+    }
+    barrier();
+    vec4 o = vec4(0.0);
+    if (sAcc[i][3] != 0u)
+        o = vec4(vec3(sAcc[i][0], sAcc[i][1], sAcc[i][2]) * (uMaxRay * 64.0 / 4294967295.0), uintBitsToFloat(sAcc[i][4]));
+    imageStore(uOut, probe * 8 + t, o);
+}

@@ -1,0 +1,240 @@
+// 2. One work group a probe, one thread a ray. Along the screen first, at even steps on it up to
+// ScreenFraction of it: a ray that comes behind what is shown by less than Thickness of its depth
+// has met it, and brings the last frame's picture there; one that goes further behind has passed
+// out of what the screen knows. From the last point the screen saw it, through the voxels; then
+// the sky.
+#ifdef SE_SPLIT
+layout(local_size_x = 64) in;
+layout(std430, binding = 5) readonly buffer SplitRays { uvec4 args, count; uint list[]; };
+#else
+layout(local_size_x = 8, local_size_y = 8) in;
+#endif
+layout(rgba16f, binding = 0) uniform writeonly image2D uRays;
+layout(r8, binding = 1) uniform writeonly image2D uMovingOut;
+// Where the ray's light came from, in quarters: 1 the screen, 2 a voxel, 3 the world probes, 4 the sky
+// (0: no ray). For the debug views and the counts.
+layout(r8, binding = 2) uniform writeonly image2D uSourceOut;
+uniform sampler2D   uProbePos, uProbeNormal, uDepth, uHistory, uMoved, uHistoryGeo;
+uniform float uHistoryDepth;
+// How sure a hit near the screen's edge is (Unreal's ComputeHitVignetteFromScreenPos).
+float edgeFade(vec2 uv) { vec2 v = clamp(abs(uv * 2.0 - 1.0) * 5.0 - 4.0, 0.0, 1.0); return clamp(1.0 - dot(v, v), 0.0, 1.0); }
+// What makes a ray's light one that is changing (Lumen's IsTraceMoving): it meets, on the screen,
+// something that moves at another speed than its probe, by more than uMovingSpeed of the probe's
+// depth a frame (r.Lumen.ScreenProbeGather.Temporal.RelativeSpeedDifferenceToConsiderLightingMoving);
+// or, our own, what it meets is lit by a lamp that moved by more than that of its distance. A ray that
+// meets the voxels within uMeshReach (m) counts as one that meets the meshes' own distance fields in
+// Lumen (r.Lumen.TraceMeshSDFs.TraceDistance, from probes within CardTraceEndDistanceFromCamera):
+// what the voxels hold stands still, so it is changing where the probe itself moves that fast. Without
+// it a body running through the shade kept ten frames of the light it had left behind.
+uniform float uMovingSpeed, uMeshReach;
+uniform int   uMovedCount;
+uniform vec4  uMovedPos[8], uMovedDir[8], uMovedBy[8];  // xyz + range; the way it points + its cone's cosine (-2: all round); m and radians it moved, 1: a door
+uniform int   uFollow;  // the history follows what a door changes: it is not cut there
+#if defined(SE_SPLIT) && defined(SE_VOXELS)
+layout(rg32ui, binding = 3) uniform writeonly uimage2D uReadOut;
+// What the ray read, for the next frame to read again (SplitCascades::ReadTexture): the side of voxel c of level
+// k that faces it, or light that is the same whatever the voxels hold.
+void splitNote(ivec2 at, int k, ivec3 c, vec3 d, vec3 light, float square, bool far) {
+    int  side = -1;
+    uint raw  = 0u;
+    if (k >= 0 && all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, ivec3(uVoxRes)))) {
+        side = voxMet;
+        if (side < 0) {
+            uint  m    = texelFetch(uVoxMask, voxTexel(k, c), 0).r;
+            float most = 0.0;
+            for (int a = 0; a < 3; ++a) {
+                int s = 2 * a + (d[a] > 0.0 ? 0 : 1);
+                if ((m & (1u << uint(s))) != 0u && d[a] * d[a] > most) most = d[a] * d[a], side = s;
+            }
+        }
+        if (side >= 0) raw = texelFetch(uVoxLight, voxSideTexel(k, c, side), 0).r;
+    }
+    if (side < 0) side = 7, c = ivec3(0), k = 0, raw = voxPack(light);
+    imageStore(uReadOut, at, uvec4(uint(c.x) | uint(c.y) << 7u | uint(c.z) << 14u | uint(side) << 21u | uint(k) << 24u | (far ? 1u << 26u : 0u) |
+                                   uint(clamp(square * 31.0 + 0.5, 1.0, 31.0)) << 27u, raw, 0u, 0u));
+}
+#endif
+// (A lamp switched on or off comes as one moved by 1e4 m or more: whether one lit p is kept in
+// lampSwitched.)
+bool lampSwitched = false;
+bool lampMoved(vec3 p) {
+    lampSwitched = false;
+    bool moved   = false;
+    for (int i = 0; i < uMovedCount; ++i) {
+        vec3  to = p - uMovedPos[i].xyz;
+        float d  = length(to);
+        if (d >= uMovedPos[i].w || (uFollow == 1 && uMovedBy[i].z > 0.5)) continue;
+        if (uMovedDir[i].w > -1.5 && dot(to, uMovedDir[i].xyz) < uMovedDir[i].w * d) continue;
+        if ((uMovedBy[i].x + uMovedBy[i].y * d) / max(d, 1.0) > uMovingSpeed) moved = true;
+        if (uMovedBy[i].x >= 1.0e3) lampSwitched = true;
+    }
+    return moved;
+}
+uniform usampler2D  uRayInfo;
+uniform samplerCube uSky;
+uniform int   uHasSky, uSteps, uCone, uRcOn, uNear;
+uniform float uSkyLod, uSkyScale, uHistoryScale, uFraction, uThickness, uMaxDistance, uMaxRay, uPixelScale;
+uniform mat4  uViewProj, uPrevViewProj;
+uniform vec2  uProj;
+uniform ivec2 uScreen;
+float sceneAhead(vec2 uv) { return uProj.y / (textureLod(uDepth, uv, 0.0).r * 2.0 - 1.0 + uProj.x); }
+void main() {
+#ifdef SE_SPLIT
+    if (gl_GlobalInvocationID.x >= min(count.x, uint(list.length()))) return;
+    uint  ray   = list[gl_GlobalInvocationID.x];
+    ivec2 probe = ivec2(int(ray & 1023u), int((ray >> 10u) & 1023u)), t = ivec2(int((ray >> 20u) & 7u), int(ray >> 23u)), at = probe * 8 + t;
+#else
+    ivec2 probe = ivec2(gl_WorkGroupID.xy), t = ivec2(gl_LocalInvocationID.xy), at = probe * 8 + t;
+#endif
+    vec4  pp    = texelFetch(uProbePos, probe, 0);
+    imageStore(uMovingOut, at, vec4(0.0));
+    imageStore(uSourceOut, at, vec4(0.0));
+#if defined(SE_SPLIT) && defined(SE_VOXELS)
+    imageStore(uReadOut, at, uvec4(0u));
+    int   readLevel = -1;
+    ivec3 readCell  = ivec3(0);
+#endif
+    if (pp.w <= 0.0) { imageStore(uRays, at, vec4(0.0)); return; }
+    vec4 pn = texelFetch(uProbeNormal, probe, 0);
+    vec3 n  = pn.xyz;
+    bool moving = false, switched = false;
+#ifdef SE_SPLIT
+    float mip = 64.0;
+    vec3  d   = splitDir(probe, t);
+    bool  stops   = splitStops(probe, t);
+    float longest = stops ? splitEnds(2, pp.w) : uMaxDistance;
+#else
+    vec2  texel;
+    float mip;
+    rayInfo(texelFetch(uRayInfo, at, 0).r, texel, mip);
+    vec3 d = octDir((texel + rayJitter(probe)) / mip);
+    const bool stops = false;
+    float longest = uMaxDistance;
+#endif
+    if (dot(d, n) <= 0.0) { imageStore(uRays, at, vec4(0.0)); return; }  // into its own surface
+    float bias = max(2.0 * pp.w * uPixelScale, 0.005);
+    vec3  o    = pp.xyz + n * bias;
+    vec3  light = vec3(0.0);
+    float dist  = 60000.0;
+    bool  done  = false;
+
+    float len = longest;
+    vec4  c0 = uViewProj * vec4(o, 1.0), c1 = uViewProj * vec4(o + d * len, 1.0);
+    if (c1.w < 0.05) {  // ends behind the eye: as far as just before it
+        len *= (c0.w - 0.05) / max(c0.w - c1.w, 1e-6);
+        c1 = uViewProj * vec4(o + d * len, 1.0);
+    }
+    vec2  s0 = c0.xy / c0.w * 0.5 + 0.5, s1 = c1.xy / c1.w * 0.5 + 0.5;
+    float pixels = max(length((s1 - s0) * vec2(uScreen)), 1e-3);
+    float reach  = min(1.0, uFraction * float(max(uScreen.x, uScreen.y)) / pixels);
+    float first  = min(1.5 / pixels, reach);
+    float grain  = fract(52.9829189 * fract(dot(vec2(at), vec2(0.06711056, 0.00583715))) + float(uFrame % 64u) * 0.618034);
+    float w0 = 1.0 / c0.w, w1 = 1.0 / c1.w;
+    // (Depth ahead is even along the ray: the distance where the ray is u of the way on the screen.)
+    float dw = c1.w - c0.w;
+    #define DIST_AT(u) (abs(dw) > 1e-4 ? len * (1.0 / mix(w0, w1, (u)) - c0.w) / dw : len * (u))
+    float seen = 0.0;  // how far the screen saw the ray in front of everything
+    for (int i = 0; i < uSteps; ++i) {
+        float u = mix(first, reach, (float(i) + grain) / float(uSteps));
+        vec2  s = mix(s0, s1, u);
+        if (any(lessThan(s, vec2(0.0))) || any(greaterThan(s, vec2(1.0)))) break;
+        float scene  = sceneAhead(s);
+        float behind = 1.0 / mix(w0, w1, u) - scene;
+        if (behind <= 0.0) { seen = u; continue; }
+        if (behind >= uThickness * scene) break;
+        // Met: closer, between the last point in front and this one.
+        float a = seen, b = u;
+        for (int k = 0; k < 4; ++k) {
+            float m = 0.5 * (a + b);
+            if (1.0 / mix(w0, w1, m) - sceneAhead(mix(s0, s1, m)) > 0.0) b = m; else a = m;
+        }
+        float th  = DIST_AT(b);
+        // Where what is there was last frame, and whether that is what the last picture shows there
+        // (its depth then against the one expected: r.Lumen.ScreenProbeGather.ScreenTraces.
+        // HistoryDepthTestRelativeThickness): of what something stood in front of there is no picture,
+        // and the light comes from the voxels. Near the screen's edges fewer and fewer rays count.
+        vec2  hit = mix(s0, s1, b);
+        vec3  by  = textureLod(uMoved, hit, 0.0).xyz;
+        vec4  was = uPrevViewProj * vec4(o + d * th - by, 1.0);
+        vec2  old = was.xy / max(was.w, 1e-4) * 0.5 + 0.5;
+        if (was.w > 0.05 && min(edgeFade(hit), edgeFade(old)) >= max(grain, 1e-3)) {
+            float then = textureLod(uHistoryGeo, old, 0.0).w;
+            if (then > 0.0 && abs(1.0 / then - 1.0 / was.w) < uHistoryDepth * mix(0.5, 2.0, grain)) {
+                light = textureLod(uHistory, old, 0.0).rgb * uHistoryScale;
+                dist  = th;
+                done  = !any(isnan(light)) && !any(isinf(light));
+                moving   = lampMoved(o + d * th) || abs(pn.w - length(by)) / max(pp.w, 1.0) > uMovingSpeed;
+                switched = lampSwitched;
+#if defined(SE_SPLIT) && defined(SE_VOXELS)
+                if (done) {
+                    vec3 inside = o + d * th;
+                    readLevel   = voxLevelAt(inside);
+                    if (readLevel >= 0) readCell = ivec3(floor((inside + d * 0.05 * voxSize(readLevel) - uVoxLevel[readLevel].xyz) / voxSize(readLevel)));
+                }
+#endif
+            }
+        }
+        break;
+    }
+    int src = done ? 1 : 0;
+#ifdef SE_VOXELS
+    if (!done) {
+        int   k  = voxLevelAt(pp.xyz);
+        float vs = voxSize(k >= 0 ? k : uVoxLevels - 1);
+        int   lv;
+        ivec3 cell;
+        float th;
+        // (with the radiance cache: the voxels only as far as its probes leave off, then their light)
+        vec3  cached;
+        float reach;
+#ifdef SE_SPLIT
+        const bool cache = false;
+#else
+        bool  cache = uRcOn == 1 && rcSample(pp.xyz, d, rcSeen(probe), cached, reach);
+#endif
+        // (From the surface itself, what it meets told by its plane; NearPlanes off: from a voxel out
+        // and a voxel on, whole voxels, as before.)
+        float from  = max(uNear == 1 ? 0.0 : vs, DIST_AT(seen) - 2.0 * vs);
+        vec3  off   = pp.xyz + n * (uNear == 1 ? bias : vs);
+        if (cache && from >= reach) {
+            light = cached, dist = uMaxDistance, done = true, src = 3;
+        } else if (voxMarchNear(off, d, uNear == 1 ? 1.0e6 : 0.0, from, cache ? reach : longest, lv, cell, th)) {
+#ifdef SE_SPLIT
+            mip = float(8 << splitCascade(th, pp.w));  // (as wide as the directions of the cascade that takes it)
+#endif
+            // (the cone's half angle: each of the mip's texels as much of the sphere, as Lumen's)
+            float tanHalf = sqrt(max(2.0 * mip * mip - 1.0, 0.0)) / max(mip * mip - 1.0, 1e-3);
+            vec3  inside  = off + d * (th + 0.05 * voxSize(lv));
+            light = uCone == 1 ? voxRadianceCone(lv, cell, inside, d, tanHalf * th) : voxRadiance(lv, cell, d);
+            dist  = th;
+            done  = true, src = 2;
+#ifdef SE_SPLIT
+            readLevel = lv, readCell = cell;
+#endif
+            moving   = lampMoved(inside) || (pp.w < 40.0 && th <= uMeshReach && pn.w / max(pp.w, 1.0) > uMovingSpeed);
+            switched = lampSwitched;
+        } else if (voxBack && !stops) {
+            light = vec3(0.0), dist = uMaxDistance, done = true, src = 2;
+        } else if (cache) {
+            light = cached, dist = uMaxDistance, done = true, src = 3;
+        }
+    }
+#endif
+#ifdef SE_SPLIT
+    if (!done && stops) { imageStore(uRays, at, vec4(0.0, 0.0, 0.0, kSplitStopped)); return; }
+#endif
+    if (!done) {
+        src   = 4;
+        light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
+    }
+    float top = max(max(light.r, light.g), light.b);
+    if (top > uMaxRay) light *= uMaxRay / top;
+    imageStore(uRays, at, vec4(max(light, vec3(0.0)), max(dist, 1e-3)));
+    imageStore(uSourceOut, at, vec4(float(src) / 4.0));
+#if defined(SE_SPLIT) && defined(SE_VOXELS)
+    splitNote(at, readLevel, readCell, d, light, dot(d, n), dist > splitEnds(0, pp.w));
+#endif
+    if (uStatsOn == 1) atomicAdd(uStats[10 + src], 1u);
+    // (1: its light is from a lamp switched on or off; 0.5: changing otherwise)
+    if (moving) imageStore(uMovingOut, at, vec4(switched ? 1.0 : 0.5));
+}

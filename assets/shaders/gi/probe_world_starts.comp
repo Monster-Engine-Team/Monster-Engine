@@ -1,0 +1,26 @@
+// Where the rays of the first set start: on what the pixels show.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba32f, binding = 0) uniform image2D uFromOut;
+layout(rgba16f, binding = 1) uniform writeonly image2D uFacingOut;
+layout(rgba16f, binding = 2) uniform image2D uThenOut;
+uniform sampler2D uDepth, uNormal;
+uniform mat4  uInvViewProj, uViewProj;
+uniform vec2  uProj;
+uniform ivec2 uScreen;
+void main() {
+    ivec2 ray = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(ray, imageSize(uFromOut)))) return;
+    if (worldRepeats(ray)) {  // (unless what it left from has gone, and it would start in the air)
+        vec4 w = imageLoad(uFromOut, ray), c = uViewProj * vec4(w.xyz, 1.0);
+        vec2 at = c.xy / max(c.w, 1e-4) * 0.5 + 0.5;
+        if (imageLoad(uThenOut, ray).w > 0.0 && w.w > 0.0 &&
+            !(c.w > 0.05 && all(greaterThan(at, vec2(0.0))) && all(lessThan(at, vec2(1.0))) && uProj.y / (textureLod(uDepth, at, 0.0).r * 2.0 - 1.0 + uProj.x) > c.w * 1.02 + 0.02)) return;
+        imageStore(uThenOut, ray, vec4(0.0));
+    }
+    ivec2 px    = min(worldPixel(ray), uScreen - 1);
+    float depth = texelFetch(uDepth, px, 0).r;
+    vec3  n     = texelFetch(uNormal, px, 0).xyz;
+    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) { imageStore(uFromOut, ray, vec4(0.0)); return; }
+    vec4 w = uInvViewProj * vec4((vec2(px) + 0.5) / vec2(uScreen) * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    imageStore(uFromOut, ray, vec4(w.xyz / w.w, 1.0)), imageStore(uFacingOut, ray, vec4(normalize(n), 0.0));
+}

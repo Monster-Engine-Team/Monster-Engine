@@ -1,0 +1,24 @@
+// Each empty voxel's distance to the nearest that is not, in voxels and by the largest of the three
+// axes' (Chebyshev), at most uCap: along one axis a pass, each the least over its neighbours of the
+// greater of their distance and how far off they are (the first pass from the mask: 0 where a voxel
+// is not empty). Every voxel nearer than that on all three axes is then empty.
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+uniform usampler3D uFrom;
+layout(r8ui, binding = 0) uniform writeonly uimage3D uTo;
+uniform int   uLevel, uAxis, uCap, uFromMask, uToLevel;
+uniform ivec3 uFirst, uPast;  // the voxels it is worked out for
+void main() {
+    ivec3 c = uFirst + ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uPast))) return;
+    ivec3 ax   = ivec3(uAxis == 0 ? 1 : 0, uAxis == 1 ? 1 : 0, uAxis == 2 ? 1 : 0);
+    int   best = uCap;
+    for (int a = 0; a <= uCap && a < best; ++a) {
+        for (int side = -1; side <= 1; side += 2) {
+            ivec3 p = c + ax * (a * side);
+            if (any(lessThan(p, ivec3(0))) || any(greaterThanEqual(p, ivec3(uVoxRes)))) continue;
+            int v = uFromMask == 1 ? (texelFetch(uFrom, voxTexel(uLevel, p), 0).r != 0u ? 0 : uCap) : int(texelFetch(uFrom, p, 0).r);
+            best  = min(best, max(v, a));
+        }
+    }
+    imageStore(uTo, uToLevel == 1 ? voxTexel(uLevel, c) : c, uvec4(uint(best)));
+}

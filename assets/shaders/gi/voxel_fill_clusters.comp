@@ -1,0 +1,30 @@
+// The cluster geometry: one work group a cluster of one copy, with the material's mean colour.
+layout(local_size_x = 128) in;
+struct Vtx { vec4 posU; vec4 normalV; vec4 tangent; };
+struct Clu { vec4 bounds; vec4 lodBounds; vec4 groupLodBounds; vec2 errors; uint firstIndex; uint bits; };
+struct Cpy { mat4 world; uvec4 mesh; vec4 sphere; };
+layout(std430, binding = 0) readonly buffer VoxV { Vtx vtx[]; };
+layout(std430, binding = 1) readonly buffer VoxI { uint idx[]; };
+layout(std430, binding = 2) readonly buffer VoxC { Clu clu[]; };
+layout(std430, binding = 3) readonly buffer VoxP { Cpy cpy[]; };
+layout(std430, binding = 4) readonly buffer VoxW { uvec2 work[]; };
+layout(std430, binding = 5) readonly buffer VoxM { vec4 mats[]; };
+uniform int uWorkFirst, uWorkCount;
+void main() {
+    uint w = uint(uWorkFirst) + gl_WorkGroupID.x;
+    if (w >= uint(uWorkCount)) return;
+    uvec2 job = work[w];
+    Clu   c   = clu[job.y];
+    uint  t   = gl_LocalInvocationID.x;
+    if (t >= (c.bits >> 24u)) return;
+    Cpy  cp     = cpy[job.x];
+    uint bucket = cp.mesh.w + (c.bits & 0xFFFFFu);
+    vec4 albedo = mats[2u * bucket];
+    if (albedo.a < 0.5) return;
+    vec3 glow = mats[2u * bucket + 1u].rgb;
+    uint i0 = idx[c.firstIndex + 3u * t], i1 = idx[c.firstIndex + 3u * t + 1u], i2 = idx[c.firstIndex + 3u * t + 2u];
+    vec3 p0 = (cp.world * vec4(vtx[i0].posU.xyz, 1.0)).xyz;
+    vec3 p1 = (cp.world * vec4(vtx[i1].posU.xyz, 1.0)).xyz;
+    vec3 p2 = (cp.world * vec4(vtx[i2].posU.xyz, 1.0)).xyz;
+    voxWrite(p0, p1, p2, mat3(cp.world) * (vtx[i0].normalV.xyz + vtx[i1].normalV.xyz + vtx[i2].normalV.xyz), albedo.rgb, glow);
+}

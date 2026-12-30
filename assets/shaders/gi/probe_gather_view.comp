@@ -1,0 +1,120 @@
+// The debug views of the gather itself: 7 where the rays of the probe nearest each pixel got their
+// light (red the screen, green the voxels and the world probes, blue the sky); 8 how much the light
+// shown changed from the last frame's (black none, red 10 %, yellow 20 % and over); 9 the history
+// (green by the frames kept, blue by the fast update, red where it was lost); 10 the surfaces the
+// gather is given (the G-buffer's normal as a colour; black: none there, the sky; magenta: a normal
+// that is not a number; red: no normal). 13 to 17: the header.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
+uniform sampler2D uDepth, uSource, uDebug, uNormal, uPicture, uGi, uMoved, uVoxels, uAge, uTraced, uFiltered, uNow, uProbePos, uProbeScreen;
+uniform ivec2 uScreen, uProbes;
+uniform vec2  uProj;
+uniform int   uView, uTile;
+float aheadAt(ivec2 q) { return uProj.y / (texelFetch(uDepth, q, 0).r * 2.0 - 1.0 + uProj.x); }
+// The grid's probe that stands nearest the pixel on the screen, whatever surface it is on (-1: none
+// round it; the adaptive probes are left out).
+ivec2 nearestProbe(ivec2 px) {
+    ivec2 tile = px / uTile, best = ivec2(-1);
+    float near = 1.0e9;
+    for (int j = -1; j <= 1; ++j)
+        for (int i = -1; i <= 1; ++i) {
+            ivec2 q = tile + ivec2(i, j);
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uProbes)) || texelFetch(uProbePos, q, 0).w <= 0.0) continue;
+            vec2  off = texelFetch(uProbeScreen, q, 0).xy - vec2(px);
+            float by  = dot(off, off);
+            if (by < near) near = by, best = q;
+        }
+    return best;
+}
+// What the integrate pass would make of one probe's 64 texels alone for a surface facing n: the harmonics of
+// the project pass and their cosine, over pi.
+vec3 gathered(ivec2 probe, vec3 n, bool filtered) {
+    float yn[9], yd[9];
+    shBasis(n, yn);
+    vec3 e = vec3(0.0);
+    for (int j = 0; j < 64; ++j) {
+        ivec2 t = ivec2(j & 7, j >> 3), at = probe * 8 + t;
+        shBasis(octDir((vec2(t) + 0.5) / 8.0), yd);
+        float w = 0.0;
+        for (int i = 0; i < 9; ++i) w += (i == 0 ? kPi : (i < 4 ? 2.0 * kPi / 3.0 : kPi / 4.0)) * yn[i] * yd[i];
+        e += (filtered ? texelFetch(uFiltered, at, 0).rgb : texelFetch(uTraced, at, 0).rgb) * w;
+    }
+    return max(e * (4.0 * kPi / 64.0), vec3(0.0)) / kPi;
+}
+void main() {
+    ivec2 to = ivec2(gl_GlobalInvocationID.xy), px = to;
+    if (any(greaterThanEqual(to, uScreen))) return;
+    int view = uView;
+    if (view == 17) {
+        const int kSix[6] = int[6](15, 1, 5, 2, 13, 14);  // (rows from the bottom)
+        ivec2 cell = uScreen / 3, in6 = to - ivec2(0, (uScreen.y - 2 * cell.y) / 2);
+        ivec2 c    = in6 / max(cell, ivec2(1));
+        if (in6.y < 0 || c.x > 2 || c.y > 1) { imageStore(uOut, to, vec4(0.0, 0.0, 0.0, 1.0)); return; }
+        view = kSix[c.y * 3 + c.x];
+        px   = min((in6 - c * cell) * 3 + 1, uScreen - 1);
+    }
+    if (view == 20) { imageStore(uOut, to, vec4(texelFetch(uVoxels, px, 0).rgb, 1.0)); return; }  // (the cache's atlas: not the scene)
+    if (texelFetch(uDepth, px, 0).r >= 0.99999) { imageStore(uOut, to, vec4(texelFetch(uPicture, px, 0).rgb, 1.0)); return; }
+    vec3  shown = vec3(0.0);
+    float alpha = 1.0;
+    vec4 gi    = texelFetch(uGi, px, 0), d = texelFetch(uDebug, px, 0);
+    if (view == 1) shown = gi.rgb;
+    else if (view == 4) shown = vec3(gi.a);
+    else if (view == 5) shown = gi.rgb * gi.a;
+    else if (view == 2 || view == 3 || view == 6 || view == 18 || view == 19) shown = texelFetch(uVoxels, px, 0).rgb;
+    else if (view == 10) {
+        vec3 n = texelFetch(uNormal, px, 0).xyz;
+        shown  = any(isnan(n)) ? vec3(1.0, 0.0, 1.0) : dot(n, n) < 1e-4 ? vec3(1.0, 0.0, 0.0) : normalize(n) * 0.5 + 0.5;
+    } else if (view == 13 || view == 14) {
+        ivec2 probe = nearestProbe(px);
+        vec3  n     = texelFetch(uNormal, px, 0).xyz;
+        if (probe.x >= 0 && dot(n, n) > 1e-4 && !any(isnan(n))) shown = gathered(probe, normalize(n), view == 14);
+    } else if (view == 15) {
+        shown = texelFetch(uNow, px, 0).rgb;
+    } else if (view == 16) {
+        ivec2 probe = nearestProbe(px);
+        float top = 0.0, sum = 0.0;
+        for (int j = 0; j < 64 && probe.x >= 0; ++j) {
+            float l = spLum(texelFetch(uTraced, probe * 8 + ivec2(j & 7, j >> 3), 0).rgb);
+            top = max(top, l), sum += l;
+        }
+        alpha   = sum > 0.0 ? top * 64.0 / sum : 1.0;
+        float h = clamp(log2(alpha) / 2.0, 0.0, 3.0);  // 1, 4, 16, 64 at 0, 1, 2, 3
+        shown   = h < 1.0 ? vec3(0.0, 0.0, h) : h < 2.0 ? vec3(0.0, h - 1.0, 2.0 - h) : vec3(h - 2.0, 3.0 - h, 0.0);
+    } else if (view == 7) {
+        ivec2 probe = clamp(px / uTile, ivec2(0), uProbes - 1);
+        vec4  from  = vec4(0.0);
+        for (int j = 0; j < 8; ++j)
+            for (int i = 0; i < 8; ++i) {
+                int s = int(texelFetch(uSource, probe * 8 + ivec2(i, j), 0).r * 4.0 + 0.5);
+                if (s > 0) from[s - 1] += 1.0;
+            }
+        shown = vec3(from.x, from.y + from.z, from.w) / max(from.x + from.y + from.z + from.w, 1.0);
+    } else if (view == 11) {
+        // What was uncovered in the last 32 frames, against the same surface round it that was not: the
+        // rest is plain grey, so that only a trail has a colour.
+        float ahead = aheadAt(px), sum = 0.0, w = 0.0;
+        vec3  mine  = normalize(texelFetch(uNormal, px, 0).xyz);
+        shown = vec3(0.10 + 0.10 * abs(mine.y) + 0.05 * abs(mine.x));
+        if (texelFetch(uAge, px, 0).g < 32.0) {
+            for (int r = 0; r < 6; ++r)
+                for (int k = 0; k < 16; ++k) {
+                    float a = 6.2831853 * (float(k) + 0.5 * float(r & 1)) / 16.0, reach = 6.0 * float(1 << r);
+                    ivec2 q = px + ivec2(reach * vec2(cos(a), sin(a)));
+                    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uScreen)) || texelFetch(uAge, q, 0).g < 32.0) continue;
+                    if (dot(texelFetch(uNormal, q, 0).xyz, mine) < 0.95 || abs(aheadAt(q) - ahead) > 0.002 * reach * ahead) continue;
+                    sum += spLum(texelFetch(uGi, q, 0).rgb) / (reach * reach), w += 1.0 / (reach * reach);
+                }
+            float off = w > 0.0 ? clamp((spLum(gi.rgb) * w / max(sum, 1e-6) - 1.0) / 0.2, -1.0, 1.0) : 0.0;
+            shown += off > 0.0 ? vec3(off, 0.0, 0.0) : vec3(0.0, -0.4 * off, -off);
+        }
+    } else if (view == 12) {
+        float by = length(texelFetch(uMoved, px, 0).xyz);
+        shown = d.a > 0.9 ? vec3(1.0, 0.0, 0.0) : d.a > 0.5 ? vec3(1.0, 0.35, 0.0) : vec3(0.9, 0.7, 0.0) * (1.0 - clamp(d.g, 0.0, 1.0));
+        shown += vec3(0.0, 0.0, clamp(sqrt(by * 50.0), 0.0, 1.0));
+    } else if (view == 8) {
+        float h = clamp(d.r * 5.0, 0.0, 1.0);
+        shown = vec3(min(h * 2.0, 1.0), max(h * 2.0 - 1.0, 0.0), 0.0);
+    } else shown = d.a > 0.5 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, d.g, d.b);
+    imageStore(uOut, to, vec4(shown, alpha));
+}

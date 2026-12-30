@@ -1,0 +1,27 @@
+// 4. A probe's 64 texels as third-order spherical harmonics of the light coming in, each at its
+// texel's centre (each stands for 4 pi / 64 of the sphere).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uSH;
+uniform sampler2D uRaysIn, uProbePos, uMovingIn;
+shared vec3 sPart[64][9];
+shared float sMove[64];
+void main() {
+    ivec2 probe = ivec2(gl_WorkGroupID.xy), t = ivec2(gl_LocalInvocationID.xy);
+    uint  index = gl_LocalInvocationIndex;
+    vec3  l     = texelFetch(uRaysIn, probe * 8 + t, 0).rgb;
+    float y[9];
+    shBasis(octDir((vec2(t) + 0.5) / 8.0), y);
+    for (int i = 0; i < 9; ++i) sPart[index][i] = l * y[i];
+    sMove[index] = texelFetch(uMovingIn, probe * 8 + t, 0).r;
+    barrier();
+    if (index < 9u) {
+        vec3 c = vec3(0.0);
+        for (int j = 0; j < 64; ++j) c += sPart[j][index];
+        bool none = texelFetch(uProbePos, probe, 0).w <= 0.0;
+        // (alpha: the share of the probe's rays whose light is changing, Lumen's ScreenProbeMoving;
+        // the second texel's: the share whose light is from a lamp switched on or off)
+        float mv = 0.0, sw = 0.0;
+        for (int j = 0; j < 64; ++j) mv += sMove[j] > 0.25 ? 1.0 : 0.0, sw += sMove[j] > 0.75 ? 1.0 : 0.0;
+        imageStore(uSH, probe * 3 + ivec2(int(index) % 3, int(index) / 3), vec4(none ? vec3(0.0) : c * (4.0 * kPi / 64.0), none ? 0.0 : (index == 1u ? sw : mv) / 64.0));
+    }
+}

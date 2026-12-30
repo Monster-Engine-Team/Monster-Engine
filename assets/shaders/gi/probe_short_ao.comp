@@ -1,0 +1,66 @@
+// 6. What each pixel had: seen where it was last frame, from the four pixels there whose surface
+// faces within 45 degrees and lies within 1 % of the depth expected.
+// 5b. Each pixel's short range AO (Lumen's ScreenSpaceShortRangeAOCS with its horizon search, the
+// ground-truth AO of Jimenez et al. 2016): in two slices of the view round the pixel, each at a random
+// turn, the highest horizon on either side among three samples out to two probe tiles (nearer at the
+// start, by the square of the step); a sample nearer the eye or further than ShortAoReject of the
+// depth counts toward the lowest horizon by how far; the cosine-weighted share of the slice above the
+// horizons.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(r16f, binding = 0) uniform writeonly image2D uOut;
+uniform sampler2D uDepth, uNormal;
+uniform mat4  uView, uInvProj;
+uniform ivec2 uScreen;
+uniform float uReach, uReject;
+uniform int   uOn;
+vec3 viewAt(vec2 uv) {
+    vec4 v = uInvProj * vec4(uv * 2.0 - 1.0, textureLod(uDepth, uv, 0.0).r * 2.0 - 1.0, 1.0);
+    return v.xyz / v.w;
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uScreen))) return;
+    vec2  uv    = (vec2(px) + 0.5) / vec2(uScreen);
+    float depth = textureLod(uDepth, uv, 0.0).r;
+    vec3  wn    = textureLod(uNormal, uv, 0.0).xyz;
+    if (uOn == 0 || depth >= 0.99999 || dot(wn, wn) < 1e-4 || any(isnan(wn))) { imageStore(uOut, px, vec4(1.0)); return; }
+    vec3  P     = viewAt(uv);
+    float ahead = -P.z;
+    vec3  V     = -normalize(P);
+    vec3  N     = normalize(mat3(uView) * normalize(wn));
+    float invFg = 1.0 / (ahead * uReject);
+    float ign   = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))));
+    vec2  rnd   = fract(vec2(ign) + float(uFrame % 64u) * vec2(0.618034, 0.754878) + vec2(0.0, 0.5));
+    float vis   = 0.0;
+    const float kSlices = 2.0, kSteps = 3.0;
+    for (float s = 0.0; s < kSlices; s += 1.0) {
+        float phi   = (s + rnd.x) / kSlices * kPi;
+        vec3  dir   = vec3(cos(phi), sin(phi), 0.0);
+        vec3  ortho = dir - dot(dir, V) * V;
+        vec3  axis  = normalize(cross(ortho, V));
+        vec3  pn    = N - axis * dot(N, axis);
+        float pl    = length(pn);
+        float cosN  = clamp(dot(pn, V) / max(pl, 1e-6), 0.0, 1.0);
+        float na    = sign(dot(ortho, pn)) * acos(cosN);
+        float low0 = cos(na + 0.5 * kPi), low1 = cos(na - 0.5 * kPi);
+        float h0 = low0, h1 = low1;
+        for (float k = 0.0; k < kSteps; k += 1.0) {
+            float f   = (k + fract(rnd.y + (s + k * kSteps) * 0.618034)) / kSteps;
+            vec2  off = (f * f * uReach + 1.0) * dir.xy;
+            for (int side = 0; side < 2; ++side) {
+                vec2 q = (vec2(px) + 0.5 + (side == 0 ? off : -off)) / vec2(uScreen);
+                if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) continue;
+                vec3  delta = viewAt(q) - P;
+                float c     = dot(delta / max(length(delta), 1e-6), V);
+                float low   = side == 0 ? low0 : low1;
+                c = mix(c, low, clamp(abs(delta.z) * invFg, 0.0, 1.0));
+                if (side == 0) h0 = max(h0, c); else h1 = max(h1, c);
+            }
+        }
+        float a0 = -acos(clamp(h1, -1.0, 1.0)), a1 = acos(clamp(h0, -1.0, 1.0));
+        float arc0 = (cosN + 2.0 * a0 * sin(na) - cos(2.0 * a0 - na)) / 4.0;
+        float arc1 = (cosN + 2.0 * a1 * sin(na) - cos(2.0 * a1 - na)) / 4.0;
+        vis += pl * (arc0 + arc1);
+    }
+    imageStore(uOut, px, vec4(clamp(vis / kSlices, 0.03, 1.0)));
+}

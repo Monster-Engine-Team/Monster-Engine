@@ -1,0 +1,40 @@
+// Each pixel's light from the probes round it: what falls on it, and what a rough surface mirrors of it. Alpha -1: no
+// probe knows it.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
+layout(rgba16f, binding = 1) uniform writeonly image2D uOutSpec;
+uniform sampler2D uDepth, uNormal, uNear;
+uniform mat4  uInvViewProj;
+uniform vec3  uEye;
+uniform ivec2 uScreen;
+uniform int   uNearWide;
+uniform vec2  uProj;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uScreen))) return;
+    float depth = texelFetch(uDepth, px, 0).r;
+    vec3  n     = texelFetch(uNormal, px, 0).xyz;
+    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) { imageStore(uOut, px, vec4(0.0)); imageStore(uOutSpec, px, vec4(0.0)); return; }
+    n = normalize(n);
+    vec4 w = uInvViewProj * vec4((vec2(px) + 0.5) / vec2(uScreen) * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0), light, along;
+    vec3 p = w.xyz / w.w;
+    worldLights(p, n, normalize(reflect(normalize(p - uEye), n)), light, along);
+    if (uNearWide == -2) light = worldLight(p, n, uWorldSecond), light.a = 1.0;
+    if (uNearWide == -3) light = vec4(worldLight(p, n, 0).a, worldLight(p, n, 1).a, worldLight(p, n, 2).a, 1.0);
+    if (uNearWide >= 0) {  // (with what the pixels of the same surface beside it were told)
+        float ahead = uProj.y / (depth * 2.0 - 1.0 + uProj.x), size = worldSize(int(worldLevel(p)));
+        vec4  sum = vec4(0.0);
+        for (int y = -uNearWide; y <= uNearWide; ++y)
+            for (int x = -uNearWide; x <= uNearWide; ++x) {
+                ivec2 q = px + ivec2(x, y);
+                if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, uScreen))) continue;
+                vec4 had = texelFetch(uNear, q, 0);
+                if (had.w <= 0.0) continue;
+                vec4 o = uInvViewProj * vec4((vec2(q) + 0.5) / vec2(uScreen) * 2.0 - 1.0, texelFetch(uDepth, q, 0).r * 2.0 - 1.0, 1.0);
+                float off = abs(dot(o.xyz / o.w - p, n)) / (0.1 * size), turn = max(dot(normalize(texelFetch(uNormal, q, 0).xyz), n), 0.0);
+                sum += vec4(had.rgb, 1.0) * had.w * exp(-off * off - float(x * x + y * y) / float(max(uNearWide * uNearWide, 1))) * pow(turn, 8.0);
+            }
+        if (sum.w > 0.0) light.rgb *= max(1.0 + sum.rgb / sum.w, 0.0);
+    }
+    imageStore(uOut, px, vec4(light.rgb, light.a > 0.0 ? 0.0 : -1.0)), imageStore(uOutSpec, px, vec4(along.a > 0.0 ? along.rgb : light.rgb, 0.0));
+}

@@ -1,0 +1,15 @@
+// 2c. The share of each probe's rays whose light is changing (Lumen's ScreenProbeCalculateMovingCS).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(r16f, binding = 0) uniform writeonly image2D uOut;
+uniform sampler2D uMovingIn;
+shared float sMove[64];
+void main() {
+    ivec2 probe = ivec2(gl_WorkGroupID.xy);
+    sMove[gl_LocalInvocationIndex] = texelFetch(uMovingIn, probe * 8 + ivec2(gl_LocalInvocationID.xy), 0).r;
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) {
+        float mv = 0.0;
+        for (int j = 0; j < 64; ++j) mv += sMove[j] > 0.25 ? 1.0 : 0.0;
+        imageStore(uOut, probe, vec4(mv / 64.0));
+    }
+}

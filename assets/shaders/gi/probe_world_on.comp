@@ -1,0 +1,41 @@
+// The second set: from where those landed, through the voxels alone.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba32f, binding = 0) uniform readonly image2D uFrom;
+layout(rgba16f, binding = 1) uniform readonly image2D uFacing;
+layout(rgba16f, binding = 2) uniform writeonly image2D uFoundOut;
+layout(rg32ui, binding = 4) uniform readonly uimage2D uWay;
+layout(rgba32f, binding = 6) uniform writeonly image2D uLandedOut;
+layout(rgba16f, binding = 7) uniform writeonly image2D uLandedFacingOut;
+layout(rgba16f, binding = 8) uniform writeonly image2D uThenOut;
+uniform samplerCube uSky;
+uniform int   uHasSky;
+uniform float uSkyLod, uSkyScale, uMaxDistance;
+void main() {
+    ivec2 ray = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(ray, imageSize(uFrom)))) return;
+    vec4  p = imageLoad(uFrom, ray), found = vec4(0.0), landed = vec4(0.0), facing = vec4(0.0), was = vec4(0.0);
+    voxAlone = uWorldThenOn == 1;
+    vec4 way = worldAimed(imageLoad(uWay, ray).xy);
+    if (p.w > 0.0 && way.w > 0.0) {
+        vec3  n = imageLoad(uFacing, ray).xyz, d = way.xyz, back = wayBack(p.w), o = p.xyz + n * 0.01, light;
+        int   k = voxLevelAt(o);
+        if (k >= 0 && sidesAt(k, o) > 1) o += back * 0.1;
+        float dist;
+        int   lv;
+        ivec3 cell;
+        voxStart = vec4(p.xyz + n * 0.001, 1.0);
+        int src = voxelsTell(o, d, 0.0, uMaxDistance, back, 0.1, worldSize(int(worldLevel(p.xyz)) + uWorldSecond), light, dist, lv, cell);
+        if (src == 0)
+            light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0), dist = kWorldSky;
+        if (voxAlone && src != 3) moversTell(voxStart.xyz, d, src, light, dist, lv, was);
+        found = vec4(light, max(dist, 1e-3));
+        int side = sideOf(lv, cell, d);
+        // (One that met a surface from behind came from inside a wall, as where the roof stands on it: it tells nothing.)
+        if (src == 3) found.w = 0.0, side = -1;
+        if (uHitExact == 8 && src != 3) found = vec4(was.w > 0.0 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), 0.5), was = vec4(found.rgb, was.w > 0.0 ? 0.5 : 0.0);
+        if (uHitExact == 5) found = vec4(src == 3 ? 1.0 : 0.0, 0.0, src == 3 ? 0.0 : 1.0, 0.5);
+        if ((side >= 0 || (src == 2 && onto(lv))) && voxGives >= uGives) landed = vec4(voxAt, cameBy(d)), facing = vec4(voxFaced, 0.0);
+    }
+    imageStore(uFoundOut, ray, worldHalf(found)), imageStore(uLandedOut, ray, landed), imageStore(uLandedFacingOut, ray, facing);
+    if (uWorldThenOn == 1) imageStore(uThenOut, ray, worldHalf(was));
+}

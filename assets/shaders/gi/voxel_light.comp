@@ -1,0 +1,174 @@
+// Each side of each voxel of a level: the sun and the lamps on it (as point_lights.glsl falls
+// them off), each seen or not by a ray through the voxels from a voxel out along its normal, sent
+// back by a matt surface (colour / pi), and the light that comes from all round (voxel_bounce_trace.comp), plus
+// the voxel's glow.
+layout(local_size_x = 64) in;
+layout(r32ui, binding = 0) uniform uimage3D uDirect;  // what the sun and the lamps light of each side, kept (at the exposure uKept has it)
+layout(rgba8, binding = 1) uniform readonly image3D uAlbedo;
+layout(rgba8, binding = 2) uniform readonly image3D uNormal;
+layout(r32ui, binding = 3) uniform readonly uimage3D uGlow;
+layout(r32ui, binding = 4) uniform writeonly uimage3D uOut;
+struct Lamp { vec4 posRange; vec4 color; vec4 dirCone; vec4 extra; };
+layout(std430, binding = 6) readonly buffer VoxL { Lamp lamps[]; };
+uniform int   uLevel, uLampCount, uStanding, uAtSurface;  // (from uStanding on, lamps on the move: not in uDirect)
+uniform vec3  uSunDir, uSunLight;
+uniform float uPre, uKept;
+// The sides to light, a thread each (voxel_light_select.comp): with a block a group, most threads had no surface and
+// the group waited for the voxel with the most sides.
+layout(std430, binding = 5) readonly buffer VoxJ { uint groups[4]; uint jobs[]; };
+// The sun through glass (sun_shadow.glsl SunThroughGlass, the same maps).
+uniform int            uSunGlassOn;
+uniform sampler2DArray uSunGlassColour, uSunGlassDepth;
+uniform mat4           uSunGlassMatrix[4];
+
+vec3 sunGlass(vec3 p) {
+    if (uSunGlassOn != 1) return vec3(1.0);
+    vec2 size = vec2(textureSize(uSunGlassColour, 0).xy);
+    for (int k = 0; k < 4; ++k) {
+        vec4 clip = uSunGlassMatrix[k] * vec4(p, 1.0);
+        vec3 uvz  = clip.xyz / clip.w * 0.5 + 0.5;
+        if (uvz.z <= 0.0 || uvz.z >= 1.0 || any(lessThan(uvz.xy, 1.0 / size)) || any(greaterThan(uvz.xy, vec2(1.0) - 1.0 / size))) continue;
+        vec4 d = textureGather(uSunGlassDepth, vec3(uvz.xy, float(k)), 0);
+        if (uvz.z <= min(min(d.x, d.y), min(d.z, d.w))) return vec3(1.0);
+        return textureLod(uSunGlassColour, vec3(uvz.xy, float(k)), 0.0).rgb;
+    }
+    return vec3(1.0);
+}
+
+// A lamp's light profile, as light_profile.glsl draws it (SceneRenderer::SetLightProfile).
+layout(binding = 40) uniform sampler2DArray uLightProfiles;
+float lightProfile(float layer, vec3 axis, vec3 fromLight) {
+    float c    = clamp(dot(axis, fromLight), -1.0, 1.0);
+    vec3  side = cross(vec3(0.0, 1.0, 0.0), axis);
+    side       = dot(side, side) > 1e-6 ? normalize(side) : vec3(1.0, 0.0, 0.0);
+    vec3  up   = cross(axis, side);
+    float x = dot(fromLight, side), y = dot(fromLight, up);
+    float turn = abs(x) + abs(y) > 1e-7 ? atan(y, x) : 0.0;
+    return textureLod(uLightProfiles, vec3(acos(c) / 3.14159265, turn / 6.2831853 + 0.5, layer), 0.0).r;
+}
+
+float cone(int i, vec3 fromLight) {
+    float w = lamps[i].dirCone.w;
+    if (w < 0.5) return 1.0;
+    float c        = dot(lamps[i].dirCone.xyz, fromLight);
+    float cosOuter = w - 2.0;
+    if (lamps[i].extra.z > 3.5) return c >= cosOuter ? lightProfile(lamps[i].extra.z - 4.0, lamps[i].dirCone.xyz, fromLight) : 0.0;  // (as spotCone)
+    float cosInner = mix(cosOuter, 1.0, 0.45);
+    float t        = clamp((c - cosOuter) / max(cosInner - cosOuter, 1e-4), 0.0, 1.0);
+    float s        = t * t * (3.0 - 2.0 * t);
+    float kind     = lamps[i].extra.z;
+    if (kind > 1.5) {
+        float cosCore = lamps[i].extra.w - 2.0;
+        float cosHot  = mix(cosCore, 1.0, 0.45);
+        float u       = clamp((c - cosCore) / max(cosHot - cosCore, 1e-4), 0.0, 1.0);
+        s             = mix(s * (kind - 2.0), 1.0, u * u * (3.0 - 2.0 * u));
+    }
+    return s;
+}
+// How much of a voxel's side the sun reaches: four places on its surface, each by a ray that only the
+// surfaces themselves stop. By one ray from the voxel's middle that any filled voxel stopped, the sun
+// through a hole of 2.5 m fell on a patch a voxel narrower each way, and what the room had from it in
+// bounces was a third short. A place behind another of the voxel's surfaces (the floor under a wall)
+// does not count.
+uniform int uSunWhole;
+vec3 arriving(ivec3 c, vec3 centre, vec3 surf, vec3 n, int side) {
+#ifdef SE_ARRIVING
+    if (uBounceOn == 0) return vec3(0.0);
+    vec4  told = voxArriving(surf, n);
+    float sure = smoothstep(0.0, 0.5, told.a);
+    if (sure >= 1.0) return told.rgb * uArrivingScale;
+    return mix(voxBounce(uLevel, c, centre, side), told.rgb * uArrivingScale, sure);
+#else
+    return voxBounce(uLevel, c, centre, side);
+#endif
+}
+float sunOpen(vec3 surf, vec3 n, int side, float s) {
+    vec3 u = vec3(0.0), v = vec3(0.0);
+    u[(side / 2 + 1) % 3] = 1.0, v[(side / 2 + 2) % 3] = 1.0;
+    u = normalize(u - n * dot(u, n)), v = normalize(v - n * dot(v, n));
+    float seen = 0.0, all1 = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        if (i == 2 && all1 > 1.5 && (seen < 0.5 || seen > 1.5)) break;  // (two across from each other agree: all four do)
+        vec3  o = surf + (u * ((i & 1) == 1 ? 0.25 : -0.25) + v * (i == 1 || i == 2 ? 0.25 : -0.25) + n * 0.03) * s;
+        int   lv;
+        ivec3 hc;
+        float th;
+        voxBack = false;
+        bool stopped = voxMarchNear(o, uSunDir, 1.0e6, 0.0, 1.0e4, lv, hc, th);
+        if (voxBack) continue;
+        all1 += 1.0;
+        if (!stopped) seen += 1.0;
+    }
+    return seen / max(all1, 1.0);
+}
+// The light of the lamps from first on, short of past, each with its shadow.
+vec3 lampsLight(int first, int past, vec3 from, vec3 surf, vec3 n, float s) {
+    vec3  e = vec3(0.0);
+    int   lv;
+    ivec3 hc;
+    float th;
+    for (int i = first; i < past; ++i) {
+        vec3  toL = lamps[i].posRange.xyz - surf;
+        float d2  = dot(toL, toL), r = lamps[i].posRange.w;
+        if (d2 >= r * r || abs(lamps[i].extra.z - 1.0) < 0.5) continue;  // out of reach, or a bounce's own light
+        vec3  l  = toL * inversesqrt(max(d2, 1e-6));
+        float ln = dot(n, l);
+        if (ln <= 0.0) continue;
+        float f   = d2 / (r * r);
+        float win = clamp(1.0 - f * f, 0.0, 1.0);
+        vec3  add = lamps[i].color.rgb * (lamps[i].color.w * cone(i, -l) * win * win / max(d2, 0.04) * ln);
+        if (max(max(add.r, add.g), add.b) < 1e-5) continue;
+        vec3  ray  = lamps[i].posRange.xyz - from;
+        float dist = length(ray);
+        // (The march stops short of the lamp, by its fitting and the voxels that fitting lies
+        // in, as far as a voxel's corner: what holds the bulb is not its shadow.)
+        if (dist > 1e-3 && voxMarch(from, ray / dist, 0.0, dist - (0.3 + 1.75 * s), lv, hc, th)) continue;
+        e += add;
+    }
+    return e;
+}
+// The sun's and the lamps' light on a place of a voxel's side, each with its shadow.
+vec3 directLight(vec3 centre, vec3 surf, vec3 n, int side, float s) {
+    vec3  from = centre + n * s;  // out of its own voxel (the shadows' rays: the voxels are cubes)
+    vec3  e    = vec3(0.0);
+    int   lv;
+    ivec3 hc;
+    float th;
+    float nl = dot(n, uSunDir);
+    if (dot(uSunLight, uSunLight) > 0.0 && nl > 0.0) {
+        float open = uSunWhole == 1 ? (voxMarch(from, uSunDir, 0.0, 1.0e4, lv, hc, th) ? 0.0 : 1.0) : sunOpen(surf, n, side, s);
+        if (open > 0.0) e += uSunLight * nl * open * sunGlass(surf + n * 0.05);
+    }
+    return e + lampsLight(0, uStanding, from, surf, n, s);
+}
+void main() {
+    if (gl_GlobalInvocationID.x >= min(groups[3], uint(jobs.length()))) return;
+    uint  job   = jobs[gl_GlobalInvocationID.x];
+    bool  again = (job >> 27u & 1u) != 0u;
+    int   side  = int(job >> 24u & 7u);
+    ivec3 c     = ivec3(job & 255u, job >> 8u & 255u, job >> 16u & 255u);
+    uint  m     = texelFetch(uVoxMask, voxTexel(uLevel, c), 0).r;
+    float s      = uVoxLevel[uLevel].w;
+    vec3  centre = uVoxLevel[uLevel].xyz + (vec3(c) + 0.5) * s;
+    vec3  glow   = voxUnpack(imageLoad(uGlow, voxTexel(uLevel, c)).r) * uPre;
+    ivec3 at     = voxSideTexel(uLevel, c, side);
+    vec3  albedo = imageLoad(uAlbedo, at).rgb;
+    vec4  nd     = imageLoad(uNormal, at);
+    vec3  n      = normalize(nd.xyz * 2.0 - 1.0);
+    // Where the surface is in the voxel: the light is worked out there, as Lumen lights each
+    // texel of its surface cache at the texel's own place (with a voxel 2 m wide its centre is
+    // up to 1.7 m from the surface, and a lamp 3 m off lit it as if at half or twice the distance).
+    vec3  surf   = uAtSurface == 1 ? centre + n * ((nd.a * 2.0 - 1.0) * s) : centre;
+    vec3  direct;
+    if (again) {
+        direct = albedo * (1.0 / 3.14159265) * directLight(centre, surf, n, side, s);
+        imageStore(uDirect, at, uvec4(voxPack(direct * uKept)));
+    } else {
+        direct = voxUnpack(imageLoad(uDirect, at).r) / uKept;
+    }
+    if (uStanding < uLampCount) direct += albedo * (1.0 / 3.14159265) * lampsLight(uStanding, uLampCount, centre + n * s, surf, n, s);
+    // (No surface sends back more than 0.95 of what comes round again: in a closed white room the
+    // light would grow without end.)
+    imageStore(uOut, at, uvec4(voxPack(direct + min(albedo, vec3(0.95)) * arriving(c, centre, surf, n, side) +
+                                     ((m & (64u << uint(side))) != 0u ? glow : vec3(0.0)))));
+}

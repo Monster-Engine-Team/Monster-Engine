@@ -1,0 +1,53 @@
+// Which voxels, and blocks of two voxels a side, hold more than one surface on a side (bits 12..17 and
+// 18..23 of the mask): another surface across it in there (a wall on a floor: what is past it may be
+// outside), or the same way at another depth (a ceiling and the lid above the roof). The finer level's
+// blocks are this level's voxels where the two overlap. After each fill, the finest level first.
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(r32ui, binding = 0) uniform uimage3D uMask;
+uniform sampler3D uVoxNormal;
+uniform int uLevel;
+uniform ivec3 uFirstBlock, uPastBlock;
+uint maskAt(int k, ivec3 c) { return imageLoad(uMask, voxTexel(k, c)).r; }
+void main() {
+    ivec3 b = (uFirstBlock + ivec3(gl_GlobalInvocationID)) * 2;
+    if (any(greaterThanEqual(b, uPastBlock * 2))) return;
+    uint m[8], other[8], any8 = 0u;
+    for (int i = 0; i < 8; ++i) m[i] = maskAt(uLevel, b + ivec3(i & 1, (i >> 1) & 1, i >> 2)), other[i] = m[i] & (1u << 30u), m[i] &= 4095u, any8 |= m[i];
+    if (any8 == 0u) return;
+    uint  own[8];
+    uint  block = 0u, seen = 0u;
+    vec3  n0[6], p0[6];  // each side's first surface in the block
+    for (int i = 0; i < 8; ++i) {
+        own[i] = 0u;
+        if (m[i] == 0u) continue;
+        ivec3 c = b + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        if (uLevel > 0) {
+            vec3  lo = uVoxLevel[uLevel].xyz + vec3(c) * uVoxLevel[uLevel].w;
+            ivec3 g  = ivec3(floor((lo - uVoxLevel[uLevel - 1].xyz) / uVoxLevel[uLevel - 1].w + 0.5));
+            if (all(greaterThanEqual(g, ivec3(0))) && all(lessThanEqual(g, ivec3(uVoxRes - 2))))
+                for (int j = 0; j < 8; ++j) own[i] |= (maskAt(uLevel - 1, g + ivec3(j & 1, (j >> 1) & 1, j >> 2)) >> 18u) & 63u;
+        }
+        vec3 here[6];
+        for (int side = 0; side < 6; ++side) {
+            if ((m[i] & (1u << uint(side))) == 0u) continue;
+            vec4 nd    = texelFetch(uVoxNormal, voxSideTexel(uLevel, c, side), 0);
+            here[side] = normalize(nd.xyz * 2.0 - 1.0);
+            vec3 p     = vec3(c - b) + 0.5 + here[side] * (nd.a * 2.0 - 1.0);
+            if ((seen & (1u << uint(side))) == 0u) seen |= 1u << uint(side), n0[side] = here[side], p0[side] = p;
+            else if (dot(here[side], n0[side]) < 0.8 || abs(dot(p - p0[side], n0[side])) > 0.4) block |= 1u << uint(side);
+        }
+        for (int side = 0; side < 6; ++side)
+            for (int other = 0; other < 6; ++other)
+                if ((m[i] & (1u << uint(side))) != 0u && (m[i] & (1u << uint(other))) != 0u && other / 2 != side / 2 && dot(here[side], here[other]) < 0.8)
+                    own[i] |= 1u << uint(side);
+        block |= own[i];
+    }
+    for (int side = 0; side < 6; ++side)
+        for (int other = 0; other < 6; ++other)
+            if ((seen & (1u << uint(side))) != 0u && (seen & (1u << uint(other))) != 0u && other / 2 != side / 2 && dot(n0[side], n0[other]) < 0.8) block |= 1u << uint(side);
+    for (int i = 0; i < 8; ++i) {
+        if (m[i] == 0u) continue;
+        ivec3 c = b + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        imageStore(uMask, voxTexel(uLevel, c), uvec4(m[i] | (own[i] << 12u) | (block << 18u) | other[i]));
+    }
+}
