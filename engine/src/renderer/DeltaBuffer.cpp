@@ -13,7 +13,7 @@ DeltaBuffer::~DeltaBuffer() {
     if (id_) glDeleteBuffers(1, &id_);
 }
 
-bool DeltaBuffer::Send(const void* data, size_t bytes) {
+bool DeltaBuffer::Send(const void* data, size_t bytes, Same same) {
     const auto* from = static_cast<const uint8_t*>(data);
     const bool  made = !id_ || bytes > room_;
     if (!id_) glGenBuffers(1, &id_);
@@ -30,6 +30,7 @@ bool DeltaBuffer::Send(const void* data, size_t bytes) {
     ForRuns(pieces, kPiecesARun, [&](size_t first, size_t last) {
         for (size_t p = first; p < last; ++p) {
             const size_t at = p * kPiece, size = std::min(kPiece, bytes - at);
+            if (at + size <= had && (same.row ? at % same.row : at) + size <= same.first) continue;
             if (at + size <= had && std::memcmp(&held_[at], from + at, size) == 0) continue;
             std::memcpy(&held_[at], from + at, size);
             differs_[p] = 1;

@@ -316,8 +316,11 @@ void RenderSystem::SubmitModels(Scene& scene, SceneRenderer& renderer) {
     });
     // Blocks by place in the storage: what is added comes last, and changes only the last.
     std::vector<std::shared_ptr<Model>> owners;
-    for (size_t b = blocks; b-- > 0;) {
-        if (still_.Place(b, renderer, lastLook)) continue;
+    // (Those placed again first: a renderer keeps what the frame before began with, PlacedFront.h.)
+    std::vector<size_t> anew;
+    for (size_t b = blocks; b-- > 0;)
+        if (!still_.Place(b, renderer, lastLook)) anew.push_back(b);
+    for (const size_t b : anew) {
         still_.BeginSubmit(b, renderer);
         owners.clear();
         const auto& seen = still_.Models(b);

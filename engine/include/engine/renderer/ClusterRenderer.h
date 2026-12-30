@@ -43,6 +43,7 @@
 #include "engine/renderer/ClusterCutBound.h"
 #include "engine/renderer/ClusterMesh.h"
 #include "engine/renderer/DeltaBuffer.h"
+#include "engine/renderer/PlacedFront.h"
 
 namespace se {
 
@@ -129,7 +130,7 @@ class ClusterRenderer {
     // `bones` is PushSway's: the plant's pose in the wind, worked out on the GPU.
     uint32_t PushSway(const std::shared_ptr<PlantSway>& plant, const glm::mat4& world);
     void   PlaceSwaying(int mesh, const glm::mat4& world, uint32_t bones, float reach, bool castsShadows, const Look& look);
-    size_t Copies() const { return copies_.size(); }
+    size_t Copies() const { return front_.Open() ? front_.Last().copies : copies_.size(); }
     size_t Bones() const;  // the poses' matrices this frame (PushBones)
     size_t Meshes() const { return meshes_.size() - deadMeshes_; }  // added and not removed
     size_t Vertices() const { return vertices_.size(); }
@@ -241,10 +242,10 @@ class ClusterRenderer {
     // The copy placed last moves: LeafClustersIn leaves it out, till the next BeginScene.
     // What was placed between the two, as it is: PlaceAgain places it in another frame (StillParts.h). None of it skinned.
     struct Placed;
-    Placed BeginPlaced() const;
+    Placed BeginPlaced();
     void   EndPlaced(Placed& placed) const;
     void   PlaceAgain(const Placed& placed);
-    void LastMoves() { if (!copies_.empty()) moving_.push_back(static_cast<uint32_t>(copies_.size() - 1)); }
+    void LastMoves() { if (Copies() > 0) moving_.push_back(static_cast<uint32_t>(copies_.size() - 1)); }
     size_t BucketCount() const { return buckets_.size(); }
 
     Stats ReadStats();  // waits for the GPU: for tools and tests
@@ -301,7 +302,7 @@ class ClusterRenderer {
         std::shared_ptr<const SwayingPlants>    plants;
         std::vector<List>                       lists;
         size_t                                  firstCopy = 0, firstSwayed = 0, firstPlant = 0, firstBone = 0;
-        uint64_t                                tested = 0, triangles = 0, leaves = 0;
+        uint64_t                                tested = 0, triangles = 0, leaves = 0, serial = 0;  // (the last: another for each EndPlaced)
     };
 
    private:
@@ -329,7 +330,7 @@ class ClusterRenderer {
     struct Sent {
         size_t bytes = 0, room = 0;
     };
-    void CountStill(bool other);  // other: than the last frame's copies
+    void CountStill(bool other, size_t same);  // other: than the last frame's copies
     void Upload();
     void UploadEnd(uint32_t& buffer, Sent& sent, const void* data, size_t bytes);
     void Compact();  // the meshes gone taken out of the buffers and the lists
@@ -375,13 +376,23 @@ class ClusterRenderer {
     std::vector<uint32_t>  movedAt_;
     std::vector<GpuWas>    moved_;
     std::unique_ptr<SwayPass> sway_;
-    std::vector<uint32_t>     swaying_;  // copies whose bones are of sway_'s: after bones_ in the buffer
+    // The front (PlacedFront.h): the first blocks placed, that the lists hold as the last Select left them.
+    PlacedFront            front_;
+    size_t                 frontCopies_ = 0;  // its copies, as they were at the last Select
+    size_t                 frontPlants_ = 0;
+    bool                   selected_    = false;                // since BeginScene
+    size_t                 posesTold_ = 0, posesFrom_ = 0;      // of swayed_, those that know where sway_'s poses begin, and where
+    size_t                 movedHeld_ = 0;                      // of movedAt_ and moved_, the front that stays as it is
+    void                   CloseFront();  // before anything that is not of it
+    size_t                 KeepFront();   // at a Select: how many copies are as they were
+    void                   TellPoses();
     size_t                    boneRoom_ = 0, lastBoneRoom_ = 0;
     void SendBones();
     bool                   movedAny_ = false;  // moved_ holds some of this frame
     DeltaBuffer            movedAtBuf_, movedBuf_;
     uint32_t               lastBoneBuf_ = 0;
-    void                   FindMoved(bool other);
+    void                   FindMoved(bool other, size_t same);
+    size_t                 FillMoved(size_t from, size_t to);  // how many of these copies moved
     std::vector<uint8_t>    bucketUsed_;
     std::vector<glm::vec3>  bucketLo_, bucketHi_;  // this frame's copies' spheres, list by list
     std::vector<int>        drawnBuckets_;
@@ -427,6 +438,16 @@ class ClusterRenderer {
     std::array<uint32_t, kSunCascades> movingCasters_{}, swayingCasters_{};  // (the second: of the first, those that only sway)
     DeltaBuffer             stillBuf_;
     uint64_t                stillVersion_ = 0;
+    struct StillCasters {
+        std::array<uint32_t, kSunCascades> moving{}, swaying{};
+        void operator+=(const StillCasters& o) { for (int c = 0; c < kSunCascades; ++c) moving[c] += o.moving[c], swaying[c] += o.swaying[c]; }
+    };
+    StillCasters            CountStillIn(size_t from, size_t to);  // of these copies, their flags with it
+    // Of the front, the copies whose flags cannot change: what they came to, for these texels and this many copies a row.
+    SettledFront                    settled_{kStillFrames + 1};
+    size_t                          stillHeld_ = 0, stillRowWas_ = 0;
+    StillCasters                    stillCasters_;
+    std::array<float, kSunCascades> stillTexels_{};
     size_t                  StillRow() const { return (copies_.size() + 63) / 64 * 64; }  // (256 bytes: a buffer's part starts at a multiple of it)
     size_t                  stillRoom_ = 0;  // clusters RoomForStill asked for
     int                     sunCascade_ = -1;  // being drawn

@@ -27,7 +27,9 @@ Every cluster stores its error (how far it strays from the original, in mesh uni
 
 Models that stand still are not submitted again part by part: a block of 64 that did not change for 8 frames is kept as
 it was placed and placed again whole (`StillModels.h`, `StillParts.h`). A model that moves or changes undoes its own block
-alone, one that comes or goes the last one too; a change of the wind's speed undoes them all.
+alone, one that comes or goes the last one too; a change of the wind's speed undoes them all. The kept blocks
+are placed first; while they come in the order of the frame before, their part of the lists is not copied, compared or
+counted again (`PlacedFront.h`).
 
 Draw, every frame, one GPU thread per cluster:
 

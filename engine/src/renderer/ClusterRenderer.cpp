@@ -433,7 +433,10 @@ uint32_t ClusterRenderer::PushBones(const glm::mat4* bones, size_t boneCount) {
     return first + 1u;
 }
 
-uint32_t ClusterRenderer::PushSway(const std::shared_ptr<PlantSway>& plant, const glm::mat4& world) { return sway_->Add(plant, world) + 1u; }
+uint32_t ClusterRenderer::PushSway(const std::shared_ptr<PlantSway>& plant, const glm::mat4& world) {
+    CloseFront();
+    return sway_->Add(plant, world) + 1u;
+}
 
 size_t ClusterRenderer::Bones() const { return bones_.size() + sway_->Bones(); }
 
@@ -450,7 +453,7 @@ void ClusterRenderer::SendBones() {
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(bones_.size() * sizeof(glm::mat4)), bones_.data());
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
-    sway_->Run(boneBuf_, static_cast<uint32_t>(bones_.size()), WindTime());
+    sway_->Run(boneBuf_, static_cast<uint32_t>(bones_.size()), WindTime(), frontPlants_);
 }
 
 void ClusterRenderer::PlaceSkinned(int mesh, const glm::mat4& world, uint32_t bones, const glm::vec4& worldSphere, bool castsShadows, const Look& look) {
@@ -465,8 +468,7 @@ void ClusterRenderer::PlaceSwaying(int mesh, const glm::mat4& world, uint32_t bo
     const glm::vec4 around(glm::vec3(world * glm::vec4(glm::vec3(m.sphere), 1.0f)), m.sphere.w * MaxScale(world) + reach);
     PlaceAt(mesh, LookLists(mesh, look), world, castsShadows, bones, &around);
     if (reach <= kMostReach) copies_.back().mesh.z |= std::max(static_cast<uint32_t>(std::ceil(reach * 32.0f)), 1u) << kReachShift;
-    swaying_.push_back(static_cast<uint32_t>(copies_.size() - 1));
-    swayed_.emplace_back(swaying_.back(), reach);
+    swayed_.emplace_back(static_cast<uint32_t>(copies_.size() - 1), reach);
     ++skinnedCopies_;
 }
 
@@ -501,6 +503,7 @@ void ClusterRenderer::PlaceAt(int mesh, uint32_t firstBucket, const glm::mat4& w
     c.world  = world;
     c.mesh   = glm::uvec4(m.firstCluster, m.clusterCount, (castsShadows ? 1u : 0u) | (bones << 1), firstBucket);
     c.sphere = sphere ? *sphere : glm::vec4(glm::vec3(world * glm::vec4(glm::vec3(m.sphere), 1.0f)), m.sphere.w * MaxScale(world));
+    CloseFront();
     copies_.push_back(c);
     tested_ += m.clusterCount;
     fullTriangles_ += m.triangles;
@@ -508,7 +511,8 @@ void ClusterRenderer::PlaceAt(int mesh, uint32_t firstBucket, const glm::mat4& w
     UseLists(firstBucket, m.bucketCount, glm::vec3(c.sphere) - c.sphere.w, glm::vec3(c.sphere) + c.sphere.w);
 }
 
-ClusterRenderer::Placed ClusterRenderer::BeginPlaced() const {
+ClusterRenderer::Placed ClusterRenderer::BeginPlaced() {
+    CloseFront();
     Placed p;
     p.firstCopy = copies_.size(), p.firstSwayed = swayed_.size(), p.firstPlant = sway_->Plants(), p.firstBone = sway_->Bones();
     return p;
@@ -531,18 +535,27 @@ void ClusterRenderer::EndPlaced(Placed& p) const {
         if (it == p.lists.end()) p.lists.push_back({c.mesh.w, m.bucketCount, lo, hi});
         else it->lo = glm::min(it->lo, lo), it->hi = glm::max(it->hi, hi);
     }
+    static uint64_t serial = 0;
+    p.serial               = ++serial;
 }
 
 void ClusterRenderer::PlaceAgain(const Placed& p) {
-    const uint32_t first = static_cast<uint32_t>(copies_.size()), firstBone = static_cast<uint32_t>(sway_->Bones());
-    copies_.insert(copies_.end(), p.copies.begin(), p.copies.end());
-    for (const auto& [copy, reach] : p.swayed) {
-        copies_[first + copy].mesh.z += firstBone << 1;
-        swaying_.push_back(first + copy);
-        swayed_.emplace_back(first + copy, reach);
+    if (!front_.Next(p.serial)) {
+        CloseFront();
+        const uint32_t first = static_cast<uint32_t>(copies_.size()), firstBone = static_cast<uint32_t>(sway_->Bones());
+        copies_.insert(copies_.end(), p.copies.begin(), p.copies.end());
+        for (const auto& [copy, reach] : p.swayed) {
+            copies_[first + copy].mesh.z += firstBone << 1;
+            swayed_.emplace_back(first + copy, reach);
+        }
+        sway_->AddAgain(*p.plants);
+        static const bool on = [] {
+            const char* v = std::getenv("SE_STILL_FRONT");
+            return !v || v[0] != '0';
+        }();
+        if (on) front_.Add(first, {p.serial, copies_.size(), swayed_.size(), sway_->Plants(), sway_->Bones()});
     }
     skinnedCopies_ += static_cast<uint32_t>(p.swayed.size());
-    sway_->AddAgain(*p.plants);
     tested_ += p.tested, fullTriangles_ += p.triangles, leafTotal_ += p.leaves;
     for (const Placed::List& l : p.lists) UseLists(l.first, l.count, l.lo, l.hi);
 }
@@ -564,7 +577,7 @@ void ClusterRenderer::LeafClustersIn(const glm::vec3& lo, const glm::vec3& hi, s
     out.clear();
     auto apart = [&](const glm::vec3& c, float r) { return glm::any(glm::lessThan(c + r, lo)) || glm::any(glm::greaterThan(c - r, hi)); };
     size_t moves = 0;
-    for (size_t i = 0; i < copies_.size(); ++i) {
+    for (size_t i = 0; i < Copies(); ++i) {
         const GpuCopy& c = copies_[i];
         if (moves < moving_.size() && moving_[moves] == i) {
             ++moves;
@@ -586,12 +599,43 @@ glm::vec4 ClusterRenderer::ListSphere(int b) const {
     return glm::vec4(0.5f * (lo + hi), 0.5f * glm::length(hi - lo));
 }
 
+void ClusterRenderer::CloseFront() {
+    if (!front_.Open()) return;
+    front_.Close();
+    const PlacedFront::End end = front_.Last();
+    copies_.resize(end.copies), swayed_.resize(end.swayed);
+    sway_->Begin(end.plants, end.bones);
+    posesTold_ = std::min(posesTold_, end.swayed);
+    // (With frames that chose nothing between, the least of them: what is on the card is the last Select's.)
+    frontCopies_ = selected_ ? end.copies : std::min(frontCopies_, end.copies);
+    frontPlants_ = selected_ ? end.plants : std::min(frontPlants_, end.plants);
+    selected_    = false;
+}
+
+size_t ClusterRenderer::KeepFront() {
+    CloseFront();
+    const bool moved = posesFrom_ != bones_.size();
+    selected_        = true;
+    return moved ? 0 : frontCopies_;
+}
+
+// The poses of sway_ come after bones_ in the buffer.
+void ClusterRenderer::TellPoses() {
+    const uint32_t from = static_cast<uint32_t>(bones_.size()), by = from - static_cast<uint32_t>(posesFrom_);
+    for (size_t k = by == 0 ? posesTold_ : 0; k < swayed_.size(); ++k) copies_[swayed_[k].first].mesh.z += (k < posesTold_ ? by : from) << 1;
+    posesTold_ = swayed_.size(), posesFrom_ = from;
+}
+
 void ClusterRenderer::BeginScene() {
-    copies_.clear();
+    CloseFront();
+    front_.Begin();
+    if (!front_.Open()) {
+        copies_.clear(), swayed_.clear();
+        sway_->Begin();
+        posesTold_ = frontCopies_ = frontPlants_ = 0;
+    }
     moving_.clear();
     bones_.clear();
-    sway_->Begin();
-    swaying_.clear(), swayed_.clear();
     skinnedCopies_ = 0;
     for (int b : drawnBuckets_) bucketUsed_[static_cast<size_t>(b)] = 0;
     drawnBuckets_.clear();
@@ -730,76 +774,89 @@ ClusterRenderer::Room ClusterRenderer::RoomOf(size_t from, size_t to, const glm:
     return room;
 }
 
-void ClusterRenderer::CountStill(bool other) {
+ClusterRenderer::StillCasters ClusterRenderer::CountStillIn(size_t first, size_t last) {
     constexpr uint32_t kAll = (1u << kSunCascades) - 1u;
-    struct Moving {
-        std::array<uint32_t, kSunCascades> casters{};
-        void operator+=(const Moving& o) { for (int c = 0; c < kSunCascades; ++c) casters[c] += o.casters[c]; }
-    };
-    stillFlags_.resize(copies_.size());
-    ForRuns(copies_.size(), kCopiesARun, [&](size_t from, size_t to) {
-        for (size_t i = from; i < to; ++i) stillFlags_[i] = BonesOf(copies_[i].mesh.z) == 0 ? kAll : 0u;  // (else its limbs may move where it stands)
-    });
-    swayingCasters_ = SumRuns<Moving>(swayed_.size(), kCopiesARun, [&](size_t from, size_t to) {
-        Moving swaying;
-        for (size_t k = from; k < to; ++k) {
-            const auto& [i, reach] = swayed_[k];  // (each copy once)
-            for (int c = 0; c < kSunCascades; ++c) {
-                const bool still = reach <= 0.5f * sunTexels_[c];
-                stillFlags_[i] |= still ? 1u << c : 0u;
-                swaying.casters[c] += !still && (copies_[i].mesh.z & 1u) != 0;
-            }
-        }
-        return swaying;
-    }).casters;
-    stillSent_.resize(kSunCascades * StillRow());
-    movingCasters_ = SumRuns<Moving>(copies_.size(), kCopiesARun, [&](size_t from, size_t to) {
-        Moving moving;
+    const size_t       row  = StillRow();
+    return SumRuns<StillCasters>(last - first, kCopiesARun, [&](size_t from, size_t to) {
+        StillCasters sum;
+        from += first, to += first;
+        auto sways = std::ranges::lower_bound(swayed_, static_cast<uint32_t>(from), {}, &std::pair<uint32_t, float>::first);
         for (size_t i = from; i < to; ++i) {
-            if (motion_.StoodFor(i) < kStillFrames) stillFlags_[i] = 0u;
+            const bool casts = (copies_[i].mesh.z & 1u) != 0;
+            uint32_t   flags = BonesOf(copies_[i].mesh.z) == 0 ? kAll : 0u;  // (else its limbs may move where it stands)
+            if (sways != swayed_.end() && sways->first == i) {
+                for (int c = 0; c < kSunCascades; ++c) {
+                    const bool still = sways->second <= 0.5f * sunTexels_[c];
+                    flags |= still ? 1u << c : 0u;
+                    sum.swaying[c] += !still && casts;
+                }
+                ++sways;
+            }
+            if (motion_.StoodFor(i) < kStillFrames) flags = 0u;
+            stillFlags_[i] = flags;
             for (int c = 0; c < kSunCascades; ++c) {
-                const uint32_t still = stillFlags_[i] >> c & 1u;
-                stillSent_[c * StillRow() + i] = still;
-                moving.casters[c] += (copies_[i].mesh.z & 1u) != 0 && still == 0;
+                const uint32_t still = flags >> c & 1u;
+                stillSent_[c * row + i] = still;
+                sum.moving[c] += casts && still == 0;
             }
         }
-        return moving;
-    }).casters;
-    if (stillBuf_.Send(stillSent_.data(), stillSent_.size() * sizeof(uint32_t)) || other) ++stillVersion_;
+        return sum;
+    });
 }
 
-void ClusterRenderer::FindMoved(bool other) {
-    motion_.Begin(copies_.size());
-    ForRuns(copies_.size(), kCopiesARun, [&](size_t from, size_t to) {
-        for (size_t i = from; i < to; ++i) motion_.Set(i, static_cast<uint64_t>(copies_[i].mesh.x) << 32 | copies_[i].mesh.w, copies_[i].world, BonesOf(copies_[i].mesh.z));
+void ClusterRenderer::CountStill(bool other, size_t same) {
+    const size_t row = StillRow(), settled = settled_.Next(same);
+    const bool   held = settled == stillHeld_ && row == stillRowWas_ && sunTexels_ == stillTexels_;
+    stillFlags_.resize(copies_.size()), stillSent_.resize(kSunCascades * row);
+    if (!held) {
+        stillHeld_ = settled, stillRowWas_ = row, stillTexels_ = sunTexels_;
+        stillCasters_ = CountStillIn(0, settled);
+    }
+    StillCasters all = stillCasters_;
+    all += CountStillIn(settled, copies_.size());
+    movingCasters_ = all.moving, swayingCasters_ = all.swaying;
+    const DeltaBuffer::Same kept{.first = held ? settled * sizeof(uint32_t) : 0, .row = row * sizeof(uint32_t)};
+    if (stillBuf_.Send(stillSent_.data(), stillSent_.size() * sizeof(uint32_t), kept) || other) ++stillVersion_;
+}
+
+void ClusterRenderer::FindMoved(bool other, size_t same) {
+    motion_.Begin(copies_.size(), same);
+    ForRuns(copies_.size() - same, kCopiesARun, [&](size_t from, size_t to) {
+        for (size_t i = same + from; i < same + to; ++i) motion_.Set(i, static_cast<uint64_t>(copies_[i].mesh.x) << 32 | copies_[i].mesh.w, copies_[i].world, BonesOf(copies_[i].mesh.z));
     });
     motion_.Match();
-    CountStill(other);
-    movedAny_ = motion_.MovedCount() > 0 || skinnedCopies_ > 0;
-    if (!movedAny_) return;
+    CountStill(other, same);
     // (An entry a copy, those that did not move left as they were: every core fills its own, and what is sent stays in place.)
-    movedAt_.resize(copies_.size()), moved_.resize(copies_.size());
-    movedAny_ = SumRuns<size_t>(copies_.size(), kCopiesARun, [&](size_t from, size_t to) {
-        size_t moved = 0;
-        for (size_t i = from; i < to; ++i) {
-            movedAt_[i]   = 0u;
-            const int was = motion_.Was(i);
-            if (was < 0) continue;
-            // (A skinned copy that stands where it stood may have moved its limbs.)
-            const uint32_t bones = motion_.LastTag(was);
-            if ((BonesOf(copies_[i].mesh.z) != 0) != (bones != 0) || (!motion_.Moved(i) && bones == 0)) continue;
-            moved_[i]   = {motion_.LastWorld(was), glm::uvec4(bones, 0u, 0u, 0u)};
-            movedAt_[i] = static_cast<uint32_t>(i + 1);
-            ++moved;
-        }
-        return moved;
-    }) > 0;
+    const size_t held = std::min(std::exchange(movedHeld_, 0), same);
+    movedAny_         = motion_.MovedCount() > 0 || skinnedCopies_ > 0;
     if (!movedAny_) return;
-    movedAtBuf_.Send(movedAt_.data(), movedAt_.size() * sizeof(uint32_t));
-    movedBuf_.Send(moved_.data(), moved_.size() * sizeof(GpuWas));
+    movedAt_.resize(copies_.size()), moved_.resize(copies_.size());
+    const size_t moved = SumRuns<size_t>(copies_.size() - held, kCopiesARun, [&](size_t from, size_t to) { return FillMoved(held + from, held + to); });
+    movedAny_          = moved > 0 || (!swayed_.empty() && swayed_.front().first < held);
+    if (!movedAny_) return;
+    movedHeld_ = same;  // (these were where they are: what is said of them holds while they are of the front)
+    movedAtBuf_.Send(movedAt_.data(), movedAt_.size() * sizeof(uint32_t), {.first = held * sizeof(uint32_t)});
+    movedBuf_.Send(moved_.data(), moved_.size() * sizeof(GpuWas), {.first = held * sizeof(GpuWas)});
+}
+
+size_t ClusterRenderer::FillMoved(size_t from, size_t to) {
+    size_t moved = 0;
+    for (size_t i = from; i < to; ++i) {
+        movedAt_[i]   = 0u;
+        const int was = motion_.Was(i);
+        if (was < 0) continue;
+        // (A skinned copy that stands where it stood may have moved its limbs.)
+        const uint32_t bones = motion_.LastTag(was);
+        if ((BonesOf(copies_[i].mesh.z) != 0) != (bones != 0) || (!motion_.Moved(i) && bones == 0)) continue;
+        moved_[i]   = {motion_.LastWorld(was), glm::uvec4(bones, 0u, 0u, 0u)};
+        movedAt_[i] = static_cast<uint32_t>(i + 1);
+        ++moved;
+    }
+    return moved;
 }
 
 void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection, float viewportHeight, float shadowReach) {
+    CloseFront();
     if (copies_.empty() || !Enabled()) return;
     if (!select_) {
         select_ = std::make_shared<ComputeShader>(ShaderPreprocessor::ProcessFile("assets/shaders/core/cluster_select.comp"));
@@ -808,10 +865,10 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
     }
     if (!select_->IsValid()) return;
     Upload();
-    for (const uint32_t i : swaying_) copies_[i].mesh.z += static_cast<uint32_t>(bones_.size()) << 1;  // (their poses come after bones_)
-    swaying_.clear();
-    const bool other = copyBuf_.Send(copies_.data(), copies_.size() * sizeof(GpuCopy));
-    FindMoved(other);
+    const size_t same = KeepFront();
+    TellPoses();
+    const bool other = copyBuf_.Send(copies_.data(), copies_.size() * sizeof(GpuCopy), {.first = same * sizeof(GpuCopy)});
+    FindMoved(other, same);
     SendBones();
     Mark("plants: poses");
     // A copy's cut holds no more clusters than its mesh's level 0 (each level has fewer than the one

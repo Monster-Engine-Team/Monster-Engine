@@ -27,9 +27,9 @@ SwayPass::~SwayPass() {
         if (b) glDeleteBuffers(1, &b);
 }
 
-void SwayPass::Begin() {
-    plants_.clear();
-    bones_ = 0;
+void SwayPass::Begin(size_t plants, size_t bones) {
+    plants_.resize(plants);
+    bones_ = bones;
 }
 
 uint32_t SwayPass::Add(const std::shared_ptr<PlantSway>& plant, const glm::mat4& world) {
@@ -69,7 +69,7 @@ void SwayPass::AddAgain(const SwayingPlants& were) {
     bones_ += were.bones;
 }
 
-void SwayPass::Run(uint32_t buffer, uint32_t first, double time) {
+void SwayPass::Run(uint32_t buffer, uint32_t first, double time, size_t same) {
     if (plants_.empty()) return;
     if (!shader_) {
         shader_ = std::make_shared<ComputeShader>(
@@ -80,7 +80,7 @@ void SwayPass::Run(uint32_t buffer, uint32_t first, double time) {
     }
     if (!shader_->IsValid()) return;
     Table();
-    plantBuf_.Send(plants_.data(), plants_.size() * sizeof(GpuPlant));
+    plantBuf_.Send(plants_.data(), plants_.size() * sizeof(GpuPlant), {.first = same * sizeof(GpuPlant)});
     shader_->Bind();
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffer);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, tableBuf_);

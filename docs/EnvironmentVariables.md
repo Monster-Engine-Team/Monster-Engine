@@ -51,6 +51,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_FLARE_PICK` | on | `0`: a quad for every pixel of the small picture, and the lens flares' ghosts drawn with nothing in them (`FlarePixels.h`) |
 | `SE_LEND_PICTURE` | on | `0`: the temporal pass's picture is copied twice, for the passes after it and for the next frame, not read where it is (`PictureHistory.h`) |
 | `SE_STILL_BLOCKS` | on | `0`: every model is submitted part by part in every frame, also those of a block of 64 that stands still (`StillModels.h`) |
+| `SE_STILL_FRONT` | on | `0`: the blocks of still models a frame begins with are copied, compared and counted again in every frame (`PlacedFront.h`) |
 | `SE_CLUSTER_SEEN` | on | `0`: hidden triangles are drawn too, to compare |
 | `SE_CLUSTER_BIG_VIEWS` | on | `0`: with more shadow clusters than views can be culled for, each sun map draws those of the whole scene, not only its own |
 | `SE_CLUSTER_SHADOWS_ASKED` | on | `0`: the clusters for the shadow maps other than the sun's are chosen every frame, not only when one is drawn |

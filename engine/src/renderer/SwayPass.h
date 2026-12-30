@@ -32,7 +32,7 @@ class SwayPass {
     SwayPass(const SwayPass&)            = delete;
     SwayPass& operator=(const SwayPass&) = delete;
 
-    void Begin();  // a new frame: no plants
+    void Begin(size_t plants = 0, size_t bones = 0);  // a new frame: no plants, or the first ones of the last frame's
     // A plant posed this frame. Returns the first of its bones' places, from 0 at Begin.
     uint32_t Add(const std::shared_ptr<PlantSway>& plant, const glm::mat4& world);
     size_t   Bones() const {
@@ -43,7 +43,8 @@ class SwayPass {
     SwayingPlants Since(size_t plants, size_t bones) const;
     void          AddAgain(const SwayingPlants& were);
     // Every plant's matrices into `buffer`, from its matrix `first` on.
-    void Run(uint32_t buffer, uint32_t first, double time);
+    // The first `same` plants are as in the last Run.
+    void Run(uint32_t buffer, uint32_t first, double time, size_t same);
 
    private:
     using GpuPlant = SwayingPlants::GpuPlant;

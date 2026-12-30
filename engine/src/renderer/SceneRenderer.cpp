@@ -4272,14 +4272,14 @@ void SceneRenderer::PrepareSunCache() {
     for (const SunCacheItem& it : sunItems_) order = SunKey(order, &it.key, sizeof it.key);
     if (clusters_ && clusters_->KeepsStill()) {
         if (std::exchange(sunStillOf_, clusters_->StillVersion()) != clusters_->StillVersion()) FillSunStill();
-        sunItems_.insert(sunItems_.end(), sunStill_.begin(), sunStill_.end());
         order = SunKey(order, &sunStillOrder_, sizeof sunStillOrder_);
     }
     // The same in the same order as the last frame: nothing came or went.
-    if (std::exchange(sunOrder_, order) == order && sunItems_.size() == sunItemsWere_.size()) {
+    if (std::exchange(sunOrder_, order) == order) {
         sunItems_.swap(sunItemsWere_);
         return;
     }
+    if (clusters_ && clusters_->KeepsStill()) sunItems_.insert(sunItems_.end(), sunStill_.begin(), sunStill_.end());
     std::sort(sunItems_.begin(), sunItems_.end(), [](const SunCacheItem& a, const SunCacheItem& b) { return a.key < b.key; });
     // What is in one list and not the other (each key as often as it is in each).
     size_t a = 0, b = 0;

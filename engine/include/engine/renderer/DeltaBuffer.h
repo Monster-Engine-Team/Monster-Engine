@@ -17,8 +17,12 @@ class DeltaBuffer {
     DeltaBuffer(const DeltaBuffer&)            = delete;
     DeltaBuffer& operator=(const DeltaBuffer&) = delete;
 
+    // What is known to be as it was sent the last time, not compared: the first bytes of every `row` (0: of the whole).
+    struct Same {
+        size_t first = 0, row = 0;
+    };
     // Holds these bytes from here on. False: it did already.
-    bool     Send(const void* data, size_t bytes);
+    bool     Send(const void* data, size_t bytes, Same same = {});
     uint32_t Id() const { return id_; }  // 0 before the first Send
 
    private:
