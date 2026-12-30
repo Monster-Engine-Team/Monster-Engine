@@ -15,6 +15,9 @@ In a running game or editor the console starts and stops one: `perf.log run.sefl
 commits its build folder was made from, and drops the oldest raw logs past 300 MB (their numbers stay); `compare` says what changed between two runs and exits with 1 when the second is slower. `--json`
 gives any answer as data.
 
+`TIMES DO NOT COUNT` (`show`, `compare`, `check`): the game held more of the card's memory than the system gave it, as other programs had the rest.
+What does not fit lies in the RAM and a few passes take many times as long: close those programs and run it again.
+
 | Question | Command |
 |----------|---------|
 | Where does the time go? | `show` |
