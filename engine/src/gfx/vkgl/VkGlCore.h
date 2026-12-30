@@ -430,6 +430,17 @@ struct Ctx {
 
 extern Ctx* g;
 
+// The slot of a name in the index it belongs to (null past what an index may hold).
+template <class T>
+T** IndexSlot(std::vector<T*>& index, GLuint at, bool grow) {
+    if (at >= (1u << 22)) return nullptr;
+    if (at >= index.size()) {
+        if (!grow) return nullptr;
+        index.resize(at + 1 + at / 2, nullptr);
+    }
+    return &index[at];
+}
+
 // --- VkGlDevice.cpp ---------------------------------------------------------------------------
 VkCommandBuffer Cmd();                     // the command buffer being recorded (begun if needed)
 void            Barrier(bool dispatch = false);  // full memory barrier if anything wrote since the last one (a dispatch between BeginOverlap and EndOverlap does not wait for those before it in there)
@@ -478,9 +489,8 @@ VkSampler   SamplerFor(const Texture& t, bool shadow, GLuint samplerObject);
 GLuint      Dummy(VkImageViewType type, bool shadow);
 void        ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, int w, int h, GLenum format,
                       GLenum type, void* dst, GLint packAlignment);
-// glGetBufferSubData: waits for the GPU, then copies `size` bytes from `offset` of `b` to `dst`.
-void        ReadBuffer(Buffer& b, GLintptr offset, GLsizeiptr size, void* dst);
-void        ReadBufferLater(Buffer& b, const std::shared_ptr<Arrival>& out);
+
+// --- VkGlBuffers.cpp --------------------------------------------------------------------------
 Buffer*     Buf(GLuint name);
 void        BufferData(Buffer& b, GLsizeiptr size, const void* data, GLenum usage);
 void        BufferSubData(Buffer& b, GLintptr offset, GLsizeiptr size, const void* data);
@@ -488,6 +498,11 @@ void        UseBuffer(Buffer& b);           // a recorded command reads it from 
 void        PinForWrite(Buffer& b);         // shaders write it: keep it in device memory, in place
 void        PromoteStableBuffers();         // frame start: queued ring buffers still unwritten go to device memory
 void        DestroyBuffer(GLuint name);
+// glGetBufferSubData: waits for the GPU, then copies `size` bytes from `offset` of `b` to `dst`.
+void        ReadBuffer(Buffer& b, GLintptr offset, GLsizeiptr size, void* dst);
+void        ReadBufferLater(Buffer& b, const std::shared_ptr<Arrival>& out);
+
+// --- framebuffers and vertex arrays (VkGlResources.cpp)
 Framebuffer* Fb(GLuint name);              // 0: the default framebuffer
 VertexArray* Vao(GLuint name);
 
@@ -531,6 +546,10 @@ void MemoryTaken(VmaAllocation a, uint32_t site, const char* what);
 void MemoryGiven(VmaAllocation a);
 extern uint32_t g_site;  // who asked for what is made now
 
+// --- VkGlDescriptors.cpp ----------------------------------------------------------------------
+void        Prepare(Program& p);  // the buffers it reads and its uniforms brought up to date: outside a scope, since that may copy
+bool        BindDescriptors(Program& p, VkPipelineBindPoint point);  // false: it cannot run with what is bound
+
 // --- VkGlDraw.cpp -----------------------------------------------------------------------------
 void        EndScope();
 bool        EnsureScope();
@@ -563,7 +582,11 @@ void        Trace(const char* fmt, ...);   // a "## vk" line, only in the traced
 std::string TexDesc(GLuint name);
 void        TraceFlush();                  // pending "N draws" line
 
-// --- conversions (VkGlResources.cpp) ------------------------------------------------------------
+// --- VkGlPixels.cpp (and FormatFor) -------------------------------------------------------------
+VkFormatFeatureFlags Features(VkFormat f);  // of an optimally tiled image
+// Rows of client pixels into tightly packed texels, and such texels into rows of client pixels.
+void     ConvertIn(const uint8_t* src, GLenum format, GLenum type, GLint align, uint32_t w, uint32_t h, uint32_t d, const FormatInfo& fmt, uint8_t* dst);
+void     ConvertOut(const uint8_t* src, const FormatInfo& fmt, GLenum format, GLenum type, GLint align, uint32_t w, uint32_t h, uint8_t* dst);
 uint16_t FloatToHalf(float f);
 // Bytes of client memory a picture of `rows` rows (all its layers) is read from, by how `packed` has its rows lie.
 size_t   ClientImageBytes(const State& packed, GLenum format, GLenum type, GLsizei w, size_t rows);
