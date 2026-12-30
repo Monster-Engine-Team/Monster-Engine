@@ -265,6 +265,7 @@ class ClusterRenderer {
     // fewer than those: none are culled so.
     static constexpr size_t kViewPairs = size_t(8) << 20;
     static constexpr int    kSunViews  = 4;
+    static bool             BigViews();
     static int              ViewsFor(size_t room);  // maps culled a frame with a shadow list of `room` clusters
 
    private:
@@ -474,6 +475,13 @@ class ClusterRenderer {
     std::vector<uint32_t> merged_;
     size_t                viewRoom_ = 0;
     int                   viewCount_ = 0;  // how many of viewRoom_ there is room for
+    // A scene with more shadow clusters than views can be culled for: the sun's maps alone are, from lists with room for
+    // what one of them holds.
+    bool                  sunOnly_ = false;
+    size_t                sunRoom_ = kViewRoom;
+    void                  MakeViews(size_t room);
+    bool                  RoomForSun(size_t clusters);  // the room made if need be; false: more than there may be
+    uint32_t              MostIn(const glm::vec4 planes[6], float texel, int still) const;  // the most clusters a cascade would choose; still: of those that stand still for it (-1: of all)
     int                   sunViews_ = 0;  // of the sun, among views_
     int                   views_    = -1;  // culled this frame; -1: none may be (no Select yet, or too large a scene)
     std::shared_ptr<ComputeShader> cullView_;

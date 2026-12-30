@@ -780,7 +780,11 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
     const float shadowScale = shadowPixels > 0.0f ? lodScale * std::max(Pixels(), 1e-3f) / shadowPixels : lodScale;
     Room        room        = RoomNeeded(levelsFrom_.view, lodScale, shadowScale, nearPlane, planes);
     room.shadows            = std::max(room.shadows, stillRoom_);
-    for (int l = 0; l < kLists; ++l) Grow(lists_[l], std::min(l == 1 || l == kCulled || l == kSun ? room.shadows : room.camera, cap), cap);
+    for (int l = 0; l < kCulled; ++l) Grow(lists_[l], std::min(l == 1 ? room.shadows : room.camera, cap), cap);
+    // (Past what views can be culled for, the sun's lists hold what one of its maps does, not the whole scene: RoomForSun.)
+    const bool   whole = ViewsFor(lists_[1].capacity) > 0 || !BigViews();
+    const size_t most  = whole ? cap : std::min(cap, kViewPairs / kSunViews);
+    for (int l : {kCulled, kSun}) Grow(lists_[l], std::min(whole ? room.shadows : std::min(room.shadows, sunRoom_), most), most);
     Run(lists_[0], false, levelsFrom_.view, lodScale, nearPlane, planes, eye, 0.0f);
     Mark("clusters: chosen for the camera");
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
@@ -870,25 +874,41 @@ bool ClusterRenderer::KeepsStill() const {
     return on && views_ >= 0 && SunTexels() > 0.0f && CullListsOn();
 }
 
-uint32_t ClusterRenderer::StillIn(int cascade, const glm::vec4 planes[6], float texel) const {
+uint32_t ClusterRenderer::StillIn(int cascade, const glm::vec4 planes[6], float texel) const { return MostIn(planes, texel, cascade); }
+
+uint32_t ClusterRenderer::MostIn(const glm::vec4 planes[6], float texel, int still) const {
     const float error = SunTexels() * texel;  // metres
     uint32_t    most  = 0;
     size_t      at    = 0;  // (as in RoomNeeded)
     for (size_t k = 0; k < copies_.size(); ++k) {
         const GpuCopy& c = copies_[k];
         while (meshes_[at].dead || meshes_[at].firstCluster != c.mesh.x) at = at + 1 < meshes_.size() ? at + 1 : 0;
-        if ((stillFlags_[k] >> cascade & 1u) == 0 || (c.mesh.z & 1u) == 0) continue;
+        if ((c.mesh.z & 1u) == 0 || (still >= 0 && (stillFlags_[k] >> still & 1u) == 0)) continue;
         bool in = true;
         for (int i = 0; i < 6 && in; ++i) in = glm::dot(glm::vec3(planes[i]), glm::vec3(c.sphere)) + planes[i].w >= -c.sphere.w;
         if (!in) continue;
-        const float least = std::min(glm::length(glm::vec3(c.world[0])), std::min(glm::length(glm::vec3(c.world[1])), glm::length(glm::vec3(c.world[2]))));
-        const float own = error * LeastError(meshes_[at].voxels, meshes_[at].simplified);
-        most += std::min(meshes_[at].most.Most(own, own, least) + 1, meshes_[at].leafClusters);  // (one more: the shader multiplies in another order)
+        const MeshInfo& m = meshes_[at];
+        if (still < 0 && Loose(c.mesh.z)) {
+            most += m.leafClusters;
+            continue;
+        }
+        const glm::vec3 s(glm::length(glm::vec3(c.world[0])), glm::length(glm::vec3(c.world[1])), glm::length(glm::vec3(c.world[2])));
+        const float     least = std::min(s.x, std::min(s.y, s.z));
+        float           from = error, to = error;  // where the eye would see more of an error than the map does, its distance tells the level
+        if (still < 0) {
+            const glm::vec3 centre = glm::vec3(chosen_.view * (c.world * glm::vec4(glm::vec3(m.most.Sphere()), 1.0f)));
+            const float     radius = m.most.Sphere().w * std::max(s.x, std::max(s.y, s.z));
+            from = std::max(from, ClusterMesh::EyeDistance(centre, radius, chosen_.nearPlane) / chosen_.scale);
+            to   = std::max(to, (glm::length(centre) + radius) / chosen_.scale);
+        }
+        const float own = LeastError(m.voxels, m.simplified);
+        most += std::min(m.most.Most(from * own, to * own, least) + 1, m.leafClusters);  // (one more: the shader multiplies in another order)
     }
     return most;
 }
 
 bool ClusterRenderer::RoomForStill(uint32_t clusters) {
+    if (sunOnly_) return RoomForSun(clusters);
     stillRoom_ = std::max<size_t>(stillRoom_, clusters);
     return clusters <= std::min(lists_[kSun].capacity, viewRoom_);
 }
@@ -901,11 +921,22 @@ void ClusterRenderer::StillCopies(std::vector<StillCopy>& out) const {
     }
 }
 
+bool ClusterRenderer::RoomForSun(size_t clusters) {
+    if (clusters <= viewRoom_) return true;
+    const size_t room = std::min(clusters + clusters / 4, kViewPairs / kSunViews);
+    if (clusters > room) return false;
+    sunRoom_ = room;
+    for (int l : {kCulled, kSun}) Grow(lists_[l], room, room);
+    MakeViews(lists_[kSun].capacity);
+    return true;
+}
+
 bool ClusterRenderer::ChooseForSun(int cascade, const glm::vec4 planes[6], float texel, Casters which) {
     shadowFrom_ = 1;
     sunCascade_ = cascade;
     if (views_ < 0 || SunTexels() <= 0.0f) return true;
     if ((which == Casters::Moving && movingCasters_[cascade] == 0) || (which == Casters::Still && StillIn(cascade, planes, texel) == 0)) return false;
+    if (sunOnly_ && which != Casters::Still && !RoomForSun(MostIn(planes, texel, -1))) return true;
     SelectClusters(lists_[kSun], true, chosen_, planes, SunTexels() * texel * chosen_.scale, which);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     shadowFrom_ = kSun;
@@ -1089,20 +1120,26 @@ void ClusterRenderer::SceneNeedsAll() {
 
 void ClusterRenderer::ViewPlanes(const glm::mat4& viewProjection, glm::vec4 out[6]) { Planes(viewProjection, out); }
 
-int ClusterRenderer::ViewsFor(size_t room) {
-    // SE_CLUSTER_BIG_VIEWS=0: none past kViewRoom (to compare).
+// SE_CLUSTER_BIG_VIEWS=0: none past kViewRoom (to compare).
+bool ClusterRenderer::BigViews() {
     static const bool big = [] {
         const char* v = std::getenv("SE_CLUSTER_BIG_VIEWS");
         return !v || v[0] != '0';
     }();
+    return big;
+}
+
+int ClusterRenderer::ViewsFor(size_t room) {
     if (room <= kViewRoom) return kViews;
     const int views = static_cast<int>(std::min<size_t>(kViewPairs / room, kViews));
-    return big && views >= kSunViews ? views : 0;
+    return BigViews() && views >= kSunViews ? views : 0;
 }
 
 void ClusterRenderer::SetMerged(const std::vector<uint32_t>& merged) {
     views_            = -1;
-    const size_t room = lists_[1].capacity;
+    size_t room       = lists_[1].capacity;
+    sunOnly_          = BigViews() && ViewsFor(room) == 0;
+    if (sunOnly_) room = lists_[kSun].capacity;
     if (!MergeOn() || copies_.empty() || room == 0 || ViewsFor(room) == 0 || merged.empty()) return;
     if (!cullView_) {
         cullView_ = std::make_shared<ComputeShader>(ShaderPreprocessor::ProcessFile("assets/shaders/core/cluster_view.comp"));
@@ -1117,12 +1154,17 @@ void ClusterRenderer::SetMerged(const std::vector<uint32_t>& merged) {
         merged_ = all;
         Fill(mergedBuf_, merged_.data(), merged_.size() * sizeof(uint32_t), GL_DYNAMIC_DRAW);
     }
+    sunViews_ = 0;
+    MakeViews(room);
+}
+
+void ClusterRenderer::MakeViews(size_t room) {
     if (room != viewRoom_) {
         viewRoom_ = room, viewCount_ = ViewsFor(room);
         Fill(viewDraws_, nullptr, sizeof(uint32_t) * (viewCount_ + 2 * room * viewCount_), GL_DYNAMIC_COPY);
         Fill(viewCommands_, nullptr, 16 * kViews, GL_DYNAMIC_COPY);
     }
-    views_ = sunViews_ = 0;
+    views_ = 0;
     cullView_->Bind();
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCommands, viewCommands_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kDraws, viewDraws_);
@@ -1281,7 +1323,7 @@ void ClusterRenderer::BindViewCull(const glm::vec4 planes[6], const glm::mat4& v
 int ClusterRenderer::CullView(const glm::vec4 planes[6], const glm::mat4& viewProjection, int size, const SunReach* sun, int sunTiles) {
     const bool ofSun = sun || sunTiles >= 0;
     if (ofSun && sunViews_ < kSunViews) ++sunViews_;
-    if (views_ < 0 || views_ + (viewCount_ < kViews ? kSunViews - sunViews_ : 0) >= viewCount_) return -1;
+    if (views_ < 0 || (sunOnly_ && shadowFrom_ == 1) || views_ + (viewCount_ < kViews ? kSunViews - sunViews_ : 0) >= viewCount_) return -1;
     BindViewCull(planes, viewProjection, sun, sunTiles);
     cullView_->SetInt("uStep", 1);
     cullView_->SetInt("uView", views_);
@@ -1294,7 +1336,7 @@ int ClusterRenderer::CullView(const glm::vec4 planes[6], const glm::mat4& viewPr
 
 bool ClusterRenderer::CullLists(const glm::vec4 planes[6], const glm::mat4& viewProjection, const SunReach* sun, int sunTiles, bool all) {
     culledLists_ = false;
-    if (!CullListsOn() || views_ < 0) return false;
+    if (!CullListsOn() || views_ < 0 || (sunOnly_ && shadowFrom_ == 1)) return false;
     List& list = lists_[kCulled];
     auto  bind = [&](GLuint at, uint32_t buffer) { glBindBufferBase(GL_SHADER_STORAGE_BUFFER, at, buffer); };
     auto  bindList = [&] { bind(kVisible, list.visible), bind(kBuckets, list.buckets), bind(kCommands, list.commands), bind(kDraws, list.draws), bind(kGroups, groupBuf_); };
@@ -1311,7 +1353,7 @@ bool ClusterRenderer::CullLists(const glm::vec4 planes[6], const glm::mat4& view
     bind(4, list.visible), bind(5, list.buckets), bind(6, groupBuf_);
     cullView_->SetInt("uStep", 2);
     cullView_->SetInt("uAll", all ? 1 : 0);
-    cullView_->Dispatch(static_cast<uint32_t>((lists_[1].capacity + kGroupSize - 1) / kGroupSize), 1, 1);
+    cullView_->Dispatch(static_cast<uint32_t>((lists_[shadowFrom_].capacity + kGroupSize - 1) / kGroupSize), 1, 1);
 
     TellSun(list.visible, 0, sunStats_[std::max(sunCascade_, 0)].Cutout, &sunStats_[std::max(sunCascade_, 0)].CutoutTriangles);
     select_->Bind();
