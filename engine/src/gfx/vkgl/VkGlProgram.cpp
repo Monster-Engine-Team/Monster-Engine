@@ -399,7 +399,8 @@ std::string StripIndex(const std::string& n) {
 // 2: storage blocks' binding points kept under "ssbo:" (version 1 had them under "ubo:").
 // 3: the stages' inputs and outputs matched by name (GetGlslIoMapper), not by declaration order.
 // 4: 48 texture units, the image, uniform and storage bindings shifted past them.
-constexpr uint32_t kSpirvCacheVersion = 4;
+// 5: a number of its own for each sampler and picture (NumberApart).
+constexpr uint32_t kSpirvCacheVersion = 5;
 constexpr uint32_t kGlslangVersion = GLSLANG_VERSION_MAJOR * 10000 + GLSLANG_VERSION_MINOR * 100 + GLSLANG_VERSION_PATCH;
 
 struct ShaderStats {
@@ -525,7 +526,10 @@ bool CompileWithGlslang(Program& p, const std::vector<EShLanguage>& stages, cons
         opt.validate         = false;
         glslang::GlslangToSpv(*prog.getIntermediate(st), spirv[st], &opt);
     }
-    return true;
+    std::vector<std::vector<uint32_t>*> words;
+    for (auto& [st, w] : spirv) words.push_back(&w);
+    if (!NumberApart(words)) p.log = "more samplers or pictures than binding numbers";
+    return p.log.empty();
 }
 
 }  // namespace

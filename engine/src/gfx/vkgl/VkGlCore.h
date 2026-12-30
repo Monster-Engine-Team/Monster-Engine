@@ -41,6 +41,8 @@ constexpr int kMaxDrawBuffers = 8;
 // glslang shifts each kind of binding so that GL's separate namespaces (texture units, image units,
 // UBO and SSBO binding points) do not collide in the one descriptor set a program has.
 constexpr uint32_t kShiftTexture = 0, kShiftImage = 48, kShiftUbo = 64, kShiftSsbo = 80;
+// Gives each sampler and storage picture the stages of a program use a binding number of its own. False: too many. (VkGlNumbers.cpp)
+bool NumberApart(const std::vector<std::vector<uint32_t>*>& stages);
 
 // Names the backend makes for itself (backbuffer, renderbuffer storage) start here, far from the
 // small numbers glGen* hands out.
