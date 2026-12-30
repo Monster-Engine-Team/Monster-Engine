@@ -920,9 +920,7 @@ class SceneRenderer {
     bool CountSun();
     // Whether telling them can pay: the sun's reach is known, or trees sway in the cascades drawn every frame.
     bool SunWorthCounting() const;
-    // Whether a cascade leaves out what falls on no tile read. Without the sun's reach, only those drawn every frame:
-    // the others take turns, and an old map would lack what shades a tile read only now.
-    bool TilesToldIn(int cascade) const;
+    bool SunReachKnown() const;
     std::shared_ptr<class ComputeShader> sunCensus_;
     uint32_t sunTiles_       = 0;
     bool     sunDepthThere_  = false;  // this frame's depth is drawn (RenderLightPasses)

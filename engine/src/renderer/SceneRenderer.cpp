@@ -4287,7 +4287,7 @@ int SceneRenderer::DrawSunClusters(SunCasters which, int cascade, const Matrix4&
     sunClusters_ = clusters_->ChooseForSun(cascade, planes, SunTexel(cascade), casters);
     if (!sunClusters_) return -1;
     // (What the cache keeps is read later too, from places nobody looks at now.)
-    const bool      told  = TilesToldIn(cascade) && which != SunCasters::Still;
+    const bool      told  = sunTilesTold_ && which != SunCasters::Still && cascade < NEAR_CASCADES;
     const SunReach* reach = which != SunCasters::Still ? sunReach_.get() : nullptr;
     if (told) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, sunTiles_);
     const int       view  = clusters_->CullView(planes, lightSpace, csm_->GetResolution(), reach, told ? cascade : -1);
@@ -4316,17 +4316,14 @@ bool SceneRenderer::KeepFarCascade(int cascade, const SunTurn& was, const glm::v
            was.data.Radius == now.Radius && glm::dot(was.dir, lightDir) > kTurned && glm::length(was.data.Center - now.Center) < 0.05f * now.Radius;
 }
 
+bool SceneRenderer::SunReachKnown() const { return sunReach_ && sunReach_->Ready(); }
+
 bool SceneRenderer::SunWorthCounting() const {
     static const bool trees = [] {
         const char* v = std::getenv("SE_SUN_CENSUS_TREES");
         return !(v && v[0] == '0');
     }();
-    return (sunReach_ && sunReach_->Ready()) || (trees && clusters_ && (clusters_->SwaysIn(0) || clusters_->SwaysIn(1)));
-}
-
-bool SceneRenderer::TilesToldIn(int cascade) const {
-    constexpr int kEveryFrame = 2;  // cascades that take no turns
-    return sunTilesTold_ && cascade < (sunReach_ && sunReach_->Ready() ? NEAR_CASCADES : kEveryFrame);
+    return SunReachKnown() || (trees && clusters_ && (clusters_->SwaysIn(0) || clusters_->SwaysIn(1)));
 }
 
 bool SceneRenderer::CountSun() {
@@ -4362,6 +4359,9 @@ bool SceneRenderer::CountSun() {
     const glm::mat4 eye = glm::inverse(sceneData_.ViewMatrix);
     sunCensus_->SetVec4("uEye", Vector4(Vector3(eye[3]), 2.0f * cascadeFar_));
     sunCensus_->SetVec3("uAhead", -Vector3(eye[2]));
+    // (A map is kept while its middle moves less than a twentieth of its radius: what it holds then moves less than two tiles.)
+    constexpr float kTurnsPad = 2.0f / 32.0f;
+    sunCensus_->SetFloat("uTurnsPad", SunReachKnown() ? 0.0f : kTurnsPad);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, gbuffer_->GetDepthTexture());
     sunCensus_->Dispatch(static_cast<uint32_t>((screenWidth_ + 7) / 8), static_cast<uint32_t>((screenHeight_ + 7) / 8), 1);
@@ -4435,7 +4435,7 @@ bool SceneRenderer::RenderCSMPass() {
         // (Not one with a sun cache, cheap in every frame, unless trees sway in it. Nor with the
         // tiles read told: an old map lacks what shades a tile read only now.)
         const bool cheap = sunCache_[c].worth && !(clusters_ && clusters_->SwaysIn(c));
-        keptCascade[c] = sunTurns && !TilesToldIn(c) && was.drawn != 0 && was.drawn + 1 == sunTurn_ && ((sunTurn_ + static_cast<uint64_t>(c)) & 1u) && !cheap &&
+        keptCascade[c] = sunTurns && !(sunTilesTold_ && SunReachKnown()) && was.drawn != 0 && was.drawn + 1 == sunTurn_ && ((sunTurn_ + static_cast<uint64_t>(c)) & 1u) && !cheap &&
                          was.res == csm_->GetResolution() && was.data.Radius == now.Radius && glm::dot(was.dir, lightDir) > 0.999999f &&
                          glm::length(was.data.Center - now.Center) < 0.05f * now.Radius;
         if (c >= NEAR_CASCADES) keptCascade[c] = sunTurns && !cheap && KeepFarCascade(c, was, lightDir);
