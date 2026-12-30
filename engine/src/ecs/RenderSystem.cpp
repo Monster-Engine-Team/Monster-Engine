@@ -196,6 +196,30 @@ float LodUnit(const glm::mat4& world, const AnimatorComponent* animator) {
 }
 }  // namespace
 
+void RenderSystem::SetBones(Shader& shader, const std::vector<glm::mat4>& bones) {
+    shader.bind();
+    shader.setInt("uHasBones", bones.empty() ? 0 : 1);
+    InitBoneUniformLocations(&shader);
+    for (size_t i = 0; i < bones.size() && i < MAX_BONES; ++i) shader.setMat4ByLocation(boneUniformLocations_[i], bones[i]);
+}
+
+// What a part of a model leaves in its shader: its instance's values, or its maps and colour.
+void RenderSystem::SetSubmeshLook(Shader& shader, const SubMesh& submesh) {
+    shader.bind();
+    if (const auto instance = submesh.GetMaterialInstance()) return instance->Bind(&shader);
+    const auto look = submesh.GetTextureMaterial();
+    const std::pair<const char*, bool> has[] = {{"uHasAlbedo", look && look->HasAlbedo()}, {"uHasNormal", look && look->HasNormal()}, {"uHasSpecular", look && look->HasSpecular()}, {"uHasAO", look && look->HasAO()}};
+    if (has[0].second) look->Albedo->Bind(1);
+    if (has[1].second) look->Normal->Bind(2);
+    if (has[2].second) look->Specular->Bind(3);
+    if (has[3].second) look->AO->Bind(4);
+    shader.setInt("uAlbedoMap", 1), shader.setInt("uNormalMap", 2), shader.setInt("uSpecularMap", 3), shader.setInt("uAOMap", 4);
+    for (const auto& [name, on] : has) shader.setInt(name, on ? 1 : 0);
+    shader.setInt("uNormalFormat", 0);
+    shader.setVec4("uBaseColor", look ? look->BaseColor : glm::vec4(0.7f, 0.7f, 0.7f, 1.0f));
+    shader.setFloat("uShininess", look ? look->Shininess : 32.0f);
+}
+
 void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio) {
     if (!initialized_) {
         SE_LOG_ERROR("RenderSystem not initialized!");
@@ -371,6 +395,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
     // Process entities with ModelComponent (3D models loaded from files)
     {
     SE_PROFILE_SCOPE_COLOR("RenderSystem::ModelRender", ProfilerColors::SunFlower);
+    std::unordered_map<Shader*, const SubMesh*> lastLook;
     auto modelView = scene.GetAllEntitiesWith<TransformComponent, ModelComponent>();
     for (auto entity : modelView) {
         auto& transform = modelView.get<TransformComponent>(entity);
@@ -411,93 +436,26 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
             // Bind textures from TextureMaterial if present
             auto texMat = submesh.GetTextureMaterial();
             auto shader = sceneRenderer.UnlitOr(material->GetShader());
-            
-            // Debug logging for texture/material status (once per frame at start)
-            static int debugFrameCount = 0;
-            bool shouldLog = (debugFrameCount < 5) || (debugFrameCount % 300 == 0);
-            
-            // (The submission carries its look, and its draw sets it: only a pose or an instance's own values are left in the shader.)
-            const bool posed = hasAnimator && animComp && animComp->HasBones();
-            if (shader && (posed || submesh.GetMaterialInstance())) {
-                shader->bind();
-                
-                // Set bone matrices if animating
-                if (hasAnimator && animComp && animComp->HasBones()) {
-                    const auto& boneMatrices = animComp->GetBoneMatrices();
-                    shader->setInt("uHasBones", boneMatrices.empty() ? 0 : 1);
-                    
-                    // Initialize cached uniform locations once
-                    InitBoneUniformLocations(shader.get());
-                    
-                    // Use cached locations for fast bone matrix setting
-                    for (size_t i = 0; i < boneMatrices.size() && i < MAX_BONES; ++i) {
-                        shader->setMat4ByLocation(boneUniformLocations_[i], boneMatrices[i]);
-                    }
-                    
-                    if (shouldLog) {
-                        SE_LOG_INFO("RenderSystem: Rendering with {} bone matrices", boneMatrices.size());
-                    }
-                } else {
-                    shader->setInt("uHasBones", 0);
-                }
-                
-                // Use MaterialInstance if available (new unified system)
-                auto matInstance = submesh.GetMaterialInstance();
-                if (matInstance) {
-                    matInstance->Bind(shader.get());
-                    if (shouldLog) {
-                        SE_LOG_INFO("RenderSystem: Using MaterialInstance for submesh '{}'", submesh.GetName());
-                    }
-                } else {
-                    // Fallback to legacy TextureMaterial binding
-                    int hasAlbedo = 0, hasNormal = 0, hasSpecular = 0, hasAO = 0;
-                    
-                    if (texMat) {
-                        if (texMat->HasAlbedo()) {
-                            texMat->Albedo->Bind(1);
-                            hasAlbedo = 1;
-                        }
-                        if (texMat->HasNormal()) {
-                            texMat->Normal->Bind(2);
-                            hasNormal = 1;
-                        }
-                        if (texMat->HasSpecular()) {
-                            texMat->Specular->Bind(3);
-                            hasSpecular = 1;
-                        }
-                        if (texMat->HasAO()) {
-                            texMat->AO->Bind(4);
-                            hasAO = 1;
-                        }
-                    }
-                    
-                    shader->setInt("uAlbedoMap", 1);
-                    shader->setInt("uNormalMap", 2);
-                    shader->setInt("uSpecularMap", 3);
-                    shader->setInt("uAOMap", 4);
-                    
-                    shader->setInt("uHasAlbedo", hasAlbedo);
-                    shader->setInt("uHasNormal", hasNormal);
-                    shader->setInt("uNormalFormat", 0);
-                    shader->setInt("uHasSpecular", hasSpecular);
-                    shader->setInt("uHasAO", hasAO);
-                    
-                    shader->setVec4("uBaseColor", texMat ? texMat->BaseColor : glm::vec4(0.7f, 0.7f, 0.7f, 1.0f));
-                    shader->setFloat("uShininess", texMat ? texMat->Shininess : 32.0f);
-                    
-                    if (shouldLog && texMat) {
-                        SE_LOG_INFO("RenderSystem PBR: submesh='{}' animated={} albedo={} normal={} spec={} ao={}",
-                                    submesh.GetName(), hasAnimator, hasAlbedo, hasNormal, hasSpecular, hasAO);
-                    }
-                }
+            // (The submission carries its look, and its draw sets it. What an instance leaves in the shader is
+            // the last one's alone: set once, not for every part of every copy.)
+            const bool posed = animComp && animComp->HasBones();
+            if (shader && posed) {
+                if (const auto left = lastLook.find(shader.get()); left != lastLook.end()) SetSubmeshLook(*shader, *left->second), lastLook.erase(left);
+                SetBones(*shader, animComp->GetBoneMatrices());
+                SetSubmeshLook(*shader, submesh);
+            } else if (shader && submesh.GetMaterialInstance()) {
+                lastLook[shader.get()] = &submesh;
             }
-            
-            debugFrameCount++;
 
             // Submit directly to scene renderer with TextureMaterial for PBR
             sceneRenderer.Submit(va, material, transform.WorldMatrix, 
                                  modelComp.CastShadows, modelComp.ReceiveShadows, 1.0f, texMat);
         }
+    }
+    for (const auto& [shader, submesh] : lastLook) {
+        shader->bind();
+        shader->setInt("uHasBones", 0);
+        SetSubmeshLook(*shader, *submesh);
     }
     } // End ModelComponent scope
 

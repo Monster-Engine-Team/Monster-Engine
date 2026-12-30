@@ -18,6 +18,7 @@ class VertexArray;
 class Material;
 class Shader;
 class SceneRenderer;
+class SubMesh;
 struct MeshRenderComponent;
 struct TextureMaterial;
 
@@ -98,6 +99,8 @@ class RenderSystem {
     static bool                       boneLocationsInitialized_;
     static uint32_t                   boneUniformShaderID_;  // Track which shader the locations are for
     static void                       InitBoneUniformLocations(Shader* shader);
+    static void                       SetBones(Shader& shader, const std::vector<glm::mat4>& bones);
+    static void                       SetSubmeshLook(Shader& shader, const SubMesh& submesh);
     
     // Track instance counts from last frame for reserve() optimization
     static std::unordered_map<InstanceBatchKey, size_t, InstanceBatchKeyHash> lastFrameInstanceCounts_;
