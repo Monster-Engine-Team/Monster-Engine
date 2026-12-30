@@ -965,6 +965,22 @@ class SceneRenderer {
     // shadow, whatever its CastsShadows says): not water, not a cluster.
     bool PassesSun(const Submission& s) const;
     void        DrawSubmission(const Submission& submission);
+    // What DrawSubmission is made of (SceneRendererDraw.cpp). `pass`: the shader's first draw of the pass.
+    struct Program {
+        std::shared_ptr<Shader> Use;
+        bool Layered = false, Cutout = false, Own = false;  // Own: not the material's shader itself, a variant of it
+    };
+    Program PickProgram(const Submission& submission) const;
+    void    SendShading(Shader& shader, const Submission& submission, bool layered) const;
+    void    SendPass(Shader& shader) const;
+    void    SendLook(Shader& shader, const Submission& submission) const;
+    void    SendOverride(Shader& shader) const;
+    void    SendCustomLook(Shader& shader, const Submission& submission) const;
+    void    BindOcclusion(Shader& shader, bool pass) const;
+    void    BindSky(Shader& shader, bool pass) const;
+    void    BindIndirect(Shader& shader, bool pass) const;
+    void    BindCascades(Shader& shader, bool pass) const;
+    void    DrawShaded(Shader& shader, const Submission& submission, bool cutout);
     void        RenderGlassPass();
     // SceneRendererGlass.cpp: the glass, with what is seen through it by RoughGlass where SE_GLASS=1.
     void                        RenderGlass();
