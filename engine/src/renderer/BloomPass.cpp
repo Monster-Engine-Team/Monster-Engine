@@ -358,6 +358,10 @@ bool BloomPass::DrawFlareShapes(GLuint source, uint32_t sourceW, uint32_t source
         glBindFramebuffer(GL_FRAMEBUFFER, flareFbo_);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, flareTarget_, 0);
     }
+    const std::shared_ptr<Shader> picking = FlarePixels::Wanted() ? flareBlurShader_->Variant("SE_PICKED") : nullptr;
+    const FlarePixels::Judge      judge{flares_.threshold, flareExposure_, flareAdapted_, flareKey_};
+    flaresPicked_ = picking && flarePixels_.Pick(source, glm::ivec2(sourceW, sourceH), judge);
+    const std::shared_ptr<Shader> shapes = flaresPicked_ ? picking : flareBlurShader_;
     const GLboolean culled = glIsEnabled(GL_CULL_FACE);
     glDisable(GL_CULL_FACE);  // (a ghost turned through the middle is drawn the other way round)
     glEnable(GL_BLEND);
@@ -369,23 +373,24 @@ bool BloomPass::DrawFlareShapes(GLuint source, uint32_t sourceW, uint32_t source
     glViewport(0, 0, static_cast<GLsizei>(sourceW), static_cast<GLsizei>(sourceH));
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    flareBlurShader_->bind();
-    flareBlurShader_->setInt("uInput", 0);
-    flareBlurShader_->setInt("uBokeh", 1);
-    flareBlurShader_->setVec2("uSize", glm::vec2(static_cast<float>(sourceW), static_cast<float>(sourceH)));
-    flareBlurShader_->setFloat("uKernel", flares_.size * 0.01f * static_cast<float>(sourceW));
-    flareBlurShader_->setFloat("uThreshold", flares_.threshold);
-    flareBlurShader_->setFloat("uExposure", flareExposure_);
-    flareBlurShader_->setInt("uAdapted", 2);
-    flareBlurShader_->setFloat("uAuto", flareAdapted_ ? 1.0f : 0.0f);
-    flareBlurShader_->setVec3("uKeyRange", flareKey_);
+    shapes->bind();
+    shapes->setInt("uInput", 0);
+    shapes->setInt("uBokeh", 1);
+    shapes->setVec2("uSize", glm::vec2(static_cast<float>(sourceW), static_cast<float>(sourceH)));
+    shapes->setFloat("uKernel", flares_.size * 0.01f * static_cast<float>(sourceW));
+    shapes->setFloat("uThreshold", flares_.threshold);
+    shapes->setFloat("uExposure", flareExposure_);
+    shapes->setInt("uAdapted", 2);
+    shapes->setFloat("uAuto", flareAdapted_ ? 1.0f : 0.0f);
+    shapes->setVec3("uKeyRange", flareKey_);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, source);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, flareTexture_ ? flareTexture_ : apertureTexture_);
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, flareAdapted_ ? flareAdapted_ : apertureTexture_);
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(6u * sourceW * sourceH));
+    if (flaresPicked_) flarePixels_.DrawShapes();
+    else glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(6u * sourceW * sourceH));
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0);
@@ -416,7 +421,8 @@ void BloomPass::DrawFlareGhosts(GLuint targetFbo, uint32_t targetW, uint32_t tar
     for (const glm::vec4& t : flares_.tints) {
         flareShader_->setFloat("uScale", (t.a * last - 0.5f * last) * 2.0f);
         flareShader_->setVec3("uColor", base * glm::vec3(t));
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        if (flaresPicked_) flarePixels_.DrawGhost();
+        else glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
     glBindVertexArray(0);
     glDisable(GL_BLEND);

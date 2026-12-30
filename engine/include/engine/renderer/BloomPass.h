@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/renderer/FlarePixels.h"
 #include "engine/renderer/PostProcessPass.h"
 #include "engine/Shader.h"
 
@@ -113,6 +114,8 @@ private:
     float                   flareExposure_ = 1.0f;
     GLuint                  flareAdapted_  = 0;
     glm::vec3               flareKey_{0.18f, 0.5f, 3.0f};
+    FlarePixels             flarePixels_;
+    bool                    flaresPicked_ = false;  // this frame's shapes and ghosts are drawn by its draws
 };
 
 }  // namespace se

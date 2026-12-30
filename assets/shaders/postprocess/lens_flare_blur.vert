@@ -10,33 +10,37 @@ uniform sampler2D uInput;     // the picture, a quarter of the screen's size
 uniform vec2      uSize;      // its pixels
 uniform float     uKernel;    // the shape's width, pixels
 uniform float     uThreshold; // red + green + blue a pixel needs to make a shape, as it will be shown
-// The exposure the picture will get after this (BloomPass::SetFlareExposure): set, and with the
-// auto exposure the adapted luminance brought to the key, within its range.
 uniform float     uExposure;
 uniform sampler2D uAdapted;
 uniform float     uAuto;
 uniform vec3      uKeyRange;  // key, least and most exposure
 
+#ifdef SE_PICKED
+layout(std430, binding = 1) readonly buffer Picked { uint uPicked[]; };  // the pixels that have a shape (lens_flare_pick.comp)
+#endif
+
 out vec2 vUV;
 out vec3 vColor;
 
-float DiscMask(vec2 p) {
-    float x = clamp(1.0 - dot(p, p), 0.0, 1.0);
-    return x * x;
-}
+#include "../include/flare_light.glsl"
 
 void main() {
     int  quad  = gl_VertexID / 6, v = gl_VertexID % 6;
+#ifdef SE_PICKED
+    quad = int(uPicked[quad]);
+#endif
     // (Triangle A: left top, right top, left bottom; B: right bottom, left bottom, right top.)
     vec2 local = vec2(float(v % 2), (v > 1 && v < 5) ? 1.0 : 0.0);
     int  w     = int(uSize.x + 0.5);
     vec2 tile  = vec2(float(quad % w), float(quad / w));
     vec2 uv    = tile / uSize;
     vec2 pos   = (uv * 2.0 - 1.0) * 0.5;
-    vec3 c     = textureLod(uInput, uv, 0.0).rgb * DiscMask(pos);
-    float e    = uExposure;
-    if (uAuto > 0.5) e *= clamp(uKeyRange.x / max(texelFetch(uAdapted, ivec2(0), 0).r, 1e-3), uKeyRange.y, uKeyRange.z);
-    float on   = dot(c, vec3(1.0)) * e < uThreshold ? 0.0 : 1.0;
+    vec3 c     = flareLight(uInput, uv);
+#ifdef SE_PICKED
+    float on   = 1.0;
+#else
+    float on   = dot(c, vec3(1.0)) * flareExposure(uAdapted, uExposure, uAuto, uKeyRange) < uThreshold ? 0.0 : 1.0;
+#endif
     vColor     = c / max(1.0, uKernel * uKernel);
     vUV        = local;
     // (Below the threshold the quad has no size: nothing is drawn.)

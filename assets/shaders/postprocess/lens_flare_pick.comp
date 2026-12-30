@@ -1,0 +1,24 @@
+#version 430 core
+// Lens flares, before the first step: the pixels bright enough for a shape, so that lens_flare_blur.vert has no quad of the
+// others, and with none at all the ghosts are not drawn either.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+struct Draw { uint count, instances, first, base; };
+layout(std430, binding = 0) buffer Draws { Draw uShapes, uGhosts; };  // glDrawArraysIndirect's
+layout(std430, binding = 1) writeonly buffer Picked { uint uPicked[]; };
+
+uniform sampler2D uInput, uAdapted;
+uniform ivec2     uPixels;
+uniform float     uThreshold, uExposure, uAuto;
+uniform vec3      uKeyRange;
+
+#include "../include/flare_light.glsl"
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uPixels))) return;
+    vec3 c = flareLight(uInput, vec2(px) / vec2(uPixels));
+    if (dot(c, vec3(1.0)) * flareExposure(uAdapted, uExposure, uAuto, uKeyRange) < uThreshold) return;
+    uPicked[atomicAdd(uShapes.count, 6u) / 6u] = uint(px.y * uPixels.x + px.x);
+    uGhosts.instances = 1u;
+}
