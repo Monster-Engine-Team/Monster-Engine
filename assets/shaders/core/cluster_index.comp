@@ -21,7 +21,6 @@ layout(local_size_x = 64) in;
 #include "../include/furthest_depth.glsl"
 
 layout(std430, binding = 0) buffer SeClusterIndexed { uint seIndexed[]; };  // the groups of steps 1 and 3 (3), the clusters; then each list's command, 5 each
-layout(std430, binding = 1) readonly buffer SeClusterCorners { uint seCorners[]; };  // 16 bits a corner of seClusterIndices: the first of its cluster's that is the same vertex
 layout(std430, binding = 2) buffer SeClusterCommands { uint seCommand[]; };          // step 4: the lists' counts, two each (cluster_occlude.comp)
 layout(std430, binding = 3) readonly buffer SeClusterTints { vec4 seTints[]; };  // w: 1 where a material list's far sides are never seen (else 0, or -1)
 layout(std430, binding = 4) writeonly buffer SeClusterIndexOut { uint seIndex[]; };
@@ -60,19 +59,18 @@ vec3 posed(vec4 at, uint skin, float w, mat4 world, uint bones) {
 
 // Where triangle `k` of a cluster is in the world, as seClusterFetch puts it.
 void corners(SeCluster c, uint k, mat4 world, uint bones, out vec3 at[3]) {
-    uint i = c.firstIndex + 3u * k;
-    if (c.errors.x < 0.0) {  // (a voxel's three are one vertex, read once)
-        uint            v = seClusterIndices[i];
-        SeClusterVertex x = seClusterVertices[v];
-        SeClusterExtra  e = seExtra[v];
-        uint            skin = uint(abs(x.tangent.w)) - 1u;
+    if (c.errors.x < 0.0) {
+        SeVoxel x = seVoxelAt(c, 3u * k);
+        uint    first = x.corner;
         for (uint j = 0u; j < 3u; ++j) {
-            vec3 position = x.posU.xyz, normal = x.normalV.xyz, apart;
-            seVoxel(uPicture, world, e, 3u * k + j, position, normal, apart);
-            at[j] = posed(vec4(position, 1.0), skin, float(skin >> 16u) / 63.0, world, bones);
+            vec3 position = x.position, normal = x.normal, apart;
+            x.corner = first + j;
+            seVoxel(uPicture, world, x, position, normal, apart);
+            at[j] = posed(vec4(position, 1.0), x.bones, float(x.bones >> 16u) / 63.0, world, bones);
         }
         return;
     }
+    uint i = c.firstIndex + 3u * k;
     for (uint j = 0u; j < 3u; ++j) {
         uint  v    = seClusterIndices[i + j];
         uvec2 skin = bones != 0u ? seExtra[v].skin : uvec2(0u);
@@ -245,8 +243,9 @@ void main() {
         uint before = uint(bitCount(keep[w] & ((1u << bit) - 1u)));
         for (uint j = 0u; j < w; ++j) before += uint(bitCount(keep[j]));
         for (uint e = 0u; e < 3u; ++e) {
-            uint i = c.firstIndex + 3u * k + e;
-            seIndex[start + 3u * before + e] = (p - from) * 512u + (seCorners[i >> 1u] >> (16u * (i & 1u)) & 0xFFFFu);
+            uint i = 3u * k + e, same = i;  // (after a cluster's vertices, 16 bits a corner: the first of its corners that is the same vertex)
+            if (c.errors.x >= 0.0) same = seClusterIndices[c.firstIndex + 3u * tris + (i >> 1u)] >> (16u * (i & 1u)) & 0xFFFFu;
+            seIndex[start + 3u * before + e] = (p - from) * 512u + same;
         }
     }
 }
