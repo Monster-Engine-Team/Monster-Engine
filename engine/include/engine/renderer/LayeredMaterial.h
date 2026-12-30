@@ -21,9 +21,9 @@
  * No texture is seen to repeat: each is read twice, at two scales and turned, mixed by noise; a
  * layer can be projected three ways on steep faces (no stretching down a cliff). All layers live
  * in two texture arrays: one of colours and ARM (two slices each, and a last one of the noise the
- * rules read), compressed (BC7, kept in the BlockTextureCache) where the device reads that; and one
- * of normals, kept exact. So a surface with any number of them (up to kMax) binds two. `Debug` shows each layer's share in its own flat
- * colour, to see the rules.
+ * rules read), and one of normals; compressed (BC7, and BC5 with z worked out in the shader, kept in the
+ * BlockTextureCache) where the device reads that. So a surface with any number of them (up to kMax)
+ * binds two. `Debug` shows each layer's share in its own flat colour, to see the rules.
  */
 #include <cstdint>
 #include <glm.hpp>
@@ -125,6 +125,7 @@ class LayeredMaterial {
     std::vector<std::string> warnings_;
     bool                     painted_ = false;   // the paint is the slice after the noise
     bool                     painted2_ = false;  // and paint2 the one after it
+    bool                     xyOnly_   = false;  // the normals are kept as x and y
 };
 
 }  // namespace se

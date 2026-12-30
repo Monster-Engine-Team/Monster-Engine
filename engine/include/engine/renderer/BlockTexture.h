@@ -39,6 +39,6 @@ std::vector<std::vector<uint8_t>> MipLevels(std::vector<uint8_t> rgba, int w, in
 
 // The averaged normals of a normal map's smaller levels made as long as one again: z worked out from a shorter
 // one's x and y would stand it up straighter than it was.
-void MakeNormalsUnit(std::vector<std::vector<uint8_t>>& levels);
+void MakeNormalsUnit(std::vector<std::vector<uint8_t>>& levels, size_t first = 1);
 
 }  // namespace se
