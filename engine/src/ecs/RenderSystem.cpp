@@ -474,6 +474,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
     };
     static std::unordered_map<const void*, SharedPose> sharedPoses;
     sharedPoses.clear();
+    SE_PROFILE_SCOPE_COLOR("RenderSystem::SkinnedCasters", ProfilerColors::Alizarin);
     auto skinnedCasters = scene.GetAllEntitiesWith<TransformComponent, SkinnedModelComponent>();
     for (auto entity : skinnedCasters) {
         auto& transform   = skinnedCasters.get<TransformComponent>(entity);
