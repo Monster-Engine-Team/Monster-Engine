@@ -2381,76 +2381,8 @@ bool SceneRenderer::ClusterLights(const Matrix4& view, const Matrix4& projection
     return ClusterSpheres(view, projection, spheres, data, &cones);
 }
 
-namespace {
-// Whether a cone from `tip` along `way` (unit; `cosHalf` of its half angle, under 90 degrees) may reach
-// the box lo..hi, taken as the ball round it: never no where it does.
-bool ConeReaches(const Vector3& tip, const Vector3& way, float cosHalf, const Vector3& lo, const Vector3& hi) {
-    const Vector3 to     = (lo + hi) * 0.5f - tip;
-    const float   radius = glm::length(hi - lo) * 0.5f, along = glm::dot(to, way);
-    const float   aside  = std::sqrt(std::max(glm::dot(to, to) - along * along, 0.0f));
-    return along > -radius && aside * cosHalf - along * std::sqrt(std::max(1.0f - cosHalf * cosHalf, 0.0f)) <= radius;
-}
-}  // namespace
-
 bool SceneRenderer::ClusterSpheres(const Matrix4& view, const Matrix4& projection, const std::vector<Vector4>& spheres, std::vector<uint32_t>& data, const std::vector<Vector4>* cones) {
-    const int count = static_cast<int>(spheres.size());
-    constexpr int   kX = kClusterX, kY = kClusterY, kZ = kClusterZ;
-    constexpr float kNear = kClusterNear, kFar = kClusterFar;
-    const float     px = projection[0][0], py = projection[1][1];
-    if (std::abs(projection[3][3]) > 1e-6f || px <= 0.0f || py <= 0.0f) return false;  // not a perspective view
-    const float step = std::log(kFar / kNear) / static_cast<float>(kZ);
-    static thread_local std::vector<std::vector<uint32_t>> cells;
-    cells.resize(static_cast<size_t>(kX) * kY * kZ);
-    for (auto& c : cells) c.clear();
-    // Each slice's depths, and the cells' sides there.
-    float zLo[kZ], zHi[kZ], xLo[kZ][kX], xHi[kZ][kX], yLo[kZ][kY], yHi[kZ][kY];
-    for (int z = 0; z < kZ; ++z) {
-        // (The last slice goes on for ever: what is further than 100 m is in it.)
-        const float d0 = zLo[z] = kNear * std::exp(step * static_cast<float>(z)), d1 = zHi[z] = z == kZ - 1 ? 1e6f : kNear * std::exp(step * static_cast<float>(z + 1));
-        auto sides = [&](int cell, int of, float p, float& lo, float& hi) {
-            const float a = (static_cast<float>(cell) / static_cast<float>(of) * 2.0f - 1.0f) / p, b = (static_cast<float>(cell + 1) / static_cast<float>(of) * 2.0f - 1.0f) / p;
-            lo = std::min(std::min(a * d0, a * d1), std::min(b * d0, b * d1)), hi = std::max(std::max(a * d0, a * d1), std::max(b * d0, b * d1));
-        };
-        for (int x = 0; x < kX; ++x) sides(x, kX, px, xLo[z][x], xHi[z][x]);
-        for (int y = 0; y < kY; ++y) sides(y, kY, py, yLo[z][y], yHi[z][y]);
-    }
-    const float offX = std::sqrt(px * px + 1.0f), offY = std::sqrt(py * py + 1.0f);
-    for (int i = 0; i < count; ++i) {
-        const Vector4& l = spheres[static_cast<size_t>(i)];
-        const Vector3  c = Vector3(view * Vector4(Vector3(l), 1.0f));
-        const float    ahead = -c.z, r = l.w;
-        if (ahead + r <= kNear) continue;  // all of it behind the eye
-        if (std::abs(c.x) * px - ahead > r * offX || std::abs(c.y) * py - ahead > r * offY) continue;  // ... or off one side of the view
-        const int z0 = std::clamp(static_cast<int>(std::floor(std::log(std::max(ahead - r, kNear) / kNear) / step)), 0, kZ - 1);
-        const int z1 = std::clamp(static_cast<int>(std::floor(std::log(std::max(ahead + r, kNear) / kNear) / step)), 0, kZ - 1);
-        const Vector4  cone = cones ? (*cones)[static_cast<size_t>(i)] : Vector4(0.0f, 0.0f, 0.0f, -1.0f);
-        const Vector3  way  = Vector3(view * Vector4(Vector3(cone), 0.0f));
-        // The part of a cell within the sphere's own box: what of it the cone has to reach.
-        auto inCone = [&](int x, int y, int z) {
-            if (cone.w <= 0.0f) return true;
-            const Vector3 lo(std::max(xLo[z][x], c.x - r), std::max(yLo[z][y], c.y - r), std::max(-zHi[z], c.z - r));
-            const Vector3 hi(std::min(xHi[z][x], c.x + r), std::min(yHi[z][y], c.y + r), std::min(-zLo[z], c.z + r));
-            return ConeReaches(c, way, cone.w, lo, hi);
-        };
-        for (int z = z0; z <= z1; ++z) {
-            const float dz = ahead - std::clamp(ahead, zLo[z], zHi[z]);
-            for (int y = 0; y < kY; ++y) {
-                const float dy = c.y - std::clamp(c.y, yLo[z][y], yHi[z][y]);
-                if (dy * dy > r * r) continue;
-                for (int x = 0; x < kX; ++x) {
-                    const float dx = c.x - std::clamp(c.x, xLo[z][x], xHi[z][x]);
-                    if (dx * dx + dy * dy + dz * dz <= r * r && inCone(x, y, z)) cells[static_cast<size_t>(x + kX * (y + kY * z))].push_back(static_cast<uint32_t>(i));
-                }
-            }
-        }
-    }
-    data.assign(cells.size() * 2, 0u);
-    for (size_t c = 0; c < cells.size(); ++c) {
-        data[c * 2]     = static_cast<uint32_t>(data.size());
-        data[c * 2 + 1] = static_cast<uint32_t>(cells[c].size());
-        data.insert(data.end(), cells[c].begin(), cells[c].end());
-    }
-    return true;
+    return light_cells::Sort(view, projection, spheres, cones, data);
 }
 
 void SceneRenderer::BuildLightClusters() {
