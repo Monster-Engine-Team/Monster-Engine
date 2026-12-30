@@ -77,7 +77,18 @@ std::string FunctionAt(void* address) {
     symbol->MaxNameLen                                        = 511;
     // (a return address is the instruction after the call)
     if (!SymFromAddr(GetCurrentProcess(), reinterpret_cast<DWORD64>(address) - 1, nullptr, symbol)) return {};
+    // (a module without its .pdb names its functions after whatever it exports)
+    IMAGEHLP_MODULE64 module{};
+    module.SizeOfStruct = sizeof(module);
+    if (!SymGetModuleInfo64(GetCurrentProcess(), reinterpret_cast<DWORD64>(address), &module) || module.SymType != SymPdb) return {};
     return symbol->Name;
+}
+
+// The .pdb beside the .exe is the one of this very build: the path a copied .exe carries leads to where it was built.
+std::string FolderOfTheProgram() {
+    char        path[MAX_PATH] = {};
+    std::string folder(path, GetModuleFileNameA(nullptr, path, MAX_PATH));
+    return folder.substr(0, folder.find_last_of('\\'));
 }
 
 std::string NameOf(const Site& site) {
@@ -97,7 +108,7 @@ std::string NameOf(const Site& site) {
 void NameThem() {
     const Inside inside;
     SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_FAIL_CRITICAL_ERRORS);
-    SymInitialize(GetCurrentProcess(), nullptr, TRUE);
+    SymInitialize(GetCurrentProcess(), FolderOfTheProgram().c_str(), TRUE);
     All&             all = Sites();
     std::unique_lock lock(all.mutex);
     while (true) {
