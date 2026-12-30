@@ -7,13 +7,16 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | Variable | Default | Values |
 |----------|---------|--------|
 | `SE_GFX` | Vulkan if the GPU can | `gl` or `opengl`: OpenGL 4.3. [Backends](renderer/Backends.md) |
-| `SE_VK_VALIDATION` | off | `1`: Vulkan validation layers |
+| `SE_VK_VALIDATION` | off | `1`: Vulkan validation layers; with `VK_LAYER_VALIDATE_SYNC=1` too, commands that should have waited for each other |
 | `SE_VK_PROFILE` | off | `1`: GPU time per draw section |
 | `SE_VK_TRACE` | off | `<frame>`: print that frame's commands. `read`: frame after the first screen read-back |
 | `SE_VK_MEMORY` | off | `<frame>`: print what holds the card's memory at that frame, the most first |
 | `SE_VK_SKIP` | none | `<program id>`: skip draws with that shader |
 | `SE_VK_NO_D24` | off | `1`: draw as on a GPU without 24-bit depth (AMD) |
 | `SE_VK_OVERLAP` | on | `0`: compute passes that may run at the same time (`vkgl::Overlap`) wait for each other |
+| `SE_VK_HAZARDS` | off | `1`: each GPU command waits only for those before it whose pictures and buffers it touches, not for all. Off until a forest picture and a log of its barriers are checked again |
+| `SE_VK_MEMORY_PRIORITY` | off | `1`: the driver is told which memory to keep on the card when it is full. Off until measured on a full card |
+| `SE_VK_IMAGE_USES` | off | `1`: an image is made only for the uses it has, and anew when another shows up, not for all its format allows. Off until its picture and times are checked |
 | `SE_TEXTURE_ASYNC` | on | `0`: decode textures in place |
 
 ## Timing

@@ -58,6 +58,12 @@ struct Arrival {
 // A GL buffer copied as the commands before leave it, into `out` (as many bytes as it has room for) once the GPU has done
 // that frame: two frames later, and nobody waits. For LateReadback.
 void ReadLater(unsigned buffer, const std::shared_ptr<Arrival>& out);
+// The card's memory this program holds and may hold before the system starts to move it out, in bytes; asked every few frames,
+// from any thread. Zeros on OpenGL.
+struct MemoryUse {
+    uint64_t used = 0, budget = 0;
+};
+MemoryUse MemoryBudget();
 // Who holds the video memory: into the frame log. `last`: names not yet looked up are waited for.
 void LogMemory(bool last);
 

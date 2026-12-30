@@ -173,204 +173,6 @@ uint32_t AttribBytes(const VertexAttrib& a) {
     }
 }
 
-GLuint UnitTexture(int unit, VkImageViewType type) {
-    if (unit < 0 || unit >= kMaxUnits) return 0;
-    const State::Unit& u = g->st.units[unit];
-    switch (type) {
-        case VK_IMAGE_VIEW_TYPE_2D_ARRAY: return u.tex2DArray;
-        case VK_IMAGE_VIEW_TYPE_3D: return u.tex3D;
-        case VK_IMAGE_VIEW_TYPE_CUBE: return u.texCube;
-        case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY: return u.texCubeArray;
-        default: return u.tex2D;
-    }
-}
-
-// Buffers the program reads, brought up to date before any scope starts (a move into device memory
-// records a copy, which cannot happen inside a scope).
-void Prepare(Program& p) {
-    ++p.uses;
-    for (const Resource& r : p.resources) {
-        if (r.kind == ResKind::Sampler) Dummy(r.viewType, r.shadow);  // made (an upload) before the scope, if new
-        if (r.kind != ResKind::Ubo && r.kind != ResKind::Ssbo) continue;
-        for (int slot : r.slot) {
-            if (slot < 0 || slot >= kMaxBufferSlots) continue;
-            const State::Indexed& ix = r.kind == ResKind::Ubo ? g->st.ubo[slot] : g->st.ssbo[slot];
-            Buffer* b = ix.buf ? Buf(ix.buf) : nullptr;
-            if (!b) continue;
-            if (r.kind == ResKind::Ssbo) PinForWrite(*b);
-            UseBuffer(*b);
-        }
-    }
-    if (p.defaultBlock >= 0 && (p.uniformsDirty || p.uploadedFrame != g->frameSerial)) {
-        Slice s = RingAlloc(p.uniforms.size(), g->props.limits.minUniformBufferOffsetAlignment);
-        if (s.ptr) std::memcpy(s.ptr, p.uniforms.data(), p.uniforms.size());
-        p.uploaded      = s;
-        p.uploadedFrame = g->frameSerial;
-        p.uniformsDirty = false;
-    }
-}
-
-VkDescriptorSet AllocSet(VkDescriptorSetLayout layout) {
-    FrameRes& f = Frame();
-    for (;;) {
-        if (f.descPoolCur < f.descPools.size()) {
-            VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-            ai.descriptorPool     = f.descPools[f.descPoolCur];
-            ai.descriptorSetCount = 1;
-            ai.pSetLayouts        = &layout;
-            VkDescriptorSet set   = VK_NULL_HANDLE;
-            if (vkAllocateDescriptorSets(g->dev, &ai, &set) == VK_SUCCESS) return set;
-            ++f.descPoolCur;
-            continue;
-        }
-        const VkDescriptorPoolSize sizes[] = {
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192},
-            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1024},
-            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2048},
-            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1024},
-        };
-        VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pi.maxSets       = 2048;
-        pi.poolSizeCount = 4;
-        pi.pPoolSizes    = sizes;
-        VkDescriptorPool pool = VK_NULL_HANDLE;
-        if (vkCreateDescriptorPool(g->dev, &pi, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
-        f.descPools.push_back(pool);
-        f.descPoolCur = f.descPools.size() - 1;
-    }
-}
-
-bool BindDescriptors(Program& p, VkPipelineBindPoint point) {
-    if (p.resources.empty()) return true;
-    static std::vector<VkDescriptorImageInfo>  images;
-    static std::vector<VkDescriptorBufferInfo> buffers;
-    static std::vector<uint32_t>               dynOffsets;
-    images.clear();
-    buffers.clear();
-    dynOffsets.clear();
-    uint64_t h = 1469598103934665603ull;
-    auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
-    mix(reinterpret_cast<uint64_t>(p.setLayout));
-    for (const Resource& r : p.resources) {
-        for (uint32_t e = 0; e < r.count; ++e) {
-            const int slot = r.slot[e];
-            switch (r.kind) {
-                case ResKind::Sampler: {
-                    GLuint   n = UnitTexture(slot, r.viewType);
-                    Texture* t = n ? Tex(n) : nullptr;
-                    if (!t || !t->image || (r.shadow && !t->fmt.depth) || (r.viewType == VK_IMAGE_VIEW_TYPE_CUBE && t->layers < 6))
-                        t = Tex(Dummy(r.viewType, r.shadow));
-                    const GLuint smpObj = slot >= 0 && slot < kMaxUnits ? g->st.units[slot].sampler : 0;
-                    VkDescriptorImageInfo ii{SamplerFor(*t, r.shadow, smpObj), SampleView(*t, r.viewType), VK_IMAGE_LAYOUT_GENERAL};
-                    images.push_back(ii);
-                    mix(reinterpret_cast<uint64_t>(ii.imageView));
-                    mix(reinterpret_cast<uint64_t>(ii.sampler));
-                    break;
-                }
-                case ResKind::Image: {
-                    VkDescriptorImageInfo ii{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL};
-                    if (slot >= 0 && slot < kMaxImageUnits) {
-                        const State::ImageUnit& iu = g->st.images[slot];
-                        if (Texture* t = iu.tex ? Tex(iu.tex) : nullptr) {
-                            VkFormat         vf  = FormatFor(iu.format).vk;
-                            const bool       is3 = t->target == GL_TEXTURE_3D;
-                            VkImageViewType  vt  = r.viewType;
-                            uint32_t base = 0, count = 1;
-                            if (vt == VK_IMAGE_VIEW_TYPE_3D) count = 1;
-                            else if (iu.layered) count = is3 ? std::max(t->depth >> iu.level, 1u) : t->layers;
-                            else base = static_cast<uint32_t>(iu.layer);
-                            if (vt == VK_IMAGE_VIEW_TYPE_3D && !is3) vt = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-                            ii.imageView = View(*t, vt, static_cast<uint32_t>(iu.level), 1, base, count, vf);
-                        }
-                    }
-                    if (!ii.imageView) {
-                        LogOnce("image unit " + std::to_string(slot) + " empty for " + r.name + ": dispatch skipped");
-                        return false;
-                    }
-                    images.push_back(ii);
-                    mix(reinterpret_cast<uint64_t>(ii.imageView));
-                    break;
-                }
-                case ResKind::Ubo:
-                case ResKind::Ssbo: {
-                    const State::Indexed* ix = slot >= 0 && slot < kMaxBufferSlots
-                                                   ? (r.kind == ResKind::Ubo ? &g->st.ubo[slot] : &g->st.ssbo[slot]) : nullptr;
-                    Buffer* b = ix && ix->buf ? Buf(ix->buf) : nullptr;
-                    VkDescriptorBufferInfo bi{};
-                    uint32_t               off = 0;
-                    if (b && b->cur.buf) {
-                        const VkDeviceSize range = ix->size > 0 ? static_cast<VkDeviceSize>(ix->size) : b->size - ix->offset;
-                        bi  = {b->cur.buf, 0, std::max<VkDeviceSize>(range, 4)};
-                        off = static_cast<uint32_t>(b->cur.offset + ix->offset);
-                        if (r.kind == ResKind::Ubo) bi.range = std::min<VkDeviceSize>(bi.range, g->props.limits.maxUniformBufferRange);
-                    } else {
-                        Slice s = RingAlloc(256, 256);
-                        std::memset(s.ptr, 0, 256);
-                        bi  = {s.buf, 0, 256};
-                        off = static_cast<uint32_t>(s.offset);
-                    }
-                    buffers.push_back(bi);
-                    dynOffsets.push_back(off);
-                    mix(reinterpret_cast<uint64_t>(bi.buffer));
-                    mix(bi.range);
-                    break;
-                }
-                case ResKind::DefaultBlock: {
-                    VkDescriptorBufferInfo bi{p.uploaded.buf, 0, std::max<VkDeviceSize>(p.uniforms.size(), 16)};
-                    buffers.push_back(bi);
-                    dynOffsets.push_back(static_cast<uint32_t>(p.uploaded.offset));
-                    mix(reinterpret_cast<uint64_t>(bi.buffer));
-                    mix(bi.range);
-                    break;
-                }
-            }
-        }
-    }
-    FrameRes&       f   = Frame();
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    auto            it  = f.sets.find(h);
-    if (it != f.sets.end()) set = it->second;
-    else {
-        set = AllocSet(p.setLayout);
-        if (!set) return false;
-        std::vector<VkWriteDescriptorSet> writes;
-        size_t ii = 0, bi = 0;
-        for (const Resource& r : p.resources) {
-            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstSet          = set;
-            w.dstBinding      = r.binding;
-            w.descriptorCount = r.count;
-            w.descriptorType  = r.type;
-            if (r.kind == ResKind::Sampler || r.kind == ResKind::Image) {
-                w.pImageInfo = &images[ii];
-                ii += r.count;
-            } else {
-                w.pBufferInfo = &buffers[bi];
-                bi += r.count;
-            }
-            writes.push_back(w);
-        }
-        vkUpdateDescriptorSets(g->dev, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
-        f.sets[h] = set;
-    }
-    // The same set with the same offsets, already bound in this command buffer: nothing to do.
-    struct Bound {
-        uint64_t              submit = 0;
-        VkPipelineLayout      layout = VK_NULL_HANDLE;
-        VkDescriptorSet       set    = VK_NULL_HANDLE;
-        std::vector<uint32_t> offsets;
-    };
-    static Bound bound[2];
-    Bound&       b = bound[point == VK_PIPELINE_BIND_POINT_COMPUTE ? 1 : 0];
-    if (b.submit == g->submitSerial && b.layout == p.layout && b.set == set && b.offsets == dynOffsets) return true;
-    vkCmdBindDescriptorSets(Cmd(), point, p.layout, 0, 1, &set, static_cast<uint32_t>(dynOffsets.size()), dynOffsets.data());
-    b.submit  = g->submitSerial;
-    b.layout  = p.layout;
-    b.set     = set;
-    b.offsets = dynOffsets;
-    return true;
-}
-
 // Dynamic state lives as long as the command buffer (render scopes, barriers and shader binds keep
 // it), so a draw sets only what differs from the last one recorded there.
 struct DynamicState {
@@ -570,10 +372,12 @@ bool BindVertexInput(Program& p) {
     VkDeviceSize   offs[kMaxAttribs];
     {
         SectionTimer tb(7);
+        const bool   tracked = WaitsTracked();
         for (uint32_t i = 0; i < n; ++i) {
             if (k.hadStorage[i]) {
                 Buffer& b = *k.buffers[i];
                 UseBuffer(b);  // may move it to a new ring slice
+                if (b.own && tracked) g_waits.Read(b.track, Use::Vertex);
                 bufs[i] = b.cur.buf;
                 offs[i] = b.cur.offset + k.offsets[i];
             } else {
@@ -659,108 +463,138 @@ void EndScope() {
     OnScopeEnd();
     vkCmdEndRendering(Cmd());
     g->scope.active = false;
-    MarkWritten();
+    g_waits.CloseScope();
+    if (!WaitsTracked()) MarkWritten();
     if (overdraw::Counting()) overdraw::ScopeEnded();
 }
+
+namespace {
+
+// What a framebuffer draws into, as vkCmdBeginRendering takes it.
+struct Targets {
+    VkRenderingAttachmentInfo colors[kMaxDrawBuffers];
+    VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}, stencil{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    Scope                     scope;
+    uint32_t                  width = ~0u, height = ~0u;
+
+    void Color(int i, const Framebuffer& fb);
+    void Depth(const Framebuffer& fb);
+
+private:
+    bool Attach(const Attachment& a, Texture& t, VkImageAspectFlags aspect, VkRenderingAttachmentInfo& out);
+};
+
+// The attachment kept as the draws before left it, and what the draws leave kept.
+bool Targets::Attach(const Attachment& a, Texture& t, VkImageAspectFlags aspect, VkRenderingAttachmentInfo& out) {
+    const uint32_t level  = static_cast<uint32_t>(a.level);
+    const bool     volume = t.target == GL_TEXTURE_3D;
+    const uint32_t layer  = a.layered ? 0u : static_cast<uint32_t>(a.layer);
+    const uint32_t layers = !a.layered ? 1u : volume ? std::max(t.depth >> level, 1u) : t.layers;
+    out                   = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    out.imageView         = View(t, a.layered ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, level, 1, layer, layers, VK_FORMAT_UNDEFINED, aspect);
+    if (!out.imageView) return false;
+    out.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    out.loadOp      = VK_ATTACHMENT_LOAD_OP_LOAD;
+    out.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+    width           = std::min(width, std::max(t.width >> level, 1u));
+    height          = std::min(height, std::max(t.height >> level, 1u));
+    scope.layers    = std::max(scope.layers, layers);
+    if (WaitsTracked()) g_waits.DrawInto(t.track, volume ? Part{.level = level, .levels = 1} : Part{level, 1, layer, layers}, t.fmt.depth);
+    return true;
+}
+
+void Targets::Color(int i, const Framebuffer& fb) {
+    colors[i]          = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    scope.colorCount   = i + 1;
+    const GLenum buffer = fb.drawBuffers[i];
+    const bool   back   = buffer == GL_BACK || buffer == GL_FRONT || buffer == GL_BACK_LEFT || buffer == GL_FRONT_LEFT;
+    int          at     = -1;
+    if (g->st.drawFb == 0) at = back ? 0 : -1;
+    else if (buffer >= GL_COLOR_ATTACHMENT0 && buffer < GL_COLOR_ATTACHMENT0 + kMaxDrawBuffers) at = static_cast<int>(buffer - GL_COLOR_ATTACHMENT0);
+    Texture* t = at >= 0 && fb.color[at].tex ? Tex(fb.color[at].tex) : nullptr;
+    if (!t || !t->image || !Attach(fb.color[at], *t, 0, colors[i])) return;
+    scope.colorPresent[i] = true;
+    scope.colorIsInt[i]   = t->fmt.kind != 0;
+}
+
+void Targets::Depth(const Framebuffer& fb) {
+    Texture* t = fb.depth.tex ? Tex(fb.depth.tex) : nullptr;
+    // (A depth-stencil image needs a view of both aspects to render into.)
+    if (!t || !t->image || !Attach(fb.depth, *t, t->fmt.stencil ? t->fmt.aspect : 0, depth)) return;
+    scope.hasDepth   = true;
+    scope.hasStencil = t->fmt.stencil;
+    if (scope.hasStencil) stencil = depth;
+}
+
+void TraceScope(const Framebuffer& fb, const Targets& to) {
+    TraceFlush();
+    std::string colors;
+    for (int i = 0; i < fb.numDrawBuffers && i < kMaxDrawBuffers; ++i) {
+        const GLenum buffer = fb.drawBuffers[i];
+        const int    at     = g->st.drawFb == 0 ? 0 : static_cast<int>(buffer) - GL_COLOR_ATTACHMENT0;
+        if (buffer == GL_NONE || at < 0 || at >= kMaxDrawBuffers) {
+            colors += "[none] ";
+            continue;
+        }
+        const Attachment& a = fb.color[at];
+        colors += "[" + TexDesc(a.tex) + " l" + std::to_string(a.level) + (a.layered ? " layered" : " layer " + std::to_string(a.layer)) + "] ";
+    }
+    Trace("scope fb %u area %ux%u layers %u viewport %d,%d %dx%d colors %s depth %s", g->st.drawFb, to.width, to.height, to.scope.layers, g->st.viewport[0],
+          g->st.viewport[1], g->st.viewport[2], g->st.viewport[3], colors.c_str(), fb.depth.tex ? TexDesc(fb.depth.tex).c_str() : "-");
+}
+
+bool InScope(const Framebuffer& fb) { return g->scope.active && g->scope.fb == g->st.drawFb && g->scope.generation == fb.generation; }
+
+// A scope of another framebuffer ended: what a draw reads is asked for outside it.
+void EndStaleScope() {
+    const Framebuffer* fb = Fb(g->st.drawFb);
+    if (fb && !InScope(*fb)) EndScope();
+}
+
+// Opens a scope with nothing known of its draws: they are taken to read whatever was written.
+bool ScopeToClear() {
+    EndStaleScope();
+    if (!g->scope.active && WaitsTracked())
+        for (Use as : {Use::Args, Use::Vertex, Use::Fragment}) g_waits.AfterAllWrites(as);
+    return EnsureScope();
+}
+
+}  // namespace
 
 bool EnsureScope() {
     Framebuffer* fb = Fb(g->st.drawFb);
     if (!fb) return false;
-    if (g->scope.active && g->scope.fb == g->st.drawFb && g->scope.generation == fb->generation) return true;
+    if (InScope(*fb)) return true;
     EndScope();
-    VkRenderingAttachmentInfo colors[kMaxDrawBuffers];
-    VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    VkRenderingAttachmentInfo stencil{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    uint32_t w = ~0u, h = ~0u, layers = 1;
-    Scope    sc;
-    auto view = [&](const Attachment& a, Texture*& t) -> VkImageView {
-        t = a.tex ? Tex(a.tex) : nullptr;
-        if (!t || !t->image) return VK_NULL_HANDLE;
-        const uint32_t lw = std::max(t->width >> a.level, 1u), lh = std::max(t->height >> a.level, 1u);
-        w = std::min(w, lw);
-        h = std::min(h, lh);
-        if (a.layered) {
-            const uint32_t n = t->target == GL_TEXTURE_3D ? std::max(t->depth >> a.level, 1u) : t->layers;
-            layers = std::max(layers, n);
-            return View(*t, VK_IMAGE_VIEW_TYPE_2D_ARRAY, a.level, 1, 0, n);
-        }
-        return View(*t, VK_IMAGE_VIEW_TYPE_2D, a.level, 1, static_cast<uint32_t>(a.layer), 1);
-    };
-    for (int i = 0; i < fb->numDrawBuffers && i < kMaxDrawBuffers; ++i) {
-        colors[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        const GLenum db  = fb->drawBuffers[i];
-        int          idx = -1;
-        if (g->st.drawFb == 0) idx = (db == GL_BACK || db == GL_FRONT || db == GL_BACK_LEFT || db == GL_FRONT_LEFT) ? 0 : -1;
-        else if (db >= GL_COLOR_ATTACHMENT0 && db < GL_COLOR_ATTACHMENT0 + kMaxDrawBuffers) idx = static_cast<int>(db - GL_COLOR_ATTACHMENT0);
-        Texture* t = nullptr;
-        if (idx >= 0) colors[i].imageView = view(fb->color[idx], t);
-        if (colors[i].imageView) {
-            colors[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-            colors[i].loadOp      = VK_ATTACHMENT_LOAD_OP_LOAD;
-            colors[i].storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
-            sc.colorPresent[i]    = true;
-            sc.colorIsInt[i]      = t->fmt.kind != 0;
-        }
-        sc.colorCount = i + 1;
-    }
-    Texture* dt = nullptr;
-    if (fb->depth.tex) {
-        depth.imageView = view(fb->depth, dt);
-        if (depth.imageView) {
-            // A depth-stencil image needs a view of both aspects to render into.
-            if (dt->fmt.stencil) {
-                depth.imageView = fb->depth.layered ? View(*dt, VK_IMAGE_VIEW_TYPE_2D_ARRAY, fb->depth.level, 1, 0, dt->layers, VK_FORMAT_UNDEFINED, dt->fmt.aspect)
-                                                    : View(*dt, VK_IMAGE_VIEW_TYPE_2D, fb->depth.level, 1, fb->depth.layer, 1, VK_FORMAT_UNDEFINED, dt->fmt.aspect);
-            }
-            depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-            depth.loadOp      = VK_ATTACHMENT_LOAD_OP_LOAD;
-            depth.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
-            sc.hasDepth       = true;
-            if (dt->fmt.stencil) {
-                stencil           = depth;
-                sc.hasStencil     = true;
-            }
-        }
-    }
-    if (w == ~0u) {
+    Targets to;
+    for (int i = 0; i < fb->numDrawBuffers && i < kMaxDrawBuffers; ++i) to.Color(i, *fb);
+    to.Depth(*fb);
+    if (to.width == ~0u) {
         LogOnce("draw into a framebuffer with no attachments skipped");
         return false;
     }
-    Barrier();
+    if (WaitsTracked()) NextScope();
+    else Barrier();
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    ri.renderArea           = {{0, 0}, {w, h}};
-    ri.layerCount           = layers;
-    ri.colorAttachmentCount = static_cast<uint32_t>(sc.colorCount);
-    ri.pColorAttachments    = colors;
-    ri.pDepthAttachment     = sc.hasDepth ? &depth : nullptr;
-    ri.pStencilAttachment   = sc.hasStencil ? &stencil : nullptr;
-    TallyTarget(w, h);
+    ri.renderArea           = {{0, 0}, {to.width, to.height}};
+    ri.layerCount           = to.scope.layers;
+    ri.colorAttachmentCount = static_cast<uint32_t>(to.scope.colorCount);
+    ri.pColorAttachments    = to.colors;
+    ri.pDepthAttachment     = to.scope.hasDepth ? &to.depth : nullptr;
+    ri.pStencilAttachment   = to.scope.hasStencil ? &to.stencil : nullptr;
+    TallyTarget(to.width, to.height);
     vkCmdBeginRendering(Cmd(), &ri);
-    if (g->tracing) {
-        TraceFlush();
-        std::string cs;
-        for (int i = 0; i < fb->numDrawBuffers && i < kMaxDrawBuffers; ++i) {
-            const GLenum db = fb->drawBuffers[i];
-            const int    ci = g->st.drawFb == 0 ? 0 : static_cast<int>(db) - GL_COLOR_ATTACHMENT0;
-            if (db == GL_NONE || ci < 0 || ci >= kMaxDrawBuffers) { cs += "[none] "; continue; }
-            const Attachment& a = fb->color[ci];
-            cs += "[" + TexDesc(a.tex) + " l" + std::to_string(a.level) + (a.layered ? " layered" : " layer " + std::to_string(a.layer)) + "] ";
-        }
-        Trace("scope fb %u area %ux%u layers %u viewport %d,%d %dx%d colors %s depth %s", g->st.drawFb, w, h, layers,
-              g->st.viewport[0], g->st.viewport[1], g->st.viewport[2], g->st.viewport[3], cs.c_str(),
-              fb->depth.tex ? TexDesc(fb->depth.tex).c_str() : "-");
-    }
+    if (g->tracing) TraceScope(*fb, to);
     static uint32_t scopes = 0;
-    sc.active     = true;
-    sc.serial     = ++scopes;
-    sc.fb         = g->st.drawFb;
-    sc.generation = fb->generation;
-    sc.width      = w;
-    sc.height     = h;
-    sc.layers     = layers;
-    g->scope      = sc;
-    g->dynDirty   = true;
-    MarkWritten();
+    g->scope            = to.scope;
+    g->scope.active     = true;
+    g->scope.serial     = ++scopes;
+    g->scope.fb         = g->st.drawFb;
+    g->scope.generation = fb->generation;
+    g->scope.width      = to.width;
+    g->scope.height     = to.height;
+    g->dynDirty         = true;
+    if (!WaitsTracked()) MarkWritten();
     if (g->st.activeOcclusion) OpenOcclusion();
     return true;
 }
@@ -800,6 +634,12 @@ struct DrawCall {
     VkDeviceSize commandAt = 0;
 };
 
+// What a draw reads beside what its program names.
+void ReadsOf(const DrawCall& d) {
+    if (d.indices && d.indices->own) g_waits.Read(d.indices->track, Use::Vertex);
+    if (d.commands && d.commands->own) g_waits.Read(d.commands->track, Use::Args);
+}
+
 void Issue(const DrawCall& d) {
     VkCommandBuffer c = Cmd();
     if (d.indices) {
@@ -814,23 +654,34 @@ void Issue(const DrawCall& d) {
     else vkCmdDraw(c, static_cast<uint32_t>(d.count), static_cast<uint32_t>(d.instances), static_cast<uint32_t>(d.first), 0);
 }
 
+// The scope the draw goes in, after what the draw reads: one that is open ends when something it reads was written since.
+bool OpenScopeFor(const DrawCall& d) {
+    if (!WaitsTracked()) return EnsureScope();
+    ReadsOf(d);
+    if (g_waits.Needed()) EndScope();
+    if (!EnsureScope()) return false;
+    g_waits.DrawInScope();
+    return true;
+}
+
 // `measured`: with the GPU's own count of what it runs.
 bool Record(Program& p, const DrawCall& d, bool measured = false) {
     { SectionTimer t(0); Prepare(p); }
     if (d.commands) UseBuffer(*d.commands);
     if (d.indices) UseBuffer(*d.indices);
+    EndStaleScope();
+    { SectionTimer t(4); BindVertexInput(p); }
+    {
+        SectionTimer t(5);
+        if (!BindDescriptors(p, VK_PIPELINE_BIND_POINT_GRAPHICS)) return g_waits.Forget(), false;
+    }
     {
         SectionTimer t(1);
-        if (!EnsureScope()) return false;
+        if (!OpenScopeFor(d)) return g_waits.Forget(), false;
     }
     if (g->tracing) TraceDraw(g->st.program, p);
     { SectionTimer t(2); ApplyState(d.mode); }
     { SectionTimer t(3); BindGraphicsShaders(p); }
-    { SectionTimer t(4); BindVertexInput(p); }
-    {
-        SectionTimer t(5);
-        if (!BindDescriptors(p, VK_PIPELINE_BIND_POINT_GRAPHICS)) return false;
-    }
     SectionTimer t(6);
     if (measured) overdraw::HardwareBegin();
     Issue(d);
@@ -911,6 +762,7 @@ void DispatchProgram(Program& p, GLuint x, GLuint y, GLuint z) {
     Barrier();
     if (!BindCompute(p)) return;
     vkCmdDispatch(Cmd(), x, y, z);
+    g_waits.Forget();
     MarkWritten();
 }
 
@@ -923,7 +775,6 @@ void Dispatch(GLuint x, GLuint y, GLuint z, Buffer* cmd, GLintptr offset) {
     Prepare(p);
     if (cmd) UseBuffer(*cmd);
     EndScope();
-    Barrier(true);
     if (g->tracing) {
         TraceFlush();
         TraceProgram(g->st.program, p);
@@ -936,16 +787,20 @@ void Dispatch(GLuint x, GLuint y, GLuint z, Buffer* cmd, GLintptr offset) {
                               (g->st.images[s].layered ? " layered" : "") + " fmt 0x" + std::to_string(g->st.images[s].format) + "] ";
         Trace("dispatch prog %u groups %u %u %u images %s", g->st.program, x, y, z, im.c_str());
     }
-    VkCommandBuffer c = Cmd();
-    if (!BindCompute(p)) return;
-    if (cmd) vkCmdDispatchIndirect(c, cmd->cur.buf, cmd->cur.offset + static_cast<VkDeviceSize>(offset));
-    else vkCmdDispatch(c, x, y, z);
+    if (!BindCompute(p)) return g_waits.Forget();
+    const bool tracked = WaitsTracked();
+    if (tracked && cmd && cmd->own) g_waits.Read(cmd->track, Use::Args);
+    if (tracked) cmd ? NextCommand({Use::Args, Use::Compute}) : NextCommand({Use::Compute});
+    else Barrier(true);
+    if (cmd) vkCmdDispatchIndirect(Cmd(), cmd->cur.buf, cmd->cur.offset + static_cast<VkDeviceSize>(offset));
+    else vkCmdDispatch(Cmd(), x, y, z);
+    if (tracked) return;
     if (g->overlap) g->overlapWritten = true;
     else MarkWritten();
 }
 
 void Clear(GLbitfield mask) {
-    if (!EnsureScope()) return;
+    if (!ScopeToClear()) return;
     if (g->tracing) {
         TraceFlush();
         Trace("  clear%s%s scissor %s", mask & GL_COLOR_BUFFER_BIT ? " color" : "", mask & GL_DEPTH_BUFFER_BIT ? " depth" : "",
@@ -989,7 +844,7 @@ void Clear(GLbitfield mask) {
 }
 
 void ClearBuffer(GLenum buffer, GLint drawbuffer, const GLfloat* value) {
-    if (!value || !EnsureScope()) return;
+    if (!value || !ScopeToClear()) return;
     VkClearAttachment a{};
     if (buffer == GL_COLOR) {
         if (drawbuffer < 0 || drawbuffer >= g->scope.colorCount || !g->scope.colorPresent[drawbuffer]) return;

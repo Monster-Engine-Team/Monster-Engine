@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "engine/gfx/GpuWaits.h"
 #include "engine/gfx/VkGl.h"
 
 // S3TC (BC1 to BC3) is an extension's: glad's core header leaves its names out.
@@ -76,9 +77,13 @@ struct Texture {
     bool               immutable = false;  // glTexStorage*
     int                baseLevel = 0, maxLevel = 1000;
     SamplerState       sampler;
-    bool               storage = false;    // created with STORAGE usage
+    // What the image is made for, past reading and copying: each has a cost, so an image gets one when it is first used so
+    // (UseAsTarget, UseAsStored) and is made anew.
+    bool               drawnInto = false, stored = false;
+    VkFormat           storedAs = VK_FORMAT_UNDEFINED;  // another format it is written through
     std::unordered_map<uint64_t, VkImageView> views;
     std::string        name;
+    PictureTrack       track;  // of the image it has now
     // The last answers of SamplerFor and SampleView, reused while what they came from is unchanged
     // (both ran for every texture of every draw).
     struct SamplerCache {
@@ -118,6 +123,7 @@ struct Buffer {
     // copied into the ring every frame. The next write sends it back to the ring.
     bool                 promoted        = false;
     bool                 promoteQueued   = false;
+    Track                track;  // of the storage it has now
 };
 
 struct Attachment {
@@ -177,6 +183,7 @@ struct Resource {
     VkImageViewType  viewType = VK_IMAGE_VIEW_TYPE_2D;
     bool             shadow   = false;
     VkFormat         imageFormat = VK_FORMAT_UNDEFINED;  // storage images
+    uint8_t          stages = 0, writtenIn = 0;          // VkShaderStageFlags: those that name it, those that store into it
     std::string      name;
     std::vector<int> slot;  // per element: texture unit, image unit or buffer binding point
 };
@@ -325,6 +332,7 @@ struct Ctx {
     float            maxAniso = 1.0f;
     bool             customBorder = false;
     bool             interlock     = false;  // fragment shader interlock and quad operations: what counting overdraw needs
+    bool             memoryPriority = false;  // the driver is told what to keep on the card when it is full
     bool             blockTextures = false;  // the device reads BC1 to BC7 (textureCompressionBC)
     // window
     struct GLFWwindow* window = nullptr;
@@ -430,7 +438,25 @@ struct Ctx {
 
 extern Ctx* g;
 
+// The slot of a name in the index it belongs to (null past what an index may hold).
+template <class T>
+T** IndexSlot(std::vector<T*>& index, GLuint at, bool grow) {
+    if (at >= (1u << 22)) return nullptr;
+    if (at >= index.size()) {
+        if (!grow) return nullptr;
+        index.resize(at + 1 + at / 2, nullptr);
+    }
+    return &index[at];
+}
+
+// --- VkGlSetup.cpp ----------------------------------------------------------------------------
+bool DeviceUsable();  // one with what the backend needs, looked for before the window exists
+bool CreateInstance(bool validation);
+bool PickDevice();
+bool CreateDevice();
+
 // --- VkGlDevice.cpp ---------------------------------------------------------------------------
+bool            Check(VkResult r, const char* what);  // logs what failed
 VkCommandBuffer Cmd();                     // the command buffer being recorded (begun if needed)
 void            Barrier(bool dispatch = false);  // full memory barrier if anything wrote since the last one (a dispatch between BeginOverlap and EndOverlap does not wait for those before it in there)
 void            MarkWritten();             // the next Barrier() is needed
@@ -441,6 +467,16 @@ void            LogOnce(const std::string& what);
 void            BackbufferResize(uint32_t w, uint32_t h);
 FrameRes&       Frame();
 void            PresentFrame(int w, int h, bool queued, uint32_t logged);  // the window's size; queued: on the worker; the frame log's number
+
+// --- VkGlWaits.cpp: which command waits for which -------------------------------------------------
+// What the next command touches is told to g_waits; then one of these puts the barrier it needs and numbers it.
+extern GpuWaits g_waits;
+bool WaitsTracked();  // false (SE_VK_HAZARDS=0, or overdraw being counted): Barrier and MarkWritten, each command waits for all
+void NextCommand(std::initializer_list<Use> does);
+void NextScope();
+void BeforeCopy();    // a copy, fill or blit: the scope has to be ended before g_waits is told what it touches (as Use::Copy)
+void AfterCopy();
+void RecordBarrier(const VkMemoryBarrier2& mb);
 
 // --- VkGlEntry.cpp: the GL calls' own thread (VkGlQueue.h) --------------------------------------
 void StartQueue();
@@ -474,13 +510,14 @@ void        DestroyTexture(GLuint name);
 VkImageView View(Texture& t, VkImageViewType type, uint32_t baseLevel, uint32_t levelCount, uint32_t baseLayer,
                  uint32_t layerCount, VkFormat format = VK_FORMAT_UNDEFINED, VkImageAspectFlags aspect = 0);
 VkImageView SampleView(Texture& t, VkImageViewType type);
+void        UseAsTarget(GLuint name);                  // a framebuffer holds it
+void        UseAsStored(GLuint name, VkFormat format);  // an image unit holds it, seen as this format
 VkSampler   SamplerFor(const Texture& t, bool shadow, GLuint samplerObject);
 GLuint      Dummy(VkImageViewType type, bool shadow);
 void        ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, int w, int h, GLenum format,
                       GLenum type, void* dst, GLint packAlignment);
-// glGetBufferSubData: waits for the GPU, then copies `size` bytes from `offset` of `b` to `dst`.
-void        ReadBuffer(Buffer& b, GLintptr offset, GLsizeiptr size, void* dst);
-void        ReadBufferLater(Buffer& b, const std::shared_ptr<Arrival>& out);
+
+// --- VkGlBuffers.cpp --------------------------------------------------------------------------
 Buffer*     Buf(GLuint name);
 void        BufferData(Buffer& b, GLsizeiptr size, const void* data, GLenum usage);
 void        BufferSubData(Buffer& b, GLintptr offset, GLsizeiptr size, const void* data);
@@ -488,6 +525,11 @@ void        UseBuffer(Buffer& b);           // a recorded command reads it from 
 void        PinForWrite(Buffer& b);         // shaders write it: keep it in device memory, in place
 void        PromoteStableBuffers();         // frame start: queued ring buffers still unwritten go to device memory
 void        DestroyBuffer(GLuint name);
+// glGetBufferSubData: waits for the GPU, then copies `size` bytes from `offset` of `b` to `dst`.
+void        ReadBuffer(Buffer& b, GLintptr offset, GLsizeiptr size, void* dst);
+void        ReadBufferLater(Buffer& b, const std::shared_ptr<Arrival>& out);
+
+// --- framebuffers and vertex arrays (VkGlResources.cpp)
 Framebuffer* Fb(GLuint name);              // 0: the default framebuffer
 VertexArray* Vao(GLuint name);
 
@@ -503,6 +545,7 @@ void        AddPresentTime(double ms);    // SE_VK_PROFILE
 void        PrintCallStats();             // "## vk call ..." when SE_VK_PROFILE=1
 void        PrintProgramStatistics();     // "## vk shader stats ..." when SE_VK_SHADER_STATS=1
 void        MeasureProgram(GLuint name, Program& p);  // (SE_VK_SHADER_STATS) before a program goes
+void        AskMemoryBudget();            // from the driver, for MemoryBudget: every few frames
 void        PrintMemory();                // "## vk memory: ..." at the frame SE_VK_MEMORY names
 void        PrintDrawSections();          // "## vk draw ..." when SE_VK_PROFILE=1             // "## vk frame: ..."  // "## vk shaders: ..." (programs, cache hits, glslang and driver time)
 void        DestroyProgram(Program& p);
@@ -530,6 +573,10 @@ void TallyCollect(FrameRes& f);  // after its fence
 void MemoryTaken(VmaAllocation a, uint32_t site, const char* what);
 void MemoryGiven(VmaAllocation a);
 extern uint32_t g_site;  // who asked for what is made now
+
+// --- VkGlDescriptors.cpp ----------------------------------------------------------------------
+void        Prepare(Program& p);  // the buffers it reads and its uniforms brought up to date: outside a scope, since that may copy
+bool        BindDescriptors(Program& p, VkPipelineBindPoint point);  // false: it cannot run with what is bound
 
 // --- VkGlDraw.cpp -----------------------------------------------------------------------------
 void        EndScope();
@@ -563,7 +610,11 @@ void        Trace(const char* fmt, ...);   // a "## vk" line, only in the traced
 std::string TexDesc(GLuint name);
 void        TraceFlush();                  // pending "N draws" line
 
-// --- conversions (VkGlResources.cpp) ------------------------------------------------------------
+// --- VkGlPixels.cpp (and FormatFor) -------------------------------------------------------------
+VkFormatFeatureFlags Features(VkFormat f);  // of an optimally tiled image
+// Rows of client pixels into tightly packed texels, and such texels into rows of client pixels.
+void     ConvertIn(const uint8_t* src, GLenum format, GLenum type, GLint align, uint32_t w, uint32_t h, uint32_t d, const FormatInfo& fmt, uint8_t* dst);
+void     ConvertOut(const uint8_t* src, const FormatInfo& fmt, GLenum format, GLenum type, GLint align, uint32_t w, uint32_t h, uint8_t* dst);
 uint16_t FloatToHalf(float f);
 // Bytes of client memory a picture of `rows` rows (all its layers) is read from, by how `packed` has its rows lie.
 size_t   ClientImageBytes(const State& packed, GLenum format, GLenum type, GLsizei w, size_t rows);

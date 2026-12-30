@@ -28,7 +28,9 @@ enum : uint32_t {
     OpName = 5, OpMemberName = 6, OpTypeBool = 20, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23,
     OpTypeMatrix = 24, OpTypeImage = 25, OpTypeSampler = 26, OpTypeSampledImage = 27, OpTypeArray = 28,
     OpTypeRuntimeArray = 29, OpTypeStruct = 30, OpTypePointer = 32, OpConstant = 43, OpVariable = 59,
-    OpFunction = 54, OpDecorate = 71, OpMemberDecorate = 72,
+    OpFunction = 54, OpFunctionCall = 57, OpImageTexelPointer = 60, OpLoad = 61, OpStore = 62, OpCopyMemory = 63, OpAccessChain = 65,
+    OpInBoundsAccessChain = 66, OpDecorate = 71, OpMemberDecorate = 72, OpCopyObject = 83, OpImageWrite = 99, OpImage = 100,
+    OpAtomicLoad = 227, OpAtomicStore = 228, OpAtomicXor = 242,
 };
 enum : uint32_t { DecBlock = 2, DecBufferBlock = 3, DecArrayStride = 6, DecMatrixStride = 7, DecBuiltIn = 11,
                   DecLocation = 30, DecBinding = 33, DecSet = 34, DecOffset = 35 };
@@ -210,6 +212,7 @@ struct StageReflection {
         VkFormat        imageFormat = VK_FORMAT_UNDEFINED;
         std::string     name;
         uint32_t        blockType = 0;
+        bool            written   = false;
     };
     std::vector<Res>         resources;
     std::vector<UniformLeaf> leaves;
@@ -244,9 +247,37 @@ void NoteFragment(Program& p, const std::vector<uint32_t>& words) {
     }
 }
 
+// The variables a module stores into: each store, atomic and image write followed back to its variable. A variable handed to a
+// function counts as written.
+std::unordered_set<uint32_t> Written(const std::vector<uint32_t>& words) {
+    constexpr size_t                       kHeader = 5;
+    std::unordered_map<uint32_t, uint32_t> from;  // a pointer or loaded value -> what it came from
+    std::unordered_set<uint32_t>           written;
+    const auto                             root = [&](uint32_t id) {
+        for (auto it = from.find(id); it != from.end(); it = from.find(id)) id = it->second;
+        return id;
+    };
+    for (size_t i = kHeader; i < words.size() && words[i] >> 16; i += words[i] >> 16) {
+        const uint32_t  op = words[i] & 0xFFFF, count = words[i] >> 16;
+        const uint32_t* o  = &words[i] + 1;
+        switch (op) {
+            case OpAccessChain: case OpInBoundsAccessChain: case OpLoad: case OpCopyObject: case OpImage: case OpImageTexelPointer: from[o[1]] = o[2]; break;
+            case OpStore: case OpCopyMemory: case OpImageWrite: case OpAtomicStore: written.insert(root(o[0])); break;
+            case OpFunctionCall:
+                for (uint32_t a = 3; a + 1 < count; ++a) written.insert(root(o[a]));
+                break;
+            default:
+                if (op > OpAtomicLoad && op <= OpAtomicXor) written.insert(root(o[2]));
+                break;
+        }
+    }
+    return written;
+}
+
 StageReflection Reflect(const std::vector<uint32_t>& words, bool vertexStage) {
     Spv             s(words);
     StageReflection r;
+    const auto      written = Written(words);
     for (const auto& v : s.vars) {
         if (!s.used.empty() && !s.used.count(v.id)) continue;
         const SpvType& ptr = s.T(v.pointerType);
@@ -288,6 +319,7 @@ StageReflection Reflect(const std::vector<uint32_t>& words, bool vertexStage) {
         res.binding = binding;
         res.count   = count;
         res.name    = s.Name(v.id);
+        res.written = written.count(v.id) != 0;
         if (t.op == OpTypeSampledImage || (t.op == OpTypeImage && t.imgSampled == 1)) {
             const SpvType& img = t.op == OpTypeSampledImage ? s.T(t.a) : t;
             res.kind     = ResKind::Sampler;
@@ -327,6 +359,10 @@ EShLanguage StageOf(GLenum type) {
         case GL_GEOMETRY_SHADER: return EShLangGeometry;
         default: return EShLangCount;
     }
+}
+
+VkShaderStageFlagBits VkStageOf(EShLanguage stage) {
+    return stage == EShLangVertex ? VK_SHADER_STAGE_VERTEX_BIT : stage == EShLangFragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
 }
 
 constexpr EShMessages kMessages = static_cast<EShMessages>(EShMsgSpvRules | EShMsgVulkanRules);
@@ -527,7 +563,7 @@ void MeasureProgram(GLuint name, Program& p) {
             if (vkCreateShaderModule(g->dev, &mi, nullptr, &m) != VK_SUCCESS) continue;
             modules.push_back(m);
             VkPipelineShaderStageCreateInfo si{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-            si.stage  = st == EShLangVertex ? VK_SHADER_STAGE_VERTEX_BIT : st == EShLangFragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
+            si.stage  = VkStageOf(static_cast<EShLanguage>(st));
             si.module = m;
             si.pName  = "main";
             stages.push_back(si);
@@ -758,6 +794,7 @@ void LinkSources(Program& p, const std::vector<GLenum>& types, const std::vector
     std::map<uint32_t, Resource> byBinding;
     uint32_t                     blockSize = 0;
     for (auto& [st, words] : spirv) {
+        const VkShaderStageFlagBits stage = VkStageOf(st);
         StageReflection r = Reflect(words, st == EShLangVertex);
         if (st == EShLangVertex) p.inputs = r.inputs;
         if (st == EShLangFragment) NoteFragment(p, words);
@@ -774,6 +811,8 @@ void LinkSources(Program& p, const std::vector<GLenum>& types, const std::vector
             o.shadow    = res.shadow;
             o.imageFormat = res.imageFormat;
             o.name      = res.name;
+            o.stages |= stage;
+            if (res.written && (res.kind == ResKind::Image || res.kind == ResKind::Ssbo)) o.writtenIn |= stage;
         }
     }
     for (auto& [b, res] : byBinding) {
@@ -850,8 +889,7 @@ void LinkSources(Program& p, const std::vector<GLenum>& types, const std::vector
         auto it = spirv.find(st);
         if (it == spirv.end()) continue;
         VkShaderCreateInfoEXT ci{VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT};
-        ci.stage    = st == EShLangVertex ? VK_SHADER_STAGE_VERTEX_BIT
-                    : st == EShLangFragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
+        ci.stage    = VkStageOf(st);
         ci.nextStage = st == EShLangVertex && spirv.count(EShLangFragment) ? VK_SHADER_STAGE_FRAGMENT_BIT : 0;
         ci.codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT;
         ci.codeSize = it->second.size() * 4;
