@@ -193,15 +193,16 @@ bool TemporalResolve::Execute(int width, int height, uint32_t color, uint32_t de
         }
         shader_->SetLabel("temporal resolve");
     }
-    if (width != width_ || height != height_) {
+    if (width != width_ || height != height_ || levels_ != madeLevels_) {
         for (uint32_t* p : {&texture_[0], &texture_[1], &second_[0], &second_[1]}) {
             uint32_t& t = *p;
             if (t) glDeleteTextures(1, &t), t = 0;
             if (!pair_ && (p == &second_[0] || p == &second_[1])) continue;
             glGenTextures(1, &t);
             glBindTexture(GL_TEXTURE_2D, t);
-            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, width, height);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexStorage2D(GL_TEXTURE_2D, levels_, GL_RGBA16F, width, height);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, levels_ > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels_ - 1);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -215,7 +216,7 @@ bool TemporalResolve::Execute(int width, int height, uint32_t color, uint32_t de
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         }
         glBindTexture(GL_TEXTURE_2D, 0);
-        width_ = width, height_ = height, valid_ = false;
+        width_ = width, height_ = height, madeLevels_ = levels_, valid_ = false;
     }
     const int prev = cur_;
     cur_           = 1 - cur_;

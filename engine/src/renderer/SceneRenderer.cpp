@@ -650,7 +650,8 @@ void SceneRenderer::BeginFrame() {
 void SceneRenderer::TakeUnlit() {
     if (unlit_ == unlitAsked_) return;
     unlit_        = unlitAsked_;
-    historyValid_ = gbufferDrawn_ = bounceReady_ = ssgiReady_ = screenProbeReady_ = fogGiReady_ = airLightReady_ = clusterReady_ = false;
+    history_.Reset();
+    gbufferDrawn_ = bounceReady_ = ssgiReady_ = screenProbeReady_ = fogGiReady_ = airLightReady_ = clusterReady_ = false;
     ssaoTexture_  = 0;
     for (TemporalResolve* resolve : {temporalResolve_.get(), taaResolve_.get(), viewResolve_.get()})
         if (resolve) resolve->Reset();
@@ -851,7 +852,7 @@ void SceneRenderer::RenderLightPasses() {
                        (ssaoEnabled_ && ssaoPass_);
     
     const bool hadProbeGi = screenProbeReady_;
-    if (hadProbeGi && !screenProbeGi_) historyValid_ = false;
+    if (hadProbeGi && !screenProbeGi_) history_.Reset();
     screenProbeReady_ = false;
     gbufferDrawn_ = false;
     if (gbuffer_ && gbuffer_->IsInitialized() && needGBuffer) {
@@ -879,10 +880,10 @@ void SceneRenderer::RenderLightPasses() {
         }
         bounceReady_ = false;
         const bool ssgiOn = ssgiPass_ && ssgiPass_->IsReady() && !screenProbeGi_;
-        if (bounceReach_ > 0.0f && !ssgiOn && !screenProbeGi_ && historyValid_ && historyTexture_ != 0 && Lit()) {
+        if (bounceReach_ > 0.0f && !ssgiOn && !screenProbeGi_ && history_.Valid() && Lit()) {
             if (!bouncePass_) bouncePass_ = std::make_unique<BouncePass>();
             bounceReady_ = bouncePass_->Execute(static_cast<uint32_t>(screenWidth_), static_cast<uint32_t>(screenHeight_), gbuffer_->GetDepthTexture(), gbuffer_->GetNormalTexture(),
-                                                gbuffer_->GetAlbedoTexture(), historyTexture_, sceneData_.ProjectionMatrix * sceneData_.ViewMatrix, historyViewProj_,
+                                                gbuffer_->GetAlbedoTexture(), history_.Texture(), sceneData_.ProjectionMatrix * sceneData_.ViewMatrix, history_.ViewProj(),
                                                 Vector4(sceneData_.ProjectionMatrix[2][2], sceneData_.ProjectionMatrix[3][2], 0.0f, 0.0f), bounceReach_,
                                                 glm::dot(groundBounce_, groundBounce_) > 0.0f,
                                                 localGi_ && localGi_->Active() && localGiOn_ ? localGiLightPos_ : Vector4(0.0f), localGiLightDir_, occluderNodes_, occluderShapes_,
@@ -902,12 +903,12 @@ void SceneRenderer::RenderLightPasses() {
         
         // Screen-space bounce, out to the SSGI reach (needs last frame's picture).
         ssgiReady_ = false;
-        if (ssgiOn && historyValid_ && historyTexture_ != 0 && Lit()) {
+        if (ssgiOn && history_.Valid() && Lit()) {
             SE_PROFILE_GPU_COLOR("SSGI", ProfilerColors::PeterRiver);
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
             ssgiPass_->Resize(screenWidth_, screenHeight_);
-            ssgiReady_ = ssgiPass_->Execute(gbuffer_->GetDepthTexture(), gbuffer_->GetNormalTexture(), gbuffer_->GetAlbedoTexture(), historyTexture_,
-                                            sceneData_.ProjectionMatrix, sceneData_.ViewMatrix, historyViewProj_, glm::dot(groundBounce_, groundBounce_) > 0.0f);
+            ssgiReady_ = ssgiPass_->Execute(gbuffer_->GetDepthTexture(), gbuffer_->GetNormalTexture(), gbuffer_->GetAlbedoTexture(), history_.Texture(),
+                                            sceneData_.ProjectionMatrix, sceneData_.ViewMatrix, history_.ViewProj(), glm::dot(groundBounce_, groundBounce_) > 0.0f);
             giMarks_.Mark("ssgi");
         }
         // Screen probes (Lumen's gather): the voxels lit first, then the probes' rays.
@@ -1121,15 +1122,15 @@ void SceneRenderer::RenderLightPasses() {
             in.Depth        = gbuffer_->GetDepthTexture();
             in.Normal       = gbuffer_->GetNormalTexture();
             in.Moved        = gbuffer_->GetMovedTexture();
-            in.History      = hadProbeGi && historyValid_ && screenProbeIntensity_ <= 1.0f ? historyTexture_ : 0;
-            in.HistoryScale = preExposure_ / std::max(historyPreExposure_, 1e-12f);
+            in.History      = hadProbeGi && history_.Valid() && screenProbeIntensity_ <= 1.0f ? history_.Texture() : 0;
+            in.HistoryScale = preExposure_ / std::max(history_.PreExposure(), 1e-12f);
             in.Sky          = iblData_.PrefilteredCubemap;
             in.SkyMips      = static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0));
             in.SkyLod       = 0.0f;  // (as the voxels' bounce has it, above)
             in.SkyScale     = iblData_.Intensity;
             in.View         = sceneData_.ViewMatrix;
             in.Projection   = sceneData_.ProjectionMatrix;
-            in.PrevViewProj = historyViewProj_;
+            in.PrevViewProj = history_.ViewProj();
             // The lamps that moved since the last frame (the same lamps in the same order), and those
             // switched on or off at the list's end: their light comes or goes at once, as from a lamp
             // that came from far away (moved by kSwitchedBy).
@@ -1300,7 +1301,7 @@ void SceneRenderer::RenderLightPasses() {
 
     // A mode change or failed gather breaks the history shared by reflections and TAA.
     if (hadProbeGi != screenProbeReady_) {
-        historyValid_ = false;
+        history_.Reset();
         if (taaResolve_) taaResolve_->Reset();
         if (viewResolve_) viewResolve_->Reset();
         if (!screenProbeReady_) {
@@ -2729,7 +2730,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
     }
     // Reflections of what is on the screen: the last frame's picture (unit 26) and this frame's
     // depth (unit 27), with how the world is seen now and was seen then.
-    const bool mirrorScreen = screenReflections_ && historyValid_ && historyTexture_ != 0 && gbuffer_ && gbuffer_->IsInitialized() && Lit();
+    const bool mirrorScreen = screenReflections_ && history_.Valid() && gbuffer_ && gbuffer_->IsInitialized() && Lit();
     if (uniforms) shader.setInt("uSsrOn", mirrorScreen ? 1 : 0);
     if (uniforms) shader.setFloat("uSsrSharp", reflectionBlur_ ? 0.0f : 1.0f);
     // The depth alone serves the shadows of what touches (contact_shadow.glsl), mirror or not.
@@ -2749,7 +2750,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
     }
     if (mirrorScreen) {
         glActiveTexture(GL_TEXTURE26);
-        glBindTexture(GL_TEXTURE_2D, historyTexture_);
+        glBindTexture(GL_TEXTURE_2D, history_.Texture());
         // ... and its normals and colours (units 28, 29): where the ray meets a mirror, what is
         // seen there is followed one bounce further, not taken from the screen.
         glActiveTexture(GL_TEXTURE28);
@@ -2757,7 +2758,7 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
         glActiveTexture(GL_TEXTURE29);
         glBindTexture(GL_TEXTURE_2D, gbuffer_->GetAlbedoTexture());
         glActiveTexture(GL_TEXTURE0);
-        if (uniforms) shader.setMat4("uSsrPrevViewProj", historyViewProj_);
+        if (uniforms) shader.setMat4("uSsrPrevViewProj", history_.ViewProj());
     }
     // The shade the clouds cast (CloudPass: the map it made in the last frame).
     {
@@ -3853,7 +3854,6 @@ bool SceneRenderer::CopyGBufferDepth() {
     return true;
 }
 
-void SceneRenderer::RenderScenePass() {
 bool SceneRenderer::PassIsUsual() const {
     static const bool asked = [] {
         const char* v = std::getenv("SE_FIXED_PASS");
@@ -3865,9 +3865,10 @@ bool SceneRenderer::PassIsUsual() const {
     return asked && physical_ && probes && sun && iblData_.HasCubemaps() && !(bounceReady_ && bouncePass_) && !looked;
 }
 
+void SceneRenderer::RenderScenePass() {
     ++passStamp_;
-
     passIsUsual_ = PassIsUsual();
+
     glActiveTexture(GL_TEXTURE0);
     if (sceneData_.ShadowsEnabled && sceneData_.ShadowDepthTexture) {
         glBindTexture(GL_TEXTURE_2D, sceneData_.ShadowDepthTexture);
@@ -4173,8 +4174,8 @@ bool SceneRenderer::PassIsUsual() const {
     }
 
     glBindTexture(GL_TEXTURE_2D, 0);
-}
     passIsUsual_ = false;  // (the glass, after this, is lit another way)
+}
 
 void SceneRenderer::SetRadianceCascadesEnabled(bool enabled) {
     if (radianceCascades_) {

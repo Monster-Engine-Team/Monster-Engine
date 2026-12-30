@@ -43,11 +43,13 @@ class TemporalResolve {
     // The picture is light gathered by chance, not a finished one: only pixels of the same surface are
     // read from the history, and one that lost its own begins from its neighbours' mean.
     bool&    Surfaces() { return surfaces_; }
+    // Room for smaller copies of GetTexture, which who wants them makes (PictureHistory); it is left alone until the next Execute but one.
+    int&     Levels() { return levels_; }
 
    private:
     std::shared_ptr<ComputeShader> shader_;
     uint32_t  texture_[2] = {0, 0}, second_[2] = {0, 0}, memory_[2] = {0, 0};
-    int       width_ = 0, height_ = 0, cur_ = 0;
+    int       width_ = 0, height_ = 0, cur_ = 0, levels_ = 1, madeLevels_ = 0;
     bool      valid_ = false, failed_ = false, surfaces_ = false, pair_ = false;
     float     currentWeight_ = 0.1f, movingWeight_ = 0.0f, wasPreExposure_ = 1.0f;
     glm::mat4 wasViewProj_{1.0f};
