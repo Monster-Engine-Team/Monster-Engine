@@ -761,6 +761,7 @@ void SceneRenderer::BeginScene(const Camera& camera, const Matrix4& projection) 
 // centimetres behind, and its back went dark and speckled whenever it walked away from the sun.
 void SceneRenderer::RenderLightPasses() {
     if (lightPassesDone_) return;
+    SE_PROFILE_SCOPE("SceneRenderer::RenderLightPasses");
     lightPassesDone_ = true;
     if (submitHook_) submitHook_(*this);  // what the caller streams in itself, before anything is drawn
     GLint target = 0, viewport[4];
@@ -852,8 +853,11 @@ void SceneRenderer::RenderLightPasses() {
     }
     giMarks_.Mark("lamps' shadows");
     depthSpan_.Begin(stats_.DepthGpuMs);
-    BuildLightClusters();  // which lamps reach which part of the view
-    BuildDecalBuffers();   // ... and which marks
+    {
+        SE_PROFILE_SCOPE("lamps and marks: lists");
+        BuildLightClusters();  // which lamps reach which part of the view
+        BuildDecalBuffers();   // ... and which marks
+    }
     giMarks_.Mark("lamps and marks");
     
     // Step 1: Render scene to G-Buffer (for GI and SSAO)
@@ -956,6 +960,7 @@ void SceneRenderer::RenderLightPasses() {
             uint64_t plainSignature = 0;
             plain.clear();
             if (voxelLighting_->Ready()) {
+                SE_PROFILE_SCOPE("voxels: what stands still");
                 struct Stood {
                     glm::mat4 world;
                     int       frames;
