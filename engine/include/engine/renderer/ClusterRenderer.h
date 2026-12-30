@@ -195,6 +195,9 @@ class ClusterRenderer {
     // The lists CullView's view does not hold (`all`: every list), culled as it culls: from here to EndLists the
     // shadows' Draw draws only what is left of them. False: not culled (the whole lists are drawn).
     bool CullLists(const glm::vec4 planes[6], const glm::mat4& viewProjection, const class SunReach* sun, int sunTiles, bool all);
+    // ... and only those of their triangles that touch a texel of a map `size` a side. After DrawView: the view's indices
+    // make room for these.
+    void IndexLists(const glm::mat4& viewProjection, int size);
     void EndLists() { culledLists_ = false; }
     // A projection x view's six planes, as CullView takes them.
     static void ViewPlanes(const glm::mat4& viewProjection, glm::vec4 out[6]);
@@ -419,8 +422,10 @@ class ClusterRenderer {
         bool     partial = false;  // some of its clusters may have no indices: their lists' own commands draw them
     };
     Indexed                        indexed_[2];  // the camera's, the shadow maps'
+    static constexpr int           kListsOf = kViews;  // the second's `of`: CullLists' lists, not a view
     glm::vec2                      size_{0.0f};
     std::shared_ptr<ComputeShader> index_;
+    // which: 0: a list of the camera's; 1: a shadow map's view; 2: CullLists' lists.
     // behind: 1: what the last frame's depth hides is left out, and looked at again by AddLate; 2: what this frame's does.
     void Index(int which, int of, const glm::mat4& viewProjection, const glm::vec2& size, int behind);
     void MakeIndexed(Indexed& x, size_t clusters, size_t lists);

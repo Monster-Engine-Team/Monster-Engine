@@ -827,7 +827,7 @@ void SceneRenderer::RenderLightPasses() {
     }
     };
     // After the G-buffer where its depth can tell which of their tiles are read (CountSun).
-    const bool sunLater = sunReach_ && sunReach_->Ready() && gbuffer_ && gbuffer_->IsInitialized() && (screenProbeGi_ || taaOn_);
+    const bool sunLater = SunWorthCounting() && gbuffer_ && gbuffer_->IsInitialized() && (screenProbeGi_ || taaOn_);
     sunDepthThere_      = false;
     if (!sunLater) sunMaps();
     TrackInstanced();
@@ -4287,12 +4287,13 @@ int SceneRenderer::DrawSunClusters(SunCasters which, int cascade, const Matrix4&
     sunClusters_ = clusters_->ChooseForSun(cascade, planes, SunTexel(cascade), casters);
     if (!sunClusters_) return -1;
     // (What the cache keeps is read later too, from places nobody looks at now.)
-    const bool      told  = sunTilesTold_ && which != SunCasters::Still && cascade < NEAR_CASCADES;
+    const bool      told  = TilesToldIn(cascade) && which != SunCasters::Still;
     const SunReach* reach = which != SunCasters::Still ? sunReach_.get() : nullptr;
     if (told) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, sunTiles_);
     const int       view  = clusters_->CullView(planes, lightSpace, csm_->GetResolution(), reach, told ? cascade : -1);
-    clusters_->CullLists(planes, lightSpace, reach, told ? cascade : -1, view < 0);
     DrawShadowClusters(view, lightSpace);
+    clusters_->CullLists(planes, lightSpace, reach, told ? cascade : -1, view < 0);
+    clusters_->IndexLists(lightSpace, csm_->GetResolution());
     return view;
 }
 
@@ -4315,12 +4316,25 @@ bool SceneRenderer::KeepFarCascade(int cascade, const SunTurn& was, const glm::v
            was.data.Radius == now.Radius && glm::dot(was.dir, lightDir) > kTurned && glm::length(was.data.Center - now.Center) < 0.05f * now.Radius;
 }
 
+bool SceneRenderer::SunWorthCounting() const {
+    static const bool trees = [] {
+        const char* v = std::getenv("SE_SUN_CENSUS_TREES");
+        return !(v && v[0] == '0');
+    }();
+    return (sunReach_ && sunReach_->Ready()) || (trees && clusters_ && (clusters_->SwaysIn(0) || clusters_->SwaysIn(1)));
+}
+
+bool SceneRenderer::TilesToldIn(int cascade) const {
+    constexpr int kEveryFrame = 2;  // cascades that take no turns
+    return sunTilesTold_ && cascade < (sunReach_ && sunReach_->Ready() ? NEAR_CASCADES : kEveryFrame);
+}
+
 bool SceneRenderer::CountSun() {
     static const bool on = [] {
         const char* v = std::getenv("SE_SUN_CENSUS");  // 0: all of each cascade is drawn
         return !(v && v[0] == '0');
     }();
-    if (!on || !sunDepthThere_ || !sunReach_ || !sunReach_->Ready() || !cascadeCulling_) return false;
+    if (!on || !sunDepthThere_ || !SunWorthCounting() || !cascadeCulling_) return false;
     if (!sunCensusTried_) {
         sunCensusTried_ = true;
         sunCensus_      = std::make_shared<ComputeShader>(ShaderPreprocessor::ProcessFile("assets/shaders/core/sun_census.comp"));
@@ -4333,7 +4347,8 @@ bool SceneRenderer::CountSun() {
     }
     if (!sunCensus_->IsValid()) return false;
     sunCensus_->Bind();
-    sunReach_->Bind(*sunCensus_);
+    if (sunReach_) sunReach_->Bind(*sunCensus_);
+    else sunCensus_->SetInt("uSunReachOn", 0);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, sunTiles_);
     sunCensus_->SetInt("uDepth", 0);
     sunCensus_->SetInt("uEmpty", 1);
@@ -4420,7 +4435,7 @@ bool SceneRenderer::RenderCSMPass() {
         // (Not one with a sun cache, cheap in every frame, unless trees sway in it. Nor with the
         // tiles read told: an old map lacks what shades a tile read only now.)
         const bool cheap = sunCache_[c].worth && !(clusters_ && clusters_->SwaysIn(c));
-        keptCascade[c] = sunTurns && !sunTilesTold_ && was.drawn != 0 && was.drawn + 1 == sunTurn_ && ((sunTurn_ + static_cast<uint64_t>(c)) & 1u) && !cheap &&
+        keptCascade[c] = sunTurns && !TilesToldIn(c) && was.drawn != 0 && was.drawn + 1 == sunTurn_ && ((sunTurn_ + static_cast<uint64_t>(c)) & 1u) && !cheap &&
                          was.res == csm_->GetResolution() && was.data.Radius == now.Radius && glm::dot(was.dir, lightDir) > 0.999999f &&
                          glm::length(was.data.Center - now.Center) < 0.05f * now.Radius;
         if (c >= NEAR_CASCADES) keptCascade[c] = sunTurns && !cheap && KeepFarCascade(c, was, lightDir);

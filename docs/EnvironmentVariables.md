@@ -51,6 +51,8 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_FLARE_PICK` | on | `0`: a quad for every pixel of the small picture, and the lens flares' ghosts drawn with nothing in them (`FlarePixels.h`) |
 | `SE_LEND_PICTURE` | on | `0`: the temporal pass's picture is copied twice, for the passes after it and for the next frame, not read where it is (`PictureHistory.h`) |
 | `SE_CLUSTER_SEEN` | on | `0`: hidden triangles are drawn too, to compare |
+| `SE_CLUSTER_SUN_INDEXED` | on | `0`: leaves are drawn whole into the sun's maps, not only the triangles that touch a texel |
+| `SE_SUN_CENSUS_TREES` | on | `0`: where trees sway, the near sun maps are drawn whole, not only the tiles the picture reads |
 | `SE_SUN_FAR` | 1600 | how far the sun's shadows go, in metres; `0`: no further than the near cascades |
 | `SE_SUN_VOXELS` | 3 near, 2 far | how many times as large a plant's voxels may be in the sun's maps |
 | `SE_WIND` | 4 | wind over plants made into voxels, in m/s; `0`: still |
