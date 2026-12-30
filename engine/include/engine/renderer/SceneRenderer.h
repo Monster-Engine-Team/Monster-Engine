@@ -6,6 +6,7 @@
 #include "engine/renderer/CloudPass.h"
 #include "engine/renderer/DecalPictures.h"
 #include "engine/renderer/LocalGiPass.h"
+#include "engine/renderer/TextureStreaming.h"
 #include <glm.hpp>
 #include <gtc/quaternion.hpp>
 #include <functional>
@@ -156,6 +157,7 @@ class SceneRenderer {
         int                         command  = -1;  // AddFigure's
     };
     void SubmitSkinnedForShadow(const SkinnedSubmission& submission);
+    const TextureWants& Wants() const { return textureWants_; }  // of the frame begun, for what is not given to Submit
     // A character's mesh this frame, before it is drawn: a draw for each of its levels of detail
     // (`counts`: their indices), the first one's number returned. DrawFigure draws one (number + level),
     // or nothing where the character stands behind what the G-buffer holds (SE_FIGURE_OCCLUSION=0: always).
@@ -852,6 +854,7 @@ class SceneRenderer {
     void     BuildDecalBuffers();  // the marks and their cells, once a frame
     uint32_t decalBuffer_ = 0, decalCellBuffer_ = 0;
     DecalPictures decalPictures_;  // (unit 45)
+    TextureWants  textureWants_;
     bool     decalCells_ = false;
     bool     lightClusters_ = true, clusterReady_ = false, reflectionBlur_ = true;
     bool     lightPassesDone_ = false;

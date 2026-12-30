@@ -706,6 +706,7 @@ void SceneRenderer::BeginScene(const Camera& camera, const Matrix4& projection) 
     sceneData_.view_projection_matrix = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
     sceneData_.CameraPosition         = glm::inverse(sceneData_.ViewMatrix)[3];  // Extract camera world position
     sceneData_.CurrentCamera          = &camera;  // Store for CSM
+    textureWants_.BeginFrame(sceneData_.CameraPosition, sceneData_.ProjectionMatrix, screenHeight_);
     sceneData_.Submissions.clear();
     batchTransforms_.clear(), batchSpheres_.clear(), batches_.clear();
     batchAllReady_ = batchCameraReady_ = false;
@@ -764,6 +765,7 @@ void SceneRenderer::RenderLightPasses() {
     SE_PROFILE_SCOPE("SceneRenderer::RenderLightPasses");
     lightPassesDone_ = true;
     if (submitHook_) submitHook_(*this);  // what the caller streams in itself, before anything is drawn
+    TextureStreaming::Update();
     GLint target = 0, viewport[4];
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
     glGetIntegerv(GL_VIEWPORT, viewport);
@@ -2301,6 +2303,7 @@ void SceneRenderer::Submit(const std::shared_ptr<VertexArray>& vertexArray,
                            bool castsShadows, bool receiveShadows, float boundingRadius,
                            const std::shared_ptr<TextureMaterial>& textureMaterial,
                            const Vector3& emissiveColor, float emissiveFactor) {
+    if (vertexArray) textureWants_.Ask(*vertexArray, textureMaterial.get(), &transform, 1);
     // A static mesh made cluster geometry is placed there instead (AutoClusters.h).
     if (vertexArray && material && AutoClusters::Enabled()) {
         ClusterRenderer::Look look;
@@ -2417,6 +2420,7 @@ void SceneRenderer::SubmitFaded(const std::shared_ptr<VertexArray>& vertexArray,
     if (fade <= -1.0f) return;
     if (fade == 0.0f) return Submit(vertexArray, material, transform, castsShadows, true, 1.0f, textureMaterial);
     // (Fading: each pixel by one level only, which cluster geometry does not do. Drawn as it is.)
+    if (vertexArray) textureWants_.Ask(*vertexArray, textureMaterial.get(), &transform, 1);
     SubmitPlain(vertexArray, material, transform, castsShadows, true, 1.0f, textureMaterial, Vector3(0.0f), 0.0f);
     sceneData_.Submissions.back().LodFade = fade;
 }
@@ -2425,6 +2429,7 @@ void SceneRenderer::SubmitBatch(const std::shared_ptr<VertexArray>& vertexArray,
                                 const std::shared_ptr<TextureMaterial>& textureMaterial, const Matrix4* transforms, const float* fades,
                                 size_t count, bool castsShadows, bool seen) {
     if (!vertexArray || !transforms || count == 0 || (!seen && !castsShadows)) return;
+    textureWants_.Ask(*vertexArray, textureMaterial.get(), transforms, count);
     const bool      bounded = vertexArray->HasLocalBounds();
     const glm::vec3 lo = bounded ? vertexArray->LocalBoundsMin() : glm::vec3(0.0f), hi = bounded ? vertexArray->LocalBoundsMax() : glm::vec3(0.0f);
     const glm::vec3 middle = 0.5f * (lo + hi);

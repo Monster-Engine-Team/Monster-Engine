@@ -18,6 +18,7 @@
 #include "engine/core/Jobs.h"
 #include "engine/core/LoadProfile.h"
 #include "engine/renderer/BlockTextureCache.h"
+#include "engine/renderer/TextureStreaming.h"
 #include <stb_image.h>
 
 namespace se {
@@ -431,6 +432,7 @@ Texture::Texture(Texture&& other) noexcept
       height_(other.height_),
       channels_(other.channels_),
       xyOnly_(other.xyOnly_),
+      streamed_(std::move(other.streamed_)),
       memory_(std::exchange(other.memory_, {})) {
     if (pending_) Unregister(&other), Register(this);
     other.id_ = 0;
@@ -450,6 +452,7 @@ Texture& Texture::operator=(Texture&& other) noexcept {
         height_ = other.height_;
         channels_ = other.channels_;
         xyOnly_ = other.xyOnly_;
+        streamed_ = std::move(other.streamed_);
         memory_ = std::exchange(other.memory_, {});
         other.id_ = 0;
         other.width_ = 0;
@@ -479,7 +482,7 @@ std::shared_ptr<Texture> Texture::CreateUsed(const std::string& path, std::share
     auto       p        = std::make_shared<Pending>();
     p->lastLevel        = used->LastLevel(texture->width_, texture->height_);
     SE_LOG_INFO("Texture: '{}': mip levels of what the mesh uses, 0 to {}", path, p->lastLevel);
-    texture->Start(p, [p, path, used, light, asBlocks](bool onWorker) { p->ReadUsed(path, *used, light, asBlocks, onWorker); });
+    texture->Start(p, asBlocks, [path, used, light, asBlocks](Pending& into, bool onWorker) { into.ReadUsed(path, *used, light, asBlocks, onWorker); });
     return texture->IsValid() ? texture : nullptr;
 }
 
@@ -492,15 +495,22 @@ std::shared_ptr<Texture> Texture::CreateMade(const MadePicture& what) {
     const bool asBlocks = what.use != TextureUse::Exact && BlockTexturesOn() && BlockSized(what.width, what.height);
     texture->xyOnly_    = asBlocks && what.use == TextureUse::NormalXY;
     auto p              = std::make_shared<Pending>();
-    texture->Start(p, [p, what, asBlocks](bool) { p->ReadMade(what, asBlocks); });
+    texture->Start(p, asBlocks, [what, asBlocks](Pending& into, bool) { into.ReadMade(what, asBlocks); });
     return texture->IsValid() ? texture : nullptr;
 }
 
-// Reads the picture on a worker, or here and now without them (SE_TEXTURE_ASYNC=0).
-bool Texture::Start(std::shared_ptr<Pending> pending, std::function<void(bool onWorker)> read) {
+// Reads the picture on a worker, or here and now without them (SE_TEXTURE_ASYNC=0). `streamed`: it comes out in blocks,
+// and only as many of its levels as are seen need be on the GPU.
+bool Texture::Start(std::shared_ptr<Pending> pending, bool streamed, std::function<void(Pending& into, bool onWorker)> read) {
+    if (streamed && TextureStreaming::Enabled())
+        streamed_ = std::make_shared<StreamedPicture>([read] {
+            Pending again;
+            read(again, true);
+            return std::move(again.blocks);
+        });
     const auto run = [pending, read = std::move(read)](bool onWorker) {
         try {
-            read(onWorker);
+            read(*pending, onWorker);
         } catch (...) {
             pending->ok = false;  // (out of memory: a texture that failed, not a wait for ever)
         }
@@ -540,7 +550,7 @@ bool Texture::LoadFromFile(const std::string& path, TextureUse use) {
         }
         width_ = d.width, height_ = d.height, channels_ = d.channels;
         const bool asBlocks = BlockTexturesOn() && BlockSized(width_, height_);
-        return Start(p, [p, path, asBlocks](bool) { p->DecodeDds(path, asBlocks); });
+        return Start(p, asBlocks && d.kind == 7, [path, asBlocks](Pending& into, bool) { into.DecodeDds(path, asBlocks); });
     }
     // The header now (the size, and whether it is a picture at all); the rest on a worker.
     {
@@ -553,9 +563,9 @@ bool Texture::LoadFromFile(const std::string& path, TextureUse use) {
     }
     const bool asBlocks = use != TextureUse::Exact && BlockTexturesOn() && BlockSized(width_, height_);
     xyOnly_ = asBlocks && use == TextureUse::NormalXY;
-    return Start(p, [p, path, use, asBlocks](bool onWorker) {
-        if (asBlocks) p->ReadAsBlocks(path, use, onWorker);
-        else p->DecodePlain(path, onWorker);
+    return Start(p, asBlocks && use == TextureUse::Colour, [path, use, asBlocks](Pending& into, bool onWorker) {
+        if (asBlocks) into.ReadAsBlocks(path, use, onWorker);
+        else into.DecodePlain(path, onWorker);
     });
 }
 
@@ -576,14 +586,17 @@ void Texture::Complete() const {
     // use is left as it was.)
     GLint bound = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
-    size_t compressedBytes = 0;
+    size_t    compressedBytes = 0;
+    const int first = streamed_ && !p->blocks.levels.empty() ? streamed_->FirstAtLoad(p->blocks, p->lastLevel) : 0;
+    const int w = std::max(p->w >> first, 1), h = std::max(p->h >> first, 1);
+    const std::vector<BlockPicture::Level> cached(p->blocks.levels.begin() + first, p->blocks.levels.end());
     if (p->compressed || p->blocks.format != BlockFormat::None) {
-        const std::vector<BlockPicture::Level> levels = p->compressed ? InPlace(p->levels) : p->blocks.levels;
-        for (const BlockPicture::Level& l : levels) compressedBytes += l.size;
-        id_ = UploadCompressed(levels, p->w, p->h, p->compressed ? p->compressed : GlBlockFormat(p->blocks.format));
+        const std::vector<BlockPicture::Level> levels = p->compressed ? InPlace(p->levels) : cached;
+        for (const BlockPicture::Level& l : p->compressed ? levels : p->blocks.levels) compressedBytes += l.size;
+        id_ = UploadCompressed(levels, w, h, p->compressed ? p->compressed : GlBlockFormat(p->blocks.format));
         SE_LOG_INFO("Texture: Loaded '{}' ({}x{}, {} channels, compressed, {} levels)", path_, p->w, p->h, p->channels, levels.size());
     } else if (!p->blocks.levels.empty()) {
-        id_ = UploadLevels(p->blocks.levels, p->w, p->h, true);
+        id_ = UploadLevels(cached, w, h, true);
         SE_LOG_INFO("Texture: Loaded '{}' ({}x{}, {} channels, kept exact: blocks too far from it)", path_, p->w, p->h, p->channels);
     } else if (!p->levels.empty()) {
         id_ = UploadLevels(InPlace(p->levels), p->w, p->h, true);
@@ -595,10 +608,11 @@ void Texture::Complete() const {
     }
     if (id_ != 0 && p->lastLevel >= 0) {
         glBindTexture(GL_TEXTURE_2D, id_);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, p->lastLevel);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, std::max(p->lastLevel - first, 0));
     }
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(bound));
     if (id_ == 0) return;
+    if (streamed_) streamed_->Loaded(p->blocks.levels.empty() ? 0 : id_);
     const uint64_t plain = MippedBytes(p->w, p->h, p->channels);
     CountMemory({compressedBytes ? compressedBytes : plain, plain, p->blocks.format});
 }
@@ -612,7 +626,7 @@ void Texture::CountMemory(const Held& now) const {
 }
 
 TextureMemory Texture::Memory() {
-    return {static_cast<uint64_t>(g_bytes.load()), static_cast<uint64_t>(g_uncompressedBytes.load()), g_textures, g_compressed};
+    return {static_cast<uint64_t>(g_bytes.load()) - TextureStreaming::Now().released, static_cast<uint64_t>(g_uncompressedBytes.load()), g_textures, g_compressed};
 }
 
 BlockFormat Texture::Compression() const {
@@ -638,6 +652,10 @@ int Texture::FinishLoads() {
     return sent;
 }
 
+void Texture::Ask(float uvPerPixel) const {
+    if (streamed_) streamed_->Ask(uvPerPixel);
+}
+
 int Texture::PendingLoads() {
     std::lock_guard<std::mutex> g(g_pendingLock);
     return static_cast<int>(g_pending.size());
@@ -650,6 +668,7 @@ void Texture::Release() {
         pending_.reset();
     }
     CountMemory({});
+    streamed_.reset();
     if (id_ != 0) {
         glDeleteTextures(1, &id_);
         id_ = 0;
@@ -739,7 +758,7 @@ std::shared_ptr<Texture> Texture::CreateCutout(const std::string& colourPath, co
     texture->width_ = w, texture->height_ = h, texture->channels_ = 4;
     const bool asBlocks = BlockTexturesOn() && BlockSized(w, h);
     auto       p        = std::make_shared<Pending>();
-    if (!texture->Start(p, [=](bool onWorker) { p->ReadCutout(colourPath, alphaPath, cutoff, asBlocks, onWorker); })) return nullptr;
+    if (!texture->Start(p, asBlocks, [=](Pending& into, bool onWorker) { into.ReadCutout(colourPath, alphaPath, cutoff, asBlocks, onWorker); })) return nullptr;
     std::lock_guard<std::mutex> g(lock);
     made[key] = texture;
     return texture;

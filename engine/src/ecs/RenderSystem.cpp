@@ -481,8 +481,10 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
         auto& skinnedComp = skinnedCasters.get<SkinnedModelComponent>(entity);
         if (!skinnedComp.model) continue;
         skinnedComp.AsClusters.assign(skinnedComp.model->GetMeshes().size(), 0);
-        if (!skinnedComp.IsVisible || (!skinnedComp.CastShadows && !skinnedClusters)) continue;
         AnimatorComponent* animComp = scene.GetRegistry().all_of<AnimatorComponent>(entity) ? &scene.GetRegistry().get<AnimatorComponent>(entity) : nullptr;
+        const float        unit     = LodUnit(transform.WorldMatrix, animComp);
+        for (const auto& mesh : skinnedComp.model->GetMeshes()) sceneRenderer.Wants().AskFigure(mesh.GetMaterial().get(), mesh.UvPerUnit() / unit, glm::vec3(transform.WorldMatrix[3]));
+        if (!skinnedComp.IsVisible || (!skinnedComp.CastShadows && !skinnedClusters)) continue;
         const bool hasBones = animComp && animComp->HasBones();
         static const std::vector<glm::mat4> noBones;
         const std::vector<glm::mat4>& bones = hasBones ? animComp->GetBoneMatrices() : noBones;
@@ -542,7 +544,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
             const int command                   = sceneRenderer.AddFigure(transform.WorldMatrix, counts, levels);
             skinnedComp.Commands[meshIndex - 1] = command;
             sceneRenderer.SubmitSkinnedForShadow({.mesh       = &mesh,
-                                                  .unit       = LodUnit(transform.WorldMatrix, animComp),
+                                                  .unit       = unit,
                                                   .vaoId      = mesh.GetVaoId(level),
                                                   .indexCount = mesh.GetIndexCount(level),
                                                   .transform  = transform.WorldMatrix,

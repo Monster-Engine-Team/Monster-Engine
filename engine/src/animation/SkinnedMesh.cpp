@@ -14,6 +14,7 @@
 #include "engine/renderer/AutoLod.h"
 #include "engine/renderer/MeshLod.h"
 #include "engine/renderer/TextureMaterial.h"
+#include "engine/renderer/UvDensity.h"
 
 namespace se {
 
@@ -53,6 +54,10 @@ SkinnedGeometry::SkinnedGeometry(const SkinnedSubMeshData& loaded) : levels(1), 
     glBindBuffer(GL_ARRAY_BUFFER, vbo_);
     glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size()), vertices.data(), GL_STATIC_DRAW);
     levels[0] = MakeLevel(vbo_, format, {data.Indices, 0.0f});
+    uvPerUnit = UvPerUnitOf(data.Indices.size() / 3, [&](size_t k) {
+        const SkinnedVertex& v = data.Vertices[data.Indices[k]];
+        return UvCorner{v.Position, v.TexCoord};
+    });
     if (AutoClusters::SkinnedEnabled()) {
         clusterSource           = std::make_shared<SkinnedClusterSource>();
         clusterSource->vertices = data.Vertices;

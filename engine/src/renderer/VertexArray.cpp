@@ -1,5 +1,7 @@
 #include "engine/renderer/VertexArray.h"
 
+#include "engine/renderer/UvDensity.h"
+
 #include <glad/glad.h>
 
 #include "engine/Log.h"
@@ -27,6 +29,11 @@ static GLenum ShaderDataTypeToOpenGLBaseType(ShaderDataType type) {
         default:
             return 0;
     }
+}
+
+float VertexArray::UvPerUnit() {
+    if (uvPerUnit_ < 0.0f) uvPerUnit_ = UvPerUnitOf(*this);
+    return uvPerUnit_;
 }
 
 VertexArray::VertexArray() {

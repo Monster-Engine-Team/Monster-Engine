@@ -11,6 +11,8 @@
 
 namespace se {
 
+class StreamedPicture;
+
 enum class TextureType {
     Albedo,
     Normal,
@@ -117,6 +119,9 @@ class Texture {
     // How many are still waiting to be sent.
     static int PendingLoads();
 
+    // It is drawn this frame where a pixel covers so much of its width (TextureStreaming.h).
+    void Ask(float uvPerPixel) const;
+
     static TextureMemory Memory();
     // The blocks it was compressed into when it was read; None for one that was not (or came as blocks).
     BlockFormat Compression() const;
@@ -128,7 +133,7 @@ class Texture {
     struct Pending;
     bool LoadFromFile(const std::string& path, TextureUse use);
     bool LoadFromMemory(const uint8_t* data, uint32_t width, uint32_t height, uint8_t channels);
-    bool Start(std::shared_ptr<Pending> pending, std::function<void(bool onWorker)> read);
+    bool Start(std::shared_ptr<Pending> pending, bool streamed, std::function<void(Pending& into, bool onWorker)> read);
     void Release();
     void Complete() const;  // the pending picture to the GPU
 
@@ -146,6 +151,7 @@ class Texture {
     int height_ = 0;
     int channels_ = 0;
     bool xyOnly_ = false;
+    std::shared_ptr<StreamedPicture> streamed_;  // null: all its levels stay
     mutable Held memory_;
 };
 

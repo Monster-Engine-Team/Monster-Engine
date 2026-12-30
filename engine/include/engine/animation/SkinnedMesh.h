@@ -39,6 +39,7 @@ public:
     std::vector<float>            errors;       // ... each one's
     std::vector<SkinnedMeshLevel> casters;      // made for shadow maps
     std::shared_ptr<SkinnedClusterSource> clusterSource;
+    float                         uvPerUnit = 0.0f;  // of its maps (UvDensity.h), in the bind pose
 
 private:
     uint32_t vbo_ = 0;
@@ -83,6 +84,7 @@ public:
     // Its bind pose for cluster geometry (AutoClusters::PlaceSkinned): kept when it is made while
     // AutoClusters::SkinnedEnabled(), else null.
     const std::shared_ptr<SkinnedClusterSource>& ClusterSource() const { return geometry_->clusterSource; }
+    float    UvPerUnit() const { return geometry_->uvPerUnit; }
     uint32_t GetIndexCount() const { return Level(0).count; }
     uint32_t GetVaoId() const { return Level(0).vao; }
     
