@@ -20,7 +20,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <glad/glad.h>
-#include <stb_image.h>
 
 #include <gtc/matrix_transform.hpp>
 #include <gtc/type_ptr.hpp>
@@ -448,8 +447,7 @@ void SceneRenderer::Init() {
 }
 
 void SceneRenderer::Shutdown() {
-    if (decalPictures_) glDeleteTextures(1, &decalPictures_);
-    decalPictures_ = 0, decalPictureCount_ = 0;
+    decalPictures_.Release();
     if (sunCacheFrames_ > 0)
         std::printf("## sun cascades: what stays put, triangles a frame: %.0f %.0f %.0f %.0f; drawn whole as before %llu\n", double(sunCacheTriangles_[0]) / double(sunCacheFrames_),
                     double(sunCacheTriangles_[1]) / double(sunCacheFrames_), double(sunCacheTriangles_[2]) / double(sunCacheFrames_), double(sunCacheTriangles_[3]) / double(sunCacheFrames_),
@@ -695,6 +693,7 @@ void SceneRenderer::BeginScene(const Camera& camera, const Matrix4& projection) 
     sceneData_.view_projection_matrix = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
     sceneData_.CameraPosition         = glm::inverse(sceneData_.ViewMatrix)[3];  // Extract camera world position
     sceneData_.CurrentCamera          = &camera;  // Store for CSM
+    textureWants_.BeginFrame(sceneData_.CameraPosition, sceneData_.ProjectionMatrix, screenHeight_);
     sceneData_.Submissions.clear();
     batchTransforms_.clear(), batchSpheres_.clear(), batches_.clear();
     batchAllReady_ = batchCameraReady_ = false;
@@ -753,6 +752,7 @@ void SceneRenderer::RenderLightPasses() {
     SE_PROFILE_SCOPE("SceneRenderer::RenderLightPasses");
     lightPassesDone_ = true;
     if (submitHook_) submitHook_(*this);  // what the caller streams in itself, before anything is drawn
+    TextureStreaming::Update();
     GLint target = 0, viewport[4];
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target);
     glGetIntegerv(GL_VIEWPORT, viewport);
@@ -1839,6 +1839,7 @@ void SceneRenderer::Submit(const std::shared_ptr<VertexArray>& vertexArray,
                            bool castsShadows, bool receiveShadows, float boundingRadius,
                            const std::shared_ptr<TextureMaterial>& textureMaterial,
                            const Vector3& emissiveColor, float emissiveFactor) {
+    if (vertexArray) textureWants_.Ask(*vertexArray, textureMaterial.get(), &transform, 1);
     // A static mesh made cluster geometry is placed there instead (AutoClusters.h).
     if (vertexArray && material && AutoClusters::Enabled()) {
         ClusterRenderer::Look look;
@@ -1954,6 +1955,7 @@ void SceneRenderer::SubmitFaded(const std::shared_ptr<VertexArray>& vertexArray,
     if (fade <= -1.0f) return;
     if (fade == 0.0f) return Submit(vertexArray, material, transform, castsShadows, true, 1.0f, textureMaterial);
     // (Fading: each pixel by one level only, which cluster geometry does not do. Drawn as it is.)
+    if (vertexArray) textureWants_.Ask(*vertexArray, textureMaterial.get(), &transform, 1);
     SubmitPlain(vertexArray, material, transform, castsShadows, true, 1.0f, textureMaterial, Vector3(0.0f), 0.0f);
     sceneData_.Submissions.back().LodFade = fade;
 }
@@ -1962,6 +1964,7 @@ void SceneRenderer::SubmitBatch(const std::shared_ptr<VertexArray>& vertexArray,
                                 const std::shared_ptr<TextureMaterial>& textureMaterial, const Matrix4* transforms, const float* fades,
                                 size_t count, bool castsShadows, bool seen) {
     if (!vertexArray || !transforms || count == 0 || (!seen && !castsShadows)) return;
+    textureWants_.Ask(*vertexArray, textureMaterial.get(), transforms, count);
     const bool      bounded = vertexArray->HasLocalBounds();
     const glm::vec3 lo = bounded ? vertexArray->LocalBoundsMin() : glm::vec3(0.0f), hi = bounded ? vertexArray->LocalBoundsMax() : glm::vec3(0.0f);
     const glm::vec3 middle = 0.5f * (lo + hi);
@@ -2432,48 +2435,6 @@ void SceneRenderer::BuildDecalBuffers() {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 
-bool SceneRenderer::LoadDecalPictures(const std::string& colour, const std::string& normal, int columns, int rows) {
-    if (decalPictures_) glDeleteTextures(1, &decalPictures_);
-    decalPictures_ = 0, decalPictureCount_ = 0;
-    stbi_set_flip_vertically_on_load(true);  // (as every other reader here: the lowest row first)
-    int      w[2]{}, h[2]{}, n = 0;
-    uint8_t* sheet[2] = {stbi_load(colour.c_str(), &w[0], &h[0], &n, 4), stbi_load(normal.c_str(), &w[1], &h[1], &n, 4)};
-    const int  size = columns > 0 ? w[0] / columns : 0;
-    const bool fits = sheet[0] && sheet[1] && w[0] == w[1] && h[0] == h[1] && size > 0 && size * columns == w[0] && size * rows == h[0];
-    if (fits) {
-        int levels = 1;
-        while ((size >> levels) > 0) ++levels;
-        glActiveTexture(GL_TEXTURE0);
-        glGenTextures(1, &decalPictures_);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, decalPictures_);
-        glTexStorage3D(GL_TEXTURE_2D_ARRAY, levels, GL_RGBA8, size, size, 2 * columns * rows);
-        const size_t         line = static_cast<size_t>(size) * 4u;
-        std::vector<uint8_t> one(line * static_cast<size_t>(size));
-        for (int k = 0; k < columns * rows; ++k) {
-            const int left = (k % columns) * size, low = (rows - 1 - k / columns) * size;
-            for (int s = 0; s < 2; ++s) {
-                for (int y = 0; y < size; ++y) std::memcpy(one.data() + line * static_cast<size_t>(y), sheet[s] + (static_cast<size_t>(low + y) * static_cast<size_t>(w[0]) + static_cast<size_t>(left)) * 4u, line);
-                glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 2 * k + s, size, size, 1, GL_RGBA, GL_UNSIGNED_BYTE, one.data());
-            }
-        }
-        glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        float maxAniso = 0.0f;
-        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &maxAniso);
-        if (maxAniso > 1.0f) glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, std::min(maxAniso, 8.0f));
-        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-        decalPictureCount_ = columns * rows;
-        SE_LOG_INFO("Decal pictures: {}, {} px each", decalPictureCount_, size);
-    } else {
-        SE_LOG_WARN("Decal pictures: {} and {} not read as {} x {} squares: marks are drawn from noise", colour, normal, columns, rows);
-    }
-    for (uint8_t* s : sheet) stbi_image_free(s);
-    return fits;
-}
-
 SceneRenderer::LampRows SceneRenderer::LampForShaders(size_t i) const {
     const PointLightData& l    = pointLights_[i];
     const float           len  = glm::length(l.Direction);
@@ -2577,13 +2538,13 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
     if (marks > 0) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, decalBuffer_);
         if (decalCells_) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, decalCellBuffer_);
-        if (decalPictures_) {
+        if (decalPictures_.Array()) {
             glActiveTexture(GL_TEXTURE0 + 45);
-            glBindTexture(GL_TEXTURE_2D_ARRAY, decalPictures_);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, decalPictures_.Array());
             glActiveTexture(GL_TEXTURE0);
         }
     }
-    if (uniforms) shader.setInt("uDecalPictures", marks > 0 ? decalPictureCount_ : 0);
+    if (uniforms) shader.setInt("uDecalPictures", marks > 0 ? decalPictures_.Count() : 0);
     if (uniforms) shader.setVec3("uGroundBounce", !probeGi && Lit() ? groundBounce_ : Vector3(0.0f));
     if (uniforms) shader.setVec4("uBakedScale", bakedScale_);
     // Light bounced off what is not baked (unit 30).
@@ -3495,11 +3456,12 @@ void SceneRenderer::RenderGBufferPass() {
         gbufferSkinnedShader_->bind();
         gbufferSkinnedShader_->setMat4("uView", sceneData_.ViewMatrix);
         gbufferSkinnedShader_->setMat4("uProj", sceneData_.ProjectionMatrix);
-        // Where each was last frame (told by its first bone's place: MotionTracker), with its bones then.
+        // Where each was last frame (told by its first bone's place: MotionTracker), with its bones then. (By its own mesh:
+        // models of one body share what is on the graphics card, and a level of detail has a vertex array of its own.)
         skinnedMotion_.Begin();
         for (const auto& skinned : skinnedSubmissions_) {
             if (skinned.vaoId == 0 || skinned.indexCount == 0) continue;
-            skinnedMotion_.Add(skinned.vaoId, skinned.hasBones && !skinned.bones->empty() ? skinned.transform * (*skinned.bones)[0] : skinned.transform);
+            skinnedMotion_.Add(reinterpret_cast<uintptr_t>(skinned.mesh), skinned.hasBones && !skinned.bones->empty() ? skinned.transform * (*skinned.bones)[0] : skinned.transform);
         }
         skinnedMotion_.Match();
         if (!lastBoneBuffer_) glGenBuffers(1, &lastBoneBuffer_);

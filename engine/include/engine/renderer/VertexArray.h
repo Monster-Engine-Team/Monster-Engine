@@ -47,6 +47,9 @@ class VertexArray {
     const glm::vec3& LocalBoundsMin() const { return boundsMin_; }
     const glm::vec3& LocalBoundsMax() const { return boundsMax_; }
 
+    // UvDensity.h, worked out the first time it is asked for.
+    float UvPerUnit();
+
     // Coarser levels of this mesh (AutoLod.h): each a vertex array over the same vertex buffers
     // with a shorter list of triangles. `errors`: how far each surface strays from this one's, in
     // the mesh's units, this mesh's own (0) first, so one longer than `levels`. The render system
@@ -95,6 +98,7 @@ class VertexArray {
     PlacesKept                                 places_;
     glm::vec3                                  boundsMin_{0.0f}, boundsMax_{0.0f};
     bool                                       hasBounds_ = false;
+    float                                      uvPerUnit_ = -1.0f;  // under 0: not asked for
     uint32_t                                   rendererId_;
     uint32_t                                   vertexBufferIndex_ = 0;
     std::vector<std::shared_ptr<VertexBuffer>> vertexBuffers_;

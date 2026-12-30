@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -9,6 +10,8 @@
 #include "engine/renderer/UsedTexels.h"
 
 namespace se {
+
+class StreamedPicture;
 
 enum class TextureType {
     Albedo,
@@ -27,6 +30,16 @@ enum class TextureUse {
     NormalXY,  // a normal map whose shader reads x and y alone and works z out: BC5
     Fine,      // as Colour, with the encoder's best effort: what is looked at from close by
     Exact,     // never compressed
+};
+
+// A picture worked out in code. `recipe` names all it is made from, the version of that code too: its
+// blocks are kept in the disk cache by it, and `rgba` is called (on a worker) only when they are not there.
+struct MadePicture {
+    std::string                           recipe;
+    int                                   width = 0, height = 0;
+    int                                   channels = 4;  // those that say something: 1 is read as red alone
+    TextureUse                            use = TextureUse::Colour;
+    std::function<std::vector<uint8_t>()> rgba;  // width x height, bottom row first
 };
 
 // What the textures read from files take on the graphics card now, and what they would uncompressed.
@@ -62,6 +75,8 @@ class Texture {
     // The same for a picture of which a mesh shows only a part (UsedTexels.h): the rest stays out of its mip levels.
     // `light`: it is a colour. Not cached; null if it cannot be read.
     static std::shared_ptr<Texture> CreateUsed(const std::string& path, std::shared_ptr<const UsedTexels> used, bool light);
+
+    static std::shared_ptr<Texture> CreateMade(const MadePicture& what);
 
     static std::shared_ptr<Texture> CreateFromMemory(
         const uint8_t* data,
@@ -104,6 +119,9 @@ class Texture {
     // How many are still waiting to be sent.
     static int PendingLoads();
 
+    // It is drawn this frame where a pixel covers so much of its width (TextureStreaming.h).
+    void Ask(float uvPerPixel) const;
+
     static TextureMemory Memory();
     // The blocks it was compressed into when it was read; None for one that was not (or came as blocks).
     BlockFormat Compression() const;
@@ -115,6 +133,7 @@ class Texture {
     struct Pending;
     bool LoadFromFile(const std::string& path, TextureUse use);
     bool LoadFromMemory(const uint8_t* data, uint32_t width, uint32_t height, uint8_t channels);
+    bool Start(std::shared_ptr<Pending> pending, bool streamed, std::function<void(Pending& into, bool onWorker)> read);
     void Release();
     void Complete() const;  // the pending picture to the GPU
 
@@ -132,6 +151,7 @@ class Texture {
     int height_ = 0;
     int channels_ = 0;
     bool xyOnly_ = false;
+    std::shared_ptr<StreamedPicture> streamed_;  // null: all its levels stay
     mutable Held memory_;
 };
 

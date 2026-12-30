@@ -16,7 +16,7 @@ uniform vec4 uLayerWhere[8];  // height from, to, soft; base share
 uniform vec4 uLayerSlope[8];  // slope (normal.y) from, to, soft; noise
 uniform vec4 uLayerLook[8];   // 1 / tile m, noise scale, roughness x, flags (1 fills hollows, 2 three-way)
 uniform vec4 uLayerTint[8];  // tint; w: the share of its bands it covers, in patches (1 all)
-uniform vec4 uLayersAll;     // blend depth, debug view (1 the layers in colours, 2 + k how much of layer k shows), 1: paint channels 4..7 too
+uniform vec4 uLayersAll;     // blend depth, debug view (1 the layers in colours, 2 + k how much of layer k shows), 1: paint channels 4..7 too, 1: the normals are x and y alone
 uniform vec4 uLayersWet;     // wet below, wet soft, dry again below, a film of water below
 uniform vec4 uLayerPaint[8];  // x the paint's channel it is painted by (-1 none), y the paint's edge soft, z 1: where the channel is not, w the edge's level
 uniform vec4 uLayersPaint;    // xy the paint's corner (x, z), zw 1 / its size (m); 0: no paint (else the slice after the noise, channels 4..7 the next)
@@ -90,6 +90,7 @@ void lyFetch(int k, vec2 uv, vec2 gx, vec2 gy, vec2 world, bool normals, out vec
         vec3 ni = vec3(0.0, 0.0, 1.0);
         if (normals) {
             ni    = textureGrad(uLayerNormals, vec3(at[i], float(k)), turn[i] * gx, turn[i] * gy).rgb * 2.0 - 1.0;
+            if (uLayersAll.w > 0.5) ni.z = sqrt(max(1.0 - dot(ni.xy, ni.xy), 0.0));
             ni.xy = transpose(turn[i]) * ni.xy;  // (read turned: its slopes turned back)
         }
         n += W[i] * ni;

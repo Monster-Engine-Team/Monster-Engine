@@ -213,8 +213,8 @@ std::vector<std::vector<uint8_t>> MipLevels(std::vector<uint8_t> rgba, int w, in
     return levels;
 }
 
-void MakeNormalsUnit(std::vector<std::vector<uint8_t>>& levels) {
-    for (size_t l = 1; l < levels.size(); ++l) {
+void MakeNormalsUnit(std::vector<std::vector<uint8_t>>& levels, size_t first) {
+    for (size_t l = first; l < levels.size(); ++l) {
         for (size_t i = 0; i < levels[l].size(); i += 4) {
             uint8_t*        texel  = &levels[l][i];
             const glm::vec3 normal = glm::vec3(texel[0], texel[1], texel[2]) / 127.5f - 1.0f;

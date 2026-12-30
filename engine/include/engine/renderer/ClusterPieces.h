@@ -31,7 +31,7 @@ struct ClusterPieces {
     std::vector<uint32_t>  Source;     // the input's vertex each one is a copy of (normal, texture coordinates)
     std::vector<glm::vec3> Positions;  // where it stands: a grown piece's have moved
 
-    // Uses the input's positions and indices alone; every cluster is of material 0.
+    // Uses the input's positions and indices alone; every cluster is of material 0. Kept in the DiskCache.
     static ClusterPieces Build(const ClusterMeshInput& input, const ClusterPiecesOptions& options = {});
 };
 

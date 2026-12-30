@@ -5,10 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <cctype>
 #include <cstdlib>
-#include <cstring>
-#include <fstream>
 #include <future>
 #include <map>
 #include <mutex>
@@ -16,19 +13,13 @@
 #include <utility>
 #include <vector>
 
+#include "DdsPicture.h"
 #include "engine/Log.h"
 #include "engine/core/Jobs.h"
 #include "engine/core/LoadProfile.h"
 #include "engine/renderer/BlockTextureCache.h"
+#include "engine/renderer/TextureStreaming.h"
 #include <stb_image.h>
-
-// S3TC (BC1 to BC3) is an extension's: glad's core header leaves its names out.
-#ifndef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
-#define GL_COMPRESSED_RGB_S3TC_DXT1_EXT 0x83F0
-#define GL_COMPRESSED_RGBA_S3TC_DXT1_EXT 0x83F1
-#define GL_COMPRESSED_RGBA_S3TC_DXT3_EXT 0x83F2
-#define GL_COMPRESSED_RGBA_S3TC_DXT5_EXT 0x83F3
-#endif
 
 namespace se {
 
@@ -224,177 +215,6 @@ uint32_t UploadPlain(const uint8_t* data, int w, int h, int channels) {
     return id;
 }
 
-// --- DDS: block-compressed pictures, sent as they are ----------------------------------------------
-
-// What a .dds file holds, from its header.
-struct DdsInfo {
-    int      width = 0, height = 0, levels = 1, channels = 0;
-    GLenum   format = 0;  // GL's compressed format
-    int      kind   = 0;  // 1 BC1, 2 BC2, 3 BC3, 4 BC4, 5 BC5, 7 BC7
-    int      block  = 0;  // bytes of a 4x4 block
-    size_t   data   = 0;  // where the first level starts
-};
-
-bool IsDds(const std::string& path) {
-    if (path.size() < 4) return false;
-    std::string ext = path.substr(path.size() - 4);
-    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return ext == ".dds";
-}
-
-uint32_t U32(const uint8_t* p) {
-    uint32_t v;
-    std::memcpy(&v, p, 4);
-    return v;
-}
-
-// The header (the first 148 bytes, or 128 without a DX10 part). False: not a picture this reads.
-bool ParseDds(const uint8_t* h, size_t n, DdsInfo& out, std::string& why) {
-    if (n < 128 || std::memcmp(h, "DDS ", 4) != 0) return why = "not a DDS file", false;
-    out.height = static_cast<int>(U32(h + 12));
-    out.width  = static_cast<int>(U32(h + 16));
-    const uint32_t flags = U32(h + 8), mips = U32(h + 28), four = U32(h + 84);
-    out.levels = (flags & 0x20000u) && mips > 0 ? static_cast<int>(mips) : 1;  // DDSD_MIPMAPCOUNT
-    out.data   = 128;
-    auto set = [&](int kind) {
-        out.kind  = kind;
-        out.block = kind == 1 || kind == 4 ? 8 : 16;
-        switch (kind) {
-            case 1: out.format = GL_COMPRESSED_RGB_S3TC_DXT1_EXT, out.channels = 3; break;
-            case 2: out.format = GL_COMPRESSED_RGBA_S3TC_DXT3_EXT, out.channels = 4; break;
-            case 3: out.format = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, out.channels = 4; break;
-            case 4: out.format = GL_COMPRESSED_RED_RGTC1, out.channels = 1; break;
-            case 5: out.format = GL_COMPRESSED_RG_RGTC2, out.channels = 2; break;
-            case 7: out.format = GL_COMPRESSED_RGBA_BPTC_UNORM, out.channels = 4; break;
-        }
-    };
-    auto fourcc = [](const char* s) { return static_cast<uint32_t>(s[0]) | static_cast<uint32_t>(s[1]) << 8 | static_cast<uint32_t>(s[2]) << 16 | static_cast<uint32_t>(s[3]) << 24; };
-    if (four == fourcc("DXT1")) set(1);
-    else if (four == fourcc("DXT2") || four == fourcc("DXT3")) set(2);
-    else if (four == fourcc("DXT4") || four == fourcc("DXT5")) set(3);
-    else if (four == fourcc("ATI1") || four == fourcc("BC4U")) set(4);
-    else if (four == fourcc("ATI2") || four == fourcc("BC5U")) set(5);
-    else if (four == fourcc("DX10")) {
-        if (n < 148) return why = "DX10 header cut short", false;
-        out.data = 148;
-        switch (U32(h + 128)) {  // DXGI_FORMAT
-            case 70: case 71: case 72: set(1); break;
-            case 73: case 74: case 75: set(2); break;
-            case 76: case 77: case 78: set(3); break;
-            case 79: case 80: set(4); break;
-            case 82: case 83: set(5); break;
-            case 97: case 98: case 99: set(7); break;
-            default: return why = "DXGI format " + std::to_string(U32(h + 128)) + " not read (BC1 to BC5 and BC7 only)", false;
-        }
-        if (U32(h + 140) > 1) return why = "texture arrays not read", false;
-    } else return why = "pixel format not block-compressed (BC1 to BC5 and BC7 only)", false;
-    if (out.width < 1 || out.height < 1) return why = "empty picture", false;
-    if (out.kind == 7) return true;  // (its rows are turned over texel by texel)
-    // Turning the rows over moves whole blocks: a height of 4 or more must be blocks only.
-    for (int l = 0; l < out.levels; ++l) {
-        const int lh = std::max(out.height >> l, 1);
-        if (lh >= 4 && lh % 4 != 0) return why = "height " + std::to_string(lh) + " is not a multiple of 4", false;
-    }
-    return true;
-}
-
-size_t DdsLevelBytes(const DdsInfo& d, int level) {
-    const size_t bw = static_cast<size_t>(std::max((std::max(d.width >> level, 1) + 3) / 4, 1));
-    const size_t bh = static_cast<size_t>(std::max((std::max(d.height >> level, 1) + 3) / 4, 1));
-    return bw * bh * static_cast<size_t>(d.block);
-}
-
-// A block's first `rows` pixel rows in reverse order. Colour (BC1's, BC2's and BC3's second half):
-// one index byte a row. Alpha as BC4 (BC3's first half, each half of BC5): 12 bits a row. BC2's
-// alpha: two bytes a row.
-void FlipColour(uint8_t* b, int rows) { std::reverse(b + 4, b + 4 + rows); }
-void FlipBc4(uint8_t* b, int rows) {
-    uint64_t bits = 0;
-    for (int i = 0; i < 6; ++i) bits |= static_cast<uint64_t>(b[2 + i]) << (8 * i);
-    uint64_t r[4];
-    for (int k = 0; k < 4; ++k) r[k] = (bits >> (12 * k)) & 0xFFFu;
-    std::reverse(r, r + rows);
-    bits = 0;
-    for (int k = 0; k < 4; ++k) bits |= r[k] << (12 * k);
-    for (int i = 0; i < 6; ++i) b[2 + i] = static_cast<uint8_t>(bits >> (8 * i));
-}
-void FlipBc2Alpha(uint8_t* b, int rows) {
-    for (int k = 0; k < rows / 2; ++k) std::swap_ranges(b + 2 * k, b + 2 * k + 2, b + 2 * (rows - 1 - k));
-}
-void FlipBlock(uint8_t* b, int kind, int rows) {
-    switch (kind) {
-        case 1: FlipColour(b, rows); break;
-        case 2: FlipBc2Alpha(b, rows), FlipColour(b + 8, rows); break;
-        case 3: FlipBc4(b, rows), FlipColour(b + 8, rows); break;
-        case 4: FlipBc4(b, rows); break;
-        case 5: FlipBc4(b, rows), FlipBc4(b + 8, rows); break;
-    }
-}
-
-// One level turned bottom first: the rows of blocks in reverse order, and the pixel rows in each.
-void FlipDdsLevel(std::vector<uint8_t>& level, const DdsInfo& d, int l) {
-    const int    w = std::max(d.width >> l, 1), h = std::max(d.height >> l, 1);
-    const int    bw = std::max((w + 3) / 4, 1), bh = std::max((h + 3) / 4, 1);
-    const size_t row = static_cast<size_t>(bw) * d.block;
-    std::vector<uint8_t> tmp(row);
-    for (int y = 0; y < bh / 2; ++y) {
-        uint8_t* a = level.data() + static_cast<size_t>(y) * row;
-        uint8_t* b = level.data() + static_cast<size_t>(bh - 1 - y) * row;
-        std::memcpy(tmp.data(), a, row), std::memcpy(a, b, row), std::memcpy(b, tmp.data(), row);
-    }
-    const int rows = std::min(h, 4);
-    for (size_t i = 0; i < level.size(); i += static_cast<size_t>(d.block)) FlipBlock(level.data() + i, d.kind, rows);
-}
-
-bool ReadDdsHeader(const std::string& path, DdsInfo& out, std::string& why) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return why = "cannot open", false;
-    uint8_t h[148] = {};
-    f.read(reinterpret_cast<char*>(h), sizeof h);
-    return ParseDds(h, static_cast<size_t>(f.gcount()), out, why);
-}
-
-// Every level the file holds, bottom first (BC7's top first, as they are in the file).
-bool ReadDds(const std::string& path, DdsInfo& d, std::vector<std::vector<uint8_t>>& levels, std::string& why) {
-    if (!ReadDdsHeader(path, d, why)) return false;
-    std::ifstream f(path, std::ios::binary);
-    f.seekg(static_cast<std::streamoff>(d.data));
-    levels.clear();
-    for (int l = 0; l < d.levels; ++l) {
-        std::vector<uint8_t> level(DdsLevelBytes(d, l));
-        f.read(reinterpret_cast<char*>(level.data()), static_cast<std::streamsize>(level.size()));
-        if (static_cast<size_t>(f.gcount()) != level.size()) {
-            if (l == 0) return why = "file cut short", false;
-            break;  // (the levels read so far still make a picture)
-        }
-        if (d.kind != 7) FlipDdsLevel(level, d, l);
-        levels.push_back(std::move(level));
-    }
-    d.levels = static_cast<int>(levels.size());
-    return true;
-}
-
-// A BC7 file's levels as RGBA8, bottom first, down to 1 x 1 (those the file lacks made from its last):
-// a BC7 block's rows cannot be turned over in place, as its texels are grouped by fixed patterns.
-bool DecodeBc7Dds(const DdsInfo& d, const std::vector<std::vector<uint8_t>>& blocks, std::vector<std::vector<uint8_t>>& levels) {
-    SE_LOAD_SCOPE("texture: decode dds bc7");
-    int w = d.width, h = d.height;
-    levels.clear();
-    for (size_t l = 0; l < blocks.size(); ++l) {
-        w = std::max(d.width >> l, 1), h = std::max(d.height >> l, 1);
-        std::vector<uint8_t> rgba;
-        if (!DecodeBlocks(BlockFormat::Bc7, blocks[l].data(), w, h, rgba)) return false;
-        const size_t row = static_cast<size_t>(w) * 4;
-        for (int y = 0; y < h / 2; ++y) std::swap_ranges(rgba.begin() + y * row, rgba.begin() + (y + 1) * row, rgba.begin() + (h - 1 - y) * row);
-        levels.push_back(std::move(rgba));
-    }
-    if (levels.empty()) return false;
-    std::vector<uint8_t> last = std::move(levels.back());
-    levels.pop_back();
-    for (std::vector<uint8_t>& level : MipLevels(std::move(last), w, h)) levels.push_back(std::move(level));
-    return true;
-}
-
 uint32_t UploadCompressed(const std::vector<BlockPicture::Level>& levels, int w, int h, GLenum format) {
     uint32_t id = 0;
     glGenTextures(1, &id);
@@ -508,6 +328,22 @@ struct Texture::Pending {
         w = blocks.w, h = blocks.h, channels = blocks.channels;
     }
 
+    // A picture worked out in code: from the cache by its recipe, else made (as blocks, or as it is).
+    void ReadMade(const MadePicture& what, bool asBlocks) {
+        w = what.width, h = what.height, channels = what.channels;
+        const uint64_t key = Hasher().Str("made").Pod(kBlockEncoderVersion).Str(what.recipe).Pod(w).Pod(h).Pod(channels).Pod(what.use).Value();
+        ok = asBlocks && ReadBlockPicture(key, blocks) && blocks.w == w && blocks.h == h;
+        if (ok) return;
+        std::vector<uint8_t> rgba = what.rgba();
+        ok = rgba.size() == static_cast<size_t>(w) * h * 4;
+        if (!ok) return;
+        levels = MipLevels(std::move(rgba), w, h);
+        if (!asBlocks) return;
+        if (what.use == TextureUse::NormalXY) MakeNormalsUnit(levels);
+        blocks = MakeBlockPicture(key, levels, w, h, {.format = FormatOf(what.use, channels), .channels = channels, .floor = kBlockPsnrFloor});
+        levels.clear();
+    }
+
     // A BC7 file: its blocks turned bottom first by way of the texels (kept in the cache), or the texels
     // themselves where blocks are not used.
     void ReadBc7Dds(const std::string& path, const DdsInfo& d, bool asBlocks) {
@@ -596,6 +432,7 @@ Texture::Texture(Texture&& other) noexcept
       height_(other.height_),
       channels_(other.channels_),
       xyOnly_(other.xyOnly_),
+      streamed_(std::move(other.streamed_)),
       memory_(std::exchange(other.memory_, {})) {
     if (pending_) Unregister(&other), Register(this);
     other.id_ = 0;
@@ -615,6 +452,7 @@ Texture& Texture::operator=(Texture&& other) noexcept {
         height_ = other.height_;
         channels_ = other.channels_;
         xyOnly_ = other.xyOnly_;
+        streamed_ = std::move(other.streamed_);
         memory_ = std::exchange(other.memory_, {});
         other.id_ = 0;
         other.width_ = 0;
@@ -642,23 +480,51 @@ std::shared_ptr<Texture> Texture::CreateUsed(const std::string& path, std::share
     }
     const bool asBlocks = BlockTexturesOn() && BlockSized(texture->width_, texture->height_);
     auto       p        = std::make_shared<Pending>();
-    const auto read     = [p, path, used, light, asBlocks](bool onWorker) {
-        try {
-            p->ReadUsed(path, *used, light, asBlocks, onWorker);
-        } catch (...) {
-            p->ok = false;
-        }
-        p->done.set_value();
-    };
-    p->lastLevel     = used->LastLevel(texture->width_, texture->height_);
-    const bool later = AsyncLoads();
+    p->lastLevel        = used->LastLevel(texture->width_, texture->height_);
     SE_LOG_INFO("Texture: '{}': mip levels of what the mesh uses, 0 to {}", path, p->lastLevel);
-    if (later) LoadJobs().Submit([read] { read(true); });
-    else read(false);
-    texture->pending_ = std::move(p);
-    Register(texture.get());
-    if (!later) texture->Complete();
+    texture->Start(p, asBlocks, [path, used, light, asBlocks](Pending& into, bool onWorker) { into.ReadUsed(path, *used, light, asBlocks, onWorker); });
     return texture->IsValid() ? texture : nullptr;
+}
+
+std::shared_ptr<Texture> Texture::CreateMade(const MadePicture& what) {
+    auto texture       = std::make_shared<Texture>();
+    texture->path_     = what.recipe;
+    texture->width_    = what.width;
+    texture->height_   = what.height;
+    texture->channels_ = what.channels;
+    const bool asBlocks = what.use != TextureUse::Exact && BlockTexturesOn() && BlockSized(what.width, what.height);
+    texture->xyOnly_    = asBlocks && what.use == TextureUse::NormalXY;
+    auto p              = std::make_shared<Pending>();
+    texture->Start(p, asBlocks, [what, asBlocks](Pending& into, bool) { into.ReadMade(what, asBlocks); });
+    return texture->IsValid() ? texture : nullptr;
+}
+
+// Reads the picture on a worker, or here and now without them (SE_TEXTURE_ASYNC=0). `streamed`: it comes out in blocks,
+// and only as many of its levels as are seen need be on the GPU.
+bool Texture::Start(std::shared_ptr<Pending> pending, bool streamed, std::function<void(Pending& into, bool onWorker)> read) {
+    if (streamed && TextureStreaming::Enabled())
+        streamed_ = std::make_shared<StreamedPicture>([read] {
+            Pending again;
+            read(again, true);
+            return std::move(again.blocks);
+        });
+    const auto run = [pending, read = std::move(read)](bool onWorker) {
+        try {
+            read(*pending, onWorker);
+        } catch (...) {
+            pending->ok = false;  // (out of memory: a texture that failed, not a wait for ever)
+        }
+        pending->done.set_value();
+    };
+    pending_ = std::move(pending);
+    Register(this);
+    if (AsyncLoads()) {
+        LoadJobs().Submit([run] { run(true); });
+        return true;
+    }
+    run(false);
+    Complete();
+    return id_ != 0;
 }
 
 void Texture::Bind(uint32_t slot) const {
@@ -684,26 +550,7 @@ bool Texture::LoadFromFile(const std::string& path, TextureUse use) {
         }
         width_ = d.width, height_ = d.height, channels_ = d.channels;
         const bool asBlocks = BlockTexturesOn() && BlockSized(width_, height_);
-        if (!AsyncLoads()) {
-            p->DecodeDds(path, asBlocks);
-            p->done.set_value();
-            if (!p->ok) return false;
-            pending_ = std::move(p);
-            Register(this);
-            Complete();
-            return id_ != 0;
-        }
-        LoadJobs().Submit([p, path, asBlocks] {
-            try {
-                p->DecodeDds(path, asBlocks);
-            } catch (...) {
-                p->ok = false;
-            }
-            p->done.set_value();
-        });
-        pending_ = std::move(p);
-        Register(this);
-        return true;
+        return Start(p, asBlocks && d.kind == 7, [path, asBlocks](Pending& into, bool) { into.DecodeDds(path, asBlocks); });
     }
     // The header now (the size, and whether it is a picture at all); the rest on a worker.
     {
@@ -716,33 +563,10 @@ bool Texture::LoadFromFile(const std::string& path, TextureUse use) {
     }
     const bool asBlocks = use != TextureUse::Exact && BlockTexturesOn() && BlockSized(width_, height_);
     xyOnly_ = asBlocks && use == TextureUse::NormalXY;
-    const auto read     = [p, path, use, asBlocks](bool onWorker) {
-        if (asBlocks) p->ReadAsBlocks(path, use, onWorker);
-        else p->DecodePlain(path, onWorker);
-    };
-    if (!AsyncLoads()) {
-        read(false);
-        p->done.set_value();
-        if (!p->ok) {
-            SE_LOG_ERROR("Texture: Failed to load image '{}'", path);
-            return false;
-        }
-        pending_ = std::move(p);
-        Register(this);
-        Complete();
-        return id_ != 0;
-    }
-    LoadJobs().Submit([p, read] {
-        try {
-            read(true);
-        } catch (...) {
-            p->ok = false;  // (out of memory: a texture that failed, not a wait for ever)
-        }
-        p->done.set_value();
+    return Start(p, asBlocks && use == TextureUse::Colour, [path, use, asBlocks](Pending& into, bool onWorker) {
+        if (asBlocks) into.ReadAsBlocks(path, use, onWorker);
+        else into.DecodePlain(path, onWorker);
     });
-    pending_ = std::move(p);
-    Register(this);
-    return true;
 }
 
 void Texture::Complete() const {
@@ -762,14 +586,17 @@ void Texture::Complete() const {
     // use is left as it was.)
     GLint bound = 0;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
-    size_t compressedBytes = 0;
+    size_t    compressedBytes = 0;
+    const int first = streamed_ && !p->blocks.levels.empty() ? streamed_->FirstAtLoad(p->blocks, p->lastLevel) : 0;
+    const int w = std::max(p->w >> first, 1), h = std::max(p->h >> first, 1);
+    const std::vector<BlockPicture::Level> cached(p->blocks.levels.begin() + first, p->blocks.levels.end());
     if (p->compressed || p->blocks.format != BlockFormat::None) {
-        const std::vector<BlockPicture::Level> levels = p->compressed ? InPlace(p->levels) : p->blocks.levels;
-        for (const BlockPicture::Level& l : levels) compressedBytes += l.size;
-        id_ = UploadCompressed(levels, p->w, p->h, p->compressed ? p->compressed : GlBlockFormat(p->blocks.format));
+        const std::vector<BlockPicture::Level> levels = p->compressed ? InPlace(p->levels) : cached;
+        for (const BlockPicture::Level& l : p->compressed ? levels : p->blocks.levels) compressedBytes += l.size;
+        id_ = UploadCompressed(levels, w, h, p->compressed ? p->compressed : GlBlockFormat(p->blocks.format));
         SE_LOG_INFO("Texture: Loaded '{}' ({}x{}, {} channels, compressed, {} levels)", path_, p->w, p->h, p->channels, levels.size());
     } else if (!p->blocks.levels.empty()) {
-        id_ = UploadLevels(p->blocks.levels, p->w, p->h, true);
+        id_ = UploadLevels(cached, w, h, true);
         SE_LOG_INFO("Texture: Loaded '{}' ({}x{}, {} channels, kept exact: blocks too far from it)", path_, p->w, p->h, p->channels);
     } else if (!p->levels.empty()) {
         id_ = UploadLevels(InPlace(p->levels), p->w, p->h, true);
@@ -781,10 +608,11 @@ void Texture::Complete() const {
     }
     if (id_ != 0 && p->lastLevel >= 0) {
         glBindTexture(GL_TEXTURE_2D, id_);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, p->lastLevel);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, std::max(p->lastLevel - first, 0));
     }
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(bound));
     if (id_ == 0) return;
+    if (streamed_) streamed_->Loaded(p->blocks.levels.empty() ? 0 : id_);
     const uint64_t plain = MippedBytes(p->w, p->h, p->channels);
     CountMemory({compressedBytes ? compressedBytes : plain, plain, p->blocks.format});
 }
@@ -798,7 +626,7 @@ void Texture::CountMemory(const Held& now) const {
 }
 
 TextureMemory Texture::Memory() {
-    return {static_cast<uint64_t>(g_bytes.load()), static_cast<uint64_t>(g_uncompressedBytes.load()), g_textures, g_compressed};
+    return {static_cast<uint64_t>(g_bytes.load()) - TextureStreaming::Now().released, static_cast<uint64_t>(g_uncompressedBytes.load()), g_textures, g_compressed};
 }
 
 BlockFormat Texture::Compression() const {
@@ -824,6 +652,10 @@ int Texture::FinishLoads() {
     return sent;
 }
 
+void Texture::Ask(float uvPerPixel) const {
+    if (streamed_) streamed_->Ask(uvPerPixel);
+}
+
 int Texture::PendingLoads() {
     std::lock_guard<std::mutex> g(g_pendingLock);
     return static_cast<int>(g_pending.size());
@@ -836,6 +668,7 @@ void Texture::Release() {
         pending_.reset();
     }
     CountMemory({});
+    streamed_.reset();
     if (id_ != 0) {
         glDeleteTextures(1, &id_);
         id_ = 0;
@@ -914,42 +747,18 @@ std::shared_ptr<Texture> Texture::CreateCutout(const std::string& colourPath, co
     }
     auto texture   = std::make_shared<Texture>();
     texture->path_ = colourPath;
-    auto p         = std::make_shared<Pending>();
-    if (!AsyncLoads()) {
-        int w = 0, h = 0, n = 0;
-        const bool asBlocks = stbi_info(colourPath.c_str(), &w, &h, &n) && BlockTexturesOn() && BlockSized(w, h);
-        p->ReadCutout(colourPath, alphaPath, cutoff, asBlocks, false);
-        p->done.set_value();
-        if (!p->ok) {
+    int w = 0, h = 0, n = 0, aw = 0, ah = 0, an = 0;
+    {
+        SE_LOAD_SCOPE("texture: read header");
+        if (!stbi_info(colourPath.c_str(), &w, &h, &n) || !stbi_info(alphaPath.c_str(), &aw, &ah, &an) || w < 1 || h < 1) {
             SE_LOG_ERROR("Texture: cut-out '{}' + '{}' could not be read", colourPath, alphaPath);
             return nullptr;
         }
-        texture->width_ = p->w, texture->height_ = p->h, texture->channels_ = 4;
-        texture->pending_ = std::move(p);
-        Register(texture.get());
-        texture->Complete();
-    } else {
-        int w = 0, h = 0, n = 0, aw = 0, ah = 0, an = 0;
-        {
-            SE_LOAD_SCOPE("texture: read header");
-            if (!stbi_info(colourPath.c_str(), &w, &h, &n) || !stbi_info(alphaPath.c_str(), &aw, &ah, &an) || w < 1 || h < 1) {
-                SE_LOG_ERROR("Texture: cut-out '{}' + '{}' could not be read", colourPath, alphaPath);
-                return nullptr;
-            }
-        }
-        texture->width_ = w, texture->height_ = h, texture->channels_ = 4;
-        const bool asBlocks = BlockTexturesOn() && BlockSized(w, h);
-        LoadJobs().Submit([p, colourPath, alphaPath, cutoff, asBlocks] {
-            try {
-                p->ReadCutout(colourPath, alphaPath, cutoff, asBlocks, true);
-            } catch (...) {
-                p->ok = false;
-            }
-            p->done.set_value();
-        });
-        texture->pending_ = std::move(p);
-        Register(texture.get());
     }
+    texture->width_ = w, texture->height_ = h, texture->channels_ = 4;
+    const bool asBlocks = BlockTexturesOn() && BlockSized(w, h);
+    auto       p        = std::make_shared<Pending>();
+    if (!texture->Start(p, asBlocks, [=](Pending& into, bool onWorker) { into.ReadCutout(colourPath, alphaPath, cutoff, asBlocks, onWorker); })) return nullptr;
     std::lock_guard<std::mutex> g(lock);
     made[key] = texture;
     return texture;

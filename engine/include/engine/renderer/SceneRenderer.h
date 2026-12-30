@@ -5,7 +5,9 @@
 #include "engine/renderer/MotionTracker.h"
 #include "engine/renderer/AtmospherePass.h"
 #include "engine/renderer/CloudPass.h"
+#include "engine/renderer/DecalPictures.h"
 #include "engine/renderer/LocalGiPass.h"
+#include "engine/renderer/TextureStreaming.h"
 #include <glm.hpp>
 #include <gtc/quaternion.hpp>
 #include <functional>
@@ -159,6 +161,7 @@ class SceneRenderer {
         int                         command  = -1;  // AddFigure's
     };
     void SubmitSkinnedForShadow(const SkinnedSubmission& submission);
+    const TextureWants& Wants() const { return textureWants_; }  // of the frame begun, for what is not given to Submit
     // A character's mesh this frame, before it is drawn: a draw for each of its levels of detail
     // (`counts`: their indices), the first one's number returned. DrawFigure draws one (number + level),
     // or nothing where the character stands behind what the G-buffer holds (SE_FIGURE_OCCLUSION=0: always).
@@ -301,7 +304,7 @@ class SceneRenderer {
     // The pictures marks are drawn with: two sheets of `columns` x `rows` square pictures, counted
     // as one reads. `colour`: sRGB, its alpha how much of the surface the mark covers. `normal`: x
     // to the picture's right, y up. false: a sheet could not be read, or is not made of squares.
-    bool LoadDecalPictures(const std::string& colour, const std::string& normal, int columns, int rows);
+    bool LoadDecalPictures(const std::string& colour, const std::string& normal, int columns, int rows) { return decalPictures_.Load(colour, normal, columns, rows); }
     // Particles: smoke, fire, sparks, chips, drops, glass, a muzzle's flash (effects/particle.frag
     // draws each kind from noise and lights it as the scene is lit). Drawn after the glass,
     // blended, the farthest first; soft where they meet what is behind them. Given each frame.
@@ -857,8 +860,8 @@ class SceneRenderer {
     void     BuildLightClusters();
     void     BuildDecalBuffers();  // the marks and their cells, once a frame
     uint32_t decalBuffer_ = 0, decalCellBuffer_ = 0;
-    uint32_t decalPictures_ = 0;  // a texture array, two layers a picture (unit 45)
-    int      decalPictureCount_ = 0;
+    DecalPictures decalPictures_;  // (unit 45)
+    TextureWants  textureWants_;
     bool     decalCells_ = false;
     bool     lightClusters_ = true, clusterReady_ = false, reflectionBlur_ = true;
     bool     lightPassesDone_ = false;

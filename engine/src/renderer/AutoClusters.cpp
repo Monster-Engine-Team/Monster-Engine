@@ -452,12 +452,12 @@ void AutoClusters::HandOver(ClusterRenderer& clusters, bool all) {
                 slot->sway       = b.sway;
                 ++stats_.Ready;
                 stats_.Triangles += j.triangles;
-                // The copies of its buffers (or its bind pose) are no longer needed (a buffer shared with
-                // a mesh that is not yet made leaves that one drawn as it is).
+                // Its own buffers (or its bind pose) are no longer needed (a buffer shared with a mesh
+                // that is not yet made leaves that one drawn as it is).
                 if (va) {
                     for (const auto& vb : va->GetVertexBuffers())
-                        if (vb) vb->ReleaseCpuCopy();
-                    va->GetIndexBuffer()->ReleaseCpuCopy();
+                        if (vb) BufferParking::Add(vb);
+                    BufferParking::Add(va->GetIndexBuffer());
                 }
                 if (sk) {
                     std::vector<SkinnedVertex>().swap(sk->vertices);
@@ -492,12 +492,14 @@ void AutoClusters::Update(ClusterRenderer& clusters) {
         }
     }
     if (!jobs_.empty()) HandOver(clusters, false);
+    parking_.Update(*pool_);
 }
 
 void AutoClusters::Finish(ClusterRenderer& clusters) {
     for (Job& j : jobs_)
         if (j.result.valid()) j.result.wait();
     HandOver(clusters, true);
+    parking_.Update(*pool_, true);
 }
 
 }  // namespace se

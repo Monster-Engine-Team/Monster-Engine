@@ -134,6 +134,7 @@ void VertexBuffer::Unbind() const {
 void VertexBuffer::SetData(const void* data, uint32_t size) {
     dynamic_ = true;
     ReleaseCpuCopy();
+    Wake();
     glBindBuffer(GL_ARRAY_BUFFER, rendererId_);
     glBufferSubData(GL_ARRAY_BUFFER, 0, size, data);
 }

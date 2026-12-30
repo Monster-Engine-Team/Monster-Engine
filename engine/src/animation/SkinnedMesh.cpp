@@ -3,64 +3,24 @@
 #include <glad/glad.h>
 #include <meshoptimizer.h>
 
-#include <utility>
+#include <cstdlib>
+#include <unordered_map>
 
 #include "engine/Log.h"
+#include "engine/animation/SkinnedVertexFormat.h"
+#include "engine/core/DiskCache.h"
+#include "engine/core/LoadProfile.h"
 #include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/AutoLod.h"
 #include "engine/renderer/MeshLod.h"
 #include "engine/renderer/TextureMaterial.h"
+#include "engine/renderer/UvDensity.h"
 
 namespace se {
 
-// Vertex layout for skinned mesh:
-// Position (3) + Normal (3) + TexCoord (2) + Tangent (3) + Bitangent (3) + BoneIds (4i) + BoneWeights (4f) = 22 floats + 4 ints
-struct SkinnedVertexGPU {
-    glm::vec3 Position;
-    glm::vec3 Normal;
-    glm::vec2 TexCoord;
-    glm::vec3 Tangent;
-    glm::vec3 Bitangent;
-    int BoneIds[4];
-    float BoneWeights[4];
-};
-
 namespace {
-// The attributes of the bound vertex buffer, into the bound vertex array.
-void SetVertexAttributes() {
-    constexpr GLsizei stride = sizeof(SkinnedVertexGPU);
-    
-    // Position (location 0)
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Position));
-    
-    // Normal (location 1)
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Normal));
-    
-    // TexCoord (location 2)
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, TexCoord));
-    
-    // Tangent (location 3)
-    glEnableVertexAttribArray(3);
-    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Tangent));
-    
-    // Bitangent (location 4)
-    glEnableVertexAttribArray(4);
-    glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, Bitangent));
-    
-    // BoneIds (location 5) - integer attribute
-    glEnableVertexAttribArray(5);
-    glVertexAttribIPointer(5, 4, GL_INT, stride, (void*)offsetof(SkinnedVertexGPU, BoneIds));
-    
-    // BoneWeights (location 6)
-    glEnableVertexAttribArray(6);
-    glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, stride, (void*)offsetof(SkinnedVertexGPU, BoneWeights));
-}
-
 // A level of detail over the vertices in `vbo`: its own list of triangles.
-SkinnedMeshLevel MakeLevel(uint32_t vbo, const MeshLodLevel& level) {
+SkinnedMeshLevel MakeLevel(uint32_t vbo, const SkinnedVertexFormat& format, const MeshLodLevel& level) {
     SkinnedMeshLevel made{.count = static_cast<uint32_t>(level.Indices.size()), .error = level.Error};
     glGenVertexArrays(1, &made.vao);
     glGenBuffers(1, &made.ebo);
@@ -68,7 +28,7 @@ SkinnedMeshLevel MakeLevel(uint32_t vbo, const MeshLodLevel& level) {
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, made.ebo);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(level.Indices.size() * sizeof(uint32_t)), level.Indices.data(), GL_STATIC_DRAW);
-    SetVertexAttributes();
+    format.SetAttributes();
     glBindVertexArray(0);
     return made;
 }
@@ -85,162 +45,78 @@ SkinnedSubMeshData JoinSameVertices(const SkinnedSubMeshData& mesh) {
     return joined;
 }
 
-void SkinnedMesh::Create(const SkinnedSubMeshData& loaded) {
-    name_ = loaded.Name;
-    
-    if (loaded.Vertices.empty() || loaded.Indices.empty()) {
-        SE_LOG_WARN("SkinnedMesh::Create: Empty data for '{}'", name_);
-        return;
-    }
-    const SkinnedSubMeshData data = JoinSameVertices(loaded);
-    
-    // Convert to GPU format
-    std::vector<SkinnedVertexGPU> gpuVertices;
-    gpuVertices.reserve(data.Vertices.size());
-    
-    for (const auto& v : data.Vertices) {
-        SkinnedVertexGPU gpuV;
-        gpuV.Position = v.Position;
-        gpuV.Normal = v.Normal;
-        gpuV.TexCoord = v.TexCoord;
-        gpuV.Tangent = v.Tangent;
-        gpuV.Bitangent = v.Bitangent;
-        for (int i = 0; i < 4; ++i) {
-            gpuV.BoneIds[i] = v.BoneIds[i];
-            gpuV.BoneWeights[i] = v.BoneWeights[i];
-        }
-        gpuVertices.push_back(gpuV);
-    }
-    
-    // Create VAO
-    glGenVertexArrays(1, &vaoId_);
-    glGenBuffers(1, &vboId_);
-    glGenBuffers(1, &eboId_);
-    
-    glBindVertexArray(vaoId_);
-    
-    // VBO
-    glBindBuffer(GL_ARRAY_BUFFER, vboId_);
-    glBufferData(GL_ARRAY_BUFFER, gpuVertices.size() * sizeof(SkinnedVertexGPU), gpuVertices.data(), GL_STATIC_DRAW);
-    
-    // EBO
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, eboId_);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, data.Indices.size() * sizeof(uint32_t), data.Indices.data(), GL_STATIC_DRAW);
-    
-    SetVertexAttributes();
-    glBindVertexArray(0);
-    
-    indexCount_ = static_cast<uint32_t>(data.Indices.size());
-    clusterSource_.reset();
+SkinnedGeometry::SkinnedGeometry(const SkinnedSubMeshData& loaded) : levels(1), errors(1, 0.0f) {
+    if (loaded.Vertices.empty() || loaded.Indices.empty()) return;
+    const SkinnedSubMeshData   data = JoinSameVertices(loaded);
+    SkinnedVertexFormat        format;
+    const std::vector<uint8_t> vertices = PackSkinnedVertices(data.Vertices, SkinnedVertexFormat::CompactEnabled(), format);
+    glGenBuffers(1, &vbo_);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size()), vertices.data(), GL_STATIC_DRAW);
+    levels[0] = MakeLevel(vbo_, format, {data.Indices, 0.0f});
+    uvPerUnit = UvPerUnitOf(data.Indices.size() / 3, [&](size_t k) {
+        const SkinnedVertex& v = data.Vertices[data.Indices[k]];
+        return UvCorner{v.Position, v.TexCoord};
+    });
     if (AutoClusters::SkinnedEnabled()) {
-        clusterSource_           = std::make_shared<SkinnedClusterSource>();
-        clusterSource_->vertices = data.Vertices;
-        clusterSource_->indices  = data.Indices;
+        clusterSource           = std::make_shared<SkinnedClusterSource>();
+        clusterSource->vertices = data.Vertices;
+        clusterSource->indices  = data.Indices;
     }
-
     // The coarser levels: the same vertices (so the same skinning), fewer triangles each.
-    FreeLods();
-    for (const MeshLodLevel& level : AutoLod::SkinnedLevels(data)) {
-        const SkinnedMeshLevel made = MakeLevel(vboId_, level);
-        lodVaos_.push_back(made.vao);
-        lodEbos_.push_back(made.ebo);
-        lodCounts_.push_back(made.count);
-        lodErrors_.push_back(level.Error);
-    }
-    for (const MeshLodLevel& level : AutoLod::CasterLevels(data)) casters_.push_back(MakeLevel(vboId_, level));
+    for (const MeshLodLevel& level : AutoLod::SkinnedLevels(data)) levels.push_back(MakeLevel(vbo_, format, level)), errors.push_back(level.Error);
+    for (const MeshLodLevel& level : AutoLod::CasterLevels(data)) casters.push_back(MakeLevel(vbo_, format, level));
+    SE_LOG_INFO("SkinnedMesh::Create: '{}' - {} vertices, {} indices", loaded.Name, data.Vertices.size(), data.Indices.size());
+}
 
-    SE_LOG_INFO("SkinnedMesh::Create: '{}' - {} vertices, {} indices", name_, gpuVertices.size(), indexCount_);
+SkinnedGeometry::~SkinnedGeometry() {
+    if (!vbo_) return;
+    for (const auto* made : {&levels, &casters})
+        for (const SkinnedMeshLevel& level : *made) glDeleteVertexArrays(1, &level.vao), glDeleteBuffers(1, &level.ebo);
+    glDeleteBuffers(1, &vbo_);
+}
+
+std::shared_ptr<const SkinnedGeometry> SkinnedGeometry::Of(const SkinnedSubMeshData& data) {
+    SE_LOAD_SCOPE("SkinnedGeometry::Of");
+    static const bool shared = [] {
+        const char* v = std::getenv("SE_SHARE_SKINS");
+        return !(v && v[0] == '0');
+    }();
+    if (!shared) return std::make_shared<const SkinnedGeometry>(data);
+    static std::unordered_map<uint64_t, std::weak_ptr<const SkinnedGeometry>> made;  // by contents
+    std::weak_ptr<const SkinnedGeometry>& known = made[Hasher().Vec(data.Vertices).Vec(data.Indices).Value()];
+    if (auto same = known.lock()) return same;
+    auto geometry = std::make_shared<const SkinnedGeometry>(data);
+    known         = geometry;
+    return geometry;
+}
+
+const std::shared_ptr<const SkinnedGeometry>& SkinnedMesh::Nothing() {
+    static const auto nothing = std::make_shared<const SkinnedGeometry>(SkinnedSubMeshData{});
+    return nothing;
+}
+
+void SkinnedMesh::Create(const SkinnedSubMeshData& data) {
+    name_ = data.Name;
+    if (data.Vertices.empty() || data.Indices.empty()) SE_LOG_WARN("SkinnedMesh::Create: Empty data for '{}'", name_);
+    geometry_ = SkinnedGeometry::Of(data);
 }
 
 const SkinnedMeshLevel* SkinnedMesh::Caster(float error) const {
     const SkinnedMeshLevel* pick = nullptr;
-    for (const SkinnedMeshLevel& level : casters_)
+    for (const SkinnedMeshLevel& level : geometry_->casters)
         if (level.error <= error) pick = &level;
     return pick;
 }
 
-void SkinnedMesh::Draw() const {
-    if (vaoId_ == 0 || indexCount_ == 0) return;
-    
-    glBindVertexArray(vaoId_);
-    glDrawElements(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr);
-    glBindVertexArray(0);
-}
+void SkinnedMesh::Draw() const { Draw(0); }
 
 void SkinnedMesh::Draw(int level) const {
-    if (level <= 0 || level >= LodCount()) return Draw();
-    glBindVertexArray(lodVaos_[static_cast<size_t>(level - 1)]);
-    glDrawElements(GL_TRIANGLES, lodCounts_[static_cast<size_t>(level - 1)], GL_UNSIGNED_INT, nullptr);
+    const SkinnedMeshLevel& drawn = Level(level);
+    if (drawn.vao == 0 || drawn.count == 0) return;
+    glBindVertexArray(drawn.vao);
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(drawn.count), GL_UNSIGNED_INT, nullptr);
     glBindVertexArray(0);
-}
-
-void SkinnedMesh::FreeLods() {
-    if (!lodVaos_.empty()) glDeleteVertexArrays(static_cast<GLsizei>(lodVaos_.size()), lodVaos_.data());
-    if (!lodEbos_.empty()) glDeleteBuffers(static_cast<GLsizei>(lodEbos_.size()), lodEbos_.data());
-    for (const SkinnedMeshLevel& caster : casters_) glDeleteVertexArrays(1, &caster.vao), glDeleteBuffers(1, &caster.ebo);
-    casters_.clear();
-    lodVaos_.clear();
-    lodEbos_.clear();
-    lodCounts_.clear();
-    lodErrors_.assign(1, 0.0f);
-}
-
-SkinnedMesh::~SkinnedMesh() {
-    FreeLods();
-    if (vaoId_) glDeleteVertexArrays(1, &vaoId_);
-    if (vboId_) glDeleteBuffers(1, &vboId_);
-    if (eboId_) glDeleteBuffers(1, &eboId_);
-}
-
-SkinnedMesh::SkinnedMesh(SkinnedMesh&& other) noexcept
-    : name_(std::move(other.name_)),
-      vaoId_(other.vaoId_),
-      vboId_(other.vboId_),
-      eboId_(other.eboId_),
-      material_(std::move(other.material_)),
-      indexCount_(other.indexCount_),
-      lodVaos_(std::move(other.lodVaos_)),
-      lodEbos_(std::move(other.lodEbos_)),
-      lodCounts_(std::move(other.lodCounts_)),
-      lodErrors_(std::move(other.lodErrors_)),
-      casters_(std::exchange(other.casters_, {})),
-      clusterSource_(std::move(other.clusterSource_)) {
-    other.vaoId_ = 0;
-    other.vboId_ = 0;
-    other.eboId_ = 0;
-    other.indexCount_ = 0;
-    other.lodVaos_.clear(), other.lodEbos_.clear(), other.lodCounts_.clear();
-    other.lodErrors_.assign(1, 0.0f);
-}
-
-SkinnedMesh& SkinnedMesh::operator=(SkinnedMesh&& other) noexcept {
-    if (this != &other) {
-        if (vaoId_) glDeleteVertexArrays(1, &vaoId_);
-        if (vboId_) glDeleteBuffers(1, &vboId_);
-        if (eboId_) glDeleteBuffers(1, &eboId_);
-        FreeLods();
-        
-        name_ = std::move(other.name_);
-        vaoId_ = other.vaoId_;
-        vboId_ = other.vboId_;
-        eboId_ = other.eboId_;
-        material_ = std::move(other.material_);
-        indexCount_ = other.indexCount_;
-        lodVaos_    = std::move(other.lodVaos_);
-        lodEbos_    = std::move(other.lodEbos_);
-        lodCounts_  = std::move(other.lodCounts_);
-        lodErrors_  = std::move(other.lodErrors_);
-        casters_    = std::exchange(other.casters_, {});
-        clusterSource_ = std::move(other.clusterSource_);
-        
-        other.vaoId_ = 0;
-        other.vboId_ = 0;
-        other.eboId_ = 0;
-        other.indexCount_ = 0;
-        other.lodVaos_.clear(), other.lodEbos_.clear(), other.lodCounts_.clear();
-        other.lodErrors_.assign(1, 0.0f);
-    }
-    return *this;
 }
 
 }  // namespace se

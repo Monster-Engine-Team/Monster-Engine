@@ -161,6 +161,7 @@ VkFormat AttribFormat(const VertexAttrib& a) {
             return pick(VK_FORMAT_R16_SSCALED, VK_FORMAT_R16G16_SSCALED, VK_FORMAT_R16G16B16_SSCALED, VK_FORMAT_R16G16B16A16_SSCALED);
         case GL_UNSIGNED_INT: return pick(VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32B32_UINT, VK_FORMAT_R32G32B32A32_UINT);
         case GL_INT: return pick(VK_FORMAT_R32_SINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R32G32B32_SINT, VK_FORMAT_R32G32B32A32_SINT);
+        case GL_INT_2_10_10_10_REV: return VK_FORMAT_A2B10G10R10_SNORM_PACK32;
         default: LogOnce("vertex attribute type " + std::to_string(a.type)); return VK_FORMAT_R32G32B32A32_SFLOAT;
     }
 }
@@ -169,6 +170,7 @@ uint32_t AttribBytes(const VertexAttrib& a) {
     switch (a.type) {
         case GL_UNSIGNED_BYTE: case GL_BYTE: return a.size;
         case GL_UNSIGNED_SHORT: case GL_SHORT: case GL_HALF_FLOAT: return 2 * a.size;
+        case GL_INT_2_10_10_10_REV: return 4;
         default: return 4 * a.size;
     }
 }

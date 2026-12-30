@@ -45,6 +45,13 @@ std::shared_ptr<VertexBuffer> Vertices(std::vector<float>& v) {
     return vb;
 }
 
+// A coarser level is drawn only if the finest is refused: its buffers, but the one it shares with that.
+void ParkLevel(const VertexArray& level, const std::shared_ptr<VertexBuffer>& finest) {
+    for (const auto& buffer : level.GetVertexBuffers())
+        if (buffer != finest) BufferParking::Add(buffer);
+    BufferParking::Add(level.GetIndexBuffer());
+}
+
 }  // namespace
 
 std::shared_ptr<LodModel> LodModel::Build(std::vector<LodPartDesc> parts, const LodModelOptions& options) {
@@ -119,7 +126,7 @@ std::shared_ptr<LodModel> LodModel::Build(std::vector<LodPartDesc> parts, const 
         // Its coarser levels are never made cluster geometry (AutoClusters): the finest is.
         for (size_t k = 1; k < part.levels.size(); ++k) {
             part.levels[k].mesh->Cluster().state = VertexArray::ClusterSlot::kRefused;
-            part.levels[k].mesh->GetIndexBuffer()->ReleaseCpuCopy();
+            ParkLevel(*part.levels[k].mesh, part.levels[0].mesh->GetVertexBuffers()[0]);
         }
         if (!part.levels.empty()) m->parts_.push_back(std::move(part));
     }

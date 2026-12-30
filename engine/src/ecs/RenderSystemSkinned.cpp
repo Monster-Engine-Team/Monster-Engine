@@ -275,8 +275,10 @@ void RenderSystem::SubmitSkinned(Scene& scene, SceneRenderer& renderer) {
         auto&            figure = figures.get<SkinnedModelComponent>(entity);
         if (!figure.model) continue;
         FitMeshes(figure);
-        if (!figure.IsVisible || (!figure.CastShadows && !clusters)) continue;
         const AnimatorComponent* animator = AnimatorOf(scene, entity);
+        const float              unit     = LodUnit(world, animator);
+        for (const SkinnedMesh& mesh : figure.model->GetMeshes()) renderer.Wants().AskFigure(mesh.GetMaterial().get(), mesh.UvPerUnit() / unit, glm::vec3(world[3]));
+        if (!figure.IsVisible || (!figure.CastShadows && !clusters)) continue;
         const bool               place    = clusters && animator && animator->HasBones();
         if (place) {
             pose.shared = animator->sharedPose.get();

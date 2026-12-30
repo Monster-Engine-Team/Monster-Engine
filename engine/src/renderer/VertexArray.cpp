@@ -1,5 +1,7 @@
 #include "engine/renderer/VertexArray.h"
 
+#include "engine/renderer/UvDensity.h"
+
 #include <glad/glad.h>
 
 #include "engine/Log.h"
@@ -29,6 +31,11 @@ static GLenum ShaderDataTypeToOpenGLBaseType(ShaderDataType type) {
     }
 }
 
+float VertexArray::UvPerUnit() {
+    if (uvPerUnit_ < 0.0f) uvPerUnit_ = UvPerUnitOf(*this);
+    return uvPerUnit_;
+}
+
 VertexArray::VertexArray() {
     glGenVertexArrays(1, &rendererId_);
 }
@@ -39,6 +46,8 @@ VertexArray::~VertexArray() {
 }
 
 void VertexArray::Bind() const {
+    for (const auto& buffer : vertexBuffers_) buffer->Wake();
+    if (indexBuffer_) indexBuffer_->Wake();
     glBindVertexArray(rendererId_);
 }
 
