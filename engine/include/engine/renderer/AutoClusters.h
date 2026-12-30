@@ -48,6 +48,8 @@ namespace se {
 class Shader;
 class ThreadPool;
 class VertexArray;
+class PlantSway;
+struct LeafVoxelMesh;
 
 // A skinned mesh's bind pose, kept from when the SkinnedMesh is made until its clusters are built,
 // and where they are. Its clusters go when it does.
@@ -117,6 +119,8 @@ class AutoClusters {
         std::vector<glm::uvec2>  skin;      // empty: not skinned
         double                   ms = 0.0;
         bool                     voxels = false;  // LeafVoxels: the last vertices are voxels
+        std::vector<uint32_t>      follows;  // ... and the bones of each (PlantBones::Pack)
+        std::shared_ptr<PlantSway> sway;     // the plant's, if it has bones
     };
     struct Job {
         std::weak_ptr<VertexArray>          array;  // one of the two
@@ -135,6 +139,15 @@ class AutoClusters {
     // kReasons: read.
     static AutoClusterStats::Reason Read(const VertexArray& mesh, Source& out);
     static std::vector<Built>       BuildPlant(std::vector<Source>& parts);
+    static void                     GiveBones(const std::vector<Source>& parts, const std::vector<LeafVoxelMesh>& made, std::vector<Built>& out);
+    // The bones of the plant at `world` this frame, the same for all its parts.
+    struct Swayed {
+        const PlantSway* plant = nullptr;
+        glm::mat4        world{1.0f};
+        uint32_t         pose  = 0;
+        float            reach = 0.0f;
+    };
+    const Swayed& Sway(ClusterRenderer& clusters, PlantSway& plant, const glm::mat4& world);
     // With voxels far off if the parts of its model, or it alone, are a plant. False: they cannot be.
     bool StartPlant(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look);
     void Start(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look);
@@ -149,6 +162,8 @@ class AutoClusters {
     std::unique_ptr<ThreadPool>                   pool_;
     std::vector<Job>                              jobs_;
     std::unordered_map<const Shader*, bool>       readsClusters_;
+    std::unordered_multimap<size_t, Swayed>       swayed_;  // this frame's
+    std::vector<glm::mat4>                        pose_;
     AutoClusterStats                              stats_;
     double                                        lastHandOver_ = 0.0;
 };

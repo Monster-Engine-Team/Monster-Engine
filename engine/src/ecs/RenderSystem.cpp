@@ -416,7 +416,9 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
             static int debugFrameCount = 0;
             bool shouldLog = (debugFrameCount < 5) || (debugFrameCount % 300 == 0);
             
-            if (shader) {
+            // (The submission carries its look, and its draw sets it: only a pose or an instance's own values are left in the shader.)
+            const bool posed = hasAnimator && animComp && animComp->HasBones();
+            if (shader && (posed || submesh.GetMaterialInstance())) {
                 shader->bind();
                 
                 // Set bone matrices if animating

@@ -34,6 +34,8 @@ Because errors only grow upwards, exactly one version covers each spot on the su
 
 Clusters draw through the normal material shaders (hardware raster, one indirect draw per material) into every pass, shadows included.
 
+A cluster behind what is drawn already is left out, and so is each triangle of the others that is hidden or lies between the pixels (`cluster_index.comp`). The first draws of a frame go by the depth of the last one. What that hid and shows after all is drawn next, so nothing is missing on the frame it comes into view.
+
 Shadows choose their levels by distance to the eye. Each cascade of the sun chooses again: its projection is parallel, so an error may cover one texel of the map (`SE_CLUSTER_SUN_TEXELS`, 0 to go by the eye alone) where that is more than the eye would see. `ClusterRenderer::TakeSunReport` tells what each cascade chose and drew.
 
 Copies that have stood where they are for 30 frames are drawn into the sun cache (`SceneRenderer`), chosen by the texel alone so that the choice holds wherever the eye goes; the others are drawn over it. A camera that moves costs the strip that scrolls in. A sun that moves keeps nothing.
@@ -47,7 +49,7 @@ Copies that have stood where they are for 30 frames are drawn into the sun cache
 | `SE_AUTO_CLUSTER_MIN=<n>` | Skip meshes with fewer than n triangles (default 1). |
 | `SE_AUTO_CLUSTER_THREADS=<n>` | Builder threads (default 2). |
 | `SE_AUTO_CLUSTER_LOG=1` | Print each mesh built or refused, and why. |
-| `SE_CLUSTER_INDEX_LEAVES=0` | In large scenes, two-sided materials drawn without the index buffer that leaves out triangles under a pixel (to compare). |
+| `SE_CLUSTER_SEEN=0` | Only whole clusters are left out when hidden, not their triangles, to compare: the picture must be the same. |
 | `SE_CLUSTER_SUN_CACHE=0` | Every cluster drawn into the sun's maps in every frame. |
 | `SE_SUN_CACHE=2` | What the sun cache keeps drawn anew in every frame, to compare: the picture must be the same. |
 | `SE_SKINNED_CLUSTERS=1` | Experimental: skinned meshes too. |

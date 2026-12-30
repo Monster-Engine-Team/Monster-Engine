@@ -1,5 +1,8 @@
 #include "engine/renderer/AutoClusters.h"
+#include "engine/core/Time.h"
 #include "engine/renderer/LeafVoxels.h"
+#include "engine/renderer/PlantBones.h"
+#include "engine/renderer/Wind.h"
 
 #include <algorithm>
 #include <chrono>
@@ -176,9 +179,25 @@ bool AutoClusters::Place(ClusterRenderer& clusters, const std::shared_ptr<Vertex
         ++stats_.Declined;
         return false;
     }
-    clusters.Place(slot.mesh, world, castsShadows, look);
+    if (slot.sway && Wind::Speed() > 0.0f) {
+        const Swayed& s = Sway(clusters, *slot.sway, world);
+        clusters.PlaceSwaying(slot.mesh, world, s.pose, s.reach, castsShadows, look);
+    } else {
+        clusters.Place(slot.mesh, world, castsShadows, look);
+    }
     ++stats_.Placed;
     return true;
+}
+
+const AutoClusters::Swayed& AutoClusters::Sway(ClusterRenderer& clusters, PlantSway& plant, const glm::mat4& world) {
+    const size_t key = std::hash<const void*>()(&plant) ^ std::hash<float>()(world[3].x) * 31 ^ std::hash<float>()(world[3].z) * 131;
+    const auto   had = swayed_.equal_range(key);
+    for (auto it = had.first; it != had.second; ++it)
+        if (it->second.plant == &plant && it->second.world == world) return it->second;
+    Swayed s{&plant, world};
+    s.reach = plant.Pose(world, Time::GetTime(), pose_);
+    s.pose  = clusters.PushBones(pose_.data(), pose_.size());
+    return swayed_.emplace(key, s)->second;
 }
 
 bool AutoClusters::PlaceSkinned(ClusterRenderer& clusters, const std::shared_ptr<SkinnedClusterSource>& mesh, const ClusterRenderer::Look& look,
@@ -338,18 +357,37 @@ std::vector<AutoClusters::Built> AutoClusters::BuildPlant(std::vector<Source>& p
     for (const Source& p : parts) in.push_back({&p.vertices, &p.indices});
     std::vector<LeafVoxelMesh> made = LeafVoxels::BuildPlant(in);
     std::vector<Built>         out(parts.size());
+    GiveBones(parts, made, out);
     for (size_t i = 0; i < parts.size(); ++i) {
         Built& b = out[i];
         b.mesh   = std::move(made[i].Mesh);
         b.voxels = !made[i].Voxels.empty();
         b.lightUVs.assign(parts[i].vertices.size(), glm::vec2(-1.0f));
-        b.skin.assign(parts[i].vertices.size(), glm::uvec2(0u));
+        if (!b.sway) b.skin.assign(parts[i].vertices.size(), glm::uvec2(0u));
         b.vertices = std::move(parts[i].vertices);
         b.vertices.insert(b.vertices.end(), made[i].Voxels.begin(), made[i].Voxels.end());
         for (const glm::uvec4& c : made[i].Covers) b.lightUVs.push_back(glm::uintBitsToFloat(glm::uvec2(c.x, c.y))), b.skin.emplace_back(c.z, c.w);
         b.ms = (Now() - t0) * 1000.0;
     }
     return out;
+}
+
+// Before the parts' vertices are handed on: each follows the bones found, a voxel those of the vertex it was made from.
+void AutoClusters::GiveBones(const std::vector<Source>& parts, const std::vector<LeafVoxelMesh>& made, std::vector<Built>& out) {
+    std::vector<LeafVoxelPart> in;
+    for (const Source& p : parts) in.push_back({&p.vertices, &p.indices});
+    PlantBones plant = PlantBones::Build(in);
+    if (plant.Bones.size() < 2) return;
+    const auto sway = std::make_shared<PlantSway>(std::move(plant.Bones));
+    for (size_t i = 0; i < parts.size(); ++i) {
+        out[i].sway = sway;
+        for (uint32_t s : plant.Skin[i]) {
+            const uint32_t own = static_cast<uint32_t>(PlantBones::WeightOf(s) * 255.0f + 0.5f);
+            out[i].skin.emplace_back(s & 0xFFFFu, own | (255u - own) << 8);
+        }
+        out[i].follows.assign(parts[i].vertices.size(), 0u);
+        for (uint32_t v : made[i].From) out[i].follows.push_back(plant.Skin[i][v]);
+    }
 }
 
 void AutoClusters::Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> vertices, std::shared_ptr<std::vector<glm::vec2>> lightUVs, bool keepCharts,
@@ -404,13 +442,14 @@ void AutoClusters::HandOver(ClusterRenderer& clusters, bool all) {
         if (slot && slot->state == VertexArray::ClusterSlot::kBuilding) {
             const int id = b.mesh.Empty() ? -1
                                           : clusters.Add(b.vertices.data(), b.vertices.size(), b.mesh, {j.shading}, {},
-                                                         b.lightUVs.empty() ? nullptr : b.lightUVs.data(), b.skin.empty() ? nullptr : b.skin.data());
+                                                         b.lightUVs.empty() ? nullptr : b.lightUVs.data(), b.skin.empty() ? nullptr : b.skin.data(), b.follows.empty() ? nullptr : b.follows.data());
             if (id < 0) {
                 Refuse(*slot, AutoClusterStats::kEmpty, j.triangles);
             } else {
                 slot->state      = VertexArray::ClusterSlot::kReady;
                 slot->mesh       = id;
                 slot->generation = clusters.Generation();
+                slot->sway       = b.sway;
                 ++stats_.Ready;
                 stats_.Triangles += j.triangles;
                 // The copies of its buffers (or its bind pose) are no longer needed (a buffer shared with
@@ -437,6 +476,7 @@ void AutoClusters::HandOver(ClusterRenderer& clusters, bool all) {
 
 void AutoClusters::Update(ClusterRenderer& clusters) {
     stats_.Placed = stats_.Declined = stats_.SkinnedPlaced = 0;
+    swayed_.clear();
     std::vector<std::pair<int, uint32_t>> gone;
     {
         std::lock_guard<std::mutex> g(ForgottenLock());

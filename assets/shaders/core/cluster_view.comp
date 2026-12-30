@@ -70,9 +70,9 @@ void main() {
     uint          list = copy.mesh.w + (c.bits & 0xFFFFFu);
     if (uStep == 2 ? uAll == 0 && seMerged[list] != 0u : seMerged[list] == 0u) return;
     vec4 at = copy.sphere;
-    if ((copy.mesh.z >> 1u) == 0u) {  // (a skinned cluster is where its pose puts it: only the copy is culled)
+    if (!seLoose(copy.mesh.z)) {  // (a skinned cluster is where its pose puts it: only the copy is culled)
         float s = max(length(copy.world[0].xyz), max(length(copy.world[1].xyz), length(copy.world[2].xyz)));
-        at      = vec4((copy.world * vec4(c.bounds.xyz, 1.0)).xyz, c.bounds.w * s);
+        at      = vec4((copy.world * vec4(c.bounds.xyz, 1.0)).xyz, c.bounds.w * s + seReach(copy.mesh.z));
     }
     for (int p = 0; p < 6; ++p)
         if (dot(uPlanes[p].xyz, at.xyz) + uPlanes[p].w < -at.w) return;

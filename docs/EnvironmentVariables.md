@@ -42,6 +42,8 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_AUTO_CLUSTER_LOG` | off | `1`: print each mesh built or refused |
 | `SE_SKINNED_CLUSTERS` | off | `1`: skinned meshes too (experimental) |
 | `SE_KEEP_SURFACES` | on | `0`: each triangle of a batch lit by itself, not each pixel once (`KeptSurfaces.cpp`) |
+| `SE_CLUSTER_SEEN` | on | `0`: hidden triangles are drawn too, to compare |
+| `SE_WIND` | 4 | wind over plants made into voxels, in m/s; `0`: still |
 | `SE_CLUSTER_VIEW` | off | `triangles`, `clusters`, `groups`, `levels`, `voxels` |
 | `SE_LEAF_LIGHT` | on | `0`: a glTF model's leaves are drawn as solid walls, one-sided and with no sun through them |
 | `SE_LEAF_CUBES` | off | `1`: a voxel of leaves is a cube, not one triangle turned to the camera |

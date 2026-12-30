@@ -9,6 +9,7 @@
 #include "engine/core/ServiceLocator.h"
 #include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/LeafVoxels.h"
+#include "engine/renderer/Wind.h"
 #include "engine/renderer/OverdrawView.h"
 #include "engine/renderer/PictureMeter.h"
 #include "engine/renderer/PostProcessPipeline.h"
@@ -305,6 +306,16 @@ void DebugViews::DetailMenu(se::SceneRenderer& renderer) {
         ui::Tip(
             "How large a voxel of a tree's leaves may be on the screen. Higher: leaves turn into "
             "voxels nearer to the camera.");
+        ImGui::SetNextItemWidth(ui::Em(12));
+        ImGui::SliderFloat("Wind, m/s", &se::Wind::Speed(), 0.0f, 30.0f, "%.1f",
+                           ImGuiSliderFlags_AlwaysClamp);
+        ui::Tip(
+            "10 m above the ground. 4: a breeze that keeps the twigs moving. 15: whole trees sway. "
+            "0: nothing moves.");
+        ImGui::SetNextItemWidth(ui::Em(12));
+        ImGui::SliderFloat("Wind blows to, degrees", &se::Wind::Way(), 0.0f, 360.0f, "%.0f",
+                           ImGuiSliderFlags_AlwaysClamp);
+        ui::Tip("0: along +X, 90: along +Z.");
     }
     if (const se::gi::VoxelLighting* voxels = renderer.GetVoxelLighting()) {
         ImGui::SetNextItemWidth(ui::Em(12));
@@ -320,6 +331,7 @@ void DebugViews::DetailMenu(se::SceneRenderer& renderer) {
     if (ImGui::Button("Reset")) {
         se::ClusterRenderer::Pixels() = 1.0f;
         se::LeafVoxels::Pixels()      = se::LeafVoxels::kPixels;
+        se::Wind::Speed()             = se::Wind::kBreeze;
         renderer.SetGiVoxels(0.0f, renderer.GiVoxelRes());
     }
 }
@@ -368,6 +380,15 @@ void DebugViews::AddCommand() {
             const float pixels = args.empty() ? 0.0f : std::strtof(args[0].c_str(), nullptr);
             if (pixels > 0.0f) se::LeafVoxels::Pixels() = pixels;
             se::ConsoleSystem::Get().AddOutput(std::to_string(se::LeafVoxels::Pixels()));
+        });
+    se::ConsoleSystem::Get().RegisterCommand(
+        "wind", "How fast the wind blows, and where to", "wind <m/s> [degrees]",
+        [](const std::vector<std::string>& args) {
+            if (!args.empty())
+                se::Wind::Speed() = std::max(std::strtof(args[0].c_str(), nullptr), 0.0f);
+            if (args.size() > 1) se::Wind::Way() = std::strtof(args[1].c_str(), nullptr);
+            se::ConsoleSystem::Get().AddOutput(std::to_string(se::Wind::Speed()) + " m/s to " +
+                                               std::to_string(se::Wind::Way()) + " degrees");
         });
 }
 

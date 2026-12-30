@@ -24,6 +24,10 @@ namespace {
 
 // Binding points of the storage buffers (shaders/include/cluster_fetch.glsl, core/cluster_select.comp).
 // (The bones' is the selection's kVisible: the selection never reads them, the draws never kVisible.)
+// A copy's mesh.z, as cluster_fetch.glsl takes it apart (seBones, seLoose).
+constexpr uint32_t kReachShift = 24;
+uint32_t           BonesOf(uint32_t z) { return z >> 1 & 0x7FFFFFu; }
+bool               Loose(uint32_t z) { return BonesOf(z) != 0 && z >> kReachShift == 0; }  // its bones may take it anywhere
 enum : GLuint { kVisible = 0, kBones = 0, kBuckets = 1, kCommands = 2, kExtras = 3, kMovedAt = 1, kMoved = 2, kLastBones = 10, kGroups = 10, kTints = 10, kVertices = 11, kIndices = 12, kClusters = 13, kCopies = 14, kDraws = 15, kSurfaces = 5 };
 
 constexpr uint32_t kGroupSize   = 64;               // cluster_select.comp's local size
@@ -62,6 +66,15 @@ static bool MergeOn() {
     return on;
 }
 
+// SE_CLUSTER_SEEN=0: triangles behind what is drawn already are drawn too, where their cluster is not wholly behind it (to compare).
+static bool SeenOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_CLUSTER_SEEN");
+        return !v || v[0] != '0';
+    }();
+    return on;
+}
+
 ClusterRenderer::ClusterRenderer() = default;
 
 ClusterRenderer::~ClusterRenderer() {
@@ -72,12 +85,16 @@ ClusterRenderer::~ClusterRenderer() {
         for (GLuint b : {l.visible, l.buckets, l.commands, l.draws})
             if (b) glDeleteBuffers(1, &b);
     if (furthest_) glDeleteTextures(1, &furthest_);
+    if (wasDepth_) glDeleteTextures(1, &wasDepth_);
+    if (lateBuf_) glDeleteBuffers(1, &lateBuf_);
+    if (leftOutBuf_) glDeleteBuffers(1, &leftOutBuf_);
     if (cornerBuf_) glDeleteBuffers(1, &cornerBuf_);
     if (surfaceBuf_) glDeleteBuffers(1, &surfaceBuf_);
     for (const Indexed& x : indexed_) {
         if (x.vao) glDeleteVertexArrays(1, &x.vao);
         if (x.index) glDeleteBuffers(1, &x.index);
         if (x.commands) glDeleteBuffers(1, &x.commands);
+        if (x.masks) glDeleteBuffers(1, &x.masks);
     }
 }
 
@@ -157,7 +174,8 @@ static void MakeRoom(std::vector<T>& v, size_t more) {
 }
 
 int ClusterRenderer::Add(const ModelVertex* vertices, size_t vertexCount, const ClusterMesh& mesh, const std::vector<std::shared_ptr<Material>>& shading,
-                         const std::vector<std::shared_ptr<TextureMaterial>>& looks, const glm::vec2* lightUVs, const glm::uvec2* skin) {
+                         const std::vector<std::shared_ptr<TextureMaterial>>& looks, const glm::vec2* lightUVs, const glm::uvec2* skin,
+                         const uint32_t* follows) {
     if (!vertices || vertexCount == 0 || mesh.Empty() || shading.empty()) return -1;
     MeshInfo info;
     info.firstCluster = static_cast<uint32_t>(clusters_.size());
@@ -176,7 +194,9 @@ int ClusterRenderer::Add(const ModelVertex* vertices, size_t vertexCount, const 
     for (size_t i = 0; i < vertexCount; ++i) {
         const ModelVertex& v    = vertices[i];
         const float        side = glm::dot(glm::cross(v.Normal, v.Tangent), v.Bitangent) < 0.0f ? -1.0f : 1.0f;
-        vertices_.push_back({glm::vec4(v.Position, v.TexCoord.x), glm::vec4(v.Normal, v.TexCoord.y), glm::vec4(v.Tangent, side)});
+        // (A voxel's bones stand with the side: 22 bits and one more, which a float keeps exactly.)
+        const float bones = follows ? 1.0f + static_cast<float>(follows[i]) : 1.0f;
+        vertices_.push_back({glm::vec4(v.Position, v.TexCoord.x), glm::vec4(v.Normal, v.TexCoord.y), glm::vec4(v.Tangent, side * bones)});
         extras_.push_back({lightUVs ? lightUVs[i] : glm::vec2(-1.0f), skin ? skin[i] : glm::uvec2(0u)});
     }
     MakeRoom(indices_, mesh.Indices.size());
@@ -349,6 +369,15 @@ void ClusterRenderer::PlaceSkinned(int mesh, const glm::mat4& world, uint32_t bo
     ++skinnedCopies_;
 }
 
+void ClusterRenderer::PlaceSwaying(int mesh, const glm::mat4& world, uint32_t bones, float reach, bool castsShadows, const Look& look) {
+    if (mesh < 0 || static_cast<size_t>(mesh) >= meshes_.size() || meshes_[static_cast<size_t>(mesh)].dead || !look.Shading || bones == 0) return;
+    const MeshInfo& m = meshes_[static_cast<size_t>(mesh)];
+    const glm::vec4 around(glm::vec3(world * glm::vec4(glm::vec3(m.sphere), 1.0f)), m.sphere.w * MaxScale(world) + reach);
+    PlaceAt(mesh, LookLists(mesh, look), world, castsShadows, bones, &around);
+    if (reach <= kMostReach) copies_.back().mesh.z |= std::max(static_cast<uint32_t>(std::ceil(reach * 32.0f)), 1u) << kReachShift;
+    ++skinnedCopies_;
+}
+
 uint32_t ClusterRenderer::LookLists(int mesh, const Look& look) {
     const MeshInfo& m = meshes_[static_cast<size_t>(mesh)];
     const LookKey   key{mesh, look.Shading.get(), look.Texture.get(), look.Emissive.x, look.Emissive.y, look.Emissive.z, look.EmissiveFactor, look.ReceiveShadows};
@@ -407,7 +436,7 @@ void ClusterRenderer::LeafClustersIn(const glm::vec3& lo, const glm::vec3& hi, s
             ++moves;
             continue;
         }
-        if ((c.mesh.z >> 1) != 0 || apart(glm::vec3(c.sphere), c.sphere.w)) continue;  // skinned: where it is depends on the pose
+        if (Loose(c.mesh.z) || apart(glm::vec3(c.sphere), c.sphere.w)) continue;  // skinned: where it is depends on the pose
         const float scale = MaxScale(c.world);
         for (uint32_t k = c.mesh.x; k < c.mesh.x + c.mesh.y; ++k) {
             const GpuCluster& g = clusters_[k];
@@ -525,7 +554,7 @@ ClusterRenderer::Room ClusterRenderer::RoomNeeded(const glm::mat4& view, float c
         bool            seen = true;
         for (int i = 0; i < 6 && seen; ++i) seen = glm::dot(glm::vec3(planes[i]), glm::vec3(c.sphere)) + planes[i].w >= -c.sphere.w - kSlack;
         const bool casts = (c.mesh.z & 1u) != 0;
-        if ((c.mesh.z >> 1) != 0) {  // (skinned: the errors' spheres go with the pose)
+        if (Loose(c.mesh.z)) {  // (skinned: the errors' spheres go with the pose)
             room.camera += seen ? m.leafClusters : 0, room.shadows += casts ? m.leafClusters : 0;
             continue;
         }
@@ -543,7 +572,7 @@ void ClusterRenderer::CountStill() {
     stillFlags_.assign(copies_.size(), 0u);
     movingCasters_ = 0;
     for (size_t i = 0; i < copies_.size(); ++i) {
-        const bool skinned = (copies_[i].mesh.z >> 1) != 0;  // (its limbs may move where it stands)
+        const bool skinned = BonesOf(copies_[i].mesh.z) != 0;  // (its limbs may move where it stands)
         stillFlags_[i]     = !skinned && motion_.StoodFor(i) >= kStillFrames ? 1u : 0u;
         movingCasters_ += (copies_[i].mesh.z & 1u) != 0 && stillFlags_[i] == 0;
     }
@@ -552,7 +581,7 @@ void ClusterRenderer::CountStill() {
 
 void ClusterRenderer::FindMoved() {
     motion_.Begin();
-    for (const GpuCopy& c : copies_) motion_.Add(static_cast<uint64_t>(c.mesh.x) << 32 | c.mesh.w, c.world, c.mesh.z >> 1);
+    for (const GpuCopy& c : copies_) motion_.Add(static_cast<uint64_t>(c.mesh.x) << 32 | c.mesh.w, c.world, BonesOf(c.mesh.z));
     motion_.Match();
     CountStill();
     moved_.clear();
@@ -563,7 +592,7 @@ void ClusterRenderer::FindMoved() {
             if (was < 0) continue;
             // (A skinned copy that stands where it stood may have moved its limbs.)
             const uint32_t bones = motion_.LastTag(was);
-            if ((copies_[i].mesh.z >> 1 != 0) != (bones != 0) || (!motion_.Moved(i) && bones == 0)) continue;
+            if ((BonesOf(copies_[i].mesh.z) != 0) != (bones != 0) || (!motion_.Moved(i) && bones == 0)) continue;
             moved_.push_back({motion_.LastWorld(was), glm::uvec4(bones, 0u, 0u, 0u)});
             movedAt_[i] = static_cast<uint32_t>(moved_.size());
         }
@@ -797,16 +826,21 @@ void ClusterRenderer::Occlude(int to, int phase) {
     occlude_->SetInt("uKnown", furthest_ != 0 && furthestLevels_ > 0 ? 1 : 0);
     occlude_->SetInt("uLevels", furthestLevels_);
     occlude_->SetMat4("uViewProj", furthestViewProj_);
+    const bool leaves = phase == 2 && !leftOut_.empty();
+    occlude_->SetInt("uLeaveOut", leaves ? 1 : 0);
+    if (leaves) bind(6, leftOutBuf_);
     occlude_->SetInt("uFurthest", 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, furthest_);
     occlude_->Dispatch(static_cast<uint32_t>((lists_[0].capacity + kGroupSize - 1) / kGroupSize), 1, 1);
+    if (phase == 1 && lateReady_) AddLate(list);
 
     select_->Bind();
     bind(kVisible, list.visible), bind(kBuckets, list.buckets), bind(kCommands, list.commands);
     Finish(list);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
-    Index(0, to, viewProj_, size_);
+    const bool was = furthest_ != 0 && furthestLevels_ > 0 && wasDepth_ != 0 && wasDepthSize_ == glm::ivec2(size_);
+    Index(0, to, viewProj_, size_, !SeenOn() ? 0 : phase > 0 ? 2 : was ? 1 : 0);
     camera_ = to;
 }
 
@@ -845,7 +879,7 @@ bool ClusterRenderer::OccludeFirst(const glm::mat4& viewProjection, int width, i
     if (copies_.empty() || !Enabled() || !select_ || !select_->IsValid() || !lists_[0].visible) return false;
     viewProj_ = viewProjection, size_ = glm::vec2(static_cast<float>(width), static_cast<float>(height));
     if (!on) {
-        Index(0, 0, viewProj_, size_);
+        Index(0, 0, viewProj_, size_, 0);
         return false;
     }
     if (!occlude_) {
@@ -858,6 +892,7 @@ bool ClusterRenderer::OccludeFirst(const glm::mat4& viewProjection, int width, i
     if (seenRoom_ < lists_[0].capacity) {
         seenRoom_ = lists_[0].capacity;
         Fill(seenBuf_, nullptr, seenRoom_ * sizeof(uint32_t), GL_DYNAMIC_COPY);
+        Fill(lateBuf_, nullptr, (4 + 6 * seenRoom_) * sizeof(uint32_t), GL_DYNAMIC_COPY);
     }
     Occlude(kFirst, 0);
     return true;
@@ -865,6 +900,7 @@ bool ClusterRenderer::OccludeFirst(const glm::mat4& viewProjection, int width, i
 
 void ClusterRenderer::OccludeSecond(uint32_t depth, int width, int height) {
     BuildFurthest(depth, width, height);
+    isDepth_ = depth;
     Occlude(kSecond, 1);
 }
 
@@ -887,8 +923,20 @@ void ClusterRenderer::OccludeFigures(uint32_t commands, uint32_t boxes, int coun
     figures_->Dispatch((static_cast<uint32_t>(count) + kGroupSize - 1) / kGroupSize, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 }
-void ClusterRenderer::OccludeScene(uint32_t depth, int width, int height) {
+void ClusterRenderer::OccludeScene(uint32_t depth, int width, int height, const std::vector<int>& leftOut) {
     BuildFurthest(depth, width, height);
+    isDepth_ = depth;
+    leftOut_.assign(leftOut.empty() ? 0 : buckets_.size(), 0u);
+    for (const int list : leftOut)
+        if (list >= 0 && static_cast<size_t>(list) < leftOut_.size()) leftOut_[static_cast<size_t>(list)] = 1u;
+    if (!leftOut_.empty()) Fill(leftOutBuf_, leftOut_.data(), leftOut_.size() * sizeof(uint32_t), GL_STREAM_DRAW);
+    Occlude(kScene, 2);
+    KeepDepth(depth, width, height);
+}
+
+void ClusterRenderer::SceneNeedsAll() {
+    if (leftOut_.empty() || camera_ != kScene) return;
+    leftOut_.clear();
     Occlude(kScene, 2);
 }
 
@@ -942,69 +990,123 @@ void ClusterRenderer::SetMerged(const std::vector<uint32_t>& merged) {
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-// SE_CLUSTER_INDEX_LEAVES=0: in large scenes what is seen from both sides is drawn without indices (to compare).
-static bool IndexLeaves() {
-    static const bool on = [] {
-        const char* v = std::getenv("SE_CLUSTER_INDEX_LEAVES");
-        return !v || v[0] != '0';
-    }();
-    return on;
+// The buffers list or view `which` is indexed with, as large as `clusters` and `lists` ask for.
+void ClusterRenderer::MakeIndexed(Indexed& x, size_t clusters, size_t lists) {
+    const size_t indices = std::min(clusters * 384, kMostIndices);
+    if (x.room < indices) x.room = indices, Fill(x.index, nullptr, indices * sizeof(uint32_t), GL_DYNAMIC_COPY);
+    if (x.clusters < clusters) x.clusters = clusters, Fill(x.masks, nullptr, clusters * 16, GL_DYNAMIC_COPY);
+    if (x.lists < lists + 1) x.lists = lists + 256, Fill(x.commands, nullptr, (4 + 5 * x.lists) * sizeof(uint32_t), GL_DYNAMIC_COPY);
+    if (!x.vao) glGenVertexArrays(1, &x.vao);
+}
+
+bool ClusterRenderer::MakeIndexShader() {
+    if (!index_) {
+        index_ = std::make_shared<ComputeShader>(ShaderPreprocessor::ProcessFile("assets/shaders/core/cluster_index.comp"));
+        index_->SetLabel("cluster_index.comp");
+        if (!index_->IsValid()) SE_LOG_ERROR("[clusters] cluster_index.comp did not build: clusters drawn without indices");
+    }
+    return index_->IsValid();
+}
+
+// What cluster_index.comp reads of the clusters, and the depth it tests them against (0: none).
+void ClusterRenderer::BindIndexing(const glm::mat4& viewProjection, const glm::vec2& size, uint32_t depth) {
+    auto bind = [](GLuint at, uint32_t buffer) { glBindBufferBase(GL_SHADER_STORAGE_BUFFER, at, buffer); };
+    index_->Bind();
+    bind(6, lateBuf_), bind(8, boneBuf_), bind(9, extraBuf_), bind(kGroups, groupBuf_), bind(kVertices, vertexBuf_), bind(kIndices, indexBuf_), bind(kClusters, clusterBuf_), bind(kCopies, copyBuf_);
+    index_->SetMat4("uPicture", viewProjection);
+    index_->SetVec2("uSize", size);
+    index_->SetInt("uDepth", 1);
+    index_->SetInt("uFurthest", 0);
+    index_->SetInt("uLevels", furthestLevels_);
+    index_->SetMat4("uViewProj", furthestViewProj_);
+    if (depth == 0) return;
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, depth);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, furthest_);
+}
+
+// The depth is drawn into next: nothing may read it by what is left bound.
+static void LeaveDepth() {
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
 }
 
 // The index buffer the camera's list `of`, or the shadow maps' view `of`, is drawn with from here on.
-void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, const glm::vec2& size) {
+void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, const glm::vec2& size, int behind) {
     static const bool on = [] {
         const char* v = std::getenv("SE_CLUSTER_INDEXED");
         return !v || v[0] != '0';
     }();
     Indexed& x = indexed_[which];
     x.of       = -1;
-    const size_t holds = which == 1 ? viewRoom_ : lists_[of].capacity, lists = which == 1 ? 1 : buckets_.size();
-    const bool   partial = which == 0 ? 2 * holds > kCameraIndexRoom : holds > kIndexRoom;
-    const size_t room  = which == 0 ? (partial ? kCameraIndexRoom : holds) : std::min(holds, kIndexRoom);
-    if (!on || View() != 0 || room == 0 || size.x <= 0.0f) return;  // (the debug view tells triangles by their corners)
-    if (!index_) {
-        index_ = std::make_shared<ComputeShader>(ShaderPreprocessor::ProcessFile("assets/shaders/core/cluster_index.comp"));
-        index_->SetLabel("cluster_index.comp");
-        if (!index_->IsValid()) SE_LOG_ERROR("[clusters] cluster_index.comp did not build: clusters drawn without indices");
-    }
-    if (!index_->IsValid()) return;
+    const size_t holds = which == 1 ? viewRoom_ : lists_[of].capacity, lists = which == 1 ? 0 : buckets_.size();
+    if (!on || View() != 0 || holds == 0 || size.x <= 0.0f || !MakeIndexShader()) return;  // (the debug view tells triangles by their corners)
+    MakeIndexed(x, holds, std::max<size_t>(lists, 1));
     x.merged  = which == 0 && (of == kFirst || of == kSecond);
-    x.partial = partial;
-    const size_t buffer = which == 0 && !partial ? 2 * room : room;  // (the merged ones' indices after the lists' own)
-    if (x.room < buffer) {
-        x.room = buffer;
-        Fill(x.index, nullptr, buffer * 384 * sizeof(uint32_t), GL_DYNAMIC_COPY);
-    }
-    if (x.lists < lists + 1) {
-        x.lists = lists + 256;
-        Fill(x.commands, nullptr, (4 + 5 * x.lists) * sizeof(uint32_t), GL_DYNAMIC_COPY);
-    }
-    if (!x.vao) glGenVertexArrays(1, &x.vao);
-    auto bind = [&](GLuint at, uint32_t buffer) { glBindBufferBase(GL_SHADER_STORAGE_BUFFER, at, buffer); };
-    index_->Bind();
-    bind(0, x.commands), bind(1, cornerBuf_), bind(2, which == 1 ? viewCommands_ : lists_[of].commands), bind(3, tintBuf_), bind(4, x.index), bind(kGroups, groupBuf_);
-    bind(kVertices, vertexBuf_), bind(kIndices, indexBuf_), bind(kClusters, clusterBuf_), bind(kCopies, copyBuf_), bind(kDraws, which == 1 ? viewDraws_ : lists_[of].draws);
-    index_->SetInt("uLists", which == 1 ? 0 : static_cast<int>(lists));
+    x.partial = holds * 384 > x.room;
+    auto bind = [](GLuint at, uint32_t buffer) { glBindBufferBase(GL_SHADER_STORAGE_BUFFER, at, buffer); };
+    BindIndexing(viewProjection, size, behind == 1 ? wasDepth_ : behind == 2 ? isDepth_ : 0);
+    bind(0, x.commands), bind(1, cornerBuf_), bind(2, which == 1 ? viewCommands_ : lists_[of].commands), bind(3, tintBuf_), bind(4, x.index), bind(5, x.masks);
+    bind(kDraws, which == 1 ? viewDraws_ : lists_[of].draws);
+    index_->SetInt("uLists", static_cast<int>(lists));
     index_->SetInt("uView", of);
     index_->SetInt("uBase", which == 1 ? static_cast<int>(viewCount_ + 2 * viewRoom_ * static_cast<size_t>(of)) : static_cast<int>(lists));
-    index_->SetMat4("uViewProj", viewProjection);
-    index_->SetVec2("uSize", size);
     index_->SetInt("uBackCull", which == 0 ? 1 : 0);  // (a lamp's and the sun's maps hold both sides)
     index_->SetInt("uMerged", x.merged ? 1 : 0);
-    index_->SetInt("uRoom", static_cast<int>(partial ? room : which == 0 ? x.room / 2 : x.room));
-    index_->SetInt("uPartial", x.partial ? 1 : 0);
-    // (The scene pass draws none of the leaves the G-buffer kept: SceneRenderer::KeepsSurface.)
-    index_->SetInt("uAll", x.merged && IndexLeaves() ? 1 : 0);
-    index_->SetInt("uStep", 0);
-    index_->Dispatch(static_cast<uint32_t>((lists + 1 + kGroupSize - 1) / kGroupSize), 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
-    index_->SetInt("uStep", 1);
-    glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, x.commands);
+    index_->SetInt("uRoom", static_cast<int>(x.room));
+    index_->SetInt("uBehind", behind);
+    for (int step = 0; step < 4; ++step) {
+        index_->SetInt("uStep", step);
+        if (step & 1) {
+            glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, x.commands);
+            glDispatchComputeIndirect(0);
+            glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
+        } else {
+            index_->Dispatch(step == 0 ? static_cast<uint32_t>((lists + 1 + kGroupSize - 1) / kGroupSize) : 1, 1, 1);
+        }
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT | GL_ELEMENT_ARRAY_BARRIER_BIT);
+    }
+    LeaveDepth();
+    lateReady_ = behind == 1;
+    x.of = of;
+}
+
+// Of the clusters drawn first, those of which a triangle the last frame's depth hid shows now: into `list` with those not drawn yet.
+void ClusterRenderer::AddLate(const List& list) {
+    BindIndexing(viewProj_, size_, isDepth_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, list.buckets);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, list.visible);
+    index_->SetInt("uBehind", 2);
+    index_->SetInt("uStep", 4);
+    glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, lateBuf_);
     glDispatchComputeIndirect(0);
     glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT | GL_ELEMENT_ARRAY_BARRIER_BIT);
-    x.of = of;
+    LeaveDepth();
+    lateReady_ = false;
+}
+
+// The finished depth, kept whole for the next frame to test against.
+void ClusterRenderer::KeepDepth(uint32_t depth, int width, int height) {
+    if (glm::ivec2(width, height) != wasDepthSize_) {
+        if (wasDepth_) glDeleteTextures(1, &wasDepth_);
+        wasDepthSize_ = {width, height};
+        glGenTextures(1, &wasDepth_);
+        glBindTexture(GL_TEXTURE_2D, wasDepth_);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32F, width, height);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+    depth_->Bind();
+    depth_->SetInt("uFrom", 0);
+    depth_->SetInt("uFromLevel", -1);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, depth);
+    glBindImageTexture(0, wasDepth_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+    depth_->Dispatch(static_cast<uint32_t>((width + 7) / 8), static_cast<uint32_t>((height + 7) / 8), 1);
+    glBindTexture(GL_TEXTURE_2D, 0);  // (it is drawn into next: not read by what is left bound)
+    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
 }
 
 void ClusterRenderer::BindViewCull(const glm::vec4 planes[6], const glm::mat4& viewProjection, const SunReach* sun, int sunTiles) {
@@ -1033,7 +1135,7 @@ int ClusterRenderer::CullView(const glm::vec4 planes[6], const glm::mat4& viewPr
     cullView_->Dispatch(static_cast<uint32_t>((viewRoom_ + kGroupSize - 1) / kGroupSize), 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
     if (shadowFrom_ == kSun) TellSun(viewCommands_, 16 * static_cast<size_t>(views_) + 4, sunStats_[std::max(sunCascade_, 0)].Solid, nullptr);
-    Index(1, views_, viewProjection, glm::vec2(static_cast<float>(size)));
+    Index(1, views_, viewProjection, glm::vec2(static_cast<float>(size)), 0);
     return views_++;
 }
 
@@ -1181,7 +1283,7 @@ std::pair<uint32_t, uint64_t> ClusterRenderer::CpuSelect(const glm::mat4& view, 
             if (!(ClusterMesh::EdgeDepth(gc, c.groupLodBounds.w * maxS, nearPlane) <= pixel * covers(c.errors.y))) continue;
             const glm::vec3 oc = glm::vec3(mv * glm::vec4(glm::vec3(c.lodBounds), 1.0f));
             if (!(ClusterMesh::EdgeDepth(oc, c.lodBounds.w * maxS, nearPlane) > pixel * covers(c.errors.x))) continue;
-            if ((copy.mesh.z >> 1) == 0u && !inView(glm::vec3(copy.world * glm::vec4(glm::vec3(c.bounds), 1.0f)), c.bounds.w * maxS)) continue;
+            if (!Loose(copy.mesh.z) && !inView(glm::vec3(copy.world * glm::vec4(glm::vec3(c.bounds), 1.0f)), c.bounds.w * maxS + static_cast<float>(copy.mesh.z >> kReachShift) / 32.0f)) continue;
             ++out.first;
             out.second += c.packed >> 24;
         }
@@ -1206,11 +1308,11 @@ ClusterRenderer::Stats ClusterRenderer::ReadStats() {
         (l == 0 ? s.Triangles : s.ShadowTriangles) = head[1];
     }
     if (furthestLevels_ > 0 && lists_[kScene].visible) {
-        uint32_t head[2] = {0, 0};
+        uint32_t head[4] = {};  // (and those the scene pass leaves out: cluster_occlude.comp)
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, lists_[kScene].visible);
         glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof head, head);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        s.FrontClusters = head[0], s.FrontTriangles = head[1];
+        s.FrontClusters = head[0] + head[2], s.FrontTriangles = head[1] + head[3];
     }
     return s;
 }

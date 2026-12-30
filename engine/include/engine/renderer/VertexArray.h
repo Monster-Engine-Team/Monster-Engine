@@ -66,6 +66,7 @@ class VertexArray {
         State    state      = kUnseen;
         int      mesh       = -1;
         uint32_t generation = 0;  // the ClusterRenderer's (ClusterRenderer::Generation) when it was made
+        std::shared_ptr<class PlantSway> sway;  // of a plant with bones: one for all its parts (Wind.h)
     };
     // The parts of one model, always drawn together in one place: made into one plant's voxels (LeafVoxels.h).
     struct ClusterParts {

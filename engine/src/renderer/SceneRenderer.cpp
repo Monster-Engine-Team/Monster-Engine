@@ -3945,6 +3945,7 @@ void SceneRenderer::RenderGBufferPass() {
             shader->setInt("uShading", 0);
             shader->setFloat("uEmissiveFactor", preExposure_);
             clusters_->DrawMerged(*shader);
+            giMarks_.Mark("gbuffer: merged clusters");
         }
     }
     for (const auto& submission : sceneData_.Submissions) {
@@ -3979,7 +3980,8 @@ void SceneRenderer::RenderGBufferPass() {
     }
     };
     drawSubmissions(false);
-    if (keepSurfaces_) DrawKeptSurfaces(cull ? &view : nullptr), bound = nullptr;
+    giMarks_.Mark("gbuffer");
+    if (keepSurfaces_) DrawKeptSurfaces(cull ? &view : nullptr), bound = nullptr, giMarks_.Mark("gbuffer: kept surfaces");
     
     // Render instanced submissions with per-batch emissive
     gbufferInstancedShader_->bind();
@@ -4003,7 +4005,7 @@ void SceneRenderer::RenderGBufferPass() {
         TestFigures();
         bound = nullptr;
         drawSubmissions(true);
-        if (keepSurfaces_) DrawKeptSurfaces(cull ? &view : nullptr, true), bound = nullptr;
+        if (keepSurfaces_) DrawKeptSurfaces(cull ? &view : nullptr, true), bound = nullptr, giMarks_.Mark("gbuffer: kept surfaces");
         giMarks_.Mark("gbuffer");
     }
 
@@ -4060,7 +4062,10 @@ void SceneRenderer::RenderGBufferPass() {
     }
     if (occlusion) {
         giMarks_.Mark("gbuffer");
-        clusters_->OccludeScene(gbuffer_->GetDepthTexture(), screenWidth_, screenHeight_);
+        std::vector<int> kept;
+        for (const Submission& s : sceneData_.Submissions)
+            if (s.Cluster >= 0 && !IsGlass(s) && KeepsSurface(s)) kept.push_back(s.Cluster);
+        clusters_->OccludeScene(gbuffer_->GetDepthTexture(), screenWidth_, screenHeight_, kept);
         giMarks_.Mark("hidden clusters");
     }
     lastShadingTime_ = shadingTime_;
@@ -4593,6 +4598,7 @@ void SceneRenderer::RenderScenePass() {
     // The whole depth from the G-buffer, if it was drawn this frame (SetDepthFromGBuffer).
     const bool        depthReused = CopyGBufferDepth();
     const Submission* kept        = nullptr;
+    if (!depthReused && clusters_) clusters_->SceneNeedsAll();
     Frustum frustumView;
     frustumView.ExtractPlanes(sceneData_.view_projection_matrix);
     for (const auto& submission : sceneData_.Submissions) {

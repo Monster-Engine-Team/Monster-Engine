@@ -20,16 +20,19 @@ layout(std430, binding = 1) buffer SeClusterBuckets { uvec2 seBucket[]; };
 layout(std430, binding = 2) buffer SeClusterKept {
     uint  seKeptCount;
     uint  seKeptTriangles;
-    uint  seKeptPad[2];
+    uint  seLeftClusters;  // those in front, of lists the scene pass does not draw
+    uint  seLeftTriangles;
     uvec2 seKept[];
 };
 layout(std430, binding = 4) buffer SeClusterSeen { uint seSeen[]; };  // 1: drawn in the first phase
 layout(std430, binding = 5) readonly buffer SeClusterBoxes { vec4 seBox[]; };  // a cluster's: centre, half size, in its mesh's space
+layout(std430, binding = 6) readonly buffer SeClusterLeftOut { uint seLeftOut[]; };  // a list's: 1: its surfaces are lit from the G-buffer
 layout(std430, binding = 10) readonly buffer SeClusterGroups { uint seGroup[]; };
 
 uniform int       uPhase;     // 0: against the last frame's depth; 1: those left, against the depth so far; 2: all, against this frame's
 uniform int       uCapacity;  // pairs seVisible holds
 uniform int       uKnown;     // 0: there is no depth to test against, everything is kept
+uniform int       uLeaveOut;  // 1: seLeftOut's lists are only counted
 #include "../include/furthest_depth.glsl"
 
 void main() {
@@ -41,12 +44,18 @@ void main() {
     uint          packed0 = seClusters[e.y].bits;
     bool          kept = true;
     if (uKnown == 1) {
-        if ((copy.mesh.z >> 1u) != 0u) kept = inFront(copy.sphere.xyz, vec3(copy.sphere.w), mat4(1.0));  // (skinned: the copy's own sphere)
-        else kept = inFront(seBox[2u * e.y].xyz, seBox[2u * e.y + 1u].xyz, copy.world);
+        if (seLoose(copy.mesh.z)) kept = inFront(copy.sphere.xyz, vec3(copy.sphere.w), mat4(1.0));  // (skinned: the copy's own sphere)
+        else kept = inFront(seBox[2u * e.y].xyz, seBox[2u * e.y + 1u].xyz + seReach(copy.mesh.z) / length(copy.world[0].xyz), copy.world);
     }
     if (uPhase == 0) seSeen[i] = kept ? 1u : 0u;
     if (!kept) return;
+    uint list = seGroup[copy.mesh.w + (packed0 & 0xFFFFFu)];
+    if (uLeaveOut == 1 && seLeftOut[list] != 0u) {
+        atomicAdd(seLeftClusters, 1u);
+        atomicAdd(seLeftTriangles, packed0 >> 24u);
+        return;
+    }
     seKept[atomicAdd(seKeptCount, 1u)] = e;
     atomicAdd(seKeptTriangles, packed0 >> 24u);
-    atomicAdd(seBucket[seGroup[copy.mesh.w + (packed0 & 0xFFFFFu)]].x, 1u);
+    atomicAdd(seBucket[list].x, 1u);
 }

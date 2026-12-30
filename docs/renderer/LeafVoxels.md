@@ -19,6 +19,14 @@ A solid part, such as a trunk, is simplified as other meshes are for as long as 
 
 The cluster lists choose the level. The error of a voxel is the side of its cell, and `LeafVoxels::Pixels()` says how many pixels that may be (2). Above 4 a trunk's triangles may be drawn along with its voxels. `cluster_fetch.glsl` places the corners; the shadow maps use the same path, turned to the light.
 
+## Wind
+
+`PlantBones::Build` finds the branches in the mesh and gives up to 96 of them a bone. A leaf moves whole, with the wood nearest to it, and a voxel with the bones of what is in it, so near and far move alike. `Wind` bends each bone as a beam of green wood: the steady wind holds it over, the gusts swing it. Copies of a tree move each in their own time, and a pose follows from the time alone.
+
+`Wind::Speed()` is in m/s, 10 m above the ground (4 at the start, 0 stills everything), `Wind::Way()` where it blows to. In the editor: *Debug > Mesh clusters*, or `wind <m/s> [degrees]` in the console. `plant_bones_check <model>` tells the bones found and how far the top moves.
+
+A swaying tree costs more than a still one: its pose is worked out every frame, and the sun cache cannot keep its shadow.
+
 ## Look at them
 
 In the editor, *Debug > Mesh clusters > Leaf voxels* paints voxels orange and triangles grey, and *Detail* has their size in pixels. `leaf_voxels_check <model>` compares what the voxels cover with what the plant does, and looks for holes in the trunk.

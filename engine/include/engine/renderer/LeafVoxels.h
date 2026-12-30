@@ -40,6 +40,7 @@ struct LeafVoxelMesh {
     ClusterMesh Mesh;                   // level 0: the input's triangles; its indices are into the input's vertices, then Voxels
     std::vector<ModelVertex> Voxels;    // a voxel each: its place, and the normal, tangent and texture coordinates of a point in it
     std::vector<glm::uvec4>  Covers;    // ... and what it covers: PackCover
+    std::vector<uint32_t>    From;      // ... and the input's vertex nearest to that point
 
     bool Empty() const { return Mesh.Empty(); }
 };

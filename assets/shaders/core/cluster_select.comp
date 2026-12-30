@@ -91,7 +91,7 @@ bool seInView(vec3 c, float r) {
 void main() {
     if (uStep == 0) {
         uint b = gl_GlobalInvocationID.x;
-        if (b == 0u) seVisibleCount = 0u, seVisibleTriangles = 0u;
+        if (b == 0u) seVisibleCount = 0u, seVisibleTriangles = 0u, seVisiblePad[0] = 0u, seVisiblePad[1] = 0u;
         if (b < uint(uBuckets)) seBucket[b] = uvec2(0u);
         return;
     }
@@ -100,7 +100,7 @@ void main() {
         SeClusterCopy copy = seClusterCopies[ci];
         if ((uShadow == 1 && (copy.mesh.z & 1u) == 0u) || !seInView(copy.sphere.xyz, copy.sphere.w)) return;
         if (uStillOnly != 0 && (seStill[ci] == 1u) != (uStillOnly == 1)) return;
-        bool  skinned = (copy.mesh.z >> 1u) != 0u;  // (its clusters are where its pose puts them: only the copy is culled)
+        bool  loose = seLoose(copy.mesh.z);
         mat4  world = copy.world;
         mat4  mv    = uView * world;
         vec3  s     = vec3(length(world[0].xyz), length(world[1].xyz), length(world[2].xyz));
@@ -116,7 +116,7 @@ void main() {
             precise vec3  oc = (mv * vec4(c.lodBounds.xyz, 1.0)).xyz;
             precise float oe = c.errors.x < 0.0 ? pixel * -c.errors.x / uVoxelError : pixel * c.errors.x / coarser;
             if (!(seErrorDepth(oc, c.lodBounds.w * maxS) > oe)) continue;        // its own error shows: finer ones are drawn
-            if (!skinned && !seInView((world * vec4(c.bounds.xyz, 1.0)).xyz, c.bounds.w * maxS)) continue;
+            if (!loose && !seInView((world * vec4(c.bounds.xyz, 1.0)).xyz, c.bounds.w * maxS + seReach(copy.mesh.z))) continue;
             uint slot = atomicAdd(seVisibleCount, 1u);
             if (slot >= uint(uCapacity)) continue;
             seVisible[slot] = uvec2(ci, id);

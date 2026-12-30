@@ -95,10 +95,12 @@ class ClusterRenderer {
     // materials (ClusterMeshCluster::Material) the scene material and look it is drawn with.
     // `lightUVs`: each vertex's place in the baked light's map, or null for none. `skin`: each vertex's four
     // bones (a byte each, the first in the lowest) and their weights (a byte each, summing to 255;
-    // all 0: the vertex follows no bone), or null for a mesh that is not skinned. Returns its
+    // all 0: the vertex follows no bone), or null for a mesh that is not skinned. `follows`: the same of a
+    // voxel, which keeps what it covers in `skin` (PlantBones::Pack; read of voxels alone). Returns its
     // number, -1 if it has nothing to draw.
     int Add(const ModelVertex* vertices, size_t vertexCount, const ClusterMesh& mesh, const std::vector<std::shared_ptr<Material>>& shading,
-            const std::vector<std::shared_ptr<TextureMaterial>>& looks, const glm::vec2* lightUVs = nullptr, const glm::uvec2* skin = nullptr);
+            const std::vector<std::shared_ptr<TextureMaterial>>& looks, const glm::vec2* lightUVs = nullptr, const glm::uvec2* skin = nullptr,
+            const uint32_t* follows = nullptr);
     void Clear();  // every mesh gone (their numbers no longer mean anything)
     uint32_t Generation() const { return generation_; }  // one more at each Clear
     // Mesh `mesh` gone: its lists let go; the other meshes keep their numbers. This frame's copies
@@ -115,6 +117,10 @@ class ClusterRenderer {
     // A copy of a skinned mesh posed by `bones` (PushBones: one pose for all of a model's meshes),
     // kept within `worldSphere`.
     void   PlaceSkinned(int mesh, const glm::mat4& world, uint32_t bones, const glm::vec4& worldSphere, bool castsShadows, const Look& look);
+    // A copy whose bones move it by no more than `reach` metres in the world (a plant in the wind): culled cluster by
+    // cluster, as one that stands still. kMostReach at most, or it is placed as PlaceSkinned does.
+    static constexpr float kMostReach = 255.0f / 32.0f;
+    void   PlaceSwaying(int mesh, const glm::mat4& world, uint32_t bones, float reach, bool castsShadows, const Look& look);
     size_t Copies() const { return copies_.size(); }
     size_t Bones() const { return bones_.size(); }  // the poses' matrices this frame (PushBones)
     size_t Meshes() const { return meshes_.size() - deadMeshes_; }  // added and not removed
@@ -187,7 +193,9 @@ class ClusterRenderer {
     // in front of the finished depth. False: nothing is culled (Draw draws the whole list).
     bool OccludeFirst(const glm::mat4& viewProjection, int width, int height);
     void OccludeSecond(uint32_t depth, int width, int height);
-    void OccludeScene(uint32_t depth, int width, int height);
+    // `leftOut`: lists the scene pass will not draw (SceneRenderer::KeepsSurface). SceneNeedsAll: it draws them after all.
+    void OccludeScene(uint32_t depth, int width, int height, const std::vector<int>& leftOut = {});
+    void SceneNeedsAll();
     // The G-buffer's draws of the camera's lists: those Merges says yes to are all drawn by one
     // DrawMerged, each surface's colour and glow (uBaseColor, uMirror, uBaked, the glow) read from a
     // table in place of the shader's uniforms. Surfaces: the table brought up to date, once a frame.
@@ -234,9 +242,8 @@ class ClusterRenderer {
     enum ViewMode { kViewOff, kViewTriangles, kViewClusters, kViewGroups, kViewLevels, kViewVoxels, kViewModes };
     static int&        View();
     static const char* ViewName(int mode);
-    // Clusters drawn by indices made on the GPU (1.5 KB each). Lists with room for more index what fits.
-    static constexpr size_t kIndexRoom       = 49152;
-    static constexpr size_t kCameraIndexRoom = 65536;  // the camera's: 96 MB
+    static constexpr size_t kIndexRoom = 49152;              // clusters a list has room for whatever is seen
+    static constexpr size_t kMostIndices = size_t(20) << 20;  // made on the GPU for the triangles that show (80 MB): lists past that are drawn without
     static constexpr int    kViews    = 48;     // shadow maps culled a frame
     static constexpr size_t kViewRoom = 65536;  // clusters a shadow list may have room for and still be culled for all of them
     // Past that, as many maps as these pairs hold (8 bytes each), the sun's four before any lamp's;
@@ -256,7 +263,7 @@ class ClusterRenderer {
     };
     struct GpuCopy {
         glm::mat4  world;
-        glm::uvec4 mesh;  // first cluster, clusters, (first bone + 1) << 1 | casts shadows, first list
+        glm::uvec4 mesh;  // first cluster, clusters, reach in 32nds of a metre << 24 | (first bone + 1) << 1 | casts shadows, first list
         glm::vec4  sphere;
     };
     struct GpuExtra {  // a vertex's place in the baked light's map (negative: none), its bones and weights
@@ -382,8 +389,8 @@ class ClusterRenderer {
     // Clusters drawn by an index buffer made for them (cluster_index.comp): the camera's list being
     // drawn, and the shadow map's view last culled. Off with SE_CLUSTER_INDEXED=0.
     struct Indexed {
-        uint32_t index = 0, commands = 0, vao = 0;
-        size_t   room = 0, lists = 0;
+        uint32_t index = 0, commands = 0, vao = 0, masks = 0;
+        size_t   room = 0, clusters = 0, lists = 0;  // indices, clusters, lists there is room for
         int      of = -1;  // the list, or the view, it was made for this frame
         bool     merged = false;  // its one-sided lists in one command (Merges)
         bool     partial = false;  // some of its clusters may have no indices: their lists' own commands draw them
@@ -395,7 +402,18 @@ class ClusterRenderer {
     Sent                           sentCorners_;
     glm::vec2                      size_{0.0f};
     std::shared_ptr<ComputeShader> index_;
-    void Index(int which, int of, const glm::mat4& viewProjection, const glm::vec2& size);
+    // behind: 1: what the last frame's depth hides is left out, and looked at again by AddLate; 2: what this frame's does.
+    void Index(int which, int of, const glm::mat4& viewProjection, const glm::vec2& size, int behind);
+    void MakeIndexed(Indexed& x, size_t clusters, size_t lists);
+    bool MakeIndexShader();
+    void BindIndexing(const glm::mat4& viewProjection, const glm::vec2& size, uint32_t depth);
+    void AddLate(const List& list);
+    void KeepDepth(uint32_t depth, int width, int height);
+    std::vector<uint32_t> leftOut_;  // OccludeScene's, a flag a list; empty: none
+    uint32_t   leftOutBuf_ = 0;
+    uint32_t   lateBuf_ = 0, wasDepth_ = 0, isDepth_ = 0;  // the clusters AddLate looks at; the last frame's depth, this frame's
+    glm::ivec2 wasDepthSize_{0};
+    bool       lateReady_ = false;
     struct Surface {
         glm::vec4 base;  // its colour, how much of a mirror it is
         glm::vec4 glow;  // its light, 1: baked
