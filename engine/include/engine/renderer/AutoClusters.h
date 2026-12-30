@@ -122,11 +122,21 @@ class AutoClusters {
         std::weak_ptr<VertexArray>          array;  // one of the two
         std::weak_ptr<SkinnedClusterSource> skinned;
         std::shared_ptr<Material>  shading;
-        std::future<Built>         result;
+        std::shared_future<std::vector<Built>> result;    // of a plant: shared by its parts' jobs
+        size_t                     part      = 0;         // ... which is this one's
         uint64_t                   triangles = 0;
-        bool                       leaves    = false;  // may be made with voxels, if it is a crown (LeafVoxels.h)
     };
-    static void BuildLeaves(std::vector<ModelVertex>& vertices, const std::vector<uint32_t>& indices, Built& out);
+    // A mesh's vertices as model.vert would read them.
+    struct Source {
+        std::vector<ModelVertex> vertices;
+        std::vector<glm::vec2>   lightUVs;
+        std::vector<uint32_t>    indices;
+    };
+    // kReasons: read.
+    static AutoClusterStats::Reason Read(const VertexArray& mesh, Source& out);
+    static std::vector<Built>       BuildPlant(std::vector<Source>& parts);
+    // With voxels far off if the parts of its model, or it alone, are a plant. False: they cannot be.
+    bool StartPlant(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look);
     void Start(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look);
     void StartSkinned(const std::shared_ptr<SkinnedClusterSource>& mesh, const std::shared_ptr<Material>& shading);
     // `keepCharts`: no coarser triangle reaches over the edge of a chart of `lightUVs`.

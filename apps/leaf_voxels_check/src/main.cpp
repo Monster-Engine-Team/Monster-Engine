@@ -54,6 +54,19 @@ struct Picture {
         for (uint8_t c : covered) n += c;
         return static_cast<double>(n);
     }
+    // The share this leaves open of what the other covers further than a pixel and a half from its edge.
+    double Holes(const Picture& o) const {
+        constexpr int kEdge = kFine * 3 / 2;
+        size_t        open = 0, all = 0;
+        for (int y = kEdge; y < height - kEdge; ++y)
+            for (int x = kEdge; x < width - kEdge; ++x) {
+                const auto at     = [&](int u, int v) { return static_cast<size_t>(v) * width + u; };
+                bool       within = o.covered[at(x, y)] != 0;
+                for (int k = 1; k <= kEdge && within; ++k) within = o.covered[at(x + k, y)] && o.covered[at(x - k, y)] && o.covered[at(x, y + k)] && o.covered[at(x, y - k)];
+                all += within, open += within && !covered[at(x, y)];
+            }
+        return all > 200 ? static_cast<double>(open) / static_cast<double>(all) : 0.0;
+    }
     // How far the shares covered in squares of `pixels` pixels are apart, of the mean share where there is anything.
     double Apart(const Picture& o, int pixels) const {
         const int across = kFine * pixels;
@@ -78,6 +91,19 @@ struct Crown {
     glm::vec3 At(uint32_t v) const { return vertices[v].Position; }
 
     void DrawVoxel(Picture& p, uint32_t number) const {
+        glm::vec3 half;
+        float     cube = 0.0f;
+        bool      box  = se::LeafVoxels::IsBox(voxels.Covers[number], half);
+        if (!box && se::LeafVoxels::IsCube(voxels.Covers[number], p.forward, cube)) box = true, half = glm::vec3(cube);
+        if (box) {
+            for (int face = 0; face < 3; ++face) {
+                glm::vec3 centre = voxels.Voxels[number].Position, u(0.0f), v(0.0f);
+                centre[face] += p.forward[face] > 0.0f ? -half[face] : half[face];
+                u[(face + 1) % 3] = half[(face + 1) % 3], v[(face + 2) % 3] = half[(face + 2) % 3];
+                p.Draw(p.At(centre - u - v), p.At(centre + u - v), p.At(centre + u + v)), p.Draw(p.At(centre - u - v), p.At(centre + u + v), p.At(centre - u + v));
+            }
+            return;
+        }
         constexpr float kOut = 0.8773826753f;  // from its middle to a corner, of a triangle as large as a square of side 1
         const float     out  = kOut * se::LeafVoxels::Side(voxels.Covers[number], p.forward) / p.step;
         const glm::vec2 c    = p.At(voxels.Voxels[number].Position);
@@ -86,6 +112,8 @@ struct Crown {
     void Draw(Picture& p, const se::ClusterMesh& mesh, uint32_t cluster) const {
         const se::ClusterMeshCluster& c = mesh.Clusters[cluster];
         for (uint32_t i = c.FirstIndex; i < c.FirstIndex + 3 * c.TriangleCount; i += 3) {
+            // (A box is there once for each of its triangles.)
+            if (c.Voxels && i > c.FirstIndex && mesh.Indices[i] == mesh.Indices[i - 1]) continue;
             if (c.Voxels) DrawVoxel(p, mesh.Indices[i] - static_cast<uint32_t>(vertices.size()));
             else p.Draw(p.At(At(mesh.Indices[i])), p.At(At(mesh.Indices[i + 1])), p.At(At(mesh.Indices[i + 2])));
         }
@@ -140,6 +168,53 @@ void CheckCover(const Crown& crown, uint32_t level) {
     }
 }
 
+// A cluster's triangles, or voxels (a box is there once for each of its triangles).
+size_t Things(const se::ClusterMesh& mesh, const se::ClusterMeshCluster& c) {
+    size_t n = c.Voxels ? 1 : c.TriangleCount;
+    for (uint32_t i = c.FirstIndex + 3; c.Voxels && i < c.FirstIndex + 3 * c.TriangleCount; i += 3) n += mesh.Indices[i] != mesh.Indices[i - 1];
+    return n;
+}
+
+// The whole plant from one side: its parts drawn at the level where voxels of `cell` are, or what stands for them.
+void CheckPlant(const std::vector<se::LeafVoxelPart>& parts, const std::vector<se::LeafVoxelMesh>& plant) {
+    std::vector<Crown> drawn;
+    float              finest = 0.0f, coarsest = 0.0f;
+    glm::vec4          all(0.0f);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        drawn.push_back({*parts[i].Vertices, *parts[i].Indices, plant[i], {}});
+        for (const se::ClusterMeshCluster& c : plant[i].Mesh.Clusters)
+            if (c.Voxels) finest = finest > 0.0f ? std::min(finest, c.LodError) : c.LodError, coarsest = std::max(coarsest, c.LodError);
+        for (const se::ClusterMeshGroup& g : plant[i].Mesh.Groups)
+            if (g.LodBounds.w > all.w) all = g.LodBounds;
+    }
+    size_t before = SIZE_MAX;
+    bool   fewer  = true;
+    for (float cell = finest; cell > 0.0f && cell <= coarsest * 1.01f; cell *= 2.0f) {
+        Picture truth({0.6f, -0.3f, 0.7f}, all, cell), ours = truth, trunk = truth, wood = truth;
+        size_t  number[2] = {};
+        for (const Crown& part : drawn) {
+            const se::ClusterMesh& mesh  = part.voxels.Mesh;
+            const bool             solid = !se::LeafVoxels::Suits(se::ClusterInputOf({&part.vertices, &part.indices}));
+            for (uint32_t c = 0; c < mesh.Clusters.size(); ++c) {
+                const se::ClusterMeshCluster& k = mesh.Clusters[c];
+                const se::ClusterMeshGroup&   g = mesh.Groups[k.Group];
+                if (k.Level == 0) part.Draw(truth, mesh, c);
+                if (k.Level == 0 && solid) part.Draw(trunk, mesh, c);
+                // (As the renderer judges with voxels of four pixels: a triangle's error against a quarter of the cell.)
+                const float own = k.Voxels ? k.LodError : 4.0f * k.LodError, next = g.ParentVoxels ? g.ParentError : 4.0f * g.ParentError;
+                if (own <= cell * 1.001f && next > cell * 1.001f) part.Draw(ours, mesh, c), solid ? part.Draw(wood, mesh, c) : void(), number[k.Voxels] += Things(mesh, k);
+            }
+        }
+        std::printf("  cells of %.3f m: %7zu triangles, %7zu voxels, %6.1f %% covered (%4.1f %% apart); trunk %5.1f %%, holes %4.1f %%\n", cell, number[0], number[1],
+                    100.0 * ours.Covered() / truth.Covered(), 100.0 * ours.Apart(truth, 4), 100.0 * wood.Covered() / std::max(trunk.Covered(), 1.0), 100.0 * ours.Holes(trunk));
+        if (number[1] > 1000) Check(std::abs(ours.Covered() / truth.Covered() - 1.0) < 0.06, "within 6 % of the whole plant's cover");
+        if (number[1] > 1000) Check(ours.Holes(trunk) < 0.05, "the trunk lets nothing through");
+        fewer  = fewer && number[0] + number[1] < before;
+        before = number[0] + number[1];
+    }
+    Check(fewer, "the whole plant takes less at each level");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -151,23 +226,23 @@ int main(int argc, char** argv) {
         const bool foliage = m.Name.find("leaves") != std::string::npos || m.Name.find("twig") != std::string::npos;
         if (m.Leaf != foliage) std::printf("%s: %s\n", m.Name.c_str(), foliage ? "a leaf read as solid" : "a solid part read as a leaf"), ++wrong;
     }
+    std::vector<se::LeafVoxelPart> parts;
     for (const se::SubMeshData& sub : model->SubMeshes) {
-        se::ClusterMeshInput in;
-        in.Positions = &sub.Vertices[0].Position.x, in.VertexCount = sub.Vertices.size(), in.PositionStride = sizeof(se::ModelVertex);
-        in.Indices = sub.Indices.data(), in.IndexCount = sub.Indices.size();
-        const bool suits = se::LeafVoxels::Suits(in);
+        parts.push_back({&sub.Vertices, &sub.Indices});
+        const se::ClusterMeshInput in    = se::ClusterInputOf(parts.back());
+        const bool                 suits = se::LeafVoxels::Suits(in);
         std::printf("mesh of %zu triangles: %s\n", sub.Indices.size() / 3, suits ? "a crown" : "not a crown");
         if (!suits) continue;
         ++crowns;
-        const auto t0 = std::chrono::steady_clock::now();
-        Crown      crown{sub.Vertices, sub.Indices, se::LeafVoxels::Build(sub.Vertices, sub.Indices), {}};
-        std::printf("  made in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-        in.Normals = &sub.Vertices[0].Normal.x, in.NormalStride = sizeof(se::ModelVertex), in.UVs = &sub.Vertices[0].TexCoord.x, in.UVStride = sizeof(se::ModelVertex);
-        crown.plain = se::ClusterMesh::Build(in);
+        Crown crown{sub.Vertices, sub.Indices, se::LeafVoxels::Build(sub.Vertices, sub.Indices), se::ClusterMesh::Build(in)};
         CheckGraph(crown);
         for (float away : {10.0f, 30.0f, 60.0f, 120.0f, 250.0f}) CheckCut(crown, away, glm::radians(60.0f), 1080.0f);
         for (uint32_t level = 1; level < crown.voxels.Mesh.Levels.size() && level <= 4; ++level) CheckCover(crown, level);
     }
+    const auto t0    = std::chrono::steady_clock::now();
+    const auto plant = se::LeafVoxels::BuildPlant(parts);
+    std::printf("the whole plant, made in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    CheckPlant(parts, plant);
     Check(wrong == 0, "leaves, and only leaves, let light through");
     Check(crowns > 0, "the model has a crown");
     std::printf("%s\n", failed ? "FAILED" : "all passed");

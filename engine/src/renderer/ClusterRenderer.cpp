@@ -130,6 +130,9 @@ bool& ClusterRenderer::Frozen() {
 // How many times the error of a triangle a voxel's may be: it covers what the leaves do, however large.
 static float VoxelError() { return std::max(LeafVoxels::Pixels(), 1e-3f) / std::max(ClusterRenderer::Pixels(), 1e-3f); }
 
+// ... and the least of a mesh's: what the most clusters drawn of it are counted by.
+static float LeastError(bool voxels, bool simplified) { return !voxels ? 1.0f : simplified ? std::min(VoxelError(), 1.0f) : VoxelError(); }
+
 int& ClusterRenderer::View() {
     static int mode = [] {
         const char* v = std::getenv("SE_CLUSTER_VIEW");
@@ -187,6 +190,7 @@ int ClusterRenderer::Add(const ModelVertex* vertices, size_t vertexCount, const 
         gc.groupLodBounds = g.LodBounds;
         gc.errors         = {c.Voxels ? -c.LodError : c.LodError, g.ParentVoxels ? -g.ParentError : g.ParentError};  // (negative: voxels)
         info.voxels       = info.voxels || c.Voxels != 0;
+        info.simplified   = info.simplified || (c.Voxels == 0 && c.LodError > 0.0f);
         gc.firstIndex     = baseIndex + c.FirstIndex;
         gc.packed         = (c.TriangleCount << 24) | (std::min(c.Level, 15u) << 20) | c.Material;
         clusters_.push_back(gc);
@@ -528,7 +532,7 @@ ClusterRenderer::Room ClusterRenderer::RoomNeeded(const glm::mat4& view, float c
         const glm::vec3 s(glm::length(glm::vec3(c.world[0])), glm::length(glm::vec3(c.world[1])), glm::length(glm::vec3(c.world[2])));
         const float     least = std::min(s.x, std::min(s.y, s.z)), radius = m.most.Sphere().w * std::max(s.x, std::max(s.y, s.z));
         const glm::vec3 centre   = glm::vec3(view * (c.world * glm::vec4(glm::vec3(m.most.Sphere()), 1.0f)));
-        const float     furthest = std::max(glm::length(centre) + radius, nearPlane), error = m.voxels ? VoxelError() : 1.0f;
+        const float     furthest = std::max(glm::length(centre) + radius, nearPlane), error = LeastError(m.voxels, m.simplified);
         if (seen) room.camera += m.most.Most(ClusterMesh::EdgeDepth(centre, radius, nearPlane) * error, furthest * error, cameraScale * least);
         if (casts) room.shadows += m.most.Most(ClusterMesh::EyeDistance(centre, radius, nearPlane) * error, furthest * std::max(CutoutShadowError(), error), shadowScale * least);
     }
@@ -710,7 +714,7 @@ uint32_t ClusterRenderer::StillIn(const glm::vec4 planes[6], float texel) const 
         for (int i = 0; i < 6 && in; ++i) in = glm::dot(glm::vec3(planes[i]), glm::vec3(c.sphere)) + planes[i].w >= -c.sphere.w;
         if (!in) continue;
         const float least = std::min(glm::length(glm::vec3(c.world[0])), std::min(glm::length(glm::vec3(c.world[1])), glm::length(glm::vec3(c.world[2]))));
-        const float own = meshes_[at].voxels ? error * VoxelError() : error;
+        const float own = error * LeastError(meshes_[at].voxels, meshes_[at].simplified);
         most += std::min(meshes_[at].most.Most(own, own, least) + 1, meshes_[at].leafClusters);  // (one more: the shader multiplies in another order)
     }
     return most;

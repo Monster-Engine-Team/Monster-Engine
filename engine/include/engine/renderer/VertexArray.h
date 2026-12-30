@@ -67,6 +67,13 @@ class VertexArray {
         int      mesh       = -1;
         uint32_t generation = 0;  // the ClusterRenderer's (ClusterRenderer::Generation) when it was made
     };
+    // The parts of one model, always drawn together in one place: made into one plant's voxels (LeafVoxels.h).
+    struct ClusterParts {
+        std::vector<std::weak_ptr<VertexArray>> all;
+    };
+    void                                 SetParts(std::shared_ptr<ClusterParts> parts) { parts_ = std::move(parts); }
+    const std::shared_ptr<ClusterParts>& Parts() const { return parts_; }
+
     ClusterSlot&       Cluster() { return cluster_; }
     const ClusterSlot& Cluster() const { return cluster_; }
 
@@ -95,6 +102,7 @@ class VertexArray {
     std::vector<std::shared_ptr<VertexArray>>  lods_;
     std::vector<float>                         lodErrors_;
     ClusterSlot                                cluster_;
+    std::shared_ptr<ClusterParts>              parts_;
 };
 
 }  // namespace se

@@ -319,7 +319,7 @@ void DebugViews::DetailMenu(se::SceneRenderer& renderer) {
     }
     if (ImGui::Button("Reset")) {
         se::ClusterRenderer::Pixels() = 1.0f;
-        se::LeafVoxels::Pixels()      = 1.0f;
+        se::LeafVoxels::Pixels()      = se::LeafVoxels::kPixels;
         renderer.SetGiVoxels(0.0f, renderer.GiVoxelRes());
     }
 }

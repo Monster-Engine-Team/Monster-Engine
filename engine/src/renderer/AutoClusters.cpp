@@ -56,7 +56,7 @@ std::vector<std::pair<int, uint32_t>>&    Forgotten() { static std::vector<std::
 constexpr int kLocations = 6;
 constexpr ShaderDataType kTypes[kLocations] = {ShaderDataType::Float3, ShaderDataType::Float3, ShaderDataType::Float2,
                                                ShaderDataType::Float3, ShaderDataType::Float3, ShaderDataType::Float2};
-struct Source {
+struct Attribute {
     const uint8_t* bytes  = nullptr;
     uint32_t       stride = 0;
 };
@@ -234,84 +234,127 @@ void AutoClusters::StartSkinned(const std::shared_ptr<SkinnedClusterSource>& mes
     Submit(std::move(job), vertices, std::make_shared<std::vector<glm::vec2>>(), false, skin, std::make_shared<std::vector<uint32_t>>(src.indices));
 }
 
-void AutoClusters::Start(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look) {
-    VertexArray& va  = *mesh;
-    const auto&  ib  = va.GetIndexBuffer();
-    const uint64_t tris = ib ? ib->GetCount() / 3 : 0;
-    if (!ib || ib->GetCount() < 3) return Refuse(va.Cluster(), AutoClusterStats::kNoIndices, tris);
-    if (va.GetInstanceBuffer()) return Refuse(va.Cluster(), AutoClusterStats::kInstanced, tris);
-    if (tris < MinTriangles()) return Refuse(va.Cluster(), AutoClusterStats::kSmall, tris);
+AutoClusterStats::Reason AutoClusters::Read(const VertexArray& mesh, Source& out) {
+    const auto& ib = mesh.GetIndexBuffer();
+    if (!ib || ib->GetCount() < 3) return AutoClusterStats::kNoIndices;
+    if (mesh.GetInstanceBuffer()) return AutoClusterStats::kInstanced;
+    if (ib->GetCount() / 3 < MinTriangles()) return AutoClusterStats::kSmall;
     // Each location's source, buffer by buffer in the order they were added (as VertexArray gives
     // them their locations).
-    Source   at[kLocations];
-    uint32_t vertexCount = 0, location = 0;
-    for (const auto& vb : va.GetVertexBuffers()) {
+    Attribute at[kLocations];
+    uint32_t  vertexCount = 0, location = 0;
+    for (const auto& vb : mesh.GetVertexBuffers()) {
         if (!vb) continue;
-        if (vb->IsDynamic()) return Refuse(va.Cluster(), AutoClusterStats::kDynamic, tris);
+        if (vb->IsDynamic()) return AutoClusterStats::kDynamic;
         const std::vector<uint8_t>* bytes = vb->CpuCopy();
-        if (!bytes) return Refuse(va.Cluster(), AutoClusterStats::kNoCopy, tris);
+        if (!bytes) return AutoClusterStats::kNoCopy;
         const BufferLayout& layout = vb->GetLayout();
         const uint32_t      stride = layout.GetStride();
-        if (stride == 0) return Refuse(va.Cluster(), AutoClusterStats::kLayout, tris);
+        if (stride == 0) return AutoClusterStats::kLayout;
         const uint32_t count = static_cast<uint32_t>(bytes->size() / stride);
-        if (vertexCount != 0 && count != vertexCount) return Refuse(va.Cluster(), AutoClusterStats::kLayout, tris);
+        if (vertexCount != 0 && count != vertexCount) return AutoClusterStats::kLayout;
         vertexCount = count;
         for (const BufferElement& e : layout.GetElements()) {
-            if (location >= static_cast<uint32_t>(kLocations) || e.Type != kTypes[location] || e.InstanceDivisor != 0) return Refuse(va.Cluster(), AutoClusterStats::kLayout, tris);
+            if (location >= static_cast<uint32_t>(kLocations) || e.Type != kTypes[location] || e.InstanceDivisor != 0) return AutoClusterStats::kLayout;
             at[location] = {bytes->data() + e.Offset, stride};
             ++location;
         }
     }
-    if (!at[0].bytes || vertexCount < 3) return Refuse(va.Cluster(), AutoClusterStats::kLayout, tris);
+    if (!at[0].bytes || vertexCount < 3) return AutoClusterStats::kLayout;
     const std::vector<uint32_t>* indices = ib->CpuCopy();
-    if (!indices) return Refuse(va.Cluster(), AutoClusterStats::kNoCopy, tris);
+    if (!indices) return AutoClusterStats::kNoCopy;
     for (uint32_t i : *indices)
-        if (i >= vertexCount) return Refuse(va.Cluster(), AutoClusterStats::kLayout, tris);
+        if (i >= vertexCount) return AutoClusterStats::kLayout;
 
-    // The vertices as model.vert would read them (what a location has not: the attribute's own
-    // default, 0, as GL gives a shader for an attribute not enabled).
-    auto vertices = std::make_shared<std::vector<ModelVertex>>(vertexCount);
-    auto lightUVs = std::make_shared<std::vector<glm::vec2>>(at[5].bytes ? vertexCount : 0);
-    auto read     = [&](int loc, uint32_t v, float* out, int n) {
-        if (at[loc].bytes) std::memcpy(out, at[loc].bytes + static_cast<size_t>(v) * at[loc].stride, sizeof(float) * static_cast<size_t>(n));
-        else std::fill(out, out + n, 0.0f);
+    // (What a location has not: the attribute's own default, 0, as GL gives a shader for an attribute not enabled.)
+    out.vertices.resize(vertexCount);
+    out.lightUVs.resize(at[5].bytes ? vertexCount : 0);
+    const auto read = [&](int loc, uint32_t v, float* to, int n) {
+        if (at[loc].bytes) std::memcpy(to, at[loc].bytes + static_cast<size_t>(v) * at[loc].stride, sizeof(float) * static_cast<size_t>(n));
+        else std::fill(to, to + n, 0.0f);
     };
     for (uint32_t v = 0; v < vertexCount; ++v) {
-        ModelVertex& x = (*vertices)[v];
+        ModelVertex& x = out.vertices[v];
         read(0, v, &x.Position.x, 3);
         read(1, v, &x.Normal.x, 3);
         read(2, v, &x.TexCoord.x, 2);
         read(3, v, &x.Tangent.x, 3);
         read(4, v, &x.Bitangent.x, 3);
-        if (at[5].bytes) read(5, v, &(*lightUVs)[v].x, 2);
+        if (at[5].bytes) read(5, v, &out.lightUVs[v].x, 2);
     }
-    auto copy = std::make_shared<std::vector<uint32_t>>(*indices);
+    out.indices = *indices;
+    return AutoClusterStats::kReasons;
+}
+
+void AutoClusters::Start(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look) {
+    if (StartPlant(mesh, look)) return;
+    VertexArray&   va   = *mesh;
+    const uint64_t tris = va.GetIndexBuffer() ? va.GetIndexBuffer()->GetCount() / 3 : 0;
+    Source         source;
+    if (const AutoClusterStats::Reason why = Read(va, source); why != AutoClusterStats::kReasons) return Refuse(va.Cluster(), why, tris);
     va.Cluster().state = VertexArray::ClusterSlot::kBuilding;
     ++stats_.Building;
     Job job;
     job.array     = mesh;
     job.shading   = look.Shading;
     job.triangles = tris;
-    job.leaves    = LeafVoxels::Enabled() && !(look.Texture && look.Texture->AlphaCutoff > 0.0f);  // (what a cut-out leaf covers its texture knows)
-    Submit(std::move(job), vertices, lightUVs, look.Texture && look.Texture->Baked, std::make_shared<std::vector<glm::uvec2>>(), copy);
+    Submit(std::move(job), std::make_shared<std::vector<ModelVertex>>(std::move(source.vertices)), std::make_shared<std::vector<glm::vec2>>(std::move(source.lightUVs)),
+           look.Texture && look.Texture->Baked, std::make_shared<std::vector<glm::uvec2>>(), std::make_shared<std::vector<uint32_t>>(std::move(source.indices)));
+}
+
+bool AutoClusters::StartPlant(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look) {
+    // (What a cut-out leaf covers its texture knows; baked light is kept where a voxel keeps what it covers.)
+    if (!LeafVoxels::Enabled() || (look.Texture && (look.Texture->AlphaCutoff > 0.0f || look.Texture->Baked))) return false;
+    std::vector<std::shared_ptr<VertexArray>> parts;
+    if (mesh->Parts())
+        for (const auto& part : mesh->Parts()->all)
+            if (std::shared_ptr<VertexArray> p = part.lock()) parts.push_back(std::move(p));
+    if (parts.empty()) parts.push_back(mesh);
+    auto sources = std::make_shared<std::vector<Source>>(parts.size());
+    bool plant   = false;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (parts[i]->Cluster().state != VertexArray::ClusterSlot::kUnseen || Read(*parts[i], (*sources)[i]) != AutoClusterStats::kReasons) return false;
+        plant = plant || LeafVoxels::Suits(ClusterInputOf({&(*sources)[i].vertices, &(*sources)[i].indices}));
+    }
+    if (!plant) return false;
+    const std::shared_future<std::vector<Built>> result = pool_->Submit([sources] { return BuildPlant(*sources); }).share();
+    for (size_t i = 0; i < parts.size(); ++i) {
+        parts[i]->Cluster().state = VertexArray::ClusterSlot::kBuilding;
+        ++stats_.Building;
+        Job job;
+        job.array     = parts[i];
+        job.shading   = look.Shading;
+        job.triangles = (*sources)[i].indices.size() / 3;
+        job.result = result, job.part = i;
+        jobs_.push_back(std::move(job));
+    }
+    return true;
 }
 
 // A voxel is a vertex; what it covers stands where the others keep their baked light and bones.
-void AutoClusters::BuildLeaves(std::vector<ModelVertex>& vertices, const std::vector<uint32_t>& indices, Built& out) {
-    LeafVoxelMesh made = LeafVoxels::Build(vertices, indices);
-    out.mesh           = std::move(made.Mesh);
-    out.voxels         = true;
-    out.lightUVs.assign(vertices.size(), glm::vec2(-1.0f));
-    out.skin.assign(vertices.size(), glm::uvec2(0u));
-    out.vertices = std::move(vertices);
-    out.vertices.insert(out.vertices.end(), made.Voxels.begin(), made.Voxels.end());
-    for (const glm::uvec4& c : made.Covers) out.lightUVs.push_back(glm::uintBitsToFloat(glm::uvec2(c.x, c.y))), out.skin.emplace_back(c.z, c.w);
+std::vector<AutoClusters::Built> AutoClusters::BuildPlant(std::vector<Source>& parts) {
+    const double               t0 = Now();
+    std::vector<LeafVoxelPart> in;
+    for (const Source& p : parts) in.push_back({&p.vertices, &p.indices});
+    std::vector<LeafVoxelMesh> made = LeafVoxels::BuildPlant(in);
+    std::vector<Built>         out(parts.size());
+    for (size_t i = 0; i < parts.size(); ++i) {
+        Built& b = out[i];
+        b.mesh   = std::move(made[i].Mesh);
+        b.voxels = !made[i].Voxels.empty();
+        b.lightUVs.assign(parts[i].vertices.size(), glm::vec2(-1.0f));
+        b.skin.assign(parts[i].vertices.size(), glm::uvec2(0u));
+        b.vertices = std::move(parts[i].vertices);
+        b.vertices.insert(b.vertices.end(), made[i].Voxels.begin(), made[i].Voxels.end());
+        for (const glm::uvec4& c : made[i].Covers) b.lightUVs.push_back(glm::uintBitsToFloat(glm::uvec2(c.x, c.y))), b.skin.emplace_back(c.z, c.w);
+        b.ms = (Now() - t0) * 1000.0;
+    }
+    return out;
 }
 
 void AutoClusters::Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> vertices, std::shared_ptr<std::vector<glm::vec2>> lightUVs, bool keepCharts,
                           std::shared_ptr<std::vector<glm::uvec2>> skin, std::shared_ptr<std::vector<uint32_t>> copy) {
-    const bool leaves = job.leaves && !keepCharts;
-    job.result = pool_->Submit([vertices, lightUVs, keepCharts, skin, copy, leaves]() {
+    job.result = pool_->Submit([vertices, lightUVs, keepCharts, skin, copy]() {
         const double     t0 = Now();
         ClusterMeshInput in;
         in.Positions      = &(*vertices)[0].Position.x;
@@ -324,19 +367,15 @@ void AutoClusters::Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> ver
         in.UVs            = &(*vertices)[0].TexCoord.x;
         in.UVStride       = sizeof(ModelVertex);
         if (keepCharts && !lightUVs->empty()) in.LightUVs = &(*lightUVs)[0].x, in.LightUVStride = sizeof(glm::vec2);
-        Built b;
-        if (leaves && LeafVoxels::Suits(in)) {
-            BuildLeaves(*vertices, *copy, b);
-            b.ms = (Now() - t0) * 1000.0;
-            return b;
-        }
+        std::vector<Built> made(1);
+        Built&             b = made[0];
         b.mesh     = ClusterMesh::Build(in);
         b.vertices = std::move(*vertices);
         b.lightUVs = std::move(*lightUVs);
         b.skin     = std::move(*skin);
         b.ms       = (Now() - t0) * 1000.0;
-        return b;
-    });
+        return made;
+    }).share();
     jobs_.push_back(std::move(job));
 }
 
@@ -357,7 +396,7 @@ void AutoClusters::HandOver(ClusterRenderer& clusters, bool all) {
             ++i;
             continue;
         }
-        Built                                 b  = j.result.get();
+        const Built&                          b  = j.result.get()[j.part];
         std::shared_ptr<VertexArray>          va = j.array.lock();
         std::shared_ptr<SkinnedClusterSource> sk = j.skinned.lock();
         VertexArray::ClusterSlot*             slot = va ? &va->Cluster() : sk ? &sk->slot : nullptr;

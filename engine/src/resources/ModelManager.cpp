@@ -206,6 +206,7 @@ std::shared_ptr<TextureMaterial> ModelManager::CreateTextureMaterial(const Mater
 std::shared_ptr<Model> ModelManager::CreateModelFromData(const ModelData& data) {
     auto model = std::make_shared<Model>(data.Name);
     model->SetBoundingBox(data.Bounds);
+    auto parts = std::make_shared<VertexArray::ClusterParts>();
 
     for (const auto& submeshData : data.SubMeshes) {
         if (submeshData.Vertices.empty()) {
@@ -261,6 +262,12 @@ std::shared_ptr<Model> ModelManager::CreateModelFromData(const ModelData& data) 
         if (submeshData.MaterialIndex >= 0 && 
             submeshData.MaterialIndex < static_cast<int>(data.Materials.size())) {
             textureMaterial = CreateTextureMaterial(data.Materials[submeshData.MaterialIndex]);
+        }
+
+        // (Glass and cut-out leaves are never clusters of a plant: AutoClusters::StartPlant.)
+        if (!textureMaterial || (textureMaterial->Glass <= 0.0f && textureMaterial->AlphaCutoff <= 0.0f)) {
+            parts->all.push_back(vertexArray);
+            vertexArray->SetParts(parts);
         }
 
         // Material will be set by the user/renderer

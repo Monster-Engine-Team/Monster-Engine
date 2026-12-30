@@ -265,6 +265,7 @@ class ClusterRenderer {
     };
     struct MeshInfo {
         bool      voxels = false;  // its coarser levels (LeafVoxels.h)
+        bool      simplified = false;  // has coarser levels of triangles
         uint32_t  firstCluster = 0, clusterCount = 0, firstBucket = 0, bucketCount = 0, leafClusters = 0;
         uint32_t  firstVertex = 0, vertexCount = 0, firstIndex = 0, indexCount = 0;
         uint64_t  triangles = 0;

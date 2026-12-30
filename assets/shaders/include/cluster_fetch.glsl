@@ -91,14 +91,29 @@ void seClusterVoxel(mat4 world, uint corner, inout vec3 position, inout vec3 nor
     SeClusterExtra covers = seClusterExtras[seClusterVertex];
     vec2  a = unpackHalf2x16(floatBitsToUint(covers.lightUV.x)), b = unpackHalf2x16(floatBitsToUint(covers.lightUV.y));
     vec2  c = unpackHalf2x16(covers.skin.x), d = unpackHalf2x16(covers.skin.y);  // d: the cell's side, the share of one leaf
+    if (dot(normal, v) > 0.0) normal = -normal;  // (a leaf has the same look on both sides)
+    bool  cube = d.y >= 2.0;  // (kCube in LeafVoxels.cpp)
+    if (cube) d.y -= 2.0;
     float all  = sqrt(max(a.x * v.x * v.x + a.y * v.y * v.y + b.x * v.z * v.z + 2.0 * (b.y * v.x * v.y + c.x * v.x * v.z + c.y * v.y * v.z), 0.0));
-    float side = d.x * sqrt(1.0 - (1.0 - min(d.y * all, 1.0)) * exp((d.y - 1.0) * all)) * length(turn[0]);
+    float full = 1.0 - (1.0 - min(d.y * all, 1.0)) * exp((d.y - 1.0) * all);
+    float side = d.x * sqrt(full * (1.0 + 0.1 * full));  // (0.1: kLaidOver in LeafVoxels.cpp)
+    if (cube || d.x < 0.0) {  // the three faces turned to the eye, of a solid part's box or of a cube that covers `side` squared
+        const vec2 square[6] = vec2[6](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+        uint face  = corner / 6u % 3u;
+        float near = v[face] > 0.0 ? -1.0 : 1.0;
+        vec2  to   = near > 0.0 ? square[corner % 6u] : square[corner % 6u].yx;
+        vec3  out3;
+        out3[face] = near, out3[(face + 1u) % 3u] = to.x, out3[(face + 2u) % 3u] = to.y;
+        seClusterOut = out3 * (cube ? vec3(0.5 * side / sqrt(abs(v.x) + abs(v.y) + abs(v.z))) : vec3(a, b.x));
+        position += seClusterOut;
+        return;
+    }
 
+    side *= length(turn[0]);
     const vec2 corners[3] = vec2[3](vec2(0.0, 1.0), vec2(-0.8660254, -0.5), vec2(0.8660254, -0.5));
     vec2 k = 0.8773827 * side * corners[corner % 3u];  // (a triangle as large as a square of that side)
     seClusterOut = inverse(turn) * (right * k.x + up * k.y);
     position += seClusterOut;
-    if (dot(normal, v) > 0.0) normal = -normal;  // (a leaf has the same look on both sides)
 }
 
 // This vertex's: false for one of a triangle its cluster does not have (put it at gl_Position = seClusterNowhere()).

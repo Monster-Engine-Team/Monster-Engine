@@ -4,12 +4,17 @@
  * coarser levels are voxels (docs/renderer/LeafVoxels.md).
  *
  * Simplifying such a mesh takes leaves away, and the crown thins with distance. Here the leaves
- * stay whole until a cell of a grid is as small as a pixel. A cell is then drawn as one triangle
- * turned to the viewer, as large as what its leaves cover seen from there, with the normal and
- * texture coordinates of one point of theirs.
+ * stay whole until a cell of a grid is as small as a few pixels. A cell is then drawn as a cube (or
+ * one triangle turned to the viewer: Cubes), as large as what its leaves cover seen from there, with
+ * the normal and texture coordinates of one point of theirs.
  *
  * Every level is made from the original triangles. The levels form a tree: a node's cells are
  * replaced, all together, by its parent's, twice as large.
+ *
+ * The parts of one plant (leaves, twigs, trunk: a material each) share the grid. A cell is one
+ * voxel, of the part a point picked in it belongs to. A solid part (a trunk) is simplified as
+ * other meshes are, up to the first level where voxels are fewer than its triangles of the same error or
+ * the triangles have lost some of its surface. Its voxels are boxes, which meet and leave no hole.
  */
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +27,14 @@
 namespace se {
 
 struct ModelVertex;
+
+struct LeafVoxelPart {
+    const std::vector<ModelVertex>* Vertices = nullptr;
+    const std::vector<uint32_t>*    Indices  = nullptr;
+};
+
+// Positions, normals and texture coordinates as ClusterMesh::Build reads them.
+ClusterMeshInput ClusterInputOf(const LeafVoxelPart& part);
 
 struct LeafVoxelMesh {
     ClusterMesh Mesh;                   // level 0: the input's triangles; its indices are into the input's vertices, then Voxels
@@ -37,14 +50,25 @@ class LeafVoxels {
     static bool Enabled();
     // Whether the mesh is one of many small separate pieces.
     static bool Suits(const ClusterMeshInput& input);
-    // Uses positions, normals, texture coordinates and indices. `vertices`: the input's, whole.
+    // One mesh a part, in the parts' order. Without a part that Suits: all as ClusterMesh::Build makes them.
+    static std::vector<LeafVoxelMesh> BuildPlant(const std::vector<LeafVoxelPart>& parts);
+    // The same for a crown alone.
     static LeafVoxelMesh Build(const std::vector<ModelVertex>& vertices, const std::vector<uint32_t>& indices);
     // How many pixels a voxel's side may cover before finer ones, or the leaves, are drawn.
-    static float& Pixels();
+    static constexpr float kPixels = 2.0f;  // what it starts at
+    static float&          Pixels();
 
     // Seen along the unit vector v, a cell's leaves cover sqrt(v * cover * v) of the cell's side squared if none hides
     // another. `cover`: xx, yy, zz, xy, xz, yz. `together`: how much of that is of one leaf, 0 to 1.
     static glm::uvec4 PackCover(const float (&cover)[6], float side, float together);
+    // A solid part's voxel is a box: the three of its faces turned to the viewer, kBoxTriangles in all. `half`: its size, halved.
+    static constexpr uint32_t kBoxTriangles = 6;
+    static glm::uvec4 PackBox(const glm::vec3& half);
+    static bool       IsBox(const glm::uvec4& cover, glm::vec3& half);
+    // SE_LEAF_CUBES (on): the leaves' voxels are cubes too, of the size that covers as much; off: one triangle each.
+    static bool Cubes();
+    // Whether this one is, and the half of its side seen along `v`.
+    static bool IsCube(const glm::uvec4& cover, const glm::vec3& v, float& half);
     // The side of the square drawn for a voxel seen along `v` (cluster_fetch.glsl does the same).
     static float Side(const glm::uvec4& cover, const glm::vec3& v);
 };
