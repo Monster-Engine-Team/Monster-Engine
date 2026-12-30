@@ -12,7 +12,7 @@ uniform int   uStill;      // the light needs no history here
 uniform int   uTurnOn;     // by how much the last frame's light has changed is known (SplitCascades::TurnTexture)
 uniform float uTurnTile;   // pixels a texel of it
 uniform mat4  uInvViewProj, uPrevViewProj, uPrevInvViewProj;
-uniform int   uBorrow;
+uniform int   uBorrow;      // 1: lost history is looked for round about, 2: on every ring, whatever the first one holds
 uniform vec2  uProj;
 uniform ivec2 uScreen;
 uniform float uHistoryScale, uHistoryDistance, uFastFraction, uMaxFast;
@@ -112,7 +112,7 @@ void main() {
         lost = ws <= 1e-3;
         vec3  told = now, toldS = nowS;
         float share = lost && uRound > 0.0 ? roundNow(px, p, n, ahead, noise, told, toldS) : 0.0;
-        if (lost && uBorrow == 1 && was.w > 0.05) {
+        if (lost && uBorrow != 0 && was.w > 0.05) {
             // Something stood in front of it, or it was off the screen: there is no history of it, and one
             // frame's light is off by a third in patches. Begun from that alone, each strip a moving body
             // uncovered stood out beside the wall it belongs to: its outline, again and again behind it.
@@ -121,7 +121,10 @@ void main() {
             vec3 then = p - texelFetch(uMoved, px, 0).xyz;
             vec2 mid  = old * vec2(uScreen);
             float sum = 0.0;
-            for (int r = 0; r < 5; ++r) {
+            // The 48-pixel ring first: with nothing of the same surface on it (a leaf, a branch) the others are left out. Not a
+            // near one: behind a fast body those fall on the body itself.
+            for (int ring = 0; ring < 5 && !(ring == 1 && uBorrow == 1 && sum <= 0.0); ++ring) {
+                int   r     = (ring + 3) % 5;
                 float reach = 6.0 * float(1 << r) * mix(0.75, 1.25, fract(noise * 7.31 + 0.37 * float(r)));
                 for (int k = 0; k < 12; ++k) {  // (turned and stretched by chance: the rings do not show)
                     float a = 6.2831853 * (float(k) + noise + 0.5 * float(r & 1)) / 12.0;

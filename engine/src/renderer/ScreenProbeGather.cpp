@@ -657,7 +657,8 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     temporal_->SetMat4("uInvViewProj", inv);
     temporal_->SetMat4("uPrevViewProj", in.PrevViewProj);
     temporal_->SetMat4("uPrevInvViewProj", glm::inverse(in.PrevViewProj));
-    temporal_->SetInt("uBorrow", config_.Borrow ? 1 : 0);
+    static const int borrow = [] { const char* v = std::getenv("SE_GI_BORROW_WHOLE"); return v && v[0] == '1' ? 2 : 1; }();
+    temporal_->SetInt("uBorrow", config_.Borrow ? borrow : 0);
     // (SE_GI_ROUND=0: what comes into view begins from its own one frame's light, as before, for checks.)
     static const float roundAsked = [] { const char* v = std::getenv("SE_GI_ROUND"); return v && v[0] ? static_cast<float>(std::atof(v)) : -1.0f; }();
     temporal_->SetFloat("uRound", roundAsked >= 0.0f ? roundAsked : config_.RoundFrames);
