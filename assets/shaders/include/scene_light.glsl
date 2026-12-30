@@ -36,7 +36,8 @@ vec3 safeRadiance(vec3 c) {
 // hold only the light bounced off surfaces: there the game's own sky light is cut
 // by how much of the sky is seen (probeSeen) and the bounce added.
 // -----------------------------------------------------------------------------
-uniform int   uProbeOn;            // 0: no volume
+#include "pass_facts.glsl"
+SE_PASS_FACT(int, uProbeOn, 0);           // 0: no volume
 layout(binding = 15) uniform sampler3D uProbes;
 uniform int   uProbeSlabs;         // blocks in uProbes: 3, or 4 for a world volume
 uniform vec4  uProbeSkyOpen;       // a world volume: the sky's four numbers for a probe with nothing round it
@@ -412,7 +413,7 @@ layout(binding = 30) uniform sampler2D uBounce;
 // ground (it shows a dark forest floor): without this, whatever faces away from the sun under an
 // open sky is lit by the sky's upper half alone and comes out near black. Zero: none.
 uniform vec3 uGroundBounce;
-uniform vec2 uBounceTexel;  // one over the picture's size (0: none)
+SE_PASS_FACT(vec2, uBounceTexel, vec2(0.0));  // one over the picture's size (0: none)
 // The baked light (surfaces, probes) times xyz where w is 1 (SceneRenderer::SetBakedLightScale):
 // light baked under one sun, dimmed and tinted as the day turns. 0 (not set): as baked.
 uniform vec4 uBakedScale;

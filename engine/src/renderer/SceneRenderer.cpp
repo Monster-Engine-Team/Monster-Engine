@@ -3854,8 +3854,20 @@ bool SceneRenderer::CopyGBufferDepth() {
 }
 
 void SceneRenderer::RenderScenePass() {
+bool SceneRenderer::PassIsUsual() const {
+    static const bool asked = [] {
+        const char* v = std::getenv("SE_FIXED_PASS");
+        return v && v[0] == '1';
+    }();
+    const bool probes = screenProbeReady_ && screenProbes_ && screenProbes_->Config().ShortRangeAO;
+    const bool sun    = csmEnabled_ && csm_ && csm_->IsInitialized();
+    const bool looked = debugMode_ != 0 || visualizeCascades_ || unlit_ || globalMaterialOverride_ || ClusterRenderer::View() != 0;
+    return asked && physical_ && probes && sun && iblData_.HasCubemaps() && !(bounceReady_ && bouncePass_) && !looked;
+}
+
     ++passStamp_;
 
+    passIsUsual_ = PassIsUsual();
     glActiveTexture(GL_TEXTURE0);
     if (sceneData_.ShadowsEnabled && sceneData_.ShadowDepthTexture) {
         glBindTexture(GL_TEXTURE_2D, sceneData_.ShadowDepthTexture);
@@ -4162,6 +4174,7 @@ void SceneRenderer::RenderScenePass() {
 
     glBindTexture(GL_TEXTURE_2D, 0);
 }
+    passIsUsual_ = false;  // (the glass, after this, is lit another way)
 
 void SceneRenderer::SetRadianceCascadesEnabled(bool enabled) {
     if (radianceCascades_) {

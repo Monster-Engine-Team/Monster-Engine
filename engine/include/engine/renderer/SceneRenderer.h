@@ -1008,6 +1008,10 @@ class SceneRenderer {
     void LightKeptSurfaces(const Submission& any);      // in the scene pass, its depth taken from the G-buffer
     void DrawKeptLight(const Shader& shader);
     static void BindSurfaceMaps(const Shader& shader, const TextureMaterial& look);  // surface_maps.glsl's maps
+    // Whether the scene pass is lit as nearly every one is, with what pass_facts.glsl takes as given: its opaque draws then use
+    // model.frag's SE_FIXED_PASS, without the code of what is off. Only with SE_FIXED_PASS=1.
+    bool PassIsUsual() const;
+    bool passIsUsual_ = false;
     bool        keepSurfaces_ = false, lightingKept_ = false;
     // Whether a submission is laid into the depth before the scene pass shades it (SetCutoutDepthPrepass):
     // cut out, seen, not glass, not moved by the wind (foliage: left to the scene pass, as before

@@ -19,7 +19,8 @@ const float MIN_N_DOT_V = 1e-4;     // Avoid division by zero
 // water is thousands of times brighter than the surface beside it, and the tone curve and the
 // bloom take it from there. 0: the older look, every specular peak cut to a few times the light
 // that falls (no sparks while there was no temporal filter to calm them).
-uniform int uPhysical;
+#include "pass_facts.glsl"
+SE_PASS_FACT(int, uPhysical, 1);
 // Past this a pixel is no longer light but a fault (still well inside half floats).
 const float PHYSICAL_MAX_RADIANCE = 4096.0;
 
