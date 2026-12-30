@@ -61,6 +61,12 @@ class LeafVoxels {
     // Whether a voxel of leaves is drawn as large as its cell from wherever it is seen, not as what its leaves cover from
     // there: the crown closes more than its leaves do.
     static bool& Whole();
+    // A solid part's triangle levels end where their error is this many times smaller than the cell of the voxels that
+    // take over: with voxels of up to so many pixels for a pixel of a triangle's error, all of them have given way by then.
+    static constexpr float kVoxelPixels = 4.0f;
+    // How many times coarser a plant's triangles are chosen where a voxel may cover `voxelError` times a triangle's
+    // error: past kVoxelPixels its finer levels would be drawn along with the voxels.
+    static float TriangleError(float voxelError) { return voxelError > kVoxelPixels ? voxelError / kVoxelPixels : 1.0f; }
 
     // Seen along the unit vector v, a cell's leaves cover sqrt(v * cover * v) of the cell's side squared if none hides
     // another. `cover`: xx, yy, zz, xy, xz, yz. `together`: how much of that is of one leaf, 0 to 1.

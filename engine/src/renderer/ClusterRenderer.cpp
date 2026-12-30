@@ -360,10 +360,12 @@ void ClusterRenderer::Group() {
         if (grouping_ && k.Mesh >= 0 && !(look && (look->Cutout() || look->Glass > 0.0f || look->Shading == TextureMaterial::kShadingImpostor || look->Shading == TextureMaterial::kShadingWater)))
             list = groups_.try_emplace(GroupKey{k.Shading.get(), look && look->TintOf ? look->TintOf.get() : look, look ? look->Baked.get() : nullptr, k.Emissive.x, k.Emissive.y, k.Emissive.z, k.EmissiveFactor, k.ReceiveShadows}, list).first->second;
         groupOf_.push_back(list);
-        // (w: 1 where no pass draws its far sides, -1 where it is cut out.)
+        // (w: 1 where no pass draws its far sides, -1 where it is cut out; a quarter more where its mesh has voxels, which
+        // cluster_select.comp chooses its triangles by.)
         const bool oneSided = !look || !(look->Cutout() || look->TwoSided || look->Glass > 0.0f || look->Shading == TextureMaterial::kShadingImpostor || look->Shading == TextureMaterial::kShadingWater ||
                                      look->Shading == TextureMaterial::kShadingFoliage);
-        tints_.emplace_back(look ? look->Tint : glm::vec3(1.0f), oneSided ? 1.0f : look->Cutout() ? -1.0f : 0.0f);
+        const bool voxels = k.Mesh >= 0 && meshes_[static_cast<size_t>(k.Mesh)].voxels;
+        tints_.emplace_back(look ? look->Tint : glm::vec3(1.0f), (oneSided ? 1.0f : look->Cutout() ? -1.0f : 0.0f) + (voxels ? 0.25f : 0.0f));
     }
 }
 
@@ -1596,7 +1598,7 @@ std::pair<uint32_t, uint64_t> ClusterRenderer::CpuSelect(const glm::mat4& view, 
     const Eye&  from      = levelsFrom_;
     const float lodScale  = 0.5f * from.projection[1][1] * from.height / std::max(Pixels(), 1e-3f);
     const float nearPlane = from.projection[3][2] / (from.projection[2][2] - 1.0f);
-    const auto  covers    = [](float error) { return error < 0.0f ? -error / VoxelError() : error; };
+    const auto  covers    = [](float error, float coarser) { return error < 0.0f ? -error / VoxelError() : error / coarser; };
     glm::vec4   planes[6];
     Planes(projection * view, planes);
     auto inView = [&](const glm::vec3& c, float r) {
@@ -1609,12 +1611,14 @@ std::pair<uint32_t, uint64_t> ClusterRenderer::CpuSelect(const glm::mat4& view, 
         const glm::mat4 mv = from.view * copy.world;
         const glm::vec3 s(glm::length(glm::vec3(copy.world[0])), glm::length(glm::vec3(copy.world[1])), glm::length(glm::vec3(copy.world[2])));
         const float     maxS = std::max(s.x, std::max(s.y, s.z)), pixel = lodScale * std::min(s.x, std::min(s.y, s.z));
+        const int       mesh    = buckets_[copy.mesh.w].Mesh;
+        const float     coarser = mesh >= 0 && meshes_[static_cast<size_t>(mesh)].voxels ? LeafVoxels::TriangleError(VoxelError()) : 1.0f;
         for (uint32_t k = 0; k < copy.mesh.y; ++k) {
             const GpuCluster& c  = clusters_[copy.mesh.x + k];
             const glm::vec3   gc = glm::vec3(mv * glm::vec4(glm::vec3(c.groupLodBounds), 1.0f));
-            if (!(ClusterMesh::EdgeDepth(gc, c.groupLodBounds.w * maxS, nearPlane) <= pixel * covers(c.errors.y))) continue;
+            if (!(ClusterMesh::EdgeDepth(gc, c.groupLodBounds.w * maxS, nearPlane) <= pixel * covers(c.errors.y, coarser))) continue;
             const glm::vec3 oc = glm::vec3(mv * glm::vec4(glm::vec3(c.lodBounds), 1.0f));
-            if (!(ClusterMesh::EdgeDepth(oc, c.lodBounds.w * maxS, nearPlane) > pixel * covers(c.errors.x))) continue;
+            if (!(ClusterMesh::EdgeDepth(oc, c.lodBounds.w * maxS, nearPlane) > pixel * covers(c.errors.x, coarser))) continue;
             if (!Loose(copy.mesh.z) && !inView(glm::vec3(copy.world * glm::vec4(glm::vec3(c.bounds), 1.0f)), c.bounds.w * maxS + static_cast<float>(copy.mesh.z >> kReachShift) / 32.0f)) continue;
             ++out.first;
             out.second += c.packed >> 24;

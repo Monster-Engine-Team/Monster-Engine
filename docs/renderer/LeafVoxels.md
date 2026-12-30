@@ -17,7 +17,7 @@ Leaves are one triangle turned to the camera, of the size that covers as much. `
 
 A solid part, such as a trunk, is simplified as other meshes are for as long as that errs less. It gives way to voxels where they are fewer than its triangles, or where the triangles have lost a tenth of its surface. A thin branch loses that at once and is voxels from the first level. Where a trunk fills its cells, its voxels are boxes that meet, so nothing shows through. A cell with a thinner branch in it may become leaves.
 
-The cluster lists choose the level. The error of a voxel is the side of its cell, and `LeafVoxels::Pixels()` says how many pixels that may be (2). Above 4 a trunk's triangles may be drawn along with its voxels. `cluster_fetch.glsl` places the corners; the shadow maps use the same path, turned to the light.
+The cluster lists choose the level. The error of a voxel is the side of its cell, and `LeafVoxels::Pixels()` says how many pixels that may be (2). Above 4, in the sun's maps too, a plant's triangles are chosen coarser by as much (`LeafVoxels::TriangleError`), so that they have given way where its voxels are drawn. `cluster_fetch.glsl` places the corners; the shadow maps use the same path, turned to the light.
 
 ## The same light on both
 

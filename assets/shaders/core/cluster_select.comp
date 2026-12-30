@@ -45,7 +45,8 @@ uniform int   uStillOnly;    // 1: the copies the sun's cache keeps, all judged 
 layout(std430, binding = 5) readonly buffer SeClusterStill { uint seStill[]; };  // a copy: 1 where the cache keeps it
 uniform float uVoxelError;   // ... and a voxel (its error is negative)
 uniform float uCutoutError;  // how many times the others' error what is cut out may show
-layout(std430, binding = 4) readonly buffer SeClusterTints { vec4 seTints[]; };  // w: -1 where a material list is cut out
+layout(std430, binding = 4) readonly buffer SeClusterTints { vec4 seTints[]; };  // w: -1 where a material list is cut out; a quarter more where its mesh has voxels
+const float kSeVoxelPixels = 4.0;  // (LeafVoxels::kVoxelPixels)
 
 // The least, over a sphere in view space, of depth x cos(angle off the view axis), the near plane
 // the nearest anything counts (ClusterMesh::EdgeDepth, the same steps). Precise: the same sphere
@@ -113,7 +114,10 @@ void main() {
         for (uint k = gl_LocalInvocationID.x; k < copy.mesh.y; k += 64u) {
             uint      id = copy.mesh.x + k;
             SeCluster c  = seClusters[id];
-            precise float coarser = seTints[copy.mesh.w + (c.bits & 0xFFFFFu)].w < -0.5 ? uCutoutError : 1.0;
+            float         list    = seTints[copy.mesh.w + (c.bits & 0xFFFFFu)].w;
+            precise float coarser = list < -0.5 ? uCutoutError : 1.0;
+            // A plant's triangles give way with its voxels: past kSeVoxelPixels its finer levels would be drawn along with them (LeafVoxels::TriangleError).
+            if (fract(list) > 0.125) coarser = max(coarser, uVoxelError / kSeVoxelPixels);
             precise vec3  gc = (mv * vec4(c.groupLodBounds.xyz, 1.0)).xyz;
             precise float ge = c.errors.y < 0.0 ? pixel * -c.errors.y / uVoxelError : pixel * c.errors.y / coarser;
             if (!(seErrorDepth(gc, c.groupLodBounds.w * maxS) <= ge)) continue;  // what its group became is fine enough

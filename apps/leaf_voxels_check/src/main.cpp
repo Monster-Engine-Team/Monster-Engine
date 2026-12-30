@@ -204,6 +204,38 @@ bool DrawnAt(const se::ClusterMesh& mesh, const se::ClusterMeshCluster& c, float
     return own <= cell * 1.001f && next > cell * 1.001f;
 }
 
+// Whether some triangles and some voxels of the mesh are drawn at once where an error of `shows` covers a pixel: the
+// renderer's rule (cluster_select.comp) with every sphere at one depth. `voxelError`: how many times a triangle's error
+// a voxel may cover; `coarser`: how many times coarser the triangles are chosen.
+bool DrawnTogether(const se::ClusterMesh& mesh, float shows, float voxelError, float coarser) {
+    bool triangles = false, voxels = false;
+    for (const se::ClusterMeshCluster& c : mesh.Clusters) {
+        const se::ClusterMeshGroup& g    = mesh.Groups[c.Group];
+        const float                 own  = c.Voxels ? c.LodError / voxelError : c.LodError / coarser;
+        const float                 next = g.ParentVoxels ? g.ParentError / voxelError : g.ParentError / coarser;
+        if (own <= shows && next > shows) (c.Voxels ? voxels : triangles) = true;
+    }
+    return triangles && voxels;
+}
+
+// A part's triangles have given way where its voxels are drawn, however large a voxel may be (LeafVoxels::TriangleError).
+void CheckHandOver(const std::vector<se::LeafVoxelMesh>& plant) {
+    int together = 0, without = 0;
+    for (const float voxelError : {1.0f, 2.0f, 4.0f, 6.0f, 16.0f, 64.0f}) {
+        for (const se::LeafVoxelMesh& part : plant) {
+            float least = std::numeric_limits<float>::max(), most = 0.0f;
+            for (const se::ClusterMeshCluster& c : part.Mesh.Clusters)
+                if (c.LodError > 0.0f) least = std::min(least, c.LodError), most = std::max(most, c.LodError);
+            for (float shows = least / 128.0f; shows < 4.0f * most; shows *= 1.02f) {
+                together += DrawnTogether(part.Mesh, shows, voxelError, se::LeafVoxels::TriangleError(voxelError));
+                without  += DrawnTogether(part.Mesh, shows, voxelError, 1.0f);
+            }
+        }
+    }
+    std::printf("    triangles and voxels of a part drawn together: at %d sizes (%d with triangles chosen as other meshes' are)\n", together, without);
+    Check(together == 0, "a part's triangles have given way where its voxels are drawn, whatever a voxel's size");
+}
+
 // Of what is seen of the plant, how much is of each part: bark and leaves differ in colour.
 // Returns by how much the share of a part is off at most.
 double CheckShown(const std::vector<Crown>& drawn, const glm::vec4& all, float cell) {
@@ -369,6 +401,7 @@ int main(int argc, char** argv) {
     const auto plant = se::LeafVoxels::BuildPlant(parts);
     std::printf("the whole plant, made in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     CheckPlant(parts, plant);
+    CheckHandOver(plant);
     CheckRecords(plant);
     Check(wrong == 0, "leaves, and only leaves, let light through");
     Check(crowns > 0, "the model has a crown");
