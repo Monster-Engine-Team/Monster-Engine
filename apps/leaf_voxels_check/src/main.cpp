@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 #include <glm.hpp>
@@ -22,7 +23,8 @@ void Check(bool ok, const char* what) {
     std::printf("  %-4s %s\n", ok ? "ok" : "FAIL", what);
 }
 
-// A picture seen along `forward` without perspective; what is drawn covers it or not, `kFine` samples across a pixel.
+// A picture seen along `forward` without perspective; what is drawn covers it or not, `kFine` samples across a pixel, and
+// the nearest hides the rest.
 struct Picture {
     static constexpr int kFine = 4;
     glm::vec3            forward, right, up;
@@ -30,6 +32,9 @@ struct Picture {
     float                step;
     int                  width, height;
     std::vector<uint8_t> covered;
+    std::vector<float>   depth;
+    std::vector<uint8_t> shown;       // which part is seen there
+    uint8_t              part = 0;  // ... that is being drawn
 
     Picture(const glm::vec3& along, const glm::vec4& sphere, float pixel) : forward(glm::normalize(along)), step(pixel / kFine) {
         right = glm::normalize(glm::cross(forward, std::abs(forward.y) > 0.9f ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0)));
@@ -37,23 +42,37 @@ struct Picture {
         lo    = glm::vec2(glm::dot(glm::vec3(sphere), right), glm::dot(glm::vec3(sphere), up)) - sphere.w;
         width = height = static_cast<int>(2.0f * sphere.w / pixel + 1.0f) * kFine;
         covered.assign(static_cast<size_t>(width) * height, 0);
+        depth.assign(covered.size(), std::numeric_limits<float>::max()), shown.assign(covered.size(), 0);
     }
-    glm::vec2 At(const glm::vec3& p) const { return (glm::vec2(glm::dot(p, right), glm::dot(p, up)) - lo) / step; }
-    void      Draw(glm::vec2 a, glm::vec2 b, glm::vec2 c) {
-        const auto cross = [](const glm::vec2& u, const glm::vec2& v) { return u.x * v.y - u.y * v.x; };
+    glm::vec3 At(const glm::vec3& p) const { return {(glm::vec2(glm::dot(p, right), glm::dot(p, up)) - lo) / step, glm::dot(p, forward)}; }
+    void      Draw(glm::vec3 a, glm::vec3 b, glm::vec3 c) {
+        const auto cross = [](const auto& u, const auto& v) { return u.x * v.y - u.y * v.x; };
         if (cross(b - a, c - a) < 0.0f) std::swap(b, c);
-        const glm::vec2 from = glm::max(glm::floor(glm::min(a, glm::min(b, c)) - 0.5f), 0.0f);
-        const glm::vec2 to   = glm::min(glm::ceil(glm::max(a, glm::max(b, c)) - 0.5f), glm::vec2(width - 1, height - 1));
+        const float     twice = cross(b - a, c - a);
+        if (twice <= 0.0f) return;
+        const glm::vec2 from = glm::max(glm::floor(glm::vec2(glm::min(a, glm::min(b, c))) - 0.5f), 0.0f);
+        const glm::vec2 to   = glm::min(glm::ceil(glm::vec2(glm::max(a, glm::max(b, c))) - 0.5f), glm::vec2(width - 1, height - 1));
         for (int y = static_cast<int>(from.y); y <= static_cast<int>(to.y); ++y)
             for (int x = static_cast<int>(from.x); x <= static_cast<int>(to.x); ++x) {
                 const glm::vec2 p(x + 0.5f, y + 0.5f);
-                if (cross(b - a, p - a) >= 0.0f && cross(c - b, p - b) >= 0.0f && cross(a - c, p - c) >= 0.0f) covered[static_cast<size_t>(y) * width + x] = 1;
+                const float     ofC = cross(b - a, p - glm::vec2(a)), ofA = cross(c - b, p - glm::vec2(b)), ofB = cross(a - c, p - glm::vec2(c));
+                if (ofA < 0.0f || ofB < 0.0f || ofC < 0.0f) continue;
+                const size_t at  = static_cast<size_t>(y) * width + x;
+                const float  away = (ofA * a.z + ofB * b.z + ofC * c.z) / twice;
+                covered[at]      = 1;
+                if (away < depth[at]) depth[at] = away, shown[at] = part;
             }
     }
     double Covered() const {
         size_t n = 0;
         for (uint8_t c : covered) n += c;
         return static_cast<double>(n);
+    }
+    // Of what is covered, the share where this part is seen.
+    double Shown(uint8_t which) const {
+        size_t n = 0;
+        for (size_t i = 0; i < covered.size(); ++i) n += covered[i] && shown[i] == which;
+        return static_cast<double>(n) / std::max(Covered(), 1.0);
     }
     // The share this leaves open of what the other covers further than a pixel and a half from its edge.
     double Holes(const Picture& o) const {
@@ -107,8 +126,8 @@ struct Crown {
         }
         constexpr float kOut = 0.8773826753f;  // from its middle to a corner, of a triangle as large as a square of side 1
         const float     out  = kOut * se::LeafVoxels::Side(voxels.Covers[number], p.forward) / p.step;
-        const glm::vec2 c    = p.At(voxels.Voxels[number].Position);
-        p.Draw(c + out * glm::vec2(0.0f, 1.0f), c + out * glm::vec2(-0.8660254f, -0.5f), c + out * glm::vec2(0.8660254f, -0.5f));
+        const glm::vec3 c    = p.At(voxels.Voxels[number].Position);
+        p.Draw(c + out * glm::vec3(0.0f, 1.0f, 0.0f), c + out * glm::vec3(-0.8660254f, -0.5f, 0.0f), c + out * glm::vec3(0.8660254f, -0.5f, 0.0f));
     }
     void Draw(Picture& p, const se::ClusterMesh& mesh, uint32_t cluster) const {
         const se::ClusterMeshCluster& c = mesh.Clusters[cluster];
@@ -176,6 +195,38 @@ size_t Things(const se::ClusterMesh& mesh, const se::ClusterMeshCluster& c) {
     return n;
 }
 
+// Whether a cluster is drawn where voxels of `cell` are. (As the renderer judges with voxels of four pixels: a triangle's
+// error against a quarter of the cell.)
+bool DrawnAt(const se::ClusterMesh& mesh, const se::ClusterMeshCluster& c, float cell) {
+    const se::ClusterMeshGroup& g   = mesh.Groups[c.Group];
+    const float                 own = c.Voxels ? c.LodError : 4.0f * c.LodError, next = g.ParentVoxels ? g.ParentError : 4.0f * g.ParentError;
+    return own <= cell * 1.001f && next > cell * 1.001f;
+}
+
+// Of what is seen of the plant, how much is of each part: bark and leaves differ in colour.
+// Returns by how much the share of a part is off at most.
+double CheckShown(const std::vector<Crown>& drawn, const glm::vec4& all, float cell) {
+    const glm::vec3     sides[5] = {{0.6f, -0.3f, 0.7f}, {1, 0, 0}, {0, 0, 1}, {-0.5f, -0.1f, 0.8f}, {0.7f, -0.6f, -0.4f}};
+    std::vector<double> truly(drawn.size()), shown(drawn.size());
+    for (const glm::vec3& side : sides) {
+        Picture truth(side, all, cell), ours = truth;
+        for (size_t i = 0; i < drawn.size(); ++i) {
+            const se::ClusterMesh& mesh = drawn[i].voxels.Mesh;
+            truth.part = ours.part = static_cast<uint8_t>(i);
+            for (uint32_t c = 0; c < mesh.Clusters.size(); ++c) {
+                if (mesh.Clusters[c].Level == 0) drawn[i].Draw(truth, mesh, c);
+                if (DrawnAt(mesh, mesh.Clusters[c], cell)) drawn[i].Draw(ours, mesh, c);
+            }
+        }
+        for (size_t i = 0; i < drawn.size(); ++i) truly[i] += truth.Shown(static_cast<uint8_t>(i)) / std::size(sides), shown[i] += ours.Shown(static_cast<uint8_t>(i)) / std::size(sides);
+    }
+    std::printf("    seen of each part, the plant's own and here:");
+    double worst = 0.0;
+    for (size_t i = 0; i < drawn.size(); ++i) std::printf("  %.1f %% %.1f %%", 100.0 * truly[i], 100.0 * shown[i]), worst = std::max(worst, std::abs(shown[i] - truly[i]));
+    std::printf("\n");
+    return worst;
+}
+
 // The whole plant from one side: its parts drawn at the level where voxels of `cell` are, or what stands for them.
 void CheckPlant(const std::vector<se::LeafVoxelPart>& parts, const std::vector<se::LeafVoxelMesh>& plant) {
     std::vector<Crown> drawn;
@@ -198,16 +249,15 @@ void CheckPlant(const std::vector<se::LeafVoxelPart>& parts, const std::vector<s
             const bool             solid = !se::LeafVoxels::Suits(se::ClusterInputOf({&part.vertices, &part.indices}));
             for (uint32_t c = 0; c < mesh.Clusters.size(); ++c) {
                 const se::ClusterMeshCluster& k = mesh.Clusters[c];
-                const se::ClusterMeshGroup&   g = mesh.Groups[k.Group];
                 if (k.Level == 0) part.Draw(truth, mesh, c);
                 if (k.Level == 0 && solid) part.Draw(trunk, mesh, c);
-                // (As the renderer judges with voxels of four pixels: a triangle's error against a quarter of the cell.)
-                const float own = k.Voxels ? k.LodError : 4.0f * k.LodError, next = g.ParentVoxels ? g.ParentError : 4.0f * g.ParentError;
-                if (own <= cell * 1.001f && next > cell * 1.001f) part.Draw(ours, mesh, c), solid ? part.Draw(wood, mesh, c) : void(), number[k.Voxels] += Things(mesh, k);
+                if (DrawnAt(mesh, k, cell)) part.Draw(ours, mesh, c), solid ? part.Draw(wood, mesh, c) : void(), number[k.Voxels] += Things(mesh, k);
             }
         }
         std::printf("  cells of %.3f m: %7zu triangles, %7zu voxels, %6.1f %% covered (%4.1f %% apart); trunk %5.1f %%, holes %4.1f %%\n", cell, number[0], number[1],
                     100.0 * ours.Covered() / truth.Covered(), 100.0 * ours.Apart(truth, 4), 100.0 * wood.Covered() / std::max(trunk.Covered(), 1.0), 100.0 * ours.Holes(trunk));
+        const double off = CheckShown(drawn, all, cell);
+        if (number[1] > 1000) Check(off < 0.07, "bark and leaves show as much as on the plant, within 7 points");
         if (number[1] > 1000) Check(std::abs(ours.Covered() / truth.Covered() - 1.0) < 0.06, "within 6 % of the whole plant's cover");
         if (number[1] > 1000) Check(ours.Holes(trunk) < 0.05, "the trunk lets nothing through");
         fewer  = fewer && number[0] + number[1] < before;

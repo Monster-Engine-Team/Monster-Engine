@@ -11,11 +11,11 @@ A model with a part made of 1,000 separate pieces or more, most of them smaller 
 `LeafVoxels::BuildPlant` makes every level from the original triangles, so faults do not add up. Each level's cells are twice as large as the one before. A cell is one voxel of one part, with that part's material. It keeps:
 
 - what is in it covers from any direction, as an ellipsoid of six numbers;
-- the texture coordinates of one point in it, picked at random by area, and for a box its normal.
+- the part, the texture coordinates and, for a box, the normal of one point in it, picked at random. What shows from outside the plant counts, not all there is (`SeenArea`): by area alone the branches inside the crown made far trees darker and redder.
 
 Leaves are one triangle turned to the camera, of the size that covers as much. `SE_LEAF_CUBES=1` draws cubes instead: six times the triangles, for much the same picture.
 
-A solid part, such as a trunk, is simplified as other meshes are for as long as that errs less. It gives way to voxels where they are fewer than its triangles, or where the triangles have lost a tenth of its surface. A thin branch loses that at once and is voxels from the first level. Where a trunk fills its cells, its voxels are boxes that meet, so nothing shows through.
+A solid part, such as a trunk, is simplified as other meshes are for as long as that errs less. It gives way to voxels where they are fewer than its triangles, or where the triangles have lost a tenth of its surface. A thin branch loses that at once and is voxels from the first level. Where a trunk fills its cells, its voxels are boxes that meet, so nothing shows through. A cell with a thinner branch in it may become leaves.
 
 The cluster lists choose the level. The error of a voxel is the side of its cell, and `LeafVoxels::Pixels()` says how many pixels that may be (2). Above 4 a trunk's triangles may be drawn along with its voxels. `cluster_fetch.glsl` places the corners; the shadow maps use the same path, turned to the light.
 
@@ -27,7 +27,7 @@ A tree must not change its look when its leaves give way to voxels:
 - **Normal.** A voxel's is drawn from those of its leaves the eye can see (`seSeenNormal`), so it turns with the camera.
 - **Highlights.** Leaves smaller than a pixel come out rougher (`specular_aa.glsl`). A voxel is made as rough by how many ways its leaves are turned.
 
-Measured in a forest at 95, 150 and 270 m, from the sun's side and the shaded one, with `SE_EXPOSURE=1`: going from whole leaves to voxels of 2 pixels changes the light of the trees by -4 to +3 %. It was +16 to +88 %.
+Measured in a forest at 95, 150 and 270 m, from the sun's side and the shaded one, with `SE_EXPOSURE=1`: going from whole leaves to voxels of 2 pixels changes the light of the trees by -5 to +5 %, and red against green by 3 % at most. It was +16 to +88 %.
 
 ## Wind
 
@@ -58,4 +58,4 @@ A cluster of voxels begins with a word that says how many of them are of one tri
 
 ## Look at them
 
-In the editor, *Debug > Mesh clusters > Leaf voxels* paints voxels orange and triangles grey, and *Detail* has their size in pixels. `leaf_voxels_check <model>` compares what the voxels cover with what the plant does, and looks for holes in the trunk.
+In the editor, *Debug > Mesh clusters > Leaf voxels* paints voxels orange and triangles grey, and *Detail* has their size in pixels. `leaf_voxels_check <model>` compares what the voxels cover with what the plant does, tells how much shows of the bark and of the leaves, and looks for holes in the trunk.

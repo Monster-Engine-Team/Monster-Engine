@@ -9,6 +9,7 @@
 
 #include "engine/core/DiskCache.h"
 #include "engine/core/LoadProfile.h"
+#include "engine/renderer/SeenArea.h"
 #include "engine/resources/ModelData.h"
 #include "MeshPieces.h"
 
@@ -16,7 +17,7 @@ namespace se {
 
 namespace {
 
-constexpr uint32_t kCacheVersion   = 17;
+constexpr uint32_t kCacheVersion   = 35;
 constexpr uint32_t kClusterMax     = ClusterMesh::kMaxTriangles;
 constexpr size_t   kFirstClusters  = 16;    // clusters of leaves the finest voxels of a node stand for
 constexpr size_t   kJoined         = 4;     // nodes that become one a level up: cells twice as large are about a quarter as many
@@ -24,10 +25,12 @@ constexpr float    kFewer          = 0.5f;  // of the leaves' triangles: at most
 constexpr uint32_t kMaxLevels      = 16;
 // Voxels stand at random points of their cells, so those of full cells side by side lie partly over each other: how much
 // more they are drawn. Measured on two firs and two broad-leaved trees, up to 20 cm cells: covered 97 to 102 % of what the plant does.
-constexpr float    kLaidOver       = 0.1f;
+constexpr float    kLaidOver       = 0.14f;
 constexpr float    kCube           = 2.0f;  // more than the share of one leaf: the voxel is a cube
 constexpr float    kFills          = 0.6f;  // of a box: a solid part that covers less of it is drawn as leaves are
-constexpr float    kBoxSlack       = 0.25f;  // of a cell: how far a solid part may reach past its samples there (half of what is between them)
+constexpr float    kUnseen         = 0.001f;  // of its area: what a triangle counts for in its cell's colour though no side shows it
+constexpr float    kClosed         = 0.2f;  // of its area: a crown's piece whose sides come to less than this together has a back for its front
+constexpr float    kWall           = 0.8f;  // of a cell: a solid part less wide than this gives way to the leaves round it
 constexpr float    kKeeps          = 0.9f;  // of its surface: a part simplified to less is drawn better by voxels
 constexpr float    kVoxelPixels    = 4.0f;  // the most pixels a voxel is meant to cover where a triangle's error covers one
 constexpr float    kSampleSide     = 0.5f;  // of a cell: a triangle has a sample for each square of this side
@@ -53,6 +56,24 @@ uint64_t Interleave(const glm::uvec3& c) {
 
 using pieces::Box;
 using pieces::Pieces;
+
+glm::uvec3 CellOf(uint64_t bits) {
+    glm::uvec3 c(0u);
+    for (int i = 0; i < 63; ++i) c[i % 3] |= static_cast<uint32_t>(bits >> i & 1u) << i / 3;
+    return c;
+}
+
+// The polygon without what lies on the wrong side of `at` along an axis (Sutherland and Hodgman: Reentrant Polygon Clipping, 1974).
+void CutOff(std::vector<glm::vec3>& polygon, int axis, float way, float at) {
+    std::vector<glm::vec3> left;
+    for (size_t i = 0; i < polygon.size(); ++i) {
+        const glm::vec3 &a = polygon[i], &b = polygon[(i + 1) % polygon.size()];
+        const float      in = way * (a[axis] - at), next = way * (b[axis] - at);
+        if (in >= 0.0f) left.push_back(a);
+        if (in * next < 0.0f) left.push_back(a + (b - a) * (in / (in - next)));
+    }
+    polygon.swap(left);
+}
 
 // The axes of a symmetric matrix (xx, yy, zz, xy, xz, yz), by Jacobi's rotations.
 glm::mat3 Axes(const float (&s)[6]) {
@@ -154,6 +175,8 @@ struct Builder {
 
     std::vector<uint32_t> order;    // the triangles, neighbours together
     std::vector<uint32_t> piece;    // a triangle's
+    std::vector<uint8_t>  closed;   // a piece: 1 where it is of a crown and has a back for its front (a twig, not a leaf)
+    std::vector<float>    outside;  // ... the share of its area that shows from outside the plant (SeenArea.h)
     std::vector<float>    shows;    // ... how much of it covers anything: less where the cells of the level below hide some
                                     // of what is in them
     glm::vec3             corner{0.0f};
@@ -223,13 +246,37 @@ struct Builder {
         return cells;
     }
 
-    // One of the samples, each as likely as the leaf it stands for is large: its normal and colour are right on average
-    // over many voxels (Cook, Halstead, Planck, Ryu: Stochastic Simplification of Aggregate Detail, 2007).
-    static const Sample& Pick(const Sample* s, size_t n, float area) {
-        float left = area * static_cast<float>(Scatter(static_cast<uint32_t>(s->cell ^ s->cell >> 32) + s->triangle)) / 4294967296.0f;
+    // One of the samples, each as likely as what shows of the leaf it stands for is large: its normal and colour are right on
+    // average over many voxels (Cook, Halstead, Planck, Ryu: Stochastic Simplification of Aggregate Detail, 2007).
+    const Sample& Pick(const Sample* s, size_t n) const {
+        float all = 0.0f;
+        for (size_t i = 0; i < n; ++i) all += Outside(s[i]);
+        float left = all * static_cast<float>(Scatter(static_cast<uint32_t>(s->cell ^ s->cell >> 32) + s->triangle)) / 4294967296.0f;
         for (size_t i = 0; i + 1 < n; ++i)
-            if ((left -= s[i].area) < 0.0f) return s[i];
+            if ((left -= Outside(s[i])) < 0.0f) return s[i];
         return s[n - 1];
+    }
+    float Outside(const Sample& s) const { return s.area * std::max(outside[s.triangle], kUnseen); }
+
+    glm::vec3 Across(uint32_t t) const { return glm::cross(At(t, 1) - At(t, 0), At(t, 2) - At(t, 0)); }
+
+    void FindOutside(const std::vector<glm::vec3>& at) {
+        outside = SeenArea(at, indices, whole);
+        for (uint32_t t = 0; t < outside.size(); ++t) {
+            const float area = 0.5f * glm::length(Across(t));
+            outside[t]       = area > 0.0f ? outside[t] / area : 0.0f;
+        }
+    }
+
+    void FindClosed(size_t pieces) {
+        std::vector<glm::vec4> sides(pieces, glm::vec4(0.0f));  // the sum of its triangles' areas with their normals, and without
+        std::vector<uint8_t>   solid(pieces, 0);
+        for (uint32_t t = 0; t < piece.size(); ++t) {
+            const glm::vec3 across = Across(t);
+            sides[piece[t]] += glm::vec4(across, glm::length(across));
+            solid[piece[t]] |= !loose[partOf[t]];
+        }
+        for (size_t i = 0; i < pieces; ++i) closed.push_back(!solid[i] && glm::length(glm::vec3(sides[i])) < kClosed * sides[i].w);
     }
 
     // What the leaves cover from each side, as an ellipsoid: exact along its axes (Heitz, Dupuy, Crassin, Dachsbacher:
@@ -257,7 +304,8 @@ struct Builder {
                     const float facing = s[of[i]].area / (cell * cell) * glm::dot(s[of[i]].normal, e);
                     ways[facing < 0.0f] += std::abs(facing);
                 }
-                seen += std::max(ways[0], ways[1]);
+                // (Front and back may be in two cells: a half for each, or a twig across them is drawn twice.)
+                seen += closed[one] ? 0.5f * (ways[0] + ways[1]) : std::max(ways[0], ways[1]);
             }
             seen *= seen;
             cover[0] += seen * e.x * e.x, cover[1] += seen * e.y * e.y, cover[2] += seen * e.z * e.z;
@@ -296,43 +344,50 @@ struct Builder {
         for (size_t i = 0; i < n; ++i) kept[s[i].triangle] += s[i].area * glm::vec2(share, 1.0f);
     }
 
-    // What there is of the solid parts in a cell, no further than the cell.
+    // What there is of the solid parts in a cell: their triangles cut off at its sides.
     Box BoxOf(const Sample* s, size_t n, float cell) const {
-        Box box;
-        for (size_t i = 0; i < n; ++i)
-            if (!loose[partOf[s[i].triangle]]) box.Add(s[i].at);
-        const glm::vec3 lo = corner + glm::floor((box.Centre() - corner) / cell) * cell;
-        box.lo = glm::max(box.lo - kBoxSlack * cell, lo), box.hi = glm::min(box.hi + kBoxSlack * cell, lo + cell);
+        const glm::vec3        lo = corner + glm::vec3(CellOf(s[0].cell)) * cell;
+        std::vector<glm::vec3> cut;
+        Box                    box;
+        for (size_t i = 0; i < n; ++i) {
+            if (loose[partOf[s[i].triangle]] || (i > 0 && s[i].triangle == s[i - 1].triangle)) continue;
+            cut.assign({At(s[i].triangle, 0), At(s[i].triangle, 1), At(s[i].triangle, 2)});
+            for (int side = 0; side < 6; ++side) CutOff(cut, side / 2, side % 2 ? -1.0f : 1.0f, lo[side / 2] + (side % 2 ? cell : 0.0f));
+            for (const glm::vec3& at : cut) box.Add(at);
+            box.Add(s[i].at);
+        }
         return box;
     }
 
-    // Whether what is in the box covers most of it (a wall), or it is a thin branch.
+    // Whether what is in the box covers most of it.
     static bool Fills(const float (&cover)[6], const glm::vec3& size) {
         const float covered = std::sqrt(cover[0]) + std::sqrt(cover[1]) + std::sqrt(cover[2]);
         return covered > kFills * (size.y * size.z + size.x * size.z + size.x * size.y);
     }
+    // Whether a box is as wide as the cell (a wall, a trunk), or it is a thin branch.
+    static bool Wide(const glm::vec3& size) {
+        return size.x + size.y + size.z - std::min(size.x, std::min(size.y, size.z)) - std::max(size.x, std::max(size.y, size.z)) > kWall;
+    }
 
-    // One of a solid part's where most is of those (a leaf in its place would leave a hole in a trunk), else of the leaves'.
-    const Sample& PickPart(const Sample* s, size_t n, float area) const {
-        std::vector<Sample> of[2];
-        float               sum[2] = {};
-        for (size_t i = 0; i < n; ++i) {
-            const uint8_t kind = loose[partOf[s[i].triangle]];
-            of[kind].push_back(s[i]), sum[kind] += s[i].area;
-        }
-        if (of[0].empty() || of[1].empty()) return Pick(s, n, area);
-        const int     kind = sum[0] >= sum[1] ? 0 : 1;
-        const Sample& one  = Pick(of[kind].data(), of[kind].size(), sum[kind]);
-        for (size_t i = 0; i < n; ++i)
-            if (s[i].triangle == one.triangle && s[i].inside == one.inside) return s[i];
-        return s[0];
+    // One of a solid part's where those are as wide as the cell (a leaf in its place would leave a hole in a trunk), else of all.
+    const Sample& PickPart(const Sample* s, size_t n, float cell) const {
+        std::vector<Sample> solid;
+        std::copy_if(s, s + n, std::back_inserter(solid), [&](const Sample& x) { return !loose[partOf[x.triangle]]; });
+        if (solid.empty() || solid.size() == n) return Pick(s, n);
+        float cover[6];
+        Cover(solid.data(), solid.size(), cell, cover);
+        const Box       box  = BoxOf(solid.data(), solid.size(), cell);
+        const glm::vec3 size = (box.hi - box.lo) / cell;
+        if (!Wide(size) || !Fills(cover, size)) return Pick(s, n);
+        const Sample& one = Pick(solid.data(), solid.size());
+        return *std::find_if(s, s + n, [&](const Sample& x) { return x.triangle == one.triangle && x.inside == one.inside; });
     }
 
     // The part it is of.
     uint32_t MakeVoxel(const Sample* s, size_t n, float cell) {
         float area = 0.0f;
         for (size_t i = 0; i < n; ++i) area += s[i].area;
-        const Sample&      one = PickPart(s, n, area);
+        const Sample&      one = PickPart(s, n, cell);
         const ModelVertex &a = vertices[indices[3 * one.triangle]], &b = vertices[indices[3 * one.triangle + 1]], &c = vertices[indices[3 * one.triangle + 2]];
         const float        u = one.inside.x, v = one.inside.y, w = 1.0f - u - v;
         const auto         unit = [](const glm::vec3& x, const glm::vec3& other) { return glm::dot(x, x) > 1e-12f ? glm::normalize(x) : other; };
@@ -351,7 +406,8 @@ struct Builder {
         outs[part].From.push_back(indices[3 * one.triangle + nearest] - firstVertex[part]);
         const Box box = loose[part] ? Box{} : BoxOf(s, n, cell);
         if (!loose[part]) outs[part].Voxels.back().Position = box.Centre();  // (a thin trunk stays straight)
-        if (loose[part] || !Fills(cover, (box.hi - box.lo) / cell)) {
+        const glm::vec3 size = (box.hi - box.lo) / cell;
+        if (loose[part] || !Wide(size) || !Fills(cover, size)) {
             outs[part].Covers.push_back(LeafVoxels::PackCover(cover, cell, Together(s, n, area) + (LeafVoxels::Cubes() ? kCube : 0.0f)));
         } else {
             outs[part].Covers.push_back(LeafVoxels::PackBox(0.5f * (box.hi - box.lo)));
@@ -496,6 +552,8 @@ struct Builder {
         const Pieces pieces(at, indices.data(), triangles);
         shows.assign(triangles, 1.0f), kept.resize(triangles);
         piece = pieces.of;
+        FindOutside(at);
+        FindClosed(pieces.radius.size());
         std::vector<uint64_t> key(triangles);
         const glm::vec3       reach = glm::max(box.hi - box.lo, glm::vec3(1e-9f));
         const float           scale = 2097151.0f / std::max(reach.x, std::max(reach.y, reach.z));
@@ -511,7 +569,7 @@ struct Builder {
         float  area   = 0.0f;
         size_t leaves = 0;
         for (uint32_t t = 0; t < partOf.size(); ++t)
-            if (loose[partOf[t]]) area += 0.5f * glm::length(glm::cross(At(t, 1) - At(t, 0), At(t, 2) - At(t, 0))), ++leaves;
+            if (loose[partOf[t]]) area += 0.5f * glm::length(Across(t)), ++leaves;
         side = std::sqrt(area / static_cast<float>(leaves));  // (as large as a triangle: too small, most often)
         while (CellsAt(side) > static_cast<size_t>(kFewer * static_cast<float>(leaves)) && side < 0.5f * whole.w) side *= 1.25f;
     }
