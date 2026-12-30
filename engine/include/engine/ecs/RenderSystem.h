@@ -1,117 +1,102 @@
-
 #pragma once
-
-#include <array>
-#include <glm.hpp>
+/**
+ * RenderSystem.h - Hands a scene to the SceneRenderer, once a frame.
+ *
+ * Meshes that share their vertices, material and how they are lit are gathered into one instanced draw. Meshes with
+ * textures of their own and the parts of models are submitted one by one. Characters (RenderSystemSkinned.cpp) are
+ * submitted for the shadow maps first and drawn in colour once those maps are there.
+ */
+#include <cstdint>
 #include <memory>
 #include <unordered_map>
 #include <vector>
+
+#include <glm.hpp>
 
 #include "engine/Camera.h"
 #include "engine/renderer/InstancedMesh.h"
 
 namespace se {
 
-// Forward declarations
-class Scene;
-class VertexArray;
 class Material;
-class Shader;
+class Scene;
 class SceneRenderer;
+class Shader;
+class SkinnedMesh;
 class SubMesh;
+class VertexArray;
+struct AnimatorComponent;
 struct MeshRenderComponent;
 struct TextureMaterial;
 
-// Key for grouping instances by mesh+material
+// What the levels of detail are chosen by: the eye, and how tall the view is in radians and in pixels.
+struct LodView {
+    glm::vec3 Eye{0.0f};
+    float     Fov    = 1.0f;
+    float     Height = 1080.0f;
+};
+
+// What meshes must have in common to be drawn as copies of one another.
 struct InstanceBatchKey {
-    VertexArray* va;
-    Material*    mat;
-    bool         castsShadows    = true;
-    bool         receivesShadows = true;
-    glm::vec3    emission{0.0f};  // colour by strength
+    const VertexArray* va              = nullptr;
+    const Material*    mat             = nullptr;
+    bool               castsShadows    = true;
+    bool               receivesShadows = true;
+    glm::vec3          emission{0.0f};  // colour by strength
 
     bool operator==(const InstanceBatchKey& other) const = default;
 };
 
-// Hash function for InstanceBatchKey
 struct InstanceBatchKeyHash {
-    size_t operator()(const InstanceBatchKey& key) const {
-        size_t hash = std::hash<void*>()(key.va) ^ (std::hash<void*>()(key.mat) << 1) ^
-                      (size_t(key.castsShadows) << 2) ^ (size_t(key.receivesShadows) << 3);
-        for (int i = 0; i < 3; ++i) hash = hash * 31 + std::hash<float>()(key.emission[i]);
-        return hash;
-    }
+    size_t operator()(const InstanceBatchKey& key) const;
 };
 
 class RenderSystem {
    public:
     static void Init();
     static void Shutdown();
-
-    // Render all entities with MeshRenderComponent in the scene
     static void Render(Scene& scene, const Camera& camera, float aspectRatio);
 
-    // Get instancing statistics
-    static uint32_t GetLastBatchCount() {
-        return lastBatchCount_;
-    }
-    static uint32_t GetLastInstancedObjects() {
-        return lastInstancedObjects_;
-    }
+    static uint32_t GetLastBatchCount() { return lastBatchCount_; }
+    static uint32_t GetLastInstancedObjects() { return lastInstancedObjects_; }
 
    private:
     RenderSystem() = delete;
-    static bool initialized_;
-    static bool sunFromScene_;  // the renderer has the directional light of a scene
 
-    // Instancing cache - reused each frame to avoid allocations
-    using InstanceBatchMap =
-        std::unordered_map<InstanceBatchKey, std::vector<InstanceData>, InstanceBatchKeyHash>;
-    static InstanceBatchMap instanceBatches_;
+    // Copies of one mesh. Holds the mesh and the material: no other can come to have the address its key knows them by.
+    struct Batch {
+        std::shared_ptr<VertexArray>   va;
+        std::shared_ptr<Material>      material;
+        std::vector<InstanceData>      copies;  // this frame's, until they are submitted
+        std::shared_ptr<InstancedMesh> mesh;
+        uint32_t                       idle = 0;  // frames with no copies
+    };
+    static constexpr uint32_t kBatchKept   = 300;  // frames
+    static constexpr uint32_t kLeastCopies = 64;   // a batch's buffer has room for
+    static constexpr size_t   kMostBones   = 256;
 
-    // Cache of InstancedMesh objects per batch key
-    using InstancedMeshCache =
-        std::unordered_map<InstanceBatchKey, std::shared_ptr<InstancedMesh>, InstanceBatchKeyHash>;
-    static InstancedMeshCache instancedMeshCache_;
-
-    // Stats
-    static uint32_t lastBatchCount_;
-    static uint32_t lastInstancedObjects_;
-
-    // Instanced rendering material (uses instanced.vert/frag shader)
-    static std::shared_ptr<Material> instancedMaterial_;
-    static void                      EnsureInstancedMaterial();
-
-    // Model rendering material (uses model.vert/frag shader)
-    static std::shared_ptr<Material> modelMaterial_;
-    static void                      EnsureModelMaterial();
+    static void SetSun(Scene& scene, SceneRenderer& renderer);
+    static void SubmitMeshes(Scene& scene, SceneRenderer& renderer, const LodView& view);
+    static void SubmitModels(Scene& scene, SceneRenderer& renderer);
+    static void SubmitBatches(SceneRenderer& renderer);
+    static void SubmitSkinned(Scene& scene, SceneRenderer& renderer);
+    static int  SubmitCaster(SceneRenderer& renderer, const SkinnedMesh& mesh, int level, const glm::mat4& world, const AnimatorComponent* animator);
+    static void DrawSkinned(Scene& scene, const Camera& camera, SceneRenderer& renderer, const LodView& view);
+    static void SetBones(const Shader& shader, const std::vector<glm::mat4>& bones);
+    static void SetSubmeshLook(Shader& shader, const SubMesh& submesh);
     // A mesh drawn by itself with the model shader (SceneRenderer::DebugAsksModelShader), a look for each colour.
     static void SubmitForDebug(SceneRenderer& renderer, const MeshRenderComponent& mesh, const glm::mat4& world);
-    static std::unordered_map<uint32_t, std::shared_ptr<TextureMaterial>> debugLooks_;
 
-    // Skinned model rendering material (uses skinned_model.vert/frag shader)
-    static std::shared_ptr<Material> skinnedMaterial_;
-    static void                      EnsureSkinnedMaterial();
-    
-    // Pre-computed bone matrix uniform locations for fast setting
-    static constexpr size_t MAX_BONES = 256;
-    static std::array<int, MAX_BONES> boneUniformLocations_;
-    static bool                       boneLocationsInitialized_;
-    static uint32_t                   boneUniformShaderID_;  // Track which shader the locations are for
-    static void                       InitBoneUniformLocations(Shader* shader);
-    static void                       SetBones(Shader& shader, const std::vector<glm::mat4>& bones);
-    static void                       SetSubmeshLook(Shader& shader, const SubMesh& submesh);
-    
-    // Track instance counts from last frame for reserve() optimization
-    static std::unordered_map<InstanceBatchKey, size_t, InstanceBatchKeyHash> lastFrameInstanceCounts_;
-    
-    // Cache shared_ptrs per batch to avoid linear search
-    struct BatchResources {
-        std::shared_ptr<VertexArray> va;
-        std::shared_ptr<Material>    material;
-    };
-    using BatchResourcesCache = std::unordered_map<InstanceBatchKey, BatchResources, InstanceBatchKeyHash>;
-    static BatchResourcesCache batchResources_;
+    static void EnsureInstancedMaterial();
+    static void EnsureModelMaterial();
+    static void EnsureSkinnedMaterial();
+
+    static bool                      initialized_;
+    static bool                      sunFromScene_;  // the renderer has the directional light of a scene
+    static uint32_t                  lastBatchCount_, lastInstancedObjects_, skipped_;
+    static std::shared_ptr<Material> instancedMaterial_, modelMaterial_, skinnedMaterial_;
+    static std::unordered_map<InstanceBatchKey, Batch, InstanceBatchKeyHash> batches_;
+    static std::unordered_map<uint32_t, std::shared_ptr<TextureMaterial>>    debugLooks_;
 };
 
 }  // namespace se
