@@ -50,6 +50,7 @@ class GpuMarks;
 class Material;
 class PlantSway;
 class SwayPass;
+struct SwayingPlants;
 class Shader;
 struct TextureMaterial;
 class VertexArray;
@@ -236,6 +237,11 @@ class ClusterRenderer {
     // whose sphere reaches the box lo..hi: (copy, cluster) pairs.
     void   LeafClustersIn(const glm::vec3& lo, const glm::vec3& hi, std::vector<glm::uvec2>& out) const;
     // The copy placed last moves: LeafClustersIn leaves it out, till the next BeginScene.
+    // What was placed between the two, as it is: PlaceAgain places it in another frame (StillParts.h). None of it skinned.
+    struct Placed;
+    Placed BeginPlaced() const;
+    void   EndPlaced(Placed& placed) const;
+    void   PlaceAgain(const Placed& placed);
     void LastMoves() { if (!copies_.empty()) moving_.push_back(static_cast<uint32_t>(copies_.size() - 1)); }
     size_t BucketCount() const { return buckets_.size(); }
 
@@ -282,6 +288,21 @@ class ClusterRenderer {
         glm::uvec4 mesh;  // first cluster, clusters, reach in 32nds of a metre << 24 | (first bone + 1) << 1 | casts shadows, first list
         glm::vec4  sphere;
     };
+   public:
+    struct Placed {
+        struct List {
+            uint32_t  first = 0, count = 0;  // the lists of its look
+            glm::vec3 lo{0.0f}, hi{0.0f};    // round its copies
+        };
+        std::vector<GpuCopy>                    copies;  // (poses from 0)
+        std::vector<std::pair<uint32_t, float>> swayed;  // (copies from 0)
+        std::shared_ptr<const SwayingPlants>    plants;
+        std::vector<List>                       lists;
+        size_t                                  firstCopy = 0, firstSwayed = 0, firstPlant = 0, firstBone = 0;
+        uint64_t                                tested = 0, triangles = 0, leaves = 0;
+    };
+
+   private:
     struct GpuExtra {  // a vertex's place in the baked light's map (negative: none), its bones and weights
         glm::vec2  lightUV;
         glm::uvec2 skin;
@@ -311,12 +332,18 @@ class ClusterRenderer {
     void UploadEnd(uint32_t& buffer, Sent& sent, const void* data, size_t bytes);
     void Compact();  // the meshes gone taken out of the buffers and the lists
     uint32_t LookLists(int mesh, const Look& look);  // its first list for `look`, made the first time
+    void UseLists(uint32_t first, uint32_t count, const glm::vec3& lo, const glm::vec3& hi);  // drawn this frame, with copies between the two
     void PlaceAt(int mesh, uint32_t firstBucket, const glm::mat4& world, bool castsShadows, uint32_t bones = 0, const glm::vec4* sphere = nullptr);
     void Grow(List& list, size_t capacity, size_t limit);
     // What this frame's copies can have drawn at most: for the camera, and for the shadows.
     struct Room {
         size_t camera = 0, shadows = 0;
+        void   operator+=(const Room& o) { camera += o.camera, shadows += o.shadows; }
     };
+    struct RoomScale {
+        float camera, shadow, nearPlane;
+    };
+    Room RoomOf(size_t from, size_t to, const glm::mat4& view, const RoomScale& by, const glm::vec4 planes[6]) const;  // of these copies
     Room RoomNeeded(const glm::mat4& view, float cameraScale, float shadowScale, float nearPlane, const glm::vec4 planes[6]) const;
     void BindViewCull(const glm::vec4 planes[6], const glm::mat4& viewProjection, const class SunReach* sun, int sunTiles);
     void Run(List& list, bool shadow, const glm::mat4& view, float lodScale, float nearPlane, const glm::vec4* planes, const glm::vec3& eye, float reach);
@@ -482,6 +509,7 @@ class ClusterRenderer {
     void                  MakeViews(size_t room);
     bool                  RoomForSun(size_t clusters);  // the room made if need be; false: more than there may be
     uint32_t              MostIn(const glm::vec4 planes[6], float texel, int still) const;  // the most clusters a cascade would choose; still: of those that stand still for it (-1: of all)
+    uint32_t              MostOf(size_t first, size_t last, const glm::vec4 planes[6], float texel, int still) const;  // ... of these copies
     int                   sunViews_ = 0;  // of the sun, among views_
     int                   views_    = -1;  // culled this frame; -1: none may be (no Select yet, or too large a scene)
     std::shared_ptr<ComputeShader> cullView_;

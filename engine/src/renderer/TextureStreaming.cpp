@@ -200,6 +200,15 @@ float TextureWants::Distance(const VertexArray& mesh, const glm::mat4& world, fl
 
 void TextureWants::Ask(VertexArray& mesh, const TextureMaterial* look, const glm::mat4* worlds, size_t copies) const {
     if (!on_ || !look || !look->HasAnyTexture()) return;
+    AskAll(*look, Wanted(mesh, worlds, copies));
+}
+
+float TextureWants::Least(VertexArray& mesh, const glm::vec4& sphere, float scale) const {
+    const float density = mesh.HasLocalBounds() ? mesh.UvPerUnit() : 0.0f;
+    return std::max(density, 0.0f) / scale * spread_ * std::max(glm::length(eye_ - glm::vec3(sphere)) - sphere.w, 0.0f);
+}
+
+float TextureWants::Wanted(VertexArray& mesh, const glm::mat4* worlds, size_t copies) const {
     const float density = mesh.HasLocalBounds() ? mesh.UvPerUnit() : 0.0f;
     float       wanted  = std::numeric_limits<float>::max();
     for (size_t i = 0; i < copies && wanted > 0.0f; ++i) {
@@ -207,7 +216,7 @@ void TextureWants::Ask(VertexArray& mesh, const TextureMaterial* look, const glm
         const float     scale = std::max({glm::length(basis[0]), glm::length(basis[1]), glm::length(basis[2]), 1e-6f});
         wanted = std::min(wanted, density <= 0.0f ? 0.0f : density / scale * spread_ * Distance(mesh, worlds[i], scale));
     }
-    AskAll(*look, wanted);
+    return wanted;
 }
 
 void TextureWants::AskFigure(const TextureMaterial* look, float uvPerMetre, const glm::vec3& feet) const {

@@ -56,6 +56,19 @@ void SwayPass::Table() {
     tableOld_ = false, tableFor_ = Wind::Speed();
 }
 
+SwayingPlants SwayPass::Since(size_t plants, size_t bones) const {
+    SwayingPlants out{{plants_.begin() + static_cast<std::ptrdiff_t>(plants), plants_.end()}, bones_ - bones};
+    for (GpuPlant& p : out.plants) p.bones.z -= static_cast<uint32_t>(bones);
+    return out;
+}
+
+void SwayPass::AddAgain(const SwayingPlants& were) {
+    const size_t from = plants_.size();
+    plants_.insert(plants_.end(), were.plants.begin(), were.plants.end());
+    for (size_t i = from; i < plants_.size(); ++i) plants_[i].bones.z += static_cast<uint32_t>(bones_);
+    bones_ += were.bones;
+}
+
 void SwayPass::Run(uint32_t buffer, uint32_t first, double time) {
     if (plants_.empty()) return;
     if (!shader_) {

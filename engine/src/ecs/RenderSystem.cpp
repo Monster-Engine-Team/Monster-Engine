@@ -42,6 +42,7 @@ std::shared_ptr<Material> RenderSystem::modelMaterial_;
 std::shared_ptr<Material> RenderSystem::skinnedMaterial_;
 std::unordered_map<InstanceBatchKey, RenderSystem::Batch, InstanceBatchKeyHash> RenderSystem::batches_;
 std::unordered_map<uint32_t, std::shared_ptr<TextureMaterial>>                  RenderSystem::debugLooks_;
+StillModels RenderSystem::still_;
 
 size_t InstanceBatchKeyHash::operator()(const InstanceBatchKey& key) const {
     size_t hash = std::hash<const void*>()(key.va) ^ (std::hash<const void*>()(key.mat) << 1) ^ (size_t(key.castsShadows) << 2) ^ (size_t(key.receivesShadows) << 3);
@@ -256,42 +257,67 @@ void RenderSystem::SetSubmeshLook(Shader& shader, const SubMesh& submesh) {
     shader.setFloat("uShininess", look ? look->Shininess : 32.0f);
 }
 
+void RenderSystem::SubmitModel(SceneRenderer& renderer, const StillModels::Seen& seen, const AnimatorComponent* animator, StillModels::LastLooks& lastLook) {
+    const auto left = [&](const Shader* shader) { return std::ranges::find_if(lastLook, [&](const auto& l) { return l.first.get() == shader; }); };
+    if (seen.posed) EnsureSkinnedMaterial();
+    else EnsureModelMaterial();
+    for (const auto& submesh : seen.model->GetSubMeshes()) {
+        const auto va = submesh.GetVertexArray();
+        if (!va) continue;
+        auto material = seen.posed ? skinnedMaterial_ : submesh.GetMaterial();
+        if (!material && !seen.posed) material = modelMaterial_;
+        if (!material) continue;
+        const auto shader = renderer.UnlitOr(material->GetShader());
+        if (shader && seen.posed) {
+            if (const auto l = left(shader.get()); l != lastLook.end()) SetSubmeshLook(*shader, *l->second), lastLook.erase(l);
+            shader->bind();
+            SetBones(*shader, animator->GetBoneMatrices());
+            SetSubmeshLook(*shader, submesh);
+        } else if (shader && submesh.GetMaterialInstance()) {
+            if (const auto l = left(shader.get()); l != lastLook.end()) l->second = &submesh;
+            else lastLook.emplace_back(shader, &submesh);
+        }
+        renderer.Submit(va, material, seen.world, seen.casts, seen.receives, 1.0f, submesh.GetTextureMaterial());
+    }
+}
+
 void RenderSystem::SubmitModels(Scene& scene, SceneRenderer& renderer) {
     SE_PROFILE_SCOPE_COLOR("RenderSystem::ModelRender", ProfilerColors::SunFlower);
     // A submission carries its look, and its draw sets it. What an instance leaves in the shader is the last one's
     // alone: set once, not for every part of every copy.
-    std::vector<std::pair<std::shared_ptr<Shader>, const SubMesh*>> lastLook;
-    const auto left   = [&](const Shader* shader) { return std::ranges::find_if(lastLook, [&](const auto& l) { return l.first.get() == shader; }); };
-    auto       models = scene.GetAllEntitiesWith<TransformComponent, ModelComponent>();
-    for (auto entity : models) {
-        const auto& model = models.get<ModelComponent>(entity);
-        if (!model.IsVisible || !model.model) {
-            ++skipped_;
-            continue;
-        }
-        const glm::mat4&         world    = models.get<TransformComponent>(entity).WorldMatrix;
-        const AnimatorComponent* animator = scene.GetRegistry().try_get<AnimatorComponent>(entity);
-        const bool               posed    = animator && animator->HasBones();
-        if (posed) EnsureSkinnedMaterial();
-        else EnsureModelMaterial();
-        for (const auto& submesh : model.model->GetSubMeshes()) {
-            const auto va = submesh.GetVertexArray();
-            if (!va) continue;
-            auto material = posed ? skinnedMaterial_ : submesh.GetMaterial();
-            if (!material && !posed) material = modelMaterial_;
-            if (!material) continue;
-            const auto shader = renderer.UnlitOr(material->GetShader());
-            if (shader && posed) {
-                if (const auto l = left(shader.get()); l != lastLook.end()) SetSubmeshLook(*shader, *l->second), lastLook.erase(l);
-                shader->bind();
-                SetBones(*shader, animator->GetBoneMatrices());
-                SetSubmeshLook(*shader, submesh);
-            } else if (shader && submesh.GetMaterialInstance()) {
-                if (const auto l = left(shader.get()); l != lastLook.end()) l->second = &submesh;
-                else lastLook.emplace_back(shader, &submesh);
+    StillModels::LastLooks lastLook;
+    auto&                  registry = scene.GetRegistry();
+    const auto&            models   = registry.storage<ModelComponent>();
+    const size_t           all      = models.size();
+    still_.Begin(all);
+    std::array<StillModels::Seen, StillModels::kBlock>          seen;
+    std::array<const AnimatorComponent*, StillModels::kBlock>   animators;
+    std::vector<std::shared_ptr<Model>>                         owners;
+    // Blocks by place in the storage: what is added comes last, and changes only the last.
+    for (size_t b = (all + StillModels::kBlock - 1) / StillModels::kBlock; b-- > 0;) {
+        seen.fill({}), animators.fill(nullptr);
+        const size_t first = b * StillModels::kBlock, count = std::min(StillModels::kBlock, all - first);
+        for (size_t i = 0; i < count; ++i) {
+            const entt::entity entity = models.data()[first + i];
+            const auto*        at     = registry.valid(entity) ? registry.try_get<TransformComponent>(entity) : nullptr;
+            if (!at) continue;
+            const auto& model = models.get(entity);
+            if (!model.IsVisible || !model.model) {
+                ++skipped_;
+                continue;
             }
-            renderer.Submit(va, material, world, model.CastShadows, model.ReceiveShadows, 1.0f, submesh.GetTextureMaterial());
+            animators[i] = registry.try_get<AnimatorComponent>(entity);
+            seen[i]      = {model.model.get(), at->WorldMatrix, model.CastShadows, model.ReceiveShadows, animators[i] && animators[i]->HasBones()};
         }
+        if (still_.Place(b, seen, renderer, lastLook)) continue;
+        still_.BeginSubmit(b, renderer);
+        owners.clear();
+        for (size_t i = count; i-- > 0;) {
+            if (!seen[i].model) continue;
+            owners.push_back(models.get(models.data()[first + i]).model);
+            SubmitModel(renderer, seen[i], animators[i], lastLook);
+        }
+        still_.EndSubmit(b, renderer, owners, lastLook);
     }
     for (const auto& [shader, submesh] : lastLook) {
         shader->bind();

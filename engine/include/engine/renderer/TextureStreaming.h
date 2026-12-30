@@ -97,11 +97,15 @@ class TextureWants {
    public:
     void BeginFrame(const glm::vec3& eye, const glm::mat4& projection, int pictureHeight);
     void Ask(VertexArray& mesh, const TextureMaterial* look, const glm::mat4* worlds, size_t copies) const;
+    bool On() const { return on_; }
+    // The uv a pixel covers on the nearest of the copies, and the least it can be on any within `sphere` no larger than `scale`.
+    float Wanted(VertexArray& mesh, const glm::mat4* worlds, size_t copies) const;
+    float Least(VertexArray& mesh, const glm::vec4& sphere, float scale) const;
+    static void AskAll(const TextureMaterial& look, float uvPerPixel);
     // A mesh of a character standing at `feet`, seen or not (it may turn up from one frame to the next). `uvPerMetre`: 0, cannot say.
     void AskFigure(const TextureMaterial* look, float uvPerMetre, const glm::vec3& feet) const;
 
    private:
-    static void AskAll(const TextureMaterial& look, float uvPerPixel);
     float Distance(const VertexArray& mesh, const glm::mat4& world, float scale) const;
 
     glm::vec3 eye_{0.0f};

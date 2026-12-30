@@ -30,6 +30,8 @@
 #include "engine/core/Project.h"
 #include "engine/debug/FrameProfiler.h"
 #include "engine/renderer/AutoClusters.h"
+#include "engine/renderer/StillParts.h"
+#include "engine/core/Parallel.h"
 #include "engine/renderer/ClusterRenderer.h"
 #include "engine/renderer/Frustum.h"
 #include "engine/renderer/Buffer.h"
@@ -1853,9 +1855,11 @@ void SceneRenderer::Submit(const std::shared_ptr<VertexArray>& vertexArray,
         const size_t before = Clusters().Copies();
         if (AutoClustering().Place(Clusters(), vertexArray, look, transform, castsShadows)) {
             if (Clusters().Copies() > before && TrackMover(*vertexArray, transform, textureMaterial.get(), emissiveColor * emissiveFactor)) Clusters().LastMoves();
+            if (stillInto_) NoteStill(vertexArray, look, transform);
             return;
         }
     }
+    if (stillInto_) stillInto_->whole = false;
     SubmitPlain(vertexArray, material, transform, castsShadows, receiveShadows, boundingRadius, textureMaterial, emissiveColor, emissiveFactor);
 }
 
@@ -1867,19 +1871,14 @@ void SceneRenderer::Submit(const std::shared_ptr<VertexArray>& vertexArray,
 bool SceneRenderer::TrackMover(VertexArray& mesh, const glm::mat4& world, const TextureMaterial* look, const glm::vec3& glow) {
     constexpr int   kMoverStill = gi::StillMeshes::kRest;
     constexpr float kPanelHalf   = 0.15f;  // m
-    if (!gi::StillMeshes::MoversOn() || !screenProbeGi_ || !mesh.HasLocalBounds()) return false;
+    if (!TracksMovers() || !mesh.HasLocalBounds()) return false;
     const glm::vec3 mid = 0.5f * (mesh.LocalBoundsMin() + mesh.LocalBoundsMax()), half = 0.5f * (mesh.LocalBoundsMax() - mesh.LocalBoundsMin());
     const glm::vec3 size(half.x * glm::length(glm::vec3(world[0])), half.y * glm::length(glm::vec3(world[1])), half.z * glm::length(glm::vec3(world[2])));
     const float middle = size.x + size.y + size.z - std::min({size.x, size.y, size.z}) - std::max({size.x, size.y, size.z});
     if (middle < (glm::dot(glow, glow) > 0.0f ? 0.05f : 0.35f)) return false;
     VertexArray::PlacesKept& kept = mesh.Places();
     const bool               first = kept.frame == 0;
-    if (kept.frame != placeFrame_) {
-        kept.was.swap(kept.now);
-        kept.now.clear();
-        if (kept.frame + 1 != placeFrame_) kept.was.clear();
-        kept.frame = placeFrame_;
-    }
+    kept.Turn(placeFrame_);
     // The same copy last frame: at the same turn, else wherever one stood there; else the one near by that went.
     const size_t                        at = kept.now.size();
     VertexArray::PlacesKept::One        is{world, 0, false};
@@ -4214,6 +4213,7 @@ void SceneRenderer::RenderSkybox() {
 }
 
 void SceneRenderer::PrepareSunCache() {
+    constexpr size_t kStillARun = 2048;  // the least a core is given
     sunItemsWere_.swap(sunItems_);
     sunItems_.clear();
     sunChanged_.clear();
@@ -4251,12 +4251,25 @@ void SceneRenderer::PrepareSunCache() {
         }
     }
     if (clusters_ && clusters_->KeepsStill()) {
-        static thread_local std::vector<ClusterRenderer::StillCopy> still;
-        clusters_->StillCopies(still);
-        for (const ClusterRenderer::StillCopy& c : still) {
-            const uint64_t key = add(add(0xCBF29CE484222325ull, &c.mesh, sizeof c.mesh), &c.cascades, sizeof c.cascades);
-            sunItems_.push_back({add(key, &c.world, sizeof c.world), c.sphere});
-        }
+        static thread_local std::vector<ClusterRenderer::StillCopy> kept;
+        clusters_->StillCopies(kept);
+        const std::vector<ClusterRenderer::StillCopy>& still = kept;  // (this thread's: the others have lists of their own)
+        const size_t first = sunItems_.size();
+        sunItems_.resize(first + still.size());
+        ForRuns(still.size(), kStillARun, [&](size_t from, size_t to) {
+            for (size_t i = from; i < to; ++i) {
+                const ClusterRenderer::StillCopy& c   = still[i];
+                const uint64_t                    key = add(add(0xCBF29CE484222325ull, &c.mesh, sizeof c.mesh), &c.cascades, sizeof c.cascades);
+                sunItems_[first + i]                  = {add(key, &c.world, sizeof c.world), c.sphere};
+            }
+        });
+    }
+    // The same in the same order as the last frame: nothing came or went.
+    uint64_t order = sunItems_.size();
+    for (const SunCacheItem& it : sunItems_) order = (order ^ it.key) * 0x100000001B3ull;
+    if (std::exchange(sunOrder_, order) == order && sunItems_.size() == sunItemsWere_.size()) {
+        sunItems_.swap(sunItemsWere_);
+        return;
     }
     std::sort(sunItems_.begin(), sunItems_.end(), [](const SunCacheItem& a, const SunCacheItem& b) { return a.key < b.key; });
     // What is in one list and not the other (each key as often as it is in each).

@@ -7,6 +7,7 @@
 #include "engine/renderer/CloudPass.h"
 #include "engine/renderer/DecalPictures.h"
 #include "engine/renderer/LocalGiPass.h"
+#include "engine/renderer/StillParts.h"
 #include "engine/renderer/TextureStreaming.h"
 #include <glm.hpp>
 #include <gtc/quaternion.hpp>
@@ -161,6 +162,11 @@ class SceneRenderer {
         int                         command  = -1;  // AddFigure's
     };
     void SubmitSkinnedForShadow(const SkinnedSubmission& submission);
+    // Models that stand still (StillParts.h): what Submit is given between the two is kept in `into`; EndStill tells whether
+    // it can be placed again as it is, which SubmitStill does. False: it cannot any more, submit the parts.
+    void BeginStill(StillParts& into);
+    bool EndStill();
+    bool SubmitStill(const StillParts& still);
     const TextureWants& Wants() const { return textureWants_; }  // of the frame begun, for what is not given to Submit
     // A character's mesh this frame, before it is drawn: a draw for each of its levels of detail
     // (`counts`: their indices), the first one's number returned. DrawFigure draws one (number + level),
@@ -789,6 +795,12 @@ class SceneRenderer {
     void DrawShadowClusters(int view, const Matrix4& lightSpace);
     std::shared_ptr<Shader> ClusterVariant(const Shader& shader) const;
 
+    bool TracksMovers() const { return gi::StillMeshes::MoversOn() && screenProbeGi_; }
+    void NoteStill(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look, const Matrix4& world);
+    void AskForStill(const StillParts::Part& part);
+    StillParts*                                        stillInto_ = nullptr;  // between BeginStill and EndStill
+    std::unordered_map<const TextureMaterial*, float> stillWants_;            // this frame's, by AskForStill
+    uint64_t                                           stillWantsFrame_ = 0;
     bool TrackMover(VertexArray& mesh, const glm::mat4& world, const TextureMaterial* look, const glm::vec3& glow);
     void GatherStill();
     gi::StillMeshes                              still_;
@@ -1313,6 +1325,7 @@ class SceneRenderer {
     bool                      sunClusters_ = true;  // the cascade being drawn has clusters to draw list by list
     glm::vec3                 sunDirWas_{0.0f};     // the last frame's
     std::vector<SunCacheItem> sunItems_, sunItemsWere_;
+    uint64_t                  sunOrder_ = 0;  // a number for the last frame's, in the order they came
     std::vector<glm::vec4>    sunChanged_;  // the spheres of what came or went since the last frame
     bool                      sunUnbounded_ = false;  // ... one of them with no bounds
     SunCacheSlot              sunCache_[CASCADE_COUNT];

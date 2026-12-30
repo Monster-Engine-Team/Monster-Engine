@@ -14,6 +14,7 @@
 #include "engine/renderer/CascadedShadowMap.h"
 #include "engine/renderer/PlantBones.h"
 #include "SwayPass.h"
+#include "engine/core/Parallel.h"
 #include "engine/core/Time.h"
 
 #include "engine/Log.h"
@@ -38,6 +39,7 @@ uint32_t           BonesOf(uint32_t z) { return z >> 1 & 0x7FFFFFu; }
 bool               Loose(uint32_t z) { return BonesOf(z) != 0 && z >> kReachShift == 0; }  // its bones may take it anywhere
 enum : GLuint { kVisible = 0, kBones = 0, kBuckets = 1, kCommands = 2, kExtras = 3, kMovedAt = 1, kMoved = 2, kLastBones = 10, kGroups = 10, kTints = 10, kVertices = 11, kIndices = 12, kClusters = 13, kCopies = 14, kDraws = 15, kSurfaces = 5 };
 
+constexpr size_t   kCopiesARun  = 2048;             // the least a core is given of the loops over the copies
 constexpr uint32_t kGroupSize   = 64;               // cluster_select.comp's local size
 constexpr uint32_t kMaxGroups   = 65535;            // a dispatch's, in x
 constexpr size_t   kMaxCapacity = size_t(4) << 20;  // (copy, cluster) pairs a list holds at most
@@ -503,8 +505,50 @@ void ClusterRenderer::PlaceAt(int mesh, uint32_t firstBucket, const glm::mat4& w
     tested_ += m.clusterCount;
     fullTriangles_ += m.triangles;
     leafTotal_ += m.leafClusters;
-    const glm::vec3 lo = glm::vec3(c.sphere) - c.sphere.w, hi = glm::vec3(c.sphere) + c.sphere.w;
-    for (uint32_t own = firstBucket; own < firstBucket + m.bucketCount; ++own) {
+    UseLists(firstBucket, m.bucketCount, glm::vec3(c.sphere) - c.sphere.w, glm::vec3(c.sphere) + c.sphere.w);
+}
+
+ClusterRenderer::Placed ClusterRenderer::BeginPlaced() const {
+    Placed p;
+    p.firstCopy = copies_.size(), p.firstSwayed = swayed_.size(), p.firstPlant = sway_->Plants(), p.firstBone = sway_->Bones();
+    return p;
+}
+
+void ClusterRenderer::EndPlaced(Placed& p) const {
+    const uint32_t firstBone = static_cast<uint32_t>(p.firstBone);
+    p.copies.assign(copies_.begin() + static_cast<std::ptrdiff_t>(p.firstCopy), copies_.end());
+    p.swayed.assign(swayed_.begin() + static_cast<std::ptrdiff_t>(p.firstSwayed), swayed_.end());
+    p.plants = std::make_shared<const SwayingPlants>(sway_->Since(p.firstPlant, p.firstBone));
+    for (auto& [copy, reach] : p.swayed) {
+        copy -= static_cast<uint32_t>(p.firstCopy);
+        p.copies[copy].mesh.z -= firstBone << 1;
+    }
+    for (const GpuCopy& c : p.copies) {
+        const MeshInfo& m = meshes_[static_cast<size_t>(buckets_[c.mesh.w].Mesh)];
+        p.tested += m.clusterCount, p.triangles += m.triangles, p.leaves += m.leafClusters;
+        const glm::vec3 lo = glm::vec3(c.sphere) - c.sphere.w, hi = glm::vec3(c.sphere) + c.sphere.w;
+        auto            it = std::find_if(p.lists.begin(), p.lists.end(), [&](const Placed::List& l) { return l.first == c.mesh.w; });
+        if (it == p.lists.end()) p.lists.push_back({c.mesh.w, m.bucketCount, lo, hi});
+        else it->lo = glm::min(it->lo, lo), it->hi = glm::max(it->hi, hi);
+    }
+}
+
+void ClusterRenderer::PlaceAgain(const Placed& p) {
+    const uint32_t first = static_cast<uint32_t>(copies_.size()), firstBone = static_cast<uint32_t>(sway_->Bones());
+    copies_.insert(copies_.end(), p.copies.begin(), p.copies.end());
+    for (const auto& [copy, reach] : p.swayed) {
+        copies_[first + copy].mesh.z += firstBone << 1;
+        swaying_.push_back(first + copy);
+        swayed_.emplace_back(first + copy, reach);
+    }
+    skinnedCopies_ += static_cast<uint32_t>(p.swayed.size());
+    sway_->AddAgain(*p.plants);
+    tested_ += p.tested, fullTriangles_ += p.triangles, leafTotal_ += p.leaves;
+    for (const Placed::List& l : p.lists) UseLists(l.first, l.count, l.lo, l.hi);
+}
+
+void ClusterRenderer::UseLists(uint32_t first, uint32_t count, const glm::vec3& lo, const glm::vec3& hi) {
+    for (uint32_t own = first; own < first + count; ++own) {
         const uint32_t b = groupOf_[own];
         if (!bucketUsed_[b]) {
             bucketUsed_[b] = 1;
@@ -657,10 +701,16 @@ void ClusterRenderer::Grow(List& list, size_t capacity, size_t limit) {
 
 ClusterRenderer::Room ClusterRenderer::RoomNeeded(const glm::mat4& view, float cameraScale, float shadowScale, float nearPlane, const glm::vec4 planes[6]) const {
     if (leafTotal_ <= kIndexRoom) return {leafTotal_, leafTotal_};  // (small enough whatever is seen of it)
+    return SumRuns<Room>(copies_.size(), kCopiesARun, [&](size_t from, size_t to) { return RoomOf(from, to, view, {cameraScale, shadowScale, nearPlane}, planes); });
+}
+
+ClusterRenderer::Room ClusterRenderer::RoomOf(size_t from, size_t to, const glm::mat4& view, const RoomScale& by, const glm::vec4 planes[6]) const {
     constexpr float kSlack = 0.01f;  // metres: a copy at the edge of the view counts as in it
+    const auto [cameraScale, shadowScale, nearPlane] = by;
     Room            room;
     size_t          at = 0;  // (the copies come mesh after mesh: the last one's is most often the next one's)
-    for (const GpuCopy& c : copies_) {
+    for (size_t k = from; k < to; ++k) {
+        const GpuCopy& c = copies_[k];
         while (meshes_[at].dead || meshes_[at].firstCluster != c.mesh.x) at = at + 1 < meshes_.size() ? at + 1 : 0;
         const MeshInfo& m    = meshes_[at];
         bool            seen = true;
@@ -693,21 +743,30 @@ void ClusterRenderer::CountStill() {
             swayingCasters_[c] += !still && (copies_[i].mesh.z & 1u) != 0;
         }
     stillSent_.assign(kSunCascades * StillRow(), 0u);
-    movingCasters_.fill(0u);
-    for (size_t i = 0; i < copies_.size(); ++i) {
-        if (motion_.StoodFor(i) < kStillFrames) stillFlags_[i] = 0u;
-        for (int c = 0; c < kSunCascades; ++c) {
-            const uint32_t still = stillFlags_[i] >> c & 1u;
-            stillSent_[c * StillRow() + i] = still;
-            movingCasters_[c] += (copies_[i].mesh.z & 1u) != 0 && still == 0;
+    struct Moving {
+        std::array<uint32_t, kSunCascades> casters{};
+        void operator+=(const Moving& o) { for (int c = 0; c < kSunCascades; ++c) casters[c] += o.casters[c]; }
+    };
+    movingCasters_ = SumRuns<Moving>(copies_.size(), kCopiesARun, [&](size_t from, size_t to) {
+        Moving moving;
+        for (size_t i = from; i < to; ++i) {
+            if (motion_.StoodFor(i) < kStillFrames) stillFlags_[i] = 0u;
+            for (int c = 0; c < kSunCascades; ++c) {
+                const uint32_t still = stillFlags_[i] >> c & 1u;
+                stillSent_[c * StillRow() + i] = still;
+                moving.casters[c] += (copies_[i].mesh.z & 1u) != 0 && still == 0;
+            }
         }
-    }
+        return moving;
+    }).casters;
     Fill(stillBuf_, stillSent_.data(), stillSent_.size() * sizeof(uint32_t), GL_STREAM_DRAW);
 }
 
 void ClusterRenderer::FindMoved() {
-    motion_.Begin();
-    for (const GpuCopy& c : copies_) motion_.Add(static_cast<uint64_t>(c.mesh.x) << 32 | c.mesh.w, c.world, BonesOf(c.mesh.z));
+    motion_.Begin(copies_.size());
+    ForRuns(copies_.size(), kCopiesARun, [&](size_t from, size_t to) {
+        for (size_t i = from; i < to; ++i) motion_.Set(i, static_cast<uint64_t>(copies_[i].mesh.x) << 32 | copies_[i].mesh.w, copies_[i].world, BonesOf(copies_[i].mesh.z));
+    });
     motion_.Match();
     CountStill();
     moved_.clear();
@@ -877,10 +936,14 @@ bool ClusterRenderer::KeepsStill() const {
 uint32_t ClusterRenderer::StillIn(int cascade, const glm::vec4 planes[6], float texel) const { return MostIn(planes, texel, cascade); }
 
 uint32_t ClusterRenderer::MostIn(const glm::vec4 planes[6], float texel, int still) const {
+    return SumRuns<uint32_t>(copies_.size(), kCopiesARun, [&](size_t from, size_t to) { return MostOf(from, to, planes, texel, still); });
+}
+
+uint32_t ClusterRenderer::MostOf(size_t first, size_t last, const glm::vec4 planes[6], float texel, int still) const {
     const float error = SunTexels() * texel;  // metres
     uint32_t    most  = 0;
     size_t      at    = 0;  // (as in RoomNeeded)
-    for (size_t k = 0; k < copies_.size(); ++k) {
+    for (size_t k = first; k < last; ++k) {
         const GpuCopy& c = copies_[k];
         while (meshes_[at].dead || meshes_[at].firstCluster != c.mesh.x) at = at + 1 < meshes_.size() ? at + 1 : 0;
         if ((c.mesh.z & 1u) == 0 || (still >= 0 && (stillFlags_[k] >> still & 1u) == 0)) continue;

@@ -24,9 +24,9 @@ float Apart2(const glm::mat4& a, const glm::mat4& b) {
 
 }  // namespace
 
-void MotionTracker::Begin() {
+void MotionTracker::Begin(size_t things) {
     last_.swap(now_);
-    now_.clear(), was_.clear(), moved_.clear();
+    now_.resize(things), was_.clear(), moved_.clear();
     movedCount_ = 0;
 }
 

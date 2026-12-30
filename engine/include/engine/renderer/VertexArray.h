@@ -91,6 +91,13 @@ class VertexArray {
         };
         std::vector<One> now, was;
         uint64_t         frame = 0;
+        void             Turn(uint64_t to) {  // the frame's list starts, if it has not
+            if (frame == to) return;
+            was.swap(now);
+            now.clear();
+            if (frame + 1 != to) was.clear();
+            frame = to;
+        }
     };
     PlacesKept& Places() { return places_; }
 

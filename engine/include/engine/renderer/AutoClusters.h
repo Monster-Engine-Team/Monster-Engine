@@ -99,6 +99,8 @@ class AutoClusters {
 
     // A copy of `mesh` this frame, drawn with `look`: true when it was placed as cluster geometry
     // (nothing more to do), false when it is to be drawn as it is.
+    bool LookFits(const ClusterRenderer::Look& look);  // whether what is drawn with it can be clusters
+    void CountPlaced(size_t copies) { stats_.Placed += static_cast<uint32_t>(copies); }
     bool Place(ClusterRenderer& clusters, const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look, const glm::mat4& world,
                bool castsShadows);
     // The same for a skinned mesh's copy, posed by `bones` and kept within `worldSphere`
@@ -157,7 +159,6 @@ class AutoClusters {
     void Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> vertices, std::shared_ptr<std::vector<glm::vec2>> lightUVs, bool keepCharts,
                 std::shared_ptr<std::vector<glm::uvec2>> skin, std::shared_ptr<std::vector<uint32_t>> indices);
     void Refuse(VertexArray::ClusterSlot& slot, AutoClusterStats::Reason why, uint64_t triangles);
-    bool LookFits(const ClusterRenderer::Look& look);
     void HandOver(ClusterRenderer& clusters, bool all);
 
     std::unique_ptr<ThreadPool>                   pool_;

@@ -16,7 +16,8 @@ namespace se {
 class MotionTracker {
    public:
     static constexpr float kReach = 2.0f;
-    void Begin();  // a frame's list starts; the one before it becomes the last frame's
+    void Begin(size_t things = 0);  // a frame's list starts, of so many things to be Set; the one before it becomes the last frame's
+    void Set(size_t i, uint64_t key, const glm::mat4& world, uint32_t tag) { now_[i] = {key, world, tag}; }  // (from any thread)
     void Add(uint64_t key, const glm::mat4& world, uint32_t tag = 0);
     void Match();  // once all are added
     // After Match, of the i-th thing added: which of the last frame's it was (-1: not known), and

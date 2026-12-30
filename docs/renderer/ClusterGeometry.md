@@ -25,6 +25,10 @@ Build, once per mesh:
 
 Every cluster stores its error (how far it strays from the original, in mesh units) and a bounding sphere. Errors only grow going up.
 
+Models that stand still are not submitted again part by part: a block of 64 that did not change for 8 frames is kept as
+it was placed and placed again whole (`StillModels.h`, `StillParts.h`). A model that moves or changes undoes its own block
+alone, one that comes or goes the last one too; a change of the wind's speed undoes them all.
+
 Draw, every frame, one GPU thread per cluster:
 
 - Error on screen = `error * scale / distance`, where `scale` comes from the field of view and screen height.

@@ -15,6 +15,15 @@ namespace se {
 
 class ComputeShader;
 
+struct SwayingPlants {
+    struct GpuPlant {
+        glm::mat4  world;
+        glm::uvec4 bones;  // the plant's first in the table, how many, its first pose, PlantSway::Most
+    };
+    std::vector<GpuPlant> plants;
+    size_t                bones = 0;
+};
+
 class SwayPass {
    public:
     SwayPass() = default;
@@ -28,14 +37,15 @@ class SwayPass {
     size_t   Bones() const {
         return bones_;
     }
+    size_t Plants() const { return plants_.size(); }
+    // The plants added since there were `plants` and `bones`, to be added again as they are in another frame.
+    SwayingPlants Since(size_t plants, size_t bones) const;
+    void          AddAgain(const SwayingPlants& were);
     // Every plant's matrices into `buffer`, from its matrix `first` on.
     void Run(uint32_t buffer, uint32_t first, double time);
 
    private:
-    struct GpuPlant {
-        glm::mat4  world;
-        glm::uvec4 bones;  // the plant's first in the table, how many, its first pose, PlantSway::Most
-    };
+    using GpuPlant = SwayingPlants::GpuPlant;
     void Table();  // sent again when a plant came or the wind's speed changed
 
     std::vector<GpuPlant>                          plants_;
