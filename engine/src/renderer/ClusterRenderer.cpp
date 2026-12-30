@@ -648,10 +648,15 @@ ClusterRenderer::Room ClusterRenderer::RoomNeeded(const glm::mat4& view, float c
 void ClusterRenderer::CountStill() {
     constexpr uint32_t kAll = (1u << kSunCascades) - 1u;
     stillFlags_.assign(copies_.size(), 0u);
+    swayingCasters_.fill(0u);
     for (size_t i = 0; i < copies_.size(); ++i)
         if (BonesOf(copies_[i].mesh.z) == 0) stillFlags_[i] = kAll;  // (else its limbs may move where it stands)
     for (const auto& [i, reach] : swayed_)
-        for (int c = 0; c < kSunCascades; ++c) stillFlags_[i] |= reach <= 0.5f * sunTexels_[c] ? 1u << c : 0u;
+        for (int c = 0; c < kSunCascades; ++c) {
+            const bool still = reach <= 0.5f * sunTexels_[c];
+            stillFlags_[i] |= still ? 1u << c : 0u;
+            swayingCasters_[c] += !still && (copies_[i].mesh.z & 1u) != 0;
+        }
     stillSent_.assign(kSunCascades * StillRow(), 0u);
     movingCasters_.fill(0u);
     for (size_t i = 0; i < copies_.size(); ++i) {

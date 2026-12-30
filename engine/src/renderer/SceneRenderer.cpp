@@ -5364,12 +5364,13 @@ bool SceneRenderer::RenderCSMPass() {
     for (int c = 2; c < csm_->Count(); ++c) {
         SunTurn&           was = sunTurns_[c];
         const CascadeData& now = csm_->GetCascade(c);
-        // (Not one with a sun cache: what came or went is told to it once, the frame it happens.
-        // Nor with the tiles read told: an old map lacks what shades a tile read only now.)
-        keptCascade[c] = sunTurns && !sunTilesTold_ && was.drawn != 0 && was.drawn + 1 == sunTurn_ && ((sunTurn_ + static_cast<uint64_t>(c)) & 1u) && !sunCache_[c].worth &&
+        // (Not one with a sun cache, cheap in every frame, unless trees sway in it. Nor with the
+        // tiles read told: an old map lacks what shades a tile read only now.)
+        const bool cheap = sunCache_[c].worth && !(clusters_ && clusters_->SwaysIn(c));
+        keptCascade[c] = sunTurns && !sunTilesTold_ && was.drawn != 0 && was.drawn + 1 == sunTurn_ && ((sunTurn_ + static_cast<uint64_t>(c)) & 1u) && !cheap &&
                          was.res == csm_->GetResolution() && was.data.Radius == now.Radius && glm::dot(was.dir, lightDir) > 0.999999f &&
                          glm::length(was.data.Center - now.Center) < 0.05f * now.Radius;
-        if (c >= NEAR_CASCADES) keptCascade[c] = sunTurns && !sunCache_[c].worth && KeepFarCascade(c, was, lightDir);
+        if (c >= NEAR_CASCADES) keptCascade[c] = sunTurns && !cheap && KeepFarCascade(c, was, lightDir);
         if (keptCascade[c]) csm_->KeepCascade(c, was.data), ++sunKept_;
         else was.data = now, was.dir = lightDir, was.drawn = sunTurn_, was.res = csm_->GetResolution();
     }
@@ -5433,7 +5434,10 @@ bool SceneRenderer::RenderCSMPass() {
     // (A sun that moves changes all of every map: nothing is kept, and the far cascades take turns again.)
     const bool sunStill = lightDir == sunDirWas_;
     sunDirWas_          = lightDir;
-    if (sunCache) PrepareSunCache();
+    if (sunCache) {
+        PrepareSunCache();
+        for (SunCacheSlot& slot : sunCache_) slot.Owe(sunChanged_, sunUnbounded_);
+    }
     else
         for (SunCacheSlot& slot : sunCache_) slot.valid = false;
     for (int cascade = 0; cascade < csm_->Count(); cascade++) {
@@ -5606,7 +5610,7 @@ bool SceneRenderer::RenderCSMPass() {
             int why = !cache.valid ? 0
                     : cache.dir != lightDir || cache.radius != slice.Radius || cache.res != res ? 1
                     : needLo < cache.lo || needHi > cache.hi ? 2
-                    : sunUnbounded_ ? 3 : -1;
+                    : cache.owedUnbounded ? 3 : -1;
             bool        again = why >= 0;
             glm::ivec2  shift(0);
             float       dz = 0.0f;
@@ -5638,7 +5642,7 @@ bool SceneRenderer::RenderCSMPass() {
                 const float sy = glm::length(glm::vec3(lightSpaceMatrix[0][1], lightSpaceMatrix[1][1], lightSpaceMatrix[2][1]));
                 const float sz = glm::length(glm::vec3(lightSpaceMatrix[0][2], lightSpaceMatrix[1][2], lightSpaceMatrix[2][2]));
                 int emptied = 0;
-                for (const glm::vec4& c : sunChanged_) {
+                for (const glm::vec4& c : cache.owed) {
                     const glm::vec4 q     = lightSpaceMatrix * glm::vec4(glm::vec3(c), 1.0f);
                     const float     along = glm::dot(glm::vec3(c), up);
                     if (q.z > 1.0f + c.w * sz || along + c.w < cache.lo || along - c.w > cache.hi) continue;
@@ -5735,6 +5739,7 @@ bool SceneRenderer::RenderCSMPass() {
                 if (!drawRects.empty()) glDisable(GL_SCISSOR_TEST);
                 ++sunCacheCounts_[drawRects.empty() && shift == glm::ivec2(0) ? 0 : 1];
             }
+            cache.owed.clear(), cache.owedUnbounded = false;
             // What stands still is the cache from here (unless it is the cache's as it was).
             if (again || !drawRects.empty() || shift != glm::ivec2(0) || !emptyRects.empty()) {
                 glCopyImageSubData(csm_->GetTextureArray(), GL_TEXTURE_2D_ARRAY, 0, 0, 0, cascade, csm_->GetCacheArray(), GL_TEXTURE_2D_ARRAY, 0, 0, 0, cascade, res, res, 1);

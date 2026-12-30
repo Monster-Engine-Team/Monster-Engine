@@ -171,6 +171,8 @@ class ClusterRenderer {
     bool KeepsStill() const;
     // The most clusters Still would choose, and whether the lists hold them (if not, they do from the next frame on).
     uint32_t StillIn(int cascade, const glm::vec4 planes[6], float texel) const;
+    // Whether plants sway too far to stand still for a cascade: all its frames then cost, cache or not.
+    bool SwaysIn(int cascade) const { return swayingCasters_[cascade] > 0; }
     bool     RoomForStill(uint32_t clusters);
     struct StillCopy {
         uint64_t  mesh;  // with its materials
@@ -387,7 +389,7 @@ class ClusterRenderer {
     std::vector<uint32_t>   stillSent_;   // ... as the GPU reads them: a cascade's (StillRow apart), 1 or 0 a copy
     std::vector<std::pair<uint32_t, float>> swayed_;  // the copies that sway and how far, m
     std::array<float, kSunCascades>    sunTexels_{};
-    std::array<uint32_t, kSunCascades> movingCasters_{};
+    std::array<uint32_t, kSunCascades> movingCasters_{}, swayingCasters_{};  // (the second: of the first, those that only sway)
     uint32_t                stillBuf_ = 0;
     size_t                  StillRow() const { return (copies_.size() + 63) / 64 * 64; }  // (256 bytes: a buffer's part starts at a multiple of it)
     size_t                  stillRoom_ = 0;  // clusters RoomForStill asked for
