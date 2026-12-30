@@ -51,7 +51,11 @@ void SwayPass::Table() {
     if (!tableOld_ && tableFor_ == Wind::Speed()) return;
     std::vector<PlantSway::GpuBone> all;
     all.reserve(tableBones_);
-    for (const auto& plant : known_) plant->Write(all);
+    for (const auto& plant : known_) {
+        const size_t foot = all.size();
+        plant->Write(all);
+        all[foot].towards.w = plant->Reach();  // (the foot never turns: plant_sway.comp reads how far the top may move here)
+    }
     Send(tableBuf_, all.data(), all.size() * sizeof(PlantSway::GpuBone), GL_STATIC_DRAW);
     tableOld_ = false, tableFor_ = Wind::Speed();
 }
@@ -69,7 +73,7 @@ void SwayPass::AddAgain(const SwayingPlants& were) {
     bones_ += were.bones;
 }
 
-void SwayPass::Run(uint32_t buffer, uint32_t first, double time, size_t same) {
+void SwayPass::Run(uint32_t buffer, uint32_t first, double time, size_t same, const Eye& eye) {
     if (plants_.empty()) return;
     if (!shader_) {
         shader_ = std::make_shared<ComputeShader>(
@@ -89,6 +93,8 @@ void SwayPass::Run(uint32_t buffer, uint32_t first, double time, size_t same) {
     shader_->SetVec3("uTo", Wind::Direction());
     shader_->SetFloat("uSpeed", std::max(Wind::Speed(), Wind::kLeast));
     shader_->SetFloat("uAcross", Wind::kAcross);
+    shader_->SetVec3("uEye", eye.at);
+    shader_->SetFloat("uSeen", Wind::StillUnder() > 0.0f ? eye.pixelsAtOne / Wind::StillUnder() : 0.0f);
     for (int i = 0; i < Wind::kWaves; ++i) {
         // (The turns in doubles: a float loses them after an hour.)
         const float turns = static_cast<float>(std::fmod(time * Wind::Frequency(i), 1.0));

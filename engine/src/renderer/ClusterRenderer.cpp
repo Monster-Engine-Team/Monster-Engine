@@ -453,7 +453,9 @@ void ClusterRenderer::SendBones() {
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(bones_.size() * sizeof(glm::mat4)), bones_.data());
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
-    sway_->Run(boneBuf_, static_cast<uint32_t>(bones_.size()), WindTime(), frontPlants_);
+    // (The camera the levels were last chosen from: a frame old, which the band where a plant sways in part covers.)
+    const SwayPass::Eye eye{glm::vec3(glm::inverse(levelsFrom_.view)[3]), 0.5f * levelsFrom_.projection[1][1] * levelsFrom_.height};
+    sway_->Run(boneBuf_, static_cast<uint32_t>(bones_.size()), WindTime(), frontPlants_, eye);
 }
 
 void ClusterRenderer::PlaceSkinned(int mesh, const glm::mat4& world, uint32_t bones, const glm::vec4& worldSphere, bool castsShadows, const Look& look) {

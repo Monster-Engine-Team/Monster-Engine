@@ -33,7 +33,7 @@ Measured in a forest at 95, 150 and 270 m, from the sun's side and the shaded on
 
 `PlantBones::Build` finds the branches in the mesh and gives up to 96 of them a bone. A leaf moves whole, with the wood nearest to it, and a voxel with the bones of what is in it, so near and far move alike. `Wind` bends each bone as a beam of green wood: the steady wind holds it over, the gusts swing it. Copies of a tree move each in their own time, and a pose follows from the time alone.
 
-`Wind::Speed()` is in m/s, 10 m above the ground (4 at the start, 0 stills everything), `Wind::Way()` where it blows to. In the editor: *Debug > Mesh clusters*, or `wind <m/s> [degrees]` in the console. `plant_bones_check <model>` tells the bones found and how far the top moves.
+`Wind::Speed()` is in m/s, 10 m above the ground (4 at the start, 0 stills everything), `Wind::Way()` where it blows to. A plant whose top the wind would move by less than `Wind::StillUnder()` pixels on the picture (1 at the start) is not posed and stands as it grew; up to twice that it sways in part, so that none jumps. *Debug > Detail > Still under, pixels* sets it, 0 poses them all. In the editor: *Debug > Mesh clusters*, or `wind <m/s> [degrees]` in the console. `plant_bones_check <model>` tells the bones found and how far the top moves.
 
 The GPU works out the poses (`SwayPass`, `plant_sway.comp`); `PlantSway::Pose` is the same sum on the CPU, for the check. `SE_WIND_TIME=<s>` holds the wind at one moment, to compare pictures.
 

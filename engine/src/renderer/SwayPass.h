@@ -42,9 +42,14 @@ class SwayPass {
     // The plants added since there were `plants` and `bones`, to be added again as they are in another frame.
     SwayingPlants Since(size_t plants, size_t bones) const;
     void          AddAgain(const SwayingPlants& were);
+    // Where the plants are seen from: what moves under Wind::StillUnder pixels there is not worked out.
+    struct Eye {
+        glm::vec3 at{0.0f};
+        float     pixelsAtOne = 0.0f;  // a metre covers them a metre away; 0: not known, every plant sways
+    };
     // Every plant's matrices into `buffer`, from its matrix `first` on.
     // The first `same` plants are as in the last Run.
-    void Run(uint32_t buffer, uint32_t first, double time, size_t same);
+    void Run(uint32_t buffer, uint32_t first, double time, size_t same, const Eye& eye);
 
    private:
     using GpuPlant = SwayingPlants::GpuPlant;

@@ -6,7 +6,7 @@ const int kWaves = 12;  // (Wind::kWaves)
 
 struct Bone {
     vec4 from;     // it turns about this point; w: its parent's number (0: the foot of the trunk, which stands still)
-    vec4 towards;  // from there to the middle of what it carries; w: radians in the steady wind
+    vec4 towards;  // from there to the middle of what it carries; w: radians in the steady wind. The foot's w: metres the plant's top may move (SwayPass::Table)
     vec4 answers[kWaves / 2];  // to each wave, a complex number each
 };
 struct Plant {
@@ -22,6 +22,8 @@ uniform vec3  uTo;             // where the wind blows
 uniform float uSpeed;         // metres a second
 uniform float uAcross;        // how strong the gusts across it are, of those along it
 uniform vec4 uWaves[kWaves];  // cycles a second; the turns it made since the start, a fraction; its phase along and across the wind
+uniform vec3  uEye;
+uniform float uSeen;          // pixels a metre covers a metre from the eye, over those a sway must cover to be worked out; 0: every plant sways
 
 const float kTurn = 6.28318530718;
 
@@ -36,6 +38,13 @@ void main() {
     Plant plant = sePlants[gl_WorkGroupID.x];
     uint  t = gl_LocalInvocationIndex, count = plant.bones.y;
     vec3  side = vec3(-uTo.z, 0.0, uTo.x), at = plant.world[3].xyz;
+    // A plant whose top would move less than that on the picture stands as it grew; up to twice that it sways in part, so that none jumps.
+    float covers = seBones[plant.bones.x].towards.w * length(plant.world[0].xyz) * uSeen / max(distance(at, uEye), 1e-3);
+    float sways  = uSeen > 0.0 ? clamp(covers - 1.0, 0.0, 1.0) : 1.0;
+    if (sways <= 0.0) {  // (the whole group: the barriers below are met by all of it or by none)
+        if (t < count) sePose[uint(uFirst) + plant.bones.z + t] = mat4(1.0);
+        return;
+    }
     if (t < uint(kWaves)) {
         vec4  w      = uWaves[t];
         // The gusts travel with the wind; across it two plants side by side do not feel the same.
@@ -54,7 +63,7 @@ void main() {
             on    += a.x * seGust[i].x - a.y * seGust[i].y;
             aside += a.x * seGust[i].z - a.y * seGust[i].w;
         }
-        vec3  turn  = cross(b.towards.xyz, on * along + aside * across);
+        vec3  turn  = sways * cross(b.towards.xyz, on * along + aside * across);
         float asked = length(turn), angle = most * tanh(asked / most);
         seTurned[t] = t > 0u && angle > 1e-6 ? vec4(sin(0.5 * angle) * turn / asked, cos(0.5 * angle)) : vec4(0.0, 0.0, 0.0, 1.0);
         seMoved[t]  = b.from.xyz - turnedBy(seTurned[t], b.from.xyz);

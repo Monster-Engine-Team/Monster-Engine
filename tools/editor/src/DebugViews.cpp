@@ -320,6 +320,12 @@ void DebugViews::DetailMenu(se::SceneRenderer& renderer) {
         ImGui::SliderFloat("Wind blows to, degrees", &se::Wind::Way(), 0.0f, 360.0f, "%.0f",
                            ImGuiSliderFlags_AlwaysClamp);
         ui::Tip("0: along +X, 90: along +Z.");
+        ImGui::SetNextItemWidth(ui::Em(12));
+        ImGui::SliderFloat("Still under, pixels", &se::Wind::StillUnder(), 0.0f, 64.0f, "%.2f",
+                           ImGuiSliderFlags_AlwaysClamp);
+        ui::Tip(
+            "A plant whose top the wind moves by less than this on the screen stands still. Higher: "
+            "trees stop swaying nearer to the camera. 0: all of them sway.");
     }
     if (const se::gi::VoxelLighting* voxels = renderer.GetVoxelLighting()) {
         ImGui::SetNextItemWidth(ui::Em(12));
@@ -336,6 +342,7 @@ void DebugViews::DetailMenu(se::SceneRenderer& renderer) {
         se::ClusterRenderer::Pixels() = 1.0f;
         se::LeafVoxels::Pixels()      = se::LeafVoxels::kPixels;
         se::Wind::Speed()             = se::Wind::kBreeze;
+        se::Wind::StillUnder()        = se::Wind::kStillUnder;
         renderer.SetGiVoxels(0.0f, renderer.GiVoxelRes());
     }
 }

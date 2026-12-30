@@ -80,6 +80,11 @@ float& Wind::Way() {
     return way;
 }
 
+float& Wind::StillUnder() {
+    static float pixels = kStillUnder;
+    return pixels;
+}
+
 glm::vec3 Wind::Direction() {
     return {std::cos(glm::radians(Way())), 0.0f, std::sin(glm::radians(Way()))};
 }

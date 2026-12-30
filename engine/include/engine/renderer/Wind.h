@@ -24,6 +24,9 @@ struct Wind {
     static float& Speed();
     // Where it blows to: degrees from +x towards +z.
     static float&    Way();
+    // A plant whose top the wind moves by less than this many pixels on the picture stands still. 0: all of them sway.
+    static constexpr float kStillUnder = 1.0f;  // what it starts at: under a pixel nothing is seen to move
+    static float&          StillUnder();
     static glm::vec3 Direction();
 
     // A wave's cycles a second, and how much faster and slower the wind blows with it, of the
