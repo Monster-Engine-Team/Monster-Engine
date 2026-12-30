@@ -573,6 +573,7 @@ void APIENTRY X_glCopyImageSubData(GLuint src, GLenum srcTarget, GLint srcLevel,
 void APIENTRY X_glBindImageTexture(GLuint unit, GLuint tex, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format) {
     if (unit >= kMaxImageUnits) return;
     g->st.images[unit] = {tex, level, layered, layer, access, format};
+    UseAsStored(tex, FormatFor(format).vk);
 }
 
 // Buffers.
@@ -726,19 +727,23 @@ void APIENTRY X_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum 
     if (Attachment* a = AttachPoint(target, attachment)) {
         const bool face = texTarget >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && texTarget <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
         *a = {tex, level, face ? static_cast<int>(texTarget - GL_TEXTURE_CUBE_MAP_POSITIVE_X) : 0, false};
+        UseAsTarget(tex);
     }
 }
 void APIENTRY X_glFramebufferTexture(GLenum target, GLenum attachment, GLuint tex, GLint level) {
     if (Attachment* a = AttachPoint(target, attachment)) {
         Texture* t = tex ? Tex(tex) : nullptr;
         *a = {tex, level, 0, t && t->target != GL_TEXTURE_2D};
+        UseAsTarget(tex);
     }
 }
 void APIENTRY X_glFramebufferTextureLayer(GLenum target, GLenum attachment, GLuint tex, GLint level, GLint layer) {
     if (Attachment* a = AttachPoint(target, attachment)) *a = {tex, level, layer, false};
+    UseAsTarget(tex);
 }
 void APIENTRY X_glFramebufferRenderbuffer(GLenum target, GLenum attachment, GLenum, GLuint rb) {
     if (Attachment* a = AttachPoint(target, attachment)) *a = {rb ? g->renderbuffers[rb] : 0, 0, 0, false};
+    if (rb) UseAsTarget(g->renderbuffers[rb]);
 }
 void APIENTRY X_glDrawBuffers(GLsizei n, const GLenum* bufs) {
     Framebuffer* fb = Fb(g->st.drawFb);

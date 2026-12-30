@@ -94,6 +94,10 @@ bool CreateImage(Texture& t, GLenum target, const FormatInfo& fmt, uint32_t w, u
     ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     if (w * h >= 1024 * 1024 || (ci.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) && w * h >= 512 * 512)
         ac.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    // (Heard for an allocation of its own; what shares a block has the default, 0.5.) What is drawn into and the volumes are
+    // touched all over in every frame; of a compressed picture, read from a file, a frame wants a part.
+    constexpr float kDrawnInto = 1.0f, kFromFile = 0.25f;
+    ac.priority         = fmt.block ? kFromFile : kDrawnInto;
     VkImage       img   = VK_NULL_HANDLE;
     VmaAllocation alloc = nullptr;
     VkResult      r     = vmaCreateImage(g->vma, &ci, &ac, &img, &alloc, nullptr);

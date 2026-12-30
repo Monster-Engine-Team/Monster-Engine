@@ -329,6 +329,7 @@ struct Ctx {
     float            maxAniso = 1.0f;
     bool             customBorder = false;
     bool             interlock     = false;  // fragment shader interlock and quad operations: what counting overdraw needs
+    bool             memoryPriority = false;  // the driver is told what to keep on the card when it is full
     bool             blockTextures = false;  // the device reads BC1 to BC7 (textureCompressionBC)
     // window
     struct GLFWwindow* window = nullptr;

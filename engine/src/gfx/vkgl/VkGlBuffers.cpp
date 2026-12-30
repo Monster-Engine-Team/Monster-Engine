@@ -39,6 +39,11 @@ bool MakeOwn(Buffer& b, VkDeviceSize size) {
     bi.usage = kBufUsage;
     VmaAllocationCreateInfo ac{};
     ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    // The culling passes read these at random: in the system's memory they take many times as long. (Only an allocation of its
+    // own is heard.)
+    constexpr VkDeviceSize kLarge = 1u << 20;
+    if (g->memoryPriority && bi.size >= kLarge) ac.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    ac.priority = 1.0f;
     if (vmaCreateBuffer(g->vma, &bi, &ac, &b.own, &b.ownAlloc, nullptr) != VK_SUCCESS) {
         SE_LOG_ERROR("[vkgl] buffer of {} bytes failed", size);
         return false;

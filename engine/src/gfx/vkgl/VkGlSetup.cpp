@@ -219,6 +219,8 @@ struct DeviceFeatures {
     VkPhysicalDeviceDepthClipControlFeaturesEXT             clip{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT};
     VkPhysicalDeviceCustomBorderColorFeaturesEXT            border{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
     VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT      interlock{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
+    VkPhysicalDeviceMemoryPriorityFeaturesEXT               priority{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT};
+    VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT    pageable{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT};
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR statistics{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
 
     DeviceFeatures() { Chain(v11), Chain(v12), Chain(v13), Chain(v14), Chain(shaders), Chain(clip); }
@@ -288,6 +290,20 @@ void AskVersions(const DeviceFeatures& has, DeviceFeatures& on) {
     on.clip.depthClipControl = VK_TRUE;
 }
 
+// What to keep on the card when it is full: with the second one the driver moves single allocations, not the program's all.
+void AskMemoryPriority(const std::vector<VkExtensionProperties>& there, DeviceFeatures& on, std::vector<const char*>& extensions) {
+    const char* asked = std::getenv("SE_VK_MEMORY_PRIORITY");
+    if (!(asked && asked[0] == '1') || !HasExt(there, VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME)) return;
+    extensions.push_back(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME);
+    on.priority.memoryPriority = VK_TRUE;
+    on.Chain(on.priority);
+    g->memoryPriority = true;
+    if (!HasExt(there, VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME)) return;
+    extensions.push_back(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME);
+    on.pageable.pageableDeviceLocalMemory = VK_TRUE;
+    on.Chain(on.pageable);
+}
+
 // The extensions the backend can do without, and their features.
 void AskOptional(const std::vector<VkExtensionProperties>& there, const DeviceFeatures& has, DeviceFeatures& on, std::vector<const char*>& extensions) {
     g->customBorder = g->customBorder && has.border.customBorderColors && has.border.customBorderColorWithoutFormat;
@@ -297,6 +313,7 @@ void AskOptional(const std::vector<VkExtensionProperties>& there, const DeviceFe
         on.Chain(on.border);
     }
     if (HasExt(there, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    AskMemoryPriority(there, on, extensions);
     // SE_VK_SHADER_STATS=1: each program's registers and instructions, as the driver reports them.
     const char* stats = std::getenv("SE_VK_SHADER_STATS");
     if (stats && stats[0] == '1' && HasExt(there, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) {
@@ -355,6 +372,7 @@ bool CreateAllocator(const std::vector<VkExtensionProperties>& there, bool addre
     ai.vulkanApiVersion = VK_API_VERSION_1_3;
     ai.pVulkanFunctions = &vf;
     if (HasExt(there, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) ai.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+    if (g->memoryPriority) ai.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
     if (addresses) ai.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
     return Check(vmaCreateAllocator(&ai, &g->vma), "vmaCreateAllocator");
 }
