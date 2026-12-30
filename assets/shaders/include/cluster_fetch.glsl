@@ -138,6 +138,12 @@ SeVoxelView seVoxelView(mat4 m, mat4 world, SeVoxel x) {
     return s;
 }
 
+// The corners of a voxel that is one triangle, along the picture's right and up: as large as a square of the view's side.
+vec2 seVoxelLeaf(SeVoxelView s, uint corner) {
+    const vec2 corners[3] = vec2[3](vec2(0.0, 1.0), vec2(-0.8660254, -0.5), vec2(0.8660254, -0.5));
+    return 0.8773827 * s.side * corners[corner];
+}
+
 // How far corner `corner` of a voxel is from its place, in the mesh's space: one triangle turned to the
 // eye, as large as what the leaves in it cover from there; a solid part's is a box.
 vec3 seVoxelCorner(SeVoxel x, SeVoxelView s, mat4 world, uint corner) {
@@ -150,8 +156,7 @@ vec3 seVoxelCorner(SeVoxel x, SeVoxelView s, mat4 world, uint corner) {
         out3[face] = near, out3[(face + 1u) % 3u] = to.x, out3[(face + 2u) % 3u] = to.y;
         return out3 * (x.kind == kSeVoxelCube ? vec3(0.5 * s.side / sqrt(abs(s.v.x) + abs(s.v.y) + abs(s.v.z))) : x.own);
     }
-    const vec2 corners[3] = vec2[3](vec2(0.0, 1.0), vec2(-0.8660254, -0.5), vec2(0.8660254, -0.5));
-    vec2 k = 0.8773827 * s.side * corners[corner];  // (a triangle as large as a square of that side)
+    vec2 k = seVoxelLeaf(s, corner);
     return transpose(mat3(world)) * (s.right * k.x + s.up * k.y) / length(world[0].xyz);  // (into the mesh's space: over its scale squared, times that scale)
 }
 

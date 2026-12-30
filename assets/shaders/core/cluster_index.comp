@@ -57,13 +57,35 @@ vec3 posed(vec4 at, uint skin, float w, mat4 world, uint bones) {
     return (world * at).xyz;
 }
 
+// The corners of triangle `k` of a cluster of voxels: all of a voxel follows the same bones, so they are blended once.
+void voxelCorners(SeCluster c, uint k, mat4 world, uint bones, out vec3 at[3]) {
+    SeVoxel     x     = seVoxelAt(c, 3u * k);
+    SeVoxelView s     = seVoxelView(uPicture, world, x);
+    mat3        turn  = mat3(world);
+    vec3        place = x.position;
+    if (bones != 0u) {
+        float w = float(x.bones >> 16u) / 63.0;
+        mat4  bone = seBone[bones - 1u + (x.bones & 0xFFu)] * w + seBone[bones - 1u + (x.bones >> 8u & 0xFFu)] * (1.0 - w);
+        place = (bone * vec4(place, 1.0)).xyz;
+        turn  = turn * mat3(bone);
+    }
+    place = (world * vec4(place, 1.0)).xyz;
+    if (x.kind != 0u) {
+        for (uint j = 0u; j < 3u; ++j) at[j] = place + turn * seVoxelCorner(x, s, world, x.corner + j);
+        return;
+    }
+    float size  = 1.0 / length(world[0].xyz);
+    vec3  right = turn * (transpose(mat3(world)) * s.right) * size, up = turn * (transpose(mat3(world)) * s.up) * size;
+    for (uint j = 0u; j < 3u; ++j) {
+        vec2 by = seVoxelLeaf(s, j);
+        at[j]   = place + right * by.x + up * by.y;
+    }
+}
+
 // Where triangle `k` of a cluster is in the world, as seClusterFetch puts it.
 void corners(SeCluster c, uint k, mat4 world, uint bones, out vec3 at[3]) {
     if (c.errors.x < 0.0) {
-        SeVoxel x = seVoxelAt(c, 3u * k);
-        SeVoxelView s = seVoxelView(uPicture, world, x);
-        for (uint j = 0u; j < 3u; ++j)
-            at[j] = posed(vec4(x.position + seVoxelCorner(x, s, world, x.corner + j), 1.0), x.bones, float(x.bones >> 16u) / 63.0, world, bones);
+        voxelCorners(c, k, world, bones, at);
         return;
     }
     uint i = c.firstIndex + 3u * k;
