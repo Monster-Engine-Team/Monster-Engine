@@ -873,6 +873,7 @@ void SceneRenderer::RenderLightPasses() {
             StageDump::Write("depth", gbuffer_->GetDepthTexture(), GL_TEXTURE_2D, 0, 1, true);
             StageDump::Write("normal", gbuffer_->GetNormalTexture(), GL_TEXTURE_2D, 0, 4);
             StageDump::Write("albedo", gbuffer_->GetAlbedoTexture(), GL_TEXTURE_2D, 0, 4);
+            StageDump::Write("moved", gbuffer_->GetMovedTexture(), GL_TEXTURE_2D, 0, 4);
         }
         // Light bounced off what is not baked, from the last frame's picture (BouncePass; SSGI
         // does the same further out, and takes its place when on).
