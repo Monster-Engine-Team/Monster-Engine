@@ -35,9 +35,11 @@ Measured in a forest at 95, 150 and 270 m, from the sun's side and the shaded on
 
 `Wind::Speed()` is in m/s, 10 m above the ground (4 at the start, 0 stills everything), `Wind::Way()` where it blows to. In the editor: *Debug > Mesh clusters*, or `wind <m/s> [degrees]` in the console. `plant_bones_check <model>` tells the bones found and how far the top moves.
 
-The GPU works out the poses (`SwayPass`, `plant_sway.comp`); `PlantSway::Pose` is the same sum on the CPU, for the check. A swaying tree still costs more than a still one: the sun cache cannot keep its shadow.
+The GPU works out the poses (`SwayPass`, `plant_sway.comp`); `PlantSway::Pose` is the same sum on the CPU, for the check. `SE_WIND_TIME=<s>` holds the wind at one moment, to compare pictures.
 
-In the sun's maps a voxel may be twice as large again (`SE_SUN_VOXELS`). Against voxels of half a texel, in a forest with the sun at three angles, the shadow on the ground keeps its share (off by 0.07 points at most) and the light on the trees is within 0.8 %.
+The sun cache keeps a swaying tree's shadow in each cascade where the tree moves half a texel at most, so mostly in the far ones; in the near ones it is drawn again. What is hidden is told from the box of a cluster posed by its own bones (`ClusterRenderer::BonesIn`).
+
+In the sun's maps a voxel may be larger again: three times in the first three cascades, twice in the others (`SE_SUN_VOXELS` sets one number for all). Against maps drawn with a quarter of the error, in and above a forest with the sun at two angles, the light on the ground is within 0.1 % and on the trees within 0.2 %. Three times in the fourth cascade too made the trees seen from above 1.8 % lighter.
 
 ## Look at them
 

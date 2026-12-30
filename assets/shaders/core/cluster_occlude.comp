@@ -25,15 +25,55 @@ layout(std430, binding = 2) buffer SeClusterKept {
     uvec2 seKept[];
 };
 layout(std430, binding = 4) buffer SeClusterSeen { uint seSeen[]; };  // 1: drawn in the first phase
-layout(std430, binding = 5) readonly buffer SeClusterBoxes { vec4 seBox[]; };  // a cluster's: centre, half size, in its mesh's space
+layout(std430, binding = 5) readonly buffer SeClusterBoxes { uvec4 seBox[]; };  // a cluster's: centre, half size, in its mesh's space; w: its bones (ClusterRenderer::BonesIn)
+layout(std430, binding = 8) readonly buffer SeClusterBones { mat4 seBone[]; };
 layout(std430, binding = 6) readonly buffer SeClusterLeftOut { uint seLeftOut[]; };  // a list's: 1: its surfaces are lit from the G-buffer
 layout(std430, binding = 10) readonly buffer SeClusterGroups { uint seGroup[]; };
 
 uniform int       uPhase;     // 0: against the last frame's depth; 1: those left, against the depth so far; 2: all, against this frame's
 uniform int       uCapacity;  // pairs seVisible holds
 uniform int       uKnown;     // 0: there is no depth to test against, everything is kept
+uniform mat4      uNow;       // this frame's projection x view
 uniform int       uLeaveOut;  // 1: seLeftOut's lists are only counted
 #include "../include/furthest_depth.glsl"
+
+// The box of a cluster of a swaying plant as it stands now: what follows some bones lies between where each would take it.
+void posed(uvec2 follows, uint first, inout vec3 centre, inout vec3 half0) {
+    vec3 lo = vec3(1e30), hi = vec3(-1e30);
+    for (uint k = 0u; k < 8u; ++k) {
+        uint bone = follows[k >> 2u] >> (8u * (k & 3u)) & 0xFFu;
+        if (k > 0u && bone == (follows.x & 0xFFu)) break;  // (no more of them)
+        mat4 m    = seBone[first + bone];
+        vec3 at   = (m * vec4(centre, 1.0)).xyz, size = abs(m[0].xyz) * half0.x + abs(m[1].xyz) * half0.y + abs(m[2].xyz) * half0.z;
+        lo = min(lo, at - size), hi = max(hi, at + size);
+    }
+    centre = 0.5 * (lo + hi), half0 = 0.5 * (hi - lo);
+}
+
+// Whether the box is all to one side of this frame's picture.
+bool outside(vec3 centre, vec3 half0, mat4 world) {
+    mat4 m = transpose(uNow * world);  // (its rows)
+    for (int k = 0; k < 3; ++k)
+        for (float way = -1.0; way < 2.0; way += 2.0) {
+            vec4 plane = m[3] + way * m[k];
+            if (dot(plane.xyz, centre) + plane.w < -dot(abs(plane.xyz), half0) - 1e-3) return true;
+        }
+    return false;
+}
+
+bool shows(uint cluster, SeClusterCopy copy) {
+    if (seLoose(copy.mesh.z)) return inFront(copy.sphere.xyz, vec3(copy.sphere.w), mat4(1.0));  // (skinned: the copy's own sphere)
+    uvec4 a = seBox[2u * cluster], b = seBox[2u * cluster + 1u];
+    vec3  centre = uintBitsToFloat(a.xyz), half0 = uintBitsToFloat(b.xyz);
+    uint  bones  = seBones(copy.mesh.z);
+    if (bones != 0u) {
+        if (a.w == 0xFFFFFFFFu) half0 += seReach(copy.mesh.z) / length(copy.world[0].xyz);
+        else posed(uvec2(a.w, b.w), bones - 1u, centre, half0);
+        // (cluster_select.comp left it as far out as the plant may ever sway.)
+        if (outside(centre, half0, copy.world)) return false;
+    }
+    return inFront(centre, half0, copy.world);
+}
 
 void main() {
     uint i = gl_GlobalInvocationID.x;
@@ -43,10 +83,7 @@ void main() {
     SeClusterCopy copy = seClusterCopies[e.x];
     uint          packed0 = seClusters[e.y].bits;
     bool          kept = true;
-    if (uKnown == 1) {
-        if (seLoose(copy.mesh.z)) kept = inFront(copy.sphere.xyz, vec3(copy.sphere.w), mat4(1.0));  // (skinned: the copy's own sphere)
-        else kept = inFront(seBox[2u * e.y].xyz, seBox[2u * e.y + 1u].xyz + seReach(copy.mesh.z) / length(copy.world[0].xyz), copy.world);
-    }
+    if (uKnown == 1) kept = shows(e.y, copy);
     if (uPhase == 0) seSeen[i] = kept ? 1u : 0u;
     if (!kept) return;
     uint list = seGroup[copy.mesh.w + (packed0 & 0xFFFFFu)];

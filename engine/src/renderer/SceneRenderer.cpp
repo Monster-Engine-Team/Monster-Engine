@@ -772,6 +772,10 @@ void SceneRenderer::RenderLightPasses() {
     // submission for each material list, drawn by every pass as any mesh is (DrawGeometry). Its
     // sphere so wide that no culling of the CPU's leaves a list out: the GPU culls its clusters.
     if (clusters_ && clusters_->Copies() > 0 && ClusterRenderer::Enabled()) {
+        std::array<float, ClusterRenderer::kSunCascades> texels{};
+        static_assert(ClusterRenderer::kSunCascades == CASCADE_COUNT);
+        for (int c = 0; csm_ && c < CASCADE_COUNT; ++c) texels[c] = SunTexel(c);
+        clusters_->SetSunTexels(texels);
         clusters_->Select(sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, static_cast<float>(viewport[3]),
                           std::max({cascadeFar_, sceneData_.ShadowDistance, csmEnabled_ ? 1.5f * SunFar() : 0.0f}));
         static thread_local std::vector<uint32_t> mergedLists;  // which of them a shadow map draws all at once
@@ -5195,7 +5199,10 @@ void SceneRenderer::PrepareSunCache() {
     if (clusters_ && clusters_->KeepsStill()) {
         static thread_local std::vector<ClusterRenderer::StillCopy> still;
         clusters_->StillCopies(still);
-        for (const ClusterRenderer::StillCopy& c : still) sunItems_.push_back({add(add(0xCBF29CE484222325ull, &c.mesh, sizeof c.mesh), &c.world, sizeof c.world), c.sphere});
+        for (const ClusterRenderer::StillCopy& c : still) {
+            const uint64_t key = add(add(0xCBF29CE484222325ull, &c.mesh, sizeof c.mesh), &c.cascades, sizeof c.cascades);
+            sunItems_.push_back({add(key, &c.world, sizeof c.world), c.sphere});
+        }
     }
     std::sort(sunItems_.begin(), sunItems_.end(), [](const SunCacheItem& a, const SunCacheItem& b) { return a.key < b.key; });
     // What is in one list and not the other (each key as often as it is in each).
@@ -5569,7 +5576,7 @@ bool SceneRenderer::RenderCSMPass() {
             glm::vec4 planes[6];
             ClusterRenderer::ViewPlanes(lightSpaceMatrix, planes);
             planes[4]     = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
-            stillClusters = clusters_->StillIn(planes, SunTexel(cascade));
+            stillClusters = clusters_->StillIn(cascade, planes, SunTexel(cascade));
             stays += static_cast<uint64_t>(stillClusters) * kClusterTriangles;
         }
         if (!sunCache || !slot.worth || !sunStill || (stillClusters > 0 && !clusters_->RoomForStill(stillClusters))) {

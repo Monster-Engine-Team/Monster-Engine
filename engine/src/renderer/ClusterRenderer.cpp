@@ -10,6 +10,8 @@
 #include <glad/glad.h>
 
 #include "engine/renderer/GpuMarks.h"
+#include "engine/renderer/CascadedShadowMap.h"
+#include "engine/renderer/PlantBones.h"
 #include "SwayPass.h"
 #include "engine/core/Time.h"
 
@@ -152,13 +154,20 @@ bool& ClusterRenderer::Frozen() {
 static float VoxelError() { return std::max(LeafVoxels::Pixels(), 1e-3f) / std::max(ClusterRenderer::Pixels(), 1e-3f); }
 
 // ... and how many times that again in the sun's maps, where only its outline shows, through a filter some texels wide
-// (docs/renderer/LeafVoxels.md has the errors measured). SE_SUN_VOXELS: another.
-static float SunVoxels() {
-    static const float times = [] {
+// (docs/renderer/LeafVoxels.md has the errors measured): more in the first three maps than further off, where whole crowns are seen.
+// SE_SUN_VOXELS: another, in all of them.
+static float SunVoxels(int cascade) {
+    static const float asked = [] {
         const char* v = std::getenv("SE_SUN_VOXELS");
-        return v && v[0] ? std::max(static_cast<float>(std::atof(v)), 1.0f) : 2.0f;
+        return v && v[0] ? std::max(static_cast<float>(std::atof(v)), 1.0f) : 0.0f;
     }();
-    return times;
+    return asked > 0.0f ? asked : cascade < NEAR_CASCADES - 1 ? 3.0f : 2.0f;
+}
+
+// The moment of the wind the plants are posed at. SE_WIND_TIME: always that one, in seconds (to compare pictures).
+static float WindTime() {
+    static const char* held = std::getenv("SE_WIND_TIME");
+    return held && held[0] ? static_cast<float>(std::atof(held)) : Time::GetTime();
 }
 
 // ... and the least of a mesh's: what the most clusters drawn of it are counted by.
@@ -394,7 +403,7 @@ void ClusterRenderer::SendBones() {
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(bones_.size() * sizeof(glm::mat4)), bones_.data());
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
-    sway_->Run(boneBuf_, static_cast<uint32_t>(bones_.size()), Time::GetTime());
+    sway_->Run(boneBuf_, static_cast<uint32_t>(bones_.size()), WindTime());
 }
 
 void ClusterRenderer::PlaceSkinned(int mesh, const glm::mat4& world, uint32_t bones, const glm::vec4& worldSphere, bool castsShadows, const Look& look) {
@@ -410,6 +419,7 @@ void ClusterRenderer::PlaceSwaying(int mesh, const glm::mat4& world, uint32_t bo
     PlaceAt(mesh, LookLists(mesh, look), world, castsShadows, bones, &around);
     if (reach <= kMostReach) copies_.back().mesh.z |= std::max(static_cast<uint32_t>(std::ceil(reach * 32.0f)), 1u) << kReachShift;
     swaying_.push_back(static_cast<uint32_t>(copies_.size() - 1));
+    swayed_.emplace_back(swaying_.back(), reach);
     ++skinnedCopies_;
 }
 
@@ -492,7 +502,7 @@ void ClusterRenderer::BeginScene() {
     moving_.clear();
     bones_.clear();
     sway_->Begin();
-    swaying_.clear();
+    swaying_.clear(), swayed_.clear();
     skinnedCopies_ = 0;
     for (int b : drawnBuckets_) bucketUsed_[static_cast<size_t>(b)] = 0;
     drawnBuckets_.clear();
@@ -510,17 +520,47 @@ const std::shared_ptr<VertexArray>& ClusterRenderer::Stub() {
     return stub_;
 }
 
+// The bones a cluster of a plant follows, a byte each, the first again in the bytes left over; all ones: more than eight.
+glm::uvec2 ClusterRenderer::BonesIn(const GpuCluster& cluster) const {
+    constexpr size_t           kMost = 8;
+    std::array<uint8_t, kMost> found{};
+    size_t                     count = 0;
+    const auto                 add   = [&](uint32_t bone) {
+        const auto end = found.begin() + std::min(count, kMost);
+        if (std::find(found.begin(), end, static_cast<uint8_t>(bone)) != end) return;
+        if (count < kMost) found[count] = static_cast<uint8_t>(bone);
+        ++count;
+    };
+    const uint32_t from = cluster.firstIndex, corners = 3u * (cluster.packed >> 24);
+    for (uint32_t i = from; i < from + corners && count <= kMost; ++i) {
+        const uint32_t v = indices_[i];
+        if (cluster.errors.x < 0.0f) {  // (a voxel's: PlantBones::Pack)
+            const uint32_t packed = static_cast<uint32_t>(std::max(std::abs(vertices_[v].tangent.w) - 1.0f, 0.0f));
+            if (PlantBones::WeightOf(packed) > 0.0f) add(PlantBones::BoneOf(packed));
+            if (PlantBones::WeightOf(packed) < 1.0f) add(PlantBones::ParentOf(packed));
+            continue;
+        }
+        const glm::uvec2 skin = extras_[v].skin;
+        for (int k = 0; k < 4; ++k)
+            if ((skin.y >> 8 * k & 0xFFu) != 0) add(skin.x >> 8 * k & 0xFFu);
+    }
+    if (count > kMost) return glm::uvec2(0xFFFFFFFFu);
+    glm::uvec2 packed(0u);
+    for (size_t k = 0; k < kMost; ++k) packed[static_cast<int>(k / 4)] |= static_cast<uint32_t>(found[k < count ? k : 0]) << 8 * (k % 4);
+    return packed;
+}
+
 void ClusterRenderer::Upload() {
     if (!dirty_) return;
-    for (size_t c = boxes_.size() / 2; c < clusters_.size(); ++c) {
+    for (size_t c = boxes_.size(); c < clusters_.size(); ++c) {
         glm::vec3      lo(1e30f), hi(-1e30f);
         const uint32_t from = clusters_[c].firstIndex, corners = 3u * (clusters_[c].packed >> 24);
         for (uint32_t i = from; i < from + corners; ++i) {
             const glm::vec3 p(vertices_[indices_[i]].posU);
             lo = glm::min(lo, p), hi = glm::max(hi, p);
         }
-        boxes_.emplace_back(0.5f * (lo + hi), 0.0f);
-        boxes_.emplace_back(0.5f * (hi - lo) + std::max(-clusters_[c].errors.x, 0.0f), 0.0f);  // (a voxel reaches past its middle)
+        const glm::uvec2 bones = BonesIn(clusters_[c]);
+        boxes_.push_back({0.5f * (lo + hi), bones.x, 0.5f * (hi - lo) + std::max(-clusters_[c].errors.x, 0.0f), bones.y});  // (a voxel reaches past its middle)
     }
     {
         corners_.resize(indices_.size(), 0);
@@ -538,7 +578,7 @@ void ClusterRenderer::Upload() {
         if (corners_.size() & 1) corners_.push_back(0), sentCorners_.bytes = 0;  // (whole words; sent again whole after it)
         UploadEnd(cornerBuf_, sentCorners_, corners_.data(), corners_.size() * sizeof(uint16_t));
     }
-    UploadEnd(boxBuf_, sentBoxes_, boxes_.data(), boxes_.size() * sizeof(glm::vec4));
+    UploadEnd(boxBuf_, sentBoxes_, boxes_.data(), boxes_.size() * sizeof(GpuBox));
     UploadEnd(vertexBuf_, sentVertices_, vertices_.data(), vertices_.size() * sizeof(GpuVertex));
     UploadEnd(extraBuf_, sentExtras_, extras_.data(), extras_.size() * sizeof(GpuExtra));
     UploadEnd(indexBuf_, sentIndices_, indices_.data(), indices_.size() * sizeof(uint32_t));
@@ -606,14 +646,23 @@ ClusterRenderer::Room ClusterRenderer::RoomNeeded(const glm::mat4& view, float c
 }
 
 void ClusterRenderer::CountStill() {
+    constexpr uint32_t kAll = (1u << kSunCascades) - 1u;
     stillFlags_.assign(copies_.size(), 0u);
-    movingCasters_ = 0;
+    for (size_t i = 0; i < copies_.size(); ++i)
+        if (BonesOf(copies_[i].mesh.z) == 0) stillFlags_[i] = kAll;  // (else its limbs may move where it stands)
+    for (const auto& [i, reach] : swayed_)
+        for (int c = 0; c < kSunCascades; ++c) stillFlags_[i] |= reach <= 0.5f * sunTexels_[c] ? 1u << c : 0u;
+    stillSent_.assign(kSunCascades * StillRow(), 0u);
+    movingCasters_.fill(0u);
     for (size_t i = 0; i < copies_.size(); ++i) {
-        const bool skinned = BonesOf(copies_[i].mesh.z) != 0;  // (its limbs may move where it stands)
-        stillFlags_[i]     = !skinned && motion_.StoodFor(i) >= kStillFrames ? 1u : 0u;
-        movingCasters_ += (copies_[i].mesh.z & 1u) != 0 && stillFlags_[i] == 0;
+        if (motion_.StoodFor(i) < kStillFrames) stillFlags_[i] = 0u;
+        for (int c = 0; c < kSunCascades; ++c) {
+            const uint32_t still = stillFlags_[i] >> c & 1u;
+            stillSent_[c * StillRow() + i] = still;
+            movingCasters_[c] += (copies_[i].mesh.z & 1u) != 0 && still == 0;
+        }
     }
-    Fill(stillBuf_, stillFlags_.data(), stillFlags_.size() * sizeof(uint32_t), GL_STREAM_DRAW);
+    Fill(stillBuf_, stillSent_.data(), stillSent_.size() * sizeof(uint32_t), GL_STREAM_DRAW);
 }
 
 void ClusterRenderer::FindMoved() {
@@ -731,10 +780,11 @@ void ClusterRenderer::SelectClusters(List& list, bool shadow, const Chosen& from
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kDraws, list.draws);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kGroups, groupBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, tintBuf_);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, stillBuf_);
+    const size_t row = StillRow() * sizeof(uint32_t);
+    glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 5, stillBuf_, static_cast<GLintptr>(which == Casters::All ? 0 : sunCascade_ * row), static_cast<GLsizeiptr>(row));
     cs.SetInt("uStillOnly", static_cast<int>(which));
     const int buckets = static_cast<int>(buckets_.size());
-    cs.SetFloat("uVoxelError", VoxelError() * (shadow && leastDepth > 0.0f ? SunVoxels() : 1.0f));
+    cs.SetFloat("uVoxelError", VoxelError() * (shadow && leastDepth > 0.0f ? SunVoxels(sunCascade_) : 1.0f));
     cs.SetFloat("uCutoutError", shadow && leastDepth <= 0.0f ? CutoutShadowError() : 1.0f);  // (in the sun's maps, leaves at the texel's error too: thinner crowns let light through)
     cs.SetInt("uBuckets", buckets);
     cs.SetInt("uCapacity", static_cast<int>(list.capacity));
@@ -766,14 +816,14 @@ bool ClusterRenderer::KeepsStill() const {
     return on && views_ >= 0 && SunTexels() > 0.0f && CullListsOn();
 }
 
-uint32_t ClusterRenderer::StillIn(const glm::vec4 planes[6], float texel) const {
+uint32_t ClusterRenderer::StillIn(int cascade, const glm::vec4 planes[6], float texel) const {
     const float error = SunTexels() * texel;  // metres
     uint32_t    most  = 0;
     size_t      at    = 0;  // (as in RoomNeeded)
     for (size_t k = 0; k < copies_.size(); ++k) {
         const GpuCopy& c = copies_[k];
         while (meshes_[at].dead || meshes_[at].firstCluster != c.mesh.x) at = at + 1 < meshes_.size() ? at + 1 : 0;
-        if (stillFlags_[k] == 0 || (c.mesh.z & 1u) == 0) continue;
+        if ((stillFlags_[k] >> cascade & 1u) == 0 || (c.mesh.z & 1u) == 0) continue;
         bool in = true;
         for (int i = 0; i < 6 && in; ++i) in = glm::dot(glm::vec3(planes[i]), glm::vec3(c.sphere)) + planes[i].w >= -c.sphere.w;
         if (!in) continue;
@@ -793,7 +843,7 @@ void ClusterRenderer::StillCopies(std::vector<StillCopy>& out) const {
     out.clear();
     for (size_t i = 0; i < copies_.size(); ++i) {
         const GpuCopy& c = copies_[i];
-        if (stillFlags_[i] != 0 && (c.mesh.z & 1u) != 0) out.push_back({static_cast<uint64_t>(c.mesh.x) << 32 | c.mesh.w, c.world, c.sphere});
+        if (stillFlags_[i] != 0 && (c.mesh.z & 1u) != 0) out.push_back({static_cast<uint64_t>(c.mesh.x) << 32 | c.mesh.w, stillFlags_[i], c.world, c.sphere});
     }
 }
 
@@ -801,7 +851,7 @@ bool ClusterRenderer::ChooseForSun(int cascade, const glm::vec4 planes[6], float
     shadowFrom_ = 1;
     sunCascade_ = cascade;
     if (views_ < 0 || SunTexels() <= 0.0f) return true;
-    if ((which == Casters::Moving && movingCasters_ == 0) || (which == Casters::Still && StillIn(planes, texel) == 0)) return false;
+    if ((which == Casters::Moving && movingCasters_[cascade] == 0) || (which == Casters::Still && StillIn(cascade, planes, texel) == 0)) return false;
     SelectClusters(lists_[kSun], true, chosen_, planes, SunTexels() * texel * chosen_.scale, which);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     shadowFrom_ = kSun;
@@ -855,12 +905,13 @@ void ClusterRenderer::Occlude(int to, int phase) {
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     occlude_->Bind();
-    bind(0, lists_[0].visible), bind(1, list.buckets), bind(2, list.visible), bind(4, seenBuf_), bind(5, boxBuf_);
+    bind(0, lists_[0].visible), bind(1, list.buckets), bind(2, list.visible), bind(4, seenBuf_), bind(5, boxBuf_), bind(8, boneBuf_);
     occlude_->SetInt("uPhase", phase);
     occlude_->SetInt("uCapacity", static_cast<int>(lists_[0].capacity));
     occlude_->SetInt("uKnown", furthest_ != 0 && furthestLevels_ > 0 ? 1 : 0);
     occlude_->SetInt("uLevels", furthestLevels_);
     occlude_->SetMat4("uViewProj", furthestViewProj_);
+    occlude_->SetMat4("uNow", viewProj_);
     const bool leaves = phase == 2 && !leftOut_.empty();
     occlude_->SetInt("uLeaveOut", leaves ? 1 : 0);
     if (leaves) bind(6, leftOutBuf_);
