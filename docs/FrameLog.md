@@ -9,6 +9,8 @@ python tools/frame_log.py show run.sefl
 python tools/frame_log.py slow run.sefl
 ```
 
+In a running game or editor the console starts and stops one: `perf.log run.sefl`, `perf.log run.sefl detail` (as `SE_FRAME_DETAIL=1`), `perf.log off`.
+
 `python tools/frame_log.py --help` lists the commands. `add` puts a run into a history (SQLite, the file `SE_PERF_HISTORY` names) with the
 commits its build folder was made from, and drops the oldest raw logs past 300 MB (their numbers stay); `compare` says what changed between two runs and exits with 1 when the second is slower. `--json`
 gives any answer as data.

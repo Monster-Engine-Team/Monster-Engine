@@ -1,3 +1,4 @@
+#include "engine/perf/FrameLog.h"
 #include "engine/console/ConsoleSystem.h"
 
 #include <algorithm>
@@ -752,6 +753,13 @@ void ConsoleSystem::RegisterBuiltIns() {
 
     console::RegisterUiConsoleBindings(*this);
 
+    RegisterCommand("perf.log", "Log every frame's times into a file (tools/frame_log.py reads it), or stop", "perf.log <file> [detail]|off",
+        [this](const std::vector<std::string>& args) {
+            if (args.empty()) return AddOutput("usage: perf.log <file> [detail]|off");
+            perf::FrameLog::Get().Stop();
+            if (args[0] == "off") return AddOutput("perf.log: off");
+            AddOutput(perf::FrameLog::Get().Start({.file = args[0], .detail = args.size() > 1 && args[1] == "detail"}) ? "perf.log: " + args[0] : "perf.log: cannot write " + args[0]);
+        });
     RegisterCommand("perf.stats", "Print CPU frame timing breakdown", "perf.stats",
                     [this](const std::vector<std::string>& /*args*/) {
                         const auto& profiler = PerformanceProfiler::Get();

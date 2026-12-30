@@ -20,7 +20,7 @@ std::FILE* JoinFile() {
 
 void GpuMarks::Frame() {
     slot_ = -1;
-    if (!On) return;
+    if (!On && !perf::FrameLog::On()) return;
     if (!queries_[0][0]) glGenQueries(kLate * (kMax + 1), &queries_[0][0]);
     const int slot = static_cast<int>(frame_ % kLate);
     const int n    = count_[slot];
@@ -58,7 +58,7 @@ void GpuMarks::Frame() {
 }
 
 void GpuMarks::Mark(const char* name) {
-    if (!On || slot_ < 0) return;
+    if (slot_ < 0) return;
     if (count_[slot_] >= kMax) {
         perf::FrameLog::Get().Count("GPU marks dropped", 1.0);
         return;
