@@ -330,6 +330,8 @@ void BackbufferResize(uint32_t w, uint32_t h) {
         Tex(g->backColor)->name  = "backbuffer color";
         Tex(g->frontColor)->name = "frontbuffer color";
         Tex(g->backDepth)->name  = "backbuffer depth";
+        UseAsTarget(g->backColor);
+        UseAsTarget(g->frontColor);
     }
     TexImage(*Tex(g->backColor), GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     TexImage(*Tex(g->frontColor), GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);

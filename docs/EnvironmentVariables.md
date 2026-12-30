@@ -16,6 +16,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_VK_OVERLAP` | on | `0`: compute passes that may run at the same time (`vkgl::Overlap`) wait for each other |
 | `SE_VK_HAZARDS` | off | `1`: each GPU command waits only for those before it whose pictures and buffers it touches, not for all. Off until a forest picture and a log of its barriers are checked again |
 | `SE_VK_MEMORY_PRIORITY` | off | `1`: the driver is told which memory to keep on the card when it is full. Off until measured on a full card |
+| `SE_VK_IMAGE_USES` | off | `1`: an image is made only for the uses it has, and anew when another shows up, not for all its format allows. Off until its picture and times are checked |
 | `SE_TEXTURE_ASYNC` | on | `0`: decode textures in place |
 
 ## Timing

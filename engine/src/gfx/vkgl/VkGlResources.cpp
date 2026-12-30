@@ -56,6 +56,94 @@ GLenum BaseTarget(GLenum target) {
     return target;
 }
 
+// Off: every image is made for every use its format allows.
+bool UsesFollowed() {
+    static const bool on = [] { const char* v = std::getenv("SE_VK_IMAGE_USES"); return v && v[0] == '1'; }();
+    return on;
+}
+
+struct ImageSize {
+    uint32_t w, h, d, layers, levels;
+};
+
+VkImageCreateInfo ImageInfo(const Texture& t, GLenum target, const FormatInfo& fmt, const ImageSize& size) {
+    const bool cube = target == GL_TEXTURE_CUBE_MAP || target == GL_TEXTURE_CUBE_MAP_ARRAY;
+    const bool is3d = target == GL_TEXTURE_3D;
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType   = is3d ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+    ci.format      = fmt.vk;
+    ci.extent      = {std::max(size.w, 1u), std::max(size.h, 1u), is3d ? std::max(size.d, 1u) : 1u};
+    ci.mipLevels   = size.levels;
+    ci.arrayLayers = is3d ? 1 : std::max(size.layers, 1u);
+    ci.samples     = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling      = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage       = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    const VkFormatFeatureFlags feats = Features(fmt.vk);
+    const bool                 all   = !UsesFollowed();
+    if (fmt.depth) ci.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    else if ((all || t.drawnInto) && (feats & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) ci.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if ((all || t.stored) && !fmt.depth && (feats & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) {
+        ci.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        if (all || t.storedAs != VK_FORMAT_UNDEFINED) ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    }
+    if (cube && ci.arrayLayers % 6 == 0 && size.w == size.h) ci.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    if (is3d && (all || t.drawnInto)) ci.flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    return ci;
+}
+
+VmaAllocationCreateInfo ImageMemory(const VkImageCreateInfo& ci, const FormatInfo& fmt) {
+    constexpr uint64_t kLarge = 1024 * 1024, kLargeTarget = 512 * 512;  // texels
+    const uint64_t     texels = static_cast<uint64_t>(ci.extent.width) * ci.extent.height * (UsesFollowed() ? ci.extent.depth : 1u);
+    const bool         target = ci.usage & ((UsesFollowed() ? VK_IMAGE_USAGE_STORAGE_BIT : 0u) | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+    VmaAllocationCreateInfo ac{};
+    ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    if (texels >= kLarge || (target && texels >= kLargeTarget)) ac.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    // (Heard for an allocation of its own; what shares a block has the default, 0.5.) What is drawn into and the volumes are
+    // touched all over in every frame; of a compressed picture, read from a file, a frame wants a part.
+    constexpr float kDrawnInto = 1.0f, kFromFile = 0.25f;
+    ac.priority = fmt.block ? kFromFile : kDrawnInto;
+    return ac;
+}
+
+void NameImage(VkImage image, const std::string& name) {
+    if (!g->SetDebugUtilsObjectNameEXT || name.empty()) return;
+    VkDebugUtilsObjectNameInfoEXT ni{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
+    ni.objectType   = VK_OBJECT_TYPE_IMAGE;
+    ni.objectHandle = reinterpret_cast<uint64_t>(image);
+    ni.pObjectName  = name.c_str();
+    g->SetDebugUtilsObjectNameEXT(g->dev, &ni);
+}
+
+// What the texture's image holds, into one of the same size with other levels, layers or uses.
+void CopyLevels(Texture& t, VkImage to, const ImageSize& size, bool is3d) {
+    std::vector<VkImageCopy> regions;
+    const uint32_t lv = std::min(t.levels, size.levels), ly = std::min(t.layers, size.layers);
+    for (uint32_t l = 0; l < lv; ++l) {
+        VkImageCopy rc{};
+        rc.srcSubresource = {t.fmt.aspect, l, 0, is3d ? 1u : ly};
+        rc.dstSubresource = rc.srcSubresource;
+        rc.extent = {std::max(size.w >> l, 1u), std::max(size.h >> l, 1u), is3d ? std::max(size.d >> l, 1u) : 1u};
+        regions.push_back(rc);
+    }
+    EndScope();
+    g_waits.Read(t.track, {}, Use::Copy);
+    BeforeCopy();
+    vkCmdCopyImage(Cmd(), t.image, VK_IMAGE_LAYOUT_GENERAL, to, VK_IMAGE_LAYOUT_GENERAL, static_cast<uint32_t>(regions.size()),
+                   regions.data());
+    MarkWritten();  // (the new image has no track yet: the next command waits for all)
+}
+
+// Framebuffers holding this texture see a new image.
+void TellFramebuffers(const Texture& t) {
+    for (auto& [n, fb] : g->framebuffers) {
+        for (auto& a : fb->color)
+            if (a.tex && Tex(a.tex) == &t) fb->generation++;
+        if (fb->depth.tex && Tex(fb->depth.tex) == &t) fb->generation++;
+    }
+    if (g->backColor && (Tex(g->backColor) == &t || Tex(g->backDepth) == &t)) g->defaultFb.generation++;
+}
+
 // A new image for `t` (the old one, if any, copied into it where both have the level and layer).
 bool CreateImage(Texture& t, GLenum target, const FormatInfo& fmt, uint32_t w, uint32_t h, uint32_t d, uint32_t layers,
                  uint32_t levels) {
@@ -68,90 +156,38 @@ bool CreateImage(Texture& t, GLenum target, const FormatInfo& fmt, uint32_t w, u
         LogOnce("compressed texture on a device without textureCompressionBC");
         return false;
     }
-    const bool cube = target == GL_TEXTURE_CUBE_MAP || target == GL_TEXTURE_CUBE_MAP_ARRAY;
-    const bool is3d = target == GL_TEXTURE_3D;
-    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ci.imageType   = is3d ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
-    ci.format      = fmt.vk;
-    ci.extent      = {std::max(w, 1u), std::max(h, 1u), is3d ? std::max(d, 1u) : 1u};
-    ci.mipLevels   = levels;
-    ci.arrayLayers = is3d ? 1 : std::max(layers, 1u);
-    ci.samples     = VK_SAMPLE_COUNT_1_BIT;
-    ci.tiling      = VK_IMAGE_TILING_OPTIMAL;
-    const VkFormatFeatureFlags feats = Features(fmt.vk);
-    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (fmt.depth) ci.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-    else if (feats & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) ci.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    const bool storage = !fmt.depth && (feats & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
-    if (storage) {
-        ci.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
-        ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-    }
-    if (cube && ci.arrayLayers % 6 == 0 && w == h) ci.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-    if (is3d) ci.flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
-    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    VmaAllocationCreateInfo ac{};
-    ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (w * h >= 1024 * 1024 || (ci.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) && w * h >= 512 * 512)
-        ac.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-    // (Heard for an allocation of its own; what shares a block has the default, 0.5.) What is drawn into and the volumes are
-    // touched all over in every frame; of a compressed picture, read from a file, a frame wants a part.
-    constexpr float kDrawnInto = 1.0f, kFromFile = 0.25f;
-    ac.priority         = fmt.block ? kFromFile : kDrawnInto;
-    VkImage       img   = VK_NULL_HANDLE;
-    VmaAllocation alloc = nullptr;
-    VkResult      r     = vmaCreateImage(g->vma, &ci, &ac, &img, &alloc, nullptr);
-    if (r != VK_SUCCESS) {
+    if (t.storedAs == fmt.vk) t.storedAs = VK_FORMAT_UNDEFINED;
+    const ImageSize               size{w, h, d, std::max(layers, 1u), levels};
+    const bool                    is3d  = target == GL_TEXTURE_3D;
+    const VkImageCreateInfo       ci    = ImageInfo(t, target, fmt, size);
+    const VmaAllocationCreateInfo ac    = ImageMemory(ci, fmt);
+    VkImage                       img   = VK_NULL_HANDLE;
+    VmaAllocation                 alloc = nullptr;
+    if (const VkResult r = vmaCreateImage(g->vma, &ci, &ac, &img, &alloc, nullptr); r != VK_SUCCESS) {
         SE_LOG_ERROR("[vkgl] image {}x{}x{} format {} failed: {}", w, h, d, static_cast<int>(fmt.vk), static_cast<int>(r));
         return false;
     }
     MemoryTaken(alloc, g_site, "backbuffer");
-    if (g->SetDebugUtilsObjectNameEXT && !t.name.empty()) {
-        VkDebugUtilsObjectNameInfoEXT ni{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
-        ni.objectType   = VK_OBJECT_TYPE_IMAGE;
-        ni.objectHandle = reinterpret_cast<uint64_t>(img);
-        ni.pObjectName  = t.name.c_str();
-        g->SetDebugUtilsObjectNameEXT(g->dev, &ni);
-    }
+    NameImage(img, t.name);
     Transition(img, fmt.aspect);
-    if (t.image && t.fmt.vk == fmt.vk && t.width == w && t.height == h && t.depth == d) {
-        // Same picture, more levels or layers: keep what the old image held.
-        std::vector<VkImageCopy> regions;
-        const uint32_t lv = std::min(t.levels, levels), ly = std::min(t.layers, layers);
-        for (uint32_t l = 0; l < lv; ++l) {
-            VkImageCopy rc{};
-            rc.srcSubresource = {fmt.aspect, l, 0, is3d ? 1u : ly};
-            rc.dstSubresource = rc.srcSubresource;
-            rc.extent = {std::max(w >> l, 1u), std::max(h >> l, 1u), is3d ? std::max(d >> l, 1u) : 1u};
-            regions.push_back(rc);
-        }
-        EndScope();
-        g_waits.Read(t.track, {}, Use::Copy);
-        BeforeCopy();
-        vkCmdCopyImage(Cmd(), t.image, VK_IMAGE_LAYOUT_GENERAL, img, VK_IMAGE_LAYOUT_GENERAL,
-                       static_cast<uint32_t>(regions.size()), regions.data());
-        MarkWritten();  // (the new image has no track yet: the next command waits for all)
-    }
+    if (t.image && t.fmt.vk == fmt.vk && t.width == w && t.height == h && t.depth == d) CopyLevels(t, img, size, is3d);
     ReleaseImage(t);
-    t.image   = img;
-    t.alloc   = alloc;
-    t.fmt     = fmt;
-    t.width   = w;
-    t.height  = h;
-    t.depth   = is3d ? d : 1;
-    t.layers  = is3d ? 1 : std::max(layers, 1u);
-    t.levels  = levels;
-    t.storage = storage;
-    t.track   = PictureTrack::Of(t.levels, t.layers);
+    t.image  = img;
+    t.alloc  = alloc;
+    t.fmt    = fmt;
+    t.width  = w;
+    t.height = h;
+    t.depth  = is3d ? d : 1;
+    t.layers = is3d ? 1 : size.layers;
+    t.levels = levels;
+    t.track  = PictureTrack::Of(t.levels, t.layers);
     if (!t.target) t.target = target;
-    // Framebuffers holding this texture see a new image.
-    for (auto& [n, fb] : g->framebuffers) {
-        for (auto& a : fb->color)
-            if (a.tex && Tex(a.tex) == &t) fb->generation++;
-        if (fb->depth.tex && Tex(fb->depth.tex) == &t) fb->generation++;
-    }
-    if (g->backColor && (Tex(g->backColor) == &t || Tex(g->backDepth) == &t)) g->defaultFb.generation++;
+    TellFramebuffers(t);
     return true;
+}
+
+void MakeAnew(Texture& t) {
+    if (t.image && UsesFollowed()) CreateImage(t, t.target, t.fmt, t.width, t.height, t.depth, t.layers, t.levels);
 }
 
 void Upload(Texture& t, uint32_t level, uint32_t layer, int32_t x, int32_t y, int32_t z, uint32_t w, uint32_t h,
@@ -400,6 +436,23 @@ void DestroyTexture(GLuint name) {
         if (im.tex == name) im.tex = 0;
     if (Texture** at = TexSlot(name, false)) *at = nullptr;
     g->textures.erase(it);
+}
+
+void UseAsTarget(GLuint name) {
+    Texture* t = name ? Tex(name) : nullptr;
+    if (!t || t->drawnInto) return;
+    t->drawnInto = true;
+    if (!t->fmt.depth) MakeAnew(*t);
+}
+
+void UseAsStored(GLuint name, VkFormat format) {
+    Texture* t = name ? Tex(name) : nullptr;
+    if (!t) return;
+    const bool other = format != VK_FORMAT_UNDEFINED && format != t->fmt.vk;
+    if (t->stored && (!other || t->storedAs != VK_FORMAT_UNDEFINED)) return;
+    t->stored = true;
+    if (other) t->storedAs = format;
+    MakeAnew(*t);
 }
 
 VkImageView View(Texture& t, VkImageViewType type, uint32_t baseLevel, uint32_t levelCount, uint32_t baseLayer,

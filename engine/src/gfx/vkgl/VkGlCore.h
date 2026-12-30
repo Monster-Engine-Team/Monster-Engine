@@ -77,7 +77,10 @@ struct Texture {
     bool               immutable = false;  // glTexStorage*
     int                baseLevel = 0, maxLevel = 1000;
     SamplerState       sampler;
-    bool               storage = false;    // created with STORAGE usage
+    // What the image is made for, past reading and copying: each has a cost, so an image gets one when it is first used so
+    // (UseAsTarget, UseAsStored) and is made anew.
+    bool               drawnInto = false, stored = false;
+    VkFormat           storedAs = VK_FORMAT_UNDEFINED;  // another format it is written through
     std::unordered_map<uint64_t, VkImageView> views;
     std::string        name;
     PictureTrack       track;  // of the image it has now
@@ -507,6 +510,8 @@ void        DestroyTexture(GLuint name);
 VkImageView View(Texture& t, VkImageViewType type, uint32_t baseLevel, uint32_t levelCount, uint32_t baseLayer,
                  uint32_t layerCount, VkFormat format = VK_FORMAT_UNDEFINED, VkImageAspectFlags aspect = 0);
 VkImageView SampleView(Texture& t, VkImageViewType type);
+void        UseAsTarget(GLuint name);                  // a framebuffer holds it
+void        UseAsStored(GLuint name, VkFormat format);  // an image unit holds it, seen as this format
 VkSampler   SamplerFor(const Texture& t, bool shadow, GLuint samplerObject);
 GLuint      Dummy(VkImageViewType type, bool shadow);
 void        ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, int w, int h, GLenum format,
