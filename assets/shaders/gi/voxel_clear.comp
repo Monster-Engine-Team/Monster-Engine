@@ -1,0 +1,18 @@
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(r32ui, binding = 0) uniform writeonly uimage3D uMask;
+layout(r32ui, binding = 3) uniform writeonly uimage3D uGlow;
+layout(r32ui, binding = 4) uniform writeonly uimage3D uLight;
+layout(r32ui, binding = 5) uniform writeonly uimage3D uDirect;
+uniform int   uLevel, uDark;  // uDark: the light too, that of the places which were there before
+uniform ivec3 uFrom, uTo;
+void main() {
+    ivec3 c = uFrom + ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uTo))) return;
+    ivec3 at = voxTexel(uLevel, c);
+    imageStore(uMask, at, uvec4(0u));
+    imageStore(uGlow, at, uvec4(0u));
+    for (int side = 0; side < 6 && uDark == 1; ++side) {
+        imageStore(uLight, voxSideTexel(uLevel, c, side), uvec4(0u));
+        imageStore(uDirect, voxSideTexel(uLevel, c, side), uvec4(0u));
+    }
+}

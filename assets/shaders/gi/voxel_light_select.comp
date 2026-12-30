@@ -1,0 +1,60 @@
+// Which blocks of 4 voxels of a level are lit: one in uLightShare, by turn, and those a lamp that
+// changed reaches (uChangedCount of them, as they were and as they are, after the lamps; extra.x: the
+// shadow rays are sent again too, extra.y: within a budget); of those,
+// the ones with a surface in them. An invocation a block: most of a level is air.
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+struct Lamp { vec4 posRange; vec4 color; vec4 dirCone; vec4 extra; };
+layout(std430, binding = 6) readonly buffer VoxL { Lamp lamps[]; };
+layout(std430, binding = 5) buffer VoxJ { uint groups[4]; uint jobs[]; };  // groups[3]: how many jobs
+uniform int uLevel, uLampCount, uLightShare, uLightTurn, uChangedCount, uDirectShare, uDirectAll;
+uniform ivec3 uMoved;  // the voxels the level has just gone: those that were not in it have no light yet
+void main() {
+    ivec3 wg = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(wg * 4, ivec3(uVoxRes)))) return;
+    int  turn  = wg.x + 3 * wg.y + 5 * wg.z + uLightTurn;
+    int  share = uLightShare > 1 ? shareOf(uLightShare) : 1;
+    bool mine  = turn % share == 0;
+    bool again = uDirectAll == 1 || (mine && (turn / share) % uDirectShare == 0);  // (its shadow rays too)
+    bool late  = false;
+    ivec3 lowest = wg * 4 + uMoved;
+    if (any(lessThan(lowest, ivec3(0))) || any(greaterThan(lowest, ivec3(uVoxRes - 4)))) again = true;
+    if (!again && (!mine || uChangedCount > 0)) {
+        vec3  mid = uVoxLevel[uLevel].xyz + (vec3(wg) * 4.0 + 2.0) * uVoxLevel[uLevel].w;
+        float out0 = 3.5 * uVoxLevel[uLevel].w;  // (the block's corner)
+        bool  now = false, waited = false, turnNow = turn % hurryShare(1) == 0;
+        for (int i = uLampCount; i < uLampCount + uChangedCount && !again; ++i) {
+            bool budget = lamps[i].extra.y > 0.5;
+            if (budget && !turnNow) continue;
+            vec3  to  = mid - lamps[i].posRange.xyz;
+            float far = length(to);
+            bool  hit = far < lamps[i].posRange.w + out0;
+            if (hit && lamps[i].dirCone.w > 0.5) {  // (its cone, against the ball round the block)
+                float cosA = lamps[i].dirCone.w - 2.0, sinA = sqrt(max(1.0 - cosA * cosA, 0.0)), ahead = dot(to, lamps[i].dirCone.xyz);
+                hit = far < out0 || cosA * sqrt(max(far * far - ahead * ahead, 0.0)) - ahead * sinA < out0;
+            }
+            if (!hit) continue;
+            again = lamps[i].extra.x > 0.5;
+            if (budget) waited = true;
+            else now = true;
+        }
+        if (!now && !waited && !mine) return;
+        late = !mine && !now;
+    }
+    uint sides[64], count = 0u;
+    for (int i = 0; i < 64; ++i) {
+        ivec3 c  = wg * 4 + ivec3(i & 3, (i >> 2) & 3, i >> 4);
+        sides[i] = any(greaterThanEqual(c, ivec3(uVoxRes))) ? 0u : texelFetch(uVoxMask, voxTexel(uLevel, c), 0).r & 63u;
+        count += uint(bitCount(sides[i]));
+    }
+    if (count == 0u) return;
+    if (mine) atomicAdd(tally[uTally].x, 1u);
+    if (late) atomicAdd(tally[uTally].z, 1u);
+    uint at = atomicAdd(groups[3], count), end = min(at + count, uint(jobs.length()));
+    atomicMax(groups[0], (end + 63u) / 64u);
+    for (int side = 0; side < 6; ++side)
+        for (int i = 0; i < 64; ++i) {
+            if ((sides[i] >> uint(side) & 1u) == 0u || at >= end) continue;
+            uvec3 c    = uvec3(wg * 4 + ivec3(i & 3, (i >> 2) & 3, i >> 4));
+            jobs[at++] = c.x | c.y << 8u | c.z << 16u | uint(side) << 24u | (again ? 1u << 27u : 0u);
+        }
+}

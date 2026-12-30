@@ -165,7 +165,7 @@ class VoxelLighting {
     // ray), voxLevelAt and voxSize. Put after #version and before the shader's own code.
     static const char* TraceGlsl();
     // GLSL, after TraceGlsl() or MarchGlsl(): voxMarchNear, voxMarch for a ray that leaves a surface
-    // (up to tNear metres the surfaces in the voxels are looked at, not the voxels: kFrontGlsl); needs BindNear.
+    // (up to tNear metres the surfaces in the voxels are looked at, not the voxels: voxel_front.glsl); needs BindNear.
     static const char* NearGlsl();
     // What stands still as exact shapes (the tree of traced_shadow.glsl: SceneRenderer::SetStaticOccluders), for rays that
     // meet it as it is, not as the voxels have it. The voxels keep which of them hold anything else (bit 30 of the mask):
@@ -276,7 +276,7 @@ class VoxelLighting {
     Shapes shapes_, trueShapes_;
     std::vector<Glowing> glows_, movingGlows_;
     glm::vec3 sunDir_{0.0f, 1.0f, 0.0f}, sunLight_{0.0f};
-    // Marks the voxels and blocks that hold more than one surface, from this level up (kMixedSource):
+    // Marks the voxels and blocks that hold more than one surface, from this level up (voxel_mixed.comp):
     // after the levels are filled.
     void MarkMixed(int finest, const Box* part = nullptr);
     static constexpr int kDistanceCap  = 10;  // voxels
@@ -298,7 +298,7 @@ class VoxelLighting {
     // Places whose shadows are to be sent again at each level's next turn: where voxels were written anew or something moves.
     std::vector<glm::vec4> stale_[kMaxLevels];
     void                   Stale(const glm::vec3& at, float reach);
-    // What each level's list held at its last turn and the share it was of, for the next one's share (kShareGlsl).
+    // What each level's list held at its last turn and the share it was of, for the next one's share (voxel_share.glsl).
     uint32_t tallyBuf_ = 0, tallyTurn_[2 * kMaxLevels]{};
     void     BindTally(ComputeShader& shader, int slot, int budget);
     GpuMarks*            marks_ = nullptr;

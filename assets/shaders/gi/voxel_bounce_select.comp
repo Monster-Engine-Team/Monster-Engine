@@ -1,0 +1,56 @@
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+struct Lamp { vec4 posRange; vec4 color; vec4 dirCone; vec4 extra; };
+layout(std430, binding = 6) readonly buffer VoxH { Lamp hurried[]; };  // the lamps that have just changed
+uniform int uHurried, uHurryEvery, uAskBuried;
+uniform ivec3 uPartFirst, uPartPast;  // (uPass 2)
+void main() {
+    int   h = uVoxRes / 2;
+    ivec3 b = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(b, ivec3(h)))) return;
+    ivec3 B  = (uFirst >> 1) + b;
+    ivec3 at = ((B % h) + h) % h;
+    if (uPass == 1) {  // the level has moved: the blocks that were not in it begin anew
+        ivec3 was = B - (uWasFirst >> 1);
+        if (any(lessThan(was, ivec3(0))) || any(greaterThanEqual(was, ivec3(h))))
+            for (int side = 0; side < 6; ++side) imageStore(uBounceOut, ivec3(at.x + side * h, at.y, at.z + uLevel * h), vec4(0.0));
+        return;
+    }
+    if (uPass == 2) {  // filled again there: what was inside a wall may be out of it now
+        if (any(lessThan(b, uPartFirst)) || any(greaterThanEqual(b, uPartPast))) return;
+        for (int side = 0; side < 6; ++side) {
+            ivec3 of = ivec3(at.x + side * h, at.y, at.z + uLevel * h);
+            if (imageLoad(uBounceOut, of).r < 0.0) imageStore(uBounceOut, of, vec4(0.0));
+        }
+        return;
+    }
+    // A share of the blocks in turn, spread evenly along any wall or floor; those with no light yet at
+    // once (uFresh: the level has been filled since its last turn, there may be some).
+    // Those near a lamp that has just changed every time, within a budget.
+    bool turn = (at.x + 3 * at.y + 5 * at.z + int(uTurn)) % shareOf(uShare) == 0;
+    bool mine = turn;
+    vec3 mid  = uVoxLevel[uLevel].xyz + (vec3(2 * b) + 1.0) * uVoxLevel[uLevel].w;
+    if (uHurried > 0 && (at.x + 3 * at.y + 5 * at.z + int(uTurn)) % hurryShare(uHurryEvery) == 0)
+        for (int i = 0; i < uHurried && !turn; ++i) turn = distance(mid, hurried[i].posRange.xyz) < hurried[i].posRange.w;
+    if (!turn && uFresh == 0) return;
+    uint any8 = 0u;
+    for (int i = 0; i < 8; ++i) any8 |= texelFetch(uVoxMask, voxTexel(uLevel, 2 * b + ivec3(i & 1, (i >> 1) & 1, i >> 2)), 0).r;
+    if (any8 == 0u) return;
+    // Well inside the next finer level its voxels are the finer one's mean (voxel_down.comp): no rays.
+    if (uLevel > 0 && uMips == 1) {
+        vec3 lo = uVoxLevel[uLevel].xyz + vec3(2 * b) * uVoxLevel[uLevel].w, in0 = (lo - uVoxLevel[uLevel - 1].xyz) / uVoxLevel[uLevel - 1].w;
+        if (all(greaterThanEqual(in0, vec3(16.0))) && all(lessThan(in0, vec3(float(uVoxRes) - 20.0)))) return;
+    }
+    for (int side = 0; side < 6; ++side) {
+        if ((any8 & (1u << uint(side))) == 0u) continue;
+        if (!turn) {  // (red below nought: inside a wall when last looked at, it has no light to wait for)
+            vec4 has = imageLoad(uBounceOut, ivec3(at.x + side * h, at.y, at.z + uLevel * h));
+            if (has.a != 0.0 || (has.r < 0.0 && uAskBuried == 0)) continue;
+        }
+        uint n = atomicAdd(count.x, 1u);
+        if (n >= uint(jobs.length())) return;  // (no room: at its next turn)
+        if (mine) atomicAdd(tally[uTally].x, 1u);
+        else if (turn) atomicAdd(tally[uTally].z, 1u);
+        jobs[n] = uint(b.x) | (uint(b.y) << 8u) | (uint(b.z) << 16u) | (uint(side) << 24u);
+        atomicMax(args.x, n / 4u + 1u);
+    }
+}

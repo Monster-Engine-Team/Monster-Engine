@@ -1,0 +1,32 @@
+// Each voxel of a level that lies inside the next finer one: each of its sides the mean of that side
+// over the eight finer voxels it holds that have it (a mip of the finer level's light).
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(r32ui, binding = 4) uniform uimage3D uLight;
+uniform int uLevel;  // the coarser level
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, ivec3(uVoxRes)))) return;
+    int  k = uLevel - 1;
+    uint m = texelFetch(uVoxMask, voxTexel(uLevel, c), 0).r;
+    if (m == 0u) return;
+    vec3  lo = uVoxLevel[uLevel].xyz + vec3(c) * uVoxLevel[uLevel].w;
+    ivec3 g  = ivec3(floor((lo - uVoxLevel[k].xyz) / uVoxLevel[k].w + 0.5));
+    if (any(lessThan(g, ivec3(0))) || any(greaterThan(g, ivec3(uVoxRes - 2)))) return;
+    uint fm[8];
+    for (int i = 0; i < 8; ++i) {
+        ivec3 f = g + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        fm[i]   = texelFetch(uVoxMask, voxTexel(k, f), 0).r;
+    }
+    for (int side = 0; side < 6; ++side) {
+        if ((m & (1u << uint(side))) == 0u) continue;
+        vec3  sum = vec3(0.0);
+        float n   = 0.0;
+        for (int i = 0; i < 8; ++i) {
+            if ((fm[i] & (1u << uint(side))) == 0u) continue;
+            ivec3 f = g + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+            sum += voxUnpack(imageLoad(uLight, voxSideTexel(k, f, side)).r);
+            n += 1.0;
+        }
+        if (n > 0.0) imageStore(uLight, voxSideTexel(uLevel, c, side), uvec4(voxPack(sum / n)));
+    }
+}
