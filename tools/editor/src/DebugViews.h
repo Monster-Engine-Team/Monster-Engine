@@ -1,5 +1,6 @@
 #pragma once
 // The renderer's debug views, by category: what the viewport's Debug menu offers. One at a time.
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,12 @@ class DebugViews {
     void MeterWindow(se::SceneRenderer& renderer);  // the picture meter's scopes, if it is open
     // debug_view in the engine's console: chooses one by its id, or lists them.
     void AddCommand();
+    // How far debug_fly takes the camera forward in a frame of `seconds`.
+    float Flown(float seconds) {
+        const float now = std::min(seconds, flyFor_);
+        flyFor_ -= now;
+        return now * flySpeed_;
+    }
 
    private:
     void             PassMenu();  // which pass's overdraw is shown
@@ -65,6 +72,7 @@ class DebugViews {
     static void      Set(se::SceneRenderer& renderer, const DebugView& view, bool on);
     const DebugView* chosen_ = nullptr;
     float            voxel_  = 0.0f;  // m, on its slider
+    float            flySpeed_ = 0.0f, flyFor_ = 0.0f;  // m/s, and the seconds left of it
     bool             meter_  = false;  // the picture meter is open
     bool             counts_ = false;  // overdraw is counted for a view chosen here
 };

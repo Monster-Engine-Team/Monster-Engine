@@ -382,6 +382,12 @@ void DebugViews::AddCommand() {
             se::ConsoleSystem::Get().AddOutput(std::to_string(se::LeafVoxels::Pixels()));
         });
     se::ConsoleSystem::Get().RegisterCommand(
+        "debug_fly", "Takes the viewport's camera forward, to time frames while it moves",
+        "debug_fly <m/s> <seconds>", [this](const std::vector<std::string>& args) {
+            flySpeed_ = args.size() > 1 ? std::strtof(args[0].c_str(), nullptr) : 0.0f;
+            flyFor_   = args.size() > 1 ? std::strtof(args[1].c_str(), nullptr) : 0.0f;
+        });
+    se::ConsoleSystem::Get().RegisterCommand(
         "wind", "How fast the wind blows, and where to", "wind <m/s> [degrees]",
         [](const std::vector<std::string>& args) {
             if (!args.empty())

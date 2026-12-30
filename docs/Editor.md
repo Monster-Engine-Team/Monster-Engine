@@ -137,7 +137,7 @@ The grid is on the ground and has no end. Its cells grow with the distance: 1 m,
 
 *Picture meter* opens a window with a histogram, a waveform, a vectorscope and false colour, of the light before the grading or of the final picture (`debug_meter` in the console).
 
-*Freeze the levels of detail* keeps the clusters and leaf voxels chosen from where the camera is, to look at them from near. *Freeze the GI voxels* does so with the voxels of global illumination and their light. In the console: `debug_freeze levels`, `gi` or `off`, and `debug_leaf_pixels`. A view is not kept with the project. In the console, `debug_view` lists the views, `debug_view clusters` shows one and `debug_view off` goes back.
+*Freeze the levels of detail* keeps the clusters and leaf voxels chosen from where the camera is, to look at them from near. *Freeze the GI voxels* does so with the voxels of global illumination and their light. In the console: `debug_freeze levels`, `gi` or `off`, and `debug_leaf_pixels`. A view is not kept with the project. In the console, `debug_view` lists the views, `debug_view clusters` shows one and `debug_view off` goes back. `debug_fly 12 30` takes the camera forward at 12 m/s for 30 seconds, to time frames while it moves (with `perf.log`).
 
 ## The game's camera
 

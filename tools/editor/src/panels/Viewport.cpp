@@ -266,6 +266,10 @@ void ViewportPanel::MoveCamera(Editor& editor) {
         camera_.MoveRight(way(ImGuiKey_D, ImGuiKey_A) * step);
         camera_.MoveUp(way(ImGuiKey_E, ImGuiKey_Q) * step);
     }
+    if (const float flown = editor.debug.Flown(io.DeltaTime); flown != 0.0f) {
+        const glm::vec3 from = camera_.GetPosition() - flown * glm::vec3(glm::inverse(view_)[2]);
+        camera_.Look(from, from - glm::vec3(glm::inverse(view_)[2]));
+    }
     if (editor.focusSelected && !IsUI(editor.document.Selected())) {
         editor.focusSelected = false;
         if (const auto entity = editor.document.Selected(); entity.IsValid()) {
