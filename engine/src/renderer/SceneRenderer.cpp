@@ -4293,7 +4293,6 @@ int SceneRenderer::DrawSunClusters(SunCasters which, int cascade, const Matrix4&
     const int       view  = clusters_->CullView(planes, lightSpace, csm_->GetResolution(), reach, told ? cascade : -1);
     DrawShadowClusters(view, lightSpace);
     clusters_->CullLists(planes, lightSpace, reach, told ? cascade : -1, view < 0);
-    clusters_->IndexLists(lightSpace, csm_->GetResolution());
     return view;
 }
 

@@ -1176,7 +1176,7 @@ void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, 
         const char* v = std::getenv("SE_CLUSTER_INDEXED");
         return !v || v[0] != '0';
     }();
-    Indexed& x = indexed_[which == 0 ? 0 : 1];
+    Indexed& x = indexed_[which];
     x.of       = -1;
     const size_t holds = which == 1 ? viewRoom_ : lists_[of].capacity, lists = which == 1 ? 0 : buckets_.size();
     if (!on || View() != 0 || holds == 0 || size.x <= 0.0f || !MakeIndexShader()) return;  // (the debug view tells triangles by their corners)
@@ -1208,7 +1208,7 @@ void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, 
     }
     LeaveDepth();
     lateReady_ = behind == 1;
-    x.of = which == 2 ? kListsOf : of;
+    x.of = of;
 }
 
 // Of the clusters drawn first, those of which a triangle the last frame's depth hid shows now: into `list` with those not drawn yet.
@@ -1279,7 +1279,6 @@ int ClusterRenderer::CullView(const glm::vec4 planes[6], const glm::mat4& viewPr
 
 bool ClusterRenderer::CullLists(const glm::vec4 planes[6], const glm::mat4& viewProjection, const SunReach* sun, int sunTiles, bool all) {
     culledLists_ = false;
-    if (indexed_[1].of == kListsOf) indexed_[1].of = -1;
     if (!CullListsOn() || views_ < 0) return false;
     List& list = lists_[kCulled];
     auto  bind = [&](GLuint at, uint32_t buffer) { glBindBufferBase(GL_SHADER_STORAGE_BUFFER, at, buffer); };
@@ -1309,25 +1308,17 @@ bool ClusterRenderer::CullLists(const glm::vec4 planes[6], const glm::mat4& view
     return true;
 }
 
-void ClusterRenderer::IndexLists(const glm::mat4& viewProjection, int size) {
-    static const bool on = [] {
-        const char* v = std::getenv("SE_CLUSTER_SUN_INDEXED");
-        return !v || v[0] != '0';
-    }();
-    if (on && culledLists_) Index(2, kCulled, viewProjection, glm::vec2(static_cast<float>(size)), 0);
-}
-
 void ClusterRenderer::DrawView(Shader& shader, int view) {
     if (view < 0 || view >= kViews) return;
     const Indexed* indexed = indexed_[1].of == view ? &indexed_[1] : nullptr;
-    DrawFrom(shader, viewDraws_, viewCommands_, view, true, indexed, 0);
+    DrawFrom(shader, viewDraws_, viewCommands_, view, true, indexed);
     if (indexed && indexed->partial) DrawFrom(shader, viewDraws_, viewCommands_, view, true, nullptr);
 }
 
 void ClusterRenderer::Draw(Shader& shader, int bucket, bool shadow) {
     const List& list = lists_[!shadow ? camera_ : culledLists_ ? static_cast<int>(kCulled) : 1];
     if (!list.commands || bucket < 0 || static_cast<size_t>(bucket) >= list.bucketCapacity || copies_.empty() || !Enabled()) return;
-    const Indexed* indexed = !shadow && indexed_[0].of == camera_ ? &indexed_[0] : shadow && culledLists_ && indexed_[1].of == kListsOf ? &indexed_[1] : nullptr;
+    const Indexed* indexed = !shadow && indexed_[0].of == camera_ ? &indexed_[0] : nullptr;
     DrawFrom(shader, list.draws, list.commands, bucket, shadow, indexed);
     if (indexed && indexed->partial) DrawFrom(shader, list.draws, list.commands, bucket, shadow, nullptr);
 }
@@ -1395,7 +1386,7 @@ void ClusterRenderer::DrawFrom(Shader& shader, uint32_t draws, uint32_t commands
     if (indexed) {
         glBindVertexArray(indexed->vao);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexed->index);
-        glDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, reinterpret_cast<const void*>((4u + static_cast<uintptr_t>(command >= 0 ? command : bucket) * 5u) * 4u));
+        glDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, reinterpret_cast<const void*>((4u + (shadow ? 0u : static_cast<uintptr_t>(command >= 0 ? command : bucket) * 5u)) * 4u));
         glBindVertexArray(0);
     } else {
         Stub()->Bind();
