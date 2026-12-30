@@ -18,7 +18,7 @@ bool StillModels::On() {
 }
 
 void StillModels::Begin(size_t models) {
-    blocks_.resize(On() ? (models + kBlock - 1) / kBlock : 0);
+    blocks_.resize((models + kBlock - 1) / kBlock);
     partsOf_.clear();
     kept_ = 0;
 }
@@ -35,15 +35,15 @@ uint64_t StillModels::Parts(const Model& model) {
     return it->second;
 }
 
-bool StillModels::Place(size_t b, const std::array<Seen, kBlock>& now, SceneRenderer& renderer, LastLooks& looks) {
-    if (!On()) return false;
+void StillModels::Look(size_t b, const std::array<Seen, kBlock>& now) {
     Block& block = blocks_[b];
-    if (now != block.was) {
-        block.was = now, block.same = 0, block.kept = false;
-        return false;
-    }
-    ++block.same;
-    if (!block.kept) return false;
+    if (now == block.was) ++block.same;
+    else block.was = now, block.same = 0, block.kept = false;
+}
+
+bool StillModels::Place(size_t b, SceneRenderer& renderer, LastLooks& looks) {
+    Block& block = blocks_[b];
+    if (!On() || !block.kept) return false;
     block.kept = std::ranges::all_of(block.models, [&](const auto& m) { return Parts(*m.first) == m.second; }) && renderer.SubmitStill(block.parts);
     if (!block.kept) {
         block.same = 0;

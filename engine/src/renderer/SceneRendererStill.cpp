@@ -58,16 +58,29 @@ bool SceneRenderer::EndStill() {
     return true;
 }
 
-// What the maps of a part are wanted in, asked for only where it is nearer than what was asked before it this frame.
-void SceneRenderer::AskForStill(const StillParts::Part& part) {
-    if (!textureWants_.On() || !part.look.Texture || !part.look.Texture->HasAnyTexture()) return;
-    if (stillWantsFrame_ != placeFrame_) stillWants_.clear(), stillWantsFrame_ = placeFrame_;
-    float& asked = stillWants_.try_emplace(part.look.Texture.get(), std::numeric_limits<float>::max()).first->second;
-    if (textureWants_.Least(*part.mesh, part.sphere, part.scale) >= asked) return;
-    const float wanted = textureWants_.Wanted(*part.mesh, part.worlds.data(), part.worlds.size());
-    if (wanted >= asked) return;
-    asked = wanted;
-    TextureWants::AskAll(*part.look.Texture, wanted);
+// What the maps of the blocks placed this frame are wanted in: of the parts of a look, the nearest ones alone are gone
+// through copy by copy, until none left can be nearer.
+void SceneRenderer::FinishStill() {
+    struct Ask {
+        const TextureMaterial* look;
+        float                  least;
+        const StillParts::Part* part;
+    };
+    if (textureWants_.On()) {
+        static thread_local std::vector<Ask> asks;
+        asks.clear();
+        for (const StillParts::Part* p : stillAsks_)
+            if (p->look.Texture && p->look.Texture->HasAnyTexture()) asks.push_back({p->look.Texture.get(), textureWants_.Least(*p->mesh, p->sphere, p->scale), p});
+        std::ranges::sort(asks, [](const Ask& a, const Ask& b) { return a.look != b.look ? a.look < b.look : a.least < b.least; });
+        for (size_t i = 0; i < asks.size();) {
+            const TextureMaterial* look   = asks[i].look;
+            float                  wanted = std::numeric_limits<float>::max();
+            for (; i < asks.size() && asks[i].look == look; ++i)
+                if (asks[i].least < wanted) wanted = std::min(wanted, textureWants_.Wanted(*asks[i].part->mesh, asks[i].part->worlds.data(), asks[i].part->worlds.size()));
+            TextureWants::AskAll(*look, wanted);
+        }
+    }
+    stillAsks_.clear();
 }
 
 bool SceneRenderer::SubmitStill(const StillParts& still) {
@@ -78,7 +91,7 @@ bool SceneRenderer::SubmitStill(const StillParts& still) {
     }
     Clusters().PlaceAgain(still.placed);
     for (const StillParts::Part& p : still.parts) {
-        AskForStill(p);
+        stillAsks_.push_back(&p);
         AutoClustering().CountPlaced(p.worlds.size());
         if (p.places.empty()) continue;
         VertexArray::PlacesKept& kept = p.mesh->Places();

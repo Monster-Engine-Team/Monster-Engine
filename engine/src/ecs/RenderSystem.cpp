@@ -12,6 +12,7 @@
 #include <glad/glad.h>
 
 #include "engine/Log.h"
+#include "engine/core/Parallel.h"
 #include "engine/core/Project.h"
 #include "engine/core/ServiceLocator.h"
 #include "engine/debug/FrameProfiler.h"
@@ -290,35 +291,45 @@ void RenderSystem::SubmitModels(Scene& scene, SceneRenderer& renderer) {
     const auto&            models   = registry.storage<ModelComponent>();
     const size_t           all      = models.size();
     still_.Begin(all);
-    std::array<StillModels::Seen, StillModels::kBlock>          seen;
-    std::array<const AnimatorComponent*, StillModels::kBlock>   animators;
-    std::vector<std::shared_ptr<Model>>                         owners;
-    // Blocks by place in the storage: what is added comes last, and changes only the last.
-    for (size_t b = (all + StillModels::kBlock - 1) / StillModels::kBlock; b-- > 0;) {
-        seen.fill({}), animators.fill(nullptr);
-        const size_t first = b * StillModels::kBlock, count = std::min(StillModels::kBlock, all - first);
-        for (size_t i = 0; i < count; ++i) {
-            const entt::entity entity = models.data()[first + i];
-            const auto*        at     = registry.valid(entity) ? registry.try_get<TransformComponent>(entity) : nullptr;
-            if (!at) continue;
-            const auto& model = models.get(entity);
-            if (!model.IsVisible || !model.model) {
-                ++skipped_;
-                continue;
+    std::ignore = registry.storage<TransformComponent>(), std::ignore = registry.storage<AnimatorComponent>();  // (there before other threads ask)
+    constexpr size_t kBlock = StillModels::kBlock, kBlocksARun = 32;
+    const size_t     blocks = (all + kBlock - 1) / kBlock;
+    skipped_ += SumRuns<uint32_t>(blocks, kBlocksARun, [&](size_t from, size_t to) {
+        std::array<StillModels::Seen, kBlock> seen;
+        uint32_t                              skipped = 0;
+        for (size_t b = from; b < to; ++b) {
+            seen.fill({});
+            for (size_t i = 0; i < std::min(kBlock, all - b * kBlock); ++i) {
+                const entt::entity entity = models.data()[b * kBlock + i];
+                const auto*        at     = std::as_const(registry).try_get<TransformComponent>(entity);
+                const auto&        model  = models.get(entity);
+                if (!at || !model.IsVisible || !model.model) {
+                    ++skipped;
+                    continue;
+                }
+                const auto* animator = std::as_const(registry).try_get<AnimatorComponent>(entity);
+                seen[i]              = {model.model.get(), at->WorldMatrix, model.CastShadows, model.ReceiveShadows, animator && animator->HasBones()};
             }
-            animators[i] = registry.try_get<AnimatorComponent>(entity);
-            seen[i]      = {model.model.get(), at->WorldMatrix, model.CastShadows, model.ReceiveShadows, animators[i] && animators[i]->HasBones()};
+            still_.Look(b, seen);
         }
-        if (still_.Place(b, seen, renderer, lastLook)) continue;
+        return skipped;
+    });
+    // Blocks by place in the storage: what is added comes last, and changes only the last.
+    std::vector<std::shared_ptr<Model>> owners;
+    for (size_t b = blocks; b-- > 0;) {
+        if (still_.Place(b, renderer, lastLook)) continue;
         still_.BeginSubmit(b, renderer);
         owners.clear();
-        for (size_t i = count; i-- > 0;) {
+        const auto& seen = still_.Models(b);
+        for (size_t i = kBlock; i-- > 0;) {
             if (!seen[i].model) continue;
-            owners.push_back(models.get(models.data()[first + i]).model);
-            SubmitModel(renderer, seen[i], animators[i], lastLook);
+            const entt::entity entity = models.data()[b * kBlock + i];
+            owners.push_back(models.get(entity).model);
+            SubmitModel(renderer, seen[i], registry.try_get<AnimatorComponent>(entity), lastLook);
         }
         still_.EndSubmit(b, renderer, owners, lastLook);
     }
+    renderer.FinishStill();
     for (const auto& [shader, submesh] : lastLook) {
         shader->bind();
         shader->setInt("uHasBones", 0);

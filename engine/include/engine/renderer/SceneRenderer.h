@@ -167,6 +167,7 @@ class SceneRenderer {
     void BeginStill(StillParts& into);
     bool EndStill();
     bool SubmitStill(const StillParts& still);
+    void FinishStill();  // after the last of a frame's
     const TextureWants& Wants() const { return textureWants_; }  // of the frame begun, for what is not given to Submit
     // A character's mesh this frame, before it is drawn: a draw for each of its levels of detail
     // (`counts`: their indices), the first one's number returned. DrawFigure draws one (number + level),
@@ -797,10 +798,8 @@ class SceneRenderer {
 
     bool TracksMovers() const { return gi::StillMeshes::MoversOn() && screenProbeGi_; }
     void NoteStill(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look, const Matrix4& world);
-    void AskForStill(const StillParts::Part& part);
+    std::vector<const StillParts::Part*> stillAsks_;  // this frame's
     StillParts*                                        stillInto_ = nullptr;  // between BeginStill and EndStill
-    std::unordered_map<const TextureMaterial*, float> stillWants_;            // this frame's, by AskForStill
-    uint64_t                                           stillWantsFrame_ = 0;
     bool TrackMover(VertexArray& mesh, const glm::mat4& world, const TextureMaterial* look, const glm::vec3& glow);
     void GatherStill();
     gi::StillMeshes                              still_;
@@ -1325,6 +1324,10 @@ class SceneRenderer {
     bool                      sunClusters_ = true;  // the cascade being drawn has clusters to draw list by list
     glm::vec3                 sunDirWas_{0.0f};     // the last frame's
     std::vector<SunCacheItem> sunItems_, sunItemsWere_;
+    std::vector<SunCacheItem> sunStill_;  // the clusters' part of them, of ClusterRenderer::StillVersion sunStillOf_
+    std::vector<ClusterRenderer::StillCopy> sunStillCopies_;
+    uint64_t                  sunStillOf_ = 0, sunStillOrder_ = 0;
+    void                      FillSunStill();
     uint64_t                  sunOrder_ = 0;  // a number for the last frame's, in the order they came
     std::vector<glm::vec4>    sunChanged_;  // the spheres of what came or went since the last frame
     bool                      sunUnbounded_ = false;  // ... one of them with no bounds

@@ -88,7 +88,7 @@ static bool SeenOn() {
 ClusterRenderer::ClusterRenderer() : sway_(std::make_unique<SwayPass>()) {}
 
 ClusterRenderer::~ClusterRenderer() {
-    GLuint bufs[] = {vertexBuf_, extraBuf_, indexBuf_, clusterBuf_, copyBuf_, boneBuf_, movedAtBuf_, movedBuf_, lastBoneBuf_, stillBuf_, mergedBuf_, groupBuf_, tintBuf_, viewCommands_, viewDraws_, boxBuf_, seenBuf_};
+    GLuint bufs[] = {vertexBuf_, extraBuf_, indexBuf_, clusterBuf_, boneBuf_, lastBoneBuf_, mergedBuf_, groupBuf_, tintBuf_, viewCommands_, viewDraws_, boxBuf_, seenBuf_};
     for (GLuint b : bufs)
         if (b) glDeleteBuffers(1, &b);
     for (const List& l : lists_)
@@ -730,23 +730,29 @@ ClusterRenderer::Room ClusterRenderer::RoomOf(size_t from, size_t to, const glm:
     return room;
 }
 
-void ClusterRenderer::CountStill() {
+void ClusterRenderer::CountStill(bool other) {
     constexpr uint32_t kAll = (1u << kSunCascades) - 1u;
-    stillFlags_.assign(copies_.size(), 0u);
-    swayingCasters_.fill(0u);
-    for (size_t i = 0; i < copies_.size(); ++i)
-        if (BonesOf(copies_[i].mesh.z) == 0) stillFlags_[i] = kAll;  // (else its limbs may move where it stands)
-    for (const auto& [i, reach] : swayed_)
-        for (int c = 0; c < kSunCascades; ++c) {
-            const bool still = reach <= 0.5f * sunTexels_[c];
-            stillFlags_[i] |= still ? 1u << c : 0u;
-            swayingCasters_[c] += !still && (copies_[i].mesh.z & 1u) != 0;
-        }
-    stillSent_.assign(kSunCascades * StillRow(), 0u);
     struct Moving {
         std::array<uint32_t, kSunCascades> casters{};
         void operator+=(const Moving& o) { for (int c = 0; c < kSunCascades; ++c) casters[c] += o.casters[c]; }
     };
+    stillFlags_.resize(copies_.size());
+    ForRuns(copies_.size(), kCopiesARun, [&](size_t from, size_t to) {
+        for (size_t i = from; i < to; ++i) stillFlags_[i] = BonesOf(copies_[i].mesh.z) == 0 ? kAll : 0u;  // (else its limbs may move where it stands)
+    });
+    swayingCasters_ = SumRuns<Moving>(swayed_.size(), kCopiesARun, [&](size_t from, size_t to) {
+        Moving swaying;
+        for (size_t k = from; k < to; ++k) {
+            const auto& [i, reach] = swayed_[k];  // (each copy once)
+            for (int c = 0; c < kSunCascades; ++c) {
+                const bool still = reach <= 0.5f * sunTexels_[c];
+                stillFlags_[i] |= still ? 1u << c : 0u;
+                swaying.casters[c] += !still && (copies_[i].mesh.z & 1u) != 0;
+            }
+        }
+        return swaying;
+    }).casters;
+    stillSent_.resize(kSunCascades * StillRow());
     movingCasters_ = SumRuns<Moving>(copies_.size(), kCopiesARun, [&](size_t from, size_t to) {
         Moving moving;
         for (size_t i = from; i < to; ++i) {
@@ -759,32 +765,38 @@ void ClusterRenderer::CountStill() {
         }
         return moving;
     }).casters;
-    Fill(stillBuf_, stillSent_.data(), stillSent_.size() * sizeof(uint32_t), GL_STREAM_DRAW);
+    if (stillBuf_.Send(stillSent_.data(), stillSent_.size() * sizeof(uint32_t)) || other) ++stillVersion_;
 }
 
-void ClusterRenderer::FindMoved() {
+void ClusterRenderer::FindMoved(bool other) {
     motion_.Begin(copies_.size());
     ForRuns(copies_.size(), kCopiesARun, [&](size_t from, size_t to) {
         for (size_t i = from; i < to; ++i) motion_.Set(i, static_cast<uint64_t>(copies_[i].mesh.x) << 32 | copies_[i].mesh.w, copies_[i].world, BonesOf(copies_[i].mesh.z));
     });
     motion_.Match();
-    CountStill();
-    moved_.clear();
-    if (motion_.MovedCount() > 0 || skinnedCopies_ > 0) {
-        movedAt_.assign(copies_.size(), 0u);
-        for (size_t i = 0; i < copies_.size(); ++i) {
+    CountStill(other);
+    movedAny_ = motion_.MovedCount() > 0 || skinnedCopies_ > 0;
+    if (!movedAny_) return;
+    // (An entry a copy, those that did not move left as they were: every core fills its own, and what is sent stays in place.)
+    movedAt_.resize(copies_.size()), moved_.resize(copies_.size());
+    movedAny_ = SumRuns<size_t>(copies_.size(), kCopiesARun, [&](size_t from, size_t to) {
+        size_t moved = 0;
+        for (size_t i = from; i < to; ++i) {
+            movedAt_[i]   = 0u;
             const int was = motion_.Was(i);
             if (was < 0) continue;
             // (A skinned copy that stands where it stood may have moved its limbs.)
             const uint32_t bones = motion_.LastTag(was);
             if ((BonesOf(copies_[i].mesh.z) != 0) != (bones != 0) || (!motion_.Moved(i) && bones == 0)) continue;
-            moved_.push_back({motion_.LastWorld(was), glm::uvec4(bones, 0u, 0u, 0u)});
-            movedAt_[i] = static_cast<uint32_t>(moved_.size());
+            moved_[i]   = {motion_.LastWorld(was), glm::uvec4(bones, 0u, 0u, 0u)};
+            movedAt_[i] = static_cast<uint32_t>(i + 1);
+            ++moved;
         }
-    }
-    if (moved_.empty()) return;
-    Fill(movedAtBuf_, movedAt_.data(), movedAt_.size() * sizeof(uint32_t), GL_STREAM_DRAW);
-    Fill(movedBuf_, moved_.data(), moved_.size() * sizeof(GpuWas), GL_STREAM_DRAW);
+        return moved;
+    }) > 0;
+    if (!movedAny_) return;
+    movedAtBuf_.Send(movedAt_.data(), movedAt_.size() * sizeof(uint32_t));
+    movedBuf_.Send(moved_.data(), moved_.size() * sizeof(GpuWas));
 }
 
 void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection, float viewportHeight, float shadowReach) {
@@ -798,8 +810,8 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
     Upload();
     for (const uint32_t i : swaying_) copies_[i].mesh.z += static_cast<uint32_t>(bones_.size()) << 1;  // (their poses come after bones_)
     swaying_.clear();
-    Fill(copyBuf_, copies_.data(), copies_.size() * sizeof(GpuCopy), GL_STREAM_DRAW);
-    FindMoved();
+    const bool other = copyBuf_.Send(copies_.data(), copies_.size() * sizeof(GpuCopy));
+    FindMoved(other);
     SendBones();
     Mark("plants: poses");
     // A copy's cut holds no more clusters than its mesh's level 0 (each level has fewer than the one
@@ -893,12 +905,12 @@ void ClusterRenderer::SelectClusters(List& list, bool shadow, const Chosen& from
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kVertices, vertexBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kIndices, indexBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kClusters, clusterBuf_);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCopies, copyBuf_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCopies, copyBuf_.Id());
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kDraws, list.draws);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kGroups, groupBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, tintBuf_);
     const size_t row = StillRow() * sizeof(uint32_t);
-    glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 5, stillBuf_, static_cast<GLintptr>(which == Casters::All ? 0 : sunCascade_ * row), static_cast<GLsizeiptr>(row));
+    glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 5, stillBuf_.Id(), static_cast<GLintptr>(which == Casters::All ? 0 : sunCascade_ * row), static_cast<GLsizeiptr>(row));
     cs.SetInt("uStillOnly", static_cast<int>(which));
     const int buckets = static_cast<int>(buckets_.size());
     cs.SetFloat("uVoxelError", VoxelError() * (shadow && leastDepth > 0.0f ? SunVoxels(sunCascade_) : 1.0f));
@@ -1045,7 +1057,7 @@ void ClusterRenderer::Occlude(int to, int phase) {
     const int buckets = static_cast<int>(buckets_.size());
     select_->Bind();
     bind(kVisible, list.visible), bind(kBuckets, list.buckets), bind(kCommands, list.commands), bind(kDraws, list.draws), bind(kGroups, groupBuf_);
-    bind(kClusters, clusterBuf_), bind(kCopies, copyBuf_);
+    bind(kClusters, clusterBuf_), bind(kCopies, copyBuf_.Id());
     select_->SetInt("uBuckets", buckets);
     select_->SetInt("uCapacity", static_cast<int>(list.capacity));
     select_->SetInt("uStep", 0);
@@ -1234,7 +1246,7 @@ void ClusterRenderer::MakeViews(size_t room) {
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kVisible, lists_[1].visible);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kBuckets, mergedBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kClusters, clusterBuf_);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCopies, copyBuf_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCopies, copyBuf_.Id());
     cullView_->SetInt("uStep", 0);
     cullView_->SetInt("uViews", viewCount_);
     cullView_->SetInt("uRoom", static_cast<int>(viewRoom_));
@@ -1268,7 +1280,7 @@ bool ClusterRenderer::MakeIndexShader() {
 void ClusterRenderer::BindIndexing(const glm::mat4& viewProjection, const glm::vec2& size, uint32_t depth) {
     auto bind = [](GLuint at, uint32_t buffer) { glBindBufferBase(GL_SHADER_STORAGE_BUFFER, at, buffer); };
     index_->Bind();
-    bind(6, lateBuf_), bind(8, boneBuf_), bind(9, extraBuf_), bind(kGroups, groupBuf_), bind(kVertices, vertexBuf_), bind(kIndices, indexBuf_), bind(kClusters, clusterBuf_), bind(kCopies, copyBuf_);
+    bind(6, lateBuf_), bind(8, boneBuf_), bind(9, extraBuf_), bind(kGroups, groupBuf_), bind(kVertices, vertexBuf_), bind(kIndices, indexBuf_), bind(kClusters, clusterBuf_), bind(kCopies, copyBuf_.Id());
     index_->SetMat4("uPicture", viewProjection);
     index_->SetVec2("uSize", size);
     index_->SetInt("uDepth", 1);
@@ -1374,7 +1386,7 @@ void ClusterRenderer::BindViewCull(const glm::vec4 planes[6], const glm::mat4& v
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kBuckets, mergedBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCommands, viewCommands_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kClusters, clusterBuf_);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCopies, copyBuf_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCopies, copyBuf_.Id());
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kDraws, viewDraws_);
     if (sun) sun->Bind(*cullView_);
     else cullView_->SetInt("uSunReachOn", 0);
@@ -1421,7 +1433,7 @@ bool ClusterRenderer::CullLists(const glm::vec4 planes[6], const glm::mat4& view
     TellSun(list.visible, 0, sunStats_[std::max(sunCascade_, 0)].Cutout, &sunStats_[std::max(sunCascade_, 0)].CutoutTriangles);
     select_->Bind();
     bindList();
-    bind(kClusters, clusterBuf_), bind(kCopies, copyBuf_);
+    bind(kClusters, clusterBuf_), bind(kCopies, copyBuf_.Id());
     Finish(list);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
     culledLists_ = true;
@@ -1487,16 +1499,16 @@ void ClusterRenderer::DrawFrom(Shader& shader, uint32_t draws, uint32_t commands
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kBones, boneBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kIndices, indexBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kClusters, clusterBuf_);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCopies, copyBuf_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCopies, copyBuf_.Id());
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kDraws, draws);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, indexed ? indexed->commands : commands);
     // (Only the G-buffer's shader asks what moved; the bindings 1 and 2 are the selection's too.)
     if (!shadow && shader.getUniformLocation("uClusterMotion") >= 0) {
-        shader.setInt("uClusterMotion", moved_.empty() ? 0 : 1);
-        if (!movedAtBuf_) Fill(movedAtBuf_, nullptr, 0, GL_STREAM_DRAW), Fill(movedBuf_, nullptr, 0, GL_STREAM_DRAW);
+        shader.setInt("uClusterMotion", movedAny_ ? 1 : 0);
+        if (!movedAtBuf_.Id()) movedAtBuf_.Send(nullptr, 0), movedBuf_.Send(nullptr, 0);
         if (!lastBoneBuf_) Fill(lastBoneBuf_, nullptr, sizeof(glm::mat4), GL_DYNAMIC_COPY), lastBoneRoom_ = 1;
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kMovedAt, movedAtBuf_);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kMoved, movedBuf_);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kMovedAt, movedAtBuf_.Id());
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kMoved, movedBuf_.Id());
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kLastBones, lastBoneBuf_);
     } else if (!shadow) {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kTints, tintBuf_);

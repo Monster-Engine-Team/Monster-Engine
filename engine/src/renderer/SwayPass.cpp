@@ -23,7 +23,7 @@ void Send(uint32_t& buffer, const void* data, size_t bytes, GLenum usage) {
 }  // namespace
 
 SwayPass::~SwayPass() {
-    for (const uint32_t b : {tableBuf_, plantBuf_})
+    for (const uint32_t b : {tableBuf_})
         if (b) glDeleteBuffers(1, &b);
 }
 
@@ -80,11 +80,11 @@ void SwayPass::Run(uint32_t buffer, uint32_t first, double time) {
     }
     if (!shader_->IsValid()) return;
     Table();
-    Send(plantBuf_, plants_.data(), plants_.size() * sizeof(GpuPlant), GL_STREAM_DRAW);
+    plantBuf_.Send(plants_.data(), plants_.size() * sizeof(GpuPlant));
     shader_->Bind();
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffer);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, tableBuf_);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, plantBuf_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, plantBuf_.Id());
     shader_->SetInt("uFirst", static_cast<int>(first));
     shader_->SetVec3("uTo", Wind::Direction());
     shader_->SetFloat("uSpeed", std::max(Wind::Speed(), Wind::kLeast));

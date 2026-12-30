@@ -38,8 +38,11 @@ class StillModels {
 
     static bool On();
     void        Begin(size_t models);
-    // The models of block `b` this frame, their owners beside them. True: placed as they were, nothing to submit.
-    bool Place(size_t b, const std::array<Seen, kBlock>& now, SceneRenderer& renderer, LastLooks& looks);
+    // The models of block `b` this frame (from any thread, a block each).
+    void Look(size_t b, const std::array<Seen, kBlock>& now);
+    const std::array<Seen, kBlock>& Models(size_t b) const { return blocks_[b].was; }
+    // True: placed as they were, nothing to submit.
+    bool Place(size_t b, SceneRenderer& renderer, LastLooks& looks);
     // Between the two, the block's models are submitted. `owners`: held while the block is kept.
     void BeginSubmit(size_t b, SceneRenderer& renderer);
     void EndSubmit(size_t b, SceneRenderer& renderer, const std::vector<std::shared_ptr<Model>>& owners, const LastLooks& looks);

@@ -4212,21 +4212,39 @@ void SceneRenderer::RenderSkybox() {
     glDepthFunc(GL_LESS);
 }
 
-void SceneRenderer::PrepareSunCache() {
+// A number for `bytes` (whole words of 4) after those `h` was made from.
+static uint64_t SunKey(uint64_t h, const void* p, size_t bytes) {
+    const auto* w = static_cast<const uint32_t*>(p);
+    for (size_t k = 0; k < bytes / 4; ++k) {
+        h ^= w[k];
+        h *= 0x100000001B3ull;
+        h ^= h >> 29;
+    }
+    return h;
+}
+
+// The clusters' copies that stand still, as items of the sun cache.
+void SceneRenderer::FillSunStill() {
     constexpr size_t kStillARun = 2048;  // the least a core is given
+    clusters_->StillCopies(sunStillCopies_);
+    sunStill_.resize(sunStillCopies_.size());
+    ForRuns(sunStill_.size(), kStillARun, [&](size_t from, size_t to) {
+        for (size_t i = from; i < to; ++i) {
+            const ClusterRenderer::StillCopy& c   = sunStillCopies_[i];
+            const uint64_t                    key = SunKey(SunKey(0xCBF29CE484222325ull, &c.mesh, sizeof c.mesh), &c.cascades, sizeof c.cascades);
+            sunStill_[i]                          = {SunKey(key, &c.world, sizeof c.world), c.sphere};
+        }
+    });
+    sunStillOrder_ = sunStill_.size();
+    for (const SunCacheItem& it : sunStill_) sunStillOrder_ = SunKey(sunStillOrder_, &it.key, sizeof it.key);
+}
+
+void SceneRenderer::PrepareSunCache() {
     sunItemsWere_.swap(sunItems_);
     sunItems_.clear();
     sunChanged_.clear();
     sunUnbounded_ = false;
-    auto add = [](uint64_t h, const void* p, size_t bytes) {
-        const auto* w = static_cast<const uint32_t*>(p);
-        for (size_t k = 0; k < bytes / 4; ++k) {
-            h ^= w[k];
-            h *= 0x100000001B3ull;
-            h ^= h >> 29;
-        }
-        return h;
-    };
+    const auto add = SunKey;
     for (const auto& s : sceneData_.Submissions) {
         if (!s.CastsShadows || !s.vertex_array || !StaysPut(s) || PassesSun(s)) continue;
         const void* what[3] = {s.vertex_array.get(), s.material.get(), s.textureMaterial.get()};
@@ -4250,23 +4268,14 @@ void SceneRenderer::PrepareSunCache() {
             sunItems_.push_back({add(base, &m, sizeof m), batchSpheres_[k]});
         }
     }
+    uint64_t order = sunItems_.size();
+    for (const SunCacheItem& it : sunItems_) order = SunKey(order, &it.key, sizeof it.key);
     if (clusters_ && clusters_->KeepsStill()) {
-        static thread_local std::vector<ClusterRenderer::StillCopy> kept;
-        clusters_->StillCopies(kept);
-        const std::vector<ClusterRenderer::StillCopy>& still = kept;  // (this thread's: the others have lists of their own)
-        const size_t first = sunItems_.size();
-        sunItems_.resize(first + still.size());
-        ForRuns(still.size(), kStillARun, [&](size_t from, size_t to) {
-            for (size_t i = from; i < to; ++i) {
-                const ClusterRenderer::StillCopy& c   = still[i];
-                const uint64_t                    key = add(add(0xCBF29CE484222325ull, &c.mesh, sizeof c.mesh), &c.cascades, sizeof c.cascades);
-                sunItems_[first + i]                  = {add(key, &c.world, sizeof c.world), c.sphere};
-            }
-        });
+        if (std::exchange(sunStillOf_, clusters_->StillVersion()) != clusters_->StillVersion()) FillSunStill();
+        sunItems_.insert(sunItems_.end(), sunStill_.begin(), sunStill_.end());
+        order = SunKey(order, &sunStillOrder_, sizeof sunStillOrder_);
     }
     // The same in the same order as the last frame: nothing came or went.
-    uint64_t order = sunItems_.size();
-    for (const SunCacheItem& it : sunItems_) order = (order ^ it.key) * 0x100000001B3ull;
     if (std::exchange(sunOrder_, order) == order && sunItems_.size() == sunItemsWere_.size()) {
         sunItems_.swap(sunItemsWere_);
         return;

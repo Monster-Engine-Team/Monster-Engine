@@ -42,6 +42,7 @@
 #include "engine/renderer/MotionTracker.h"
 #include "engine/renderer/ClusterCutBound.h"
 #include "engine/renderer/ClusterMesh.h"
+#include "engine/renderer/DeltaBuffer.h"
 
 namespace se {
 
@@ -183,6 +184,7 @@ class ClusterRenderer {
     };
     // The sides of a texel of each cascade (m), before Select: the last frame's will do.
     void SetSunTexels(const std::array<float, kSunCascades>& texels) { sunTexels_ = texels; }
+    uint64_t StillVersion() const { return stillVersion_; }  // another where StillCopies may give others
     void StillCopies(std::vector<StillCopy>& out) const;  // those that cast shadows
     void EndSun() { shadowFrom_ = 1; }
     // What a report's frame and the next one drew into each cascade, added up (RequestReport).
@@ -232,7 +234,7 @@ class ClusterRenderer {
     struct GpuBuffers {
         uint32_t Vertices = 0, Indices = 0, Clusters = 0, Copies = 0;
     };
-    GpuBuffers Buffers() const { return {vertexBuf_, indexBuf_, clusterBuf_, copyBuf_}; }
+    GpuBuffers Buffers() const { return {vertexBuf_, indexBuf_, clusterBuf_, copyBuf_.Id()}; }
     // The clusters of original triangles (level 0) of this frame's copies that are not skinned and
     // whose sphere reaches the box lo..hi: (copy, cluster) pairs.
     void   LeafClustersIn(const glm::vec3& lo, const glm::vec3& hi, std::vector<glm::uvec2>& out) const;
@@ -327,7 +329,7 @@ class ClusterRenderer {
     struct Sent {
         size_t bytes = 0, room = 0;
     };
-    void CountStill();
+    void CountStill(bool other);  // other: than the last frame's copies
     void Upload();
     void UploadEnd(uint32_t& buffer, Sent& sent, const void* data, size_t bytes);
     void Compact();  // the meshes gone taken out of the buffers and the lists
@@ -376,8 +378,10 @@ class ClusterRenderer {
     std::vector<uint32_t>     swaying_;  // copies whose bones are of sway_'s: after bones_ in the buffer
     size_t                    boneRoom_ = 0, lastBoneRoom_ = 0;
     void SendBones();
-    uint32_t               movedAtBuf_ = 0, movedBuf_ = 0, lastBoneBuf_ = 0;
-    void                   FindMoved();
+    bool                   movedAny_ = false;  // moved_ holds some of this frame
+    DeltaBuffer            movedAtBuf_, movedBuf_;
+    uint32_t               lastBoneBuf_ = 0;
+    void                   FindMoved(bool other);
     std::vector<uint8_t>    bucketUsed_;
     std::vector<glm::vec3>  bucketLo_, bucketHi_;  // this frame's copies' spheres, list by list
     std::vector<int>        drawnBuckets_;
@@ -398,7 +402,8 @@ class ClusterRenderer {
     uint32_t                generation_ = 0;
     bool                    dirty_ = false, reportAsked_ = false, reportReady_ = false;
     Stats                   report_;
-    uint32_t                vertexBuf_ = 0, extraBuf_ = 0, indexBuf_ = 0, clusterBuf_ = 0, copyBuf_ = 0, boneBuf_ = 0;
+    uint32_t                vertexBuf_ = 0, extraBuf_ = 0, indexBuf_ = 0, clusterBuf_ = 0, boneBuf_ = 0;
+    DeltaBuffer             copyBuf_;
     // The camera's, the shadows'; then the camera's clusters the first phase, the second and the
     // scene pass draw (OccludeFirst).
     enum { kFirst = 2, kSecond, kScene, kCulled, kSun, kLists };  // (kCulled: CullLists'; kSun: ChooseForSun's)
@@ -420,7 +425,8 @@ class ClusterRenderer {
     std::vector<std::pair<uint32_t, float>> swayed_;  // the copies that sway and how far, m
     std::array<float, kSunCascades>    sunTexels_{};
     std::array<uint32_t, kSunCascades> movingCasters_{}, swayingCasters_{};  // (the second: of the first, those that only sway)
-    uint32_t                stillBuf_ = 0;
+    DeltaBuffer             stillBuf_;
+    uint64_t                stillVersion_ = 0;
     size_t                  StillRow() const { return (copies_.size() + 63) / 64 * 64; }  // (256 bytes: a buffer's part starts at a multiple of it)
     size_t                  stillRoom_ = 0;  // clusters RoomForStill asked for
     int                     sunCascade_ = -1;  // being drawn

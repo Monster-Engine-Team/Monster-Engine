@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "engine/renderer/DeltaBuffer.h"
 #include "engine/renderer/Wind.h"
 
 namespace se {
@@ -55,7 +56,8 @@ class SwayPass {
     size_t                                         tableBones_ = 0;
     float                                          tableFor_   = -1.0f;  // the wind's speed
     bool                                           tableOld_   = true;
-    uint32_t                                       tableBuf_ = 0, plantBuf_ = 0;
+    uint32_t                                       tableBuf_ = 0;
+    DeltaBuffer                                    plantBuf_;
     std::shared_ptr<ComputeShader>                 shader_;
 };
 
