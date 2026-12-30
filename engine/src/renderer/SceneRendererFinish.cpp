@@ -142,6 +142,7 @@ void SceneRenderer::SetUpClouds() {
     if (!on) clouds->ClearShade();
     cloudShade_ = clouds->ShadeMap();  // what the next frame's surfaces read
     if (on) {
+        clouds->Resize(screenWidth_, screenHeight_);  // (half of what the scene is drawn with, not of what is shown)
         clouds->Settings()  = clouds_;
         CloudPass::Frame& f = clouds->FrameData();
         f.DepthTexture      = gbuffer_->GetDepthTexture();
@@ -170,6 +171,7 @@ void SceneRenderer::SetUpAir() {
     air->SkyNear()               = atm;
     if (auto* clouds = postProcessPipeline_->GetPass<CloudPass>()) clouds->FrameData().LocalAir = on && atm ? air : nullptr;
     if (!on) return;
+    air->Resize(screenWidth_, screenHeight_);  // (as the clouds)
     VolumetricPass::Frame& f = air->FrameData();
     f.DepthTexture = gbuffer_->GetDepthTexture();
     f.InvViewProj  = glm::inverse(sceneData_.ProjectionMatrix * sceneData_.ViewMatrix);
