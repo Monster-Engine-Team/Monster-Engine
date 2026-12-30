@@ -1,6 +1,7 @@
 // Textures and samplers for the GL-on-Vulkan backend.
 #if SE_HAS_VULKAN
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -500,7 +501,9 @@ VkImageView SampleView(Texture& t, VkImageViewType type) {
 }
 
 namespace {
-VkSampler MakeSampler(const Texture& t, bool shadow) {
+std::atomic<float> surfaceLodBias{0.0f};
+
+VkSampler MakeSampler(const Texture& t, bool shadow, float bias) {
     const SamplerState& s       = t.sampler;
     const bool          intFmt  = t.fmt.kind != 0;
     const bool          mipped  = s.minFilter == GL_NEAREST_MIPMAP_NEAREST || s.minFilter == GL_LINEAR_MIPMAP_NEAREST ||
@@ -528,6 +531,7 @@ VkSampler MakeSampler(const Texture& t, bool shadow) {
     if (s.maxAniso > 1.0f && !intFmt && ci.minFilter == VK_FILTER_LINEAR) {
         ci.anisotropyEnable = VK_TRUE;
         ci.maxAnisotropy    = std::min(s.maxAniso, g->maxAniso);
+        if (mipped) ci.mipLodBias += bias;
     }
     if (shadow) {
         ci.compareEnable = VK_TRUE;
@@ -566,11 +570,15 @@ VkSampler MakeSampler(const Texture& t, bool shadow) {
 }
 }  // namespace
 
+void SetSurfaceLodBias(float bias) { surfaceLodBias.store(bias, std::memory_order_relaxed); }
+
 VkSampler SamplerFor(const Texture& t, bool shadow, GLuint samplerObject) {
     if (samplerObject) LogOnce("sampler objects are not supported; the texture's own settings are used");
     Texture::SamplerCache& c = t.smpCache[shadow ? 1 : 0];
-    if (c.sampler && c.kind == t.fmt.kind && std::memcmp(&c.from, &t.sampler, sizeof(SamplerState)) == 0) return c.sampler;
-    c.sampler = MakeSampler(t, shadow);
+    const float bias = surfaceLodBias.load(std::memory_order_relaxed);
+    if (c.sampler && c.bias == bias && c.kind == t.fmt.kind && std::memcmp(&c.from, &t.sampler, sizeof(SamplerState)) == 0) return c.sampler;
+    c.sampler = MakeSampler(t, shadow, bias);
+    c.bias    = bias;
     c.from    = t.sampler;
     c.kind    = t.fmt.kind;
     return c.sampler;

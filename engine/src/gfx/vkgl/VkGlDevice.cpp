@@ -33,6 +33,7 @@ bool Install(GLFWwindow*) { return false; }
 bool Active() { return false; }
 void BeginOverlap() {}
 void EndOverlap() {}
+void SetSurfaceLodBias(float) {}
 void Present() {}
 void PresentTexture(GLFWwindow*, unsigned) {}
 void ForgetWindow(GLFWwindow*) {}

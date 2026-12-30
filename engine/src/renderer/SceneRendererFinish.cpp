@@ -3,8 +3,10 @@
 #include <glad/glad.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
+#include "engine/gfx/VkGl.h"
 #include "engine/debug/FrameProfiler.h"
 #include "engine/renderer/BloomPass.h"
 #include "engine/renderer/CascadedShadowMap.h"
@@ -16,6 +18,7 @@
 #include "engine/renderer/StageDump.h"
 #include "engine/renderer/SunReach.h"
 #include "engine/renderer/TemporalResolve.h"
+#include "engine/renderer/TemporalUpscale.h"
 #include "engine/renderer/TonemappingPass.h"
 #include "engine/renderer/VolumetricPass.h"
 #include "engine/renderer/gi/AirLight.h"
@@ -228,6 +231,46 @@ void SceneRenderer::CopyPicture(uint32_t from, uint32_t to) const {
     glCopyImageSubData(from, GL_TEXTURE_2D, 0, 0, 0, 0, to, GL_TEXTURE_2D, 0, 0, 0, 0, screenWidth_, screenHeight_, 1);
 }
 
+bool SceneRenderer::Upscales() const { return renderScale_ < 1.0f && taaOn_ && postProcessEnabled_ && postProcessPipeline_ && Lit(); }
+
+// How many pixels the scene is drawn with for a picture of this size.
+glm::ivec2 SceneRenderer::DrawnSize(int width, int height) {
+    // (SE_RENDER_SCALE=<0.5 to 1>: whatever the program asked for.)
+    static const char* asked = std::getenv("SE_RENDER_SCALE");
+    if (asked && asked[0]) SetRenderScale(static_cast<float>(std::atof(asked)));
+    const bool smaller = Upscales() && width > 0 && height > 0;
+    vkgl::SetSurfaceLodBias(smaller ? std::log2(renderScale_) : 0.0f);
+    if (!smaller) return {width, height};
+    return {std::max(1, static_cast<int>(std::lround(width * renderScale_))), std::max(1, static_cast<int>(std::lround(height * renderScale_)))};
+}
+
+glm::vec2 SceneRenderer::PictureJitter() {
+    const uint32_t frame = taaFrame_++;
+    if (Upscales()) return TemporalUpscale::Jitter(frame, renderScale_);
+    const auto halton = [](int index, int base) {
+        float f = 1.0f, r = 0.0f;
+        for (int i = index; i > 0; i /= base) f /= static_cast<float>(base), r += f * static_cast<float>(i % base);
+        return r;
+    };
+    const int   index = static_cast<int>(frame % 8u) + 1;
+    const float u1 = halton(index, 2), u2 = halton(index, 3), sigma = 0.47f;
+    const float inside = std::exp(-0.5f * (0.5f / sigma) * (0.5f / sigma));
+    const float r      = sigma * std::sqrt(-2.0f * std::log((1.0f - u1) * inside + u1));
+    return {r * std::cos(6.2831853f * u2), r * std::sin(6.2831853f * u2)};
+}
+
+bool SceneRenderer::UpscalePicture() {
+    if (!upscale_) upscale_ = std::make_unique<TemporalUpscale>();
+    TemporalUpscale::Frame in;
+    in.Drawn  = {screenWidth_, screenHeight_}, in.Shown = {storedViewport_[2], storedViewport_[3]};
+    in.Colour = hdrColorTexture_, in.Depth = gbuffer_->GetDepthTexture(), in.Moved = gbuffer_->GetMovedTexture();
+    in.ViewProj = taaPlainProjection_ * sceneData_.ViewMatrix, in.Jitter = drawnJitter_, in.PreExposure = preExposure_;
+    in.Levels = KeepsPicture() ? PictureHistory::kLevels : 1;
+    if (!upscale_->Execute(in)) return false;
+    picture_ = upscale_->GetTexture();
+    return true;
+}
+
 // Temporal anti-aliasing: the jittered picture mixed with what it was (TemporalResolve.h), 4 % of
 // the new one a frame (r.TemporalAACurrentFrameWeight).
 void SceneRenderer::ResolvePicture() {
@@ -243,6 +286,8 @@ void SceneRenderer::ResolvePicture() {
         taaResolve_->MovingWeight()  = 0.2f;
         taaResolve_->Levels()        = lends && KeepsPicture() ? PictureHistory::kLevels : 1;
         glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
+        if (Upscales() && UpscalePicture()) return taaResolve_->Reset();
+        if (upscale_) upscale_->Reset();
         // (Where each pixel was is worked out without the jitter: with the eye still the history is
         // read at the same pixel, not between pixels, and stays sharp as it gathers the 8 places.)
         if (taaResolve_->Execute(screenWidth_, screenHeight_, hdrColorTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), taaPlainProjection_ * sceneData_.ViewMatrix, preExposure_)) {
@@ -252,6 +297,7 @@ void SceneRenderer::ResolvePicture() {
         glActiveTexture(GL_TEXTURE0);
     } else if (taaResolve_) {
         taaResolve_->Reset();
+        if (upscale_) upscale_->Reset();
     }
 }
 

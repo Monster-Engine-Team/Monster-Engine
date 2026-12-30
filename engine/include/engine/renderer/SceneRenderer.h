@@ -11,6 +11,7 @@
 #include "engine/renderer/TextureStreaming.h"
 #include <glm.hpp>
 #include <gtc/quaternion.hpp>
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <unordered_map>
@@ -656,6 +657,10 @@ class SceneRenderer {
     // Off by default: it softens the picture while the eye moves.
     void SetTaa(bool on) { taaOn_ = on; }
     bool IsTaa() const { return taaOn_; }
+    // The scene drawn at this share of the picture's width and height, and the picture put together from several frames'
+    // pixels (TemporalUpscale.h). Needs SetTaa and the post-processing; 1: as many pixels as are shown.
+    void  SetRenderScale(float share) { renderScale_ = std::clamp(share, 0.5f, 1.0f); }
+    float RenderScale() const { return renderScale_; }
     bool IsTemporalResolve() const { return temporalResolveOn_; }
     // The voxels' finest size (m) and how many a level has along a side: made again with them at the
     // next frame (0: as they are by default, or by SE_GI_VOXEL and SE_GI_VOXEL_RES).
@@ -914,6 +919,13 @@ class SceneRenderer {
     std::unique_ptr<class TemporalResolve> temporalResolve_, taaResolve_, viewResolve_;
     bool                                taaOn_    = false;
     uint32_t                            taaFrame_ = 0;
+    float                               renderScale_ = 1.0f;
+    glm::vec2                           drawnJitter_{0.0f};  // where this frame's pixels stand, from their middles
+    std::unique_ptr<class TemporalUpscale> upscale_;
+    bool                                Upscales() const;
+    glm::ivec2                          DrawnSize(int width, int height);
+    glm::vec2                           PictureJitter();
+    bool                                UpscalePicture();
     Matrix4                             taaPlainProjection_{1.0f};  // this frame's projection without the jitter
     bool                                temporalResolveOn_ = true;
     uint32_t                            probeGiTexture_    = 0;  // what the shaders read as the probes' light this frame
