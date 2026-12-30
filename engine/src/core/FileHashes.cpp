@@ -17,7 +17,9 @@ std::optional<FileHashes::Stamp> FileHashes::StampOf(const std::string& path) {
     if (ec) return std::nullopt;
     stamp.time = fs::last_write_time(path, ec).time_since_epoch().count();
     if (ec) return std::nullopt;
-    stamp.path = Hasher().Str(fs::absolute(path, ec).lexically_normal().string()).Value();
+    // (Its own characters: string() throws for a folder whose name the code page cannot write.)
+    const fs::path whole = fs::absolute(path, ec).lexically_normal();
+    stamp.path = Hasher().Add(whole.c_str(), whole.native().size() * sizeof(fs::path::value_type)).Value();
     return stamp;
 }
 

@@ -311,7 +311,7 @@ bool DiskCache::FileHash(const std::string& path, uint64_t& hash) {
     if (!stamp) return false;
     State& s = S();
     {
-        const fs::path              list = GetMode() == Mode::On ? Dir() / "file_hashes_v1.bin" : fs::path();
+        const fs::path              list = GetMode() == Mode::On ? Dir() / "file_hashes_v2.bin" : fs::path();
         std::lock_guard<std::mutex> g(s.lock);
         if (!s.hashesOpen) s.hashes.Open(list), s.hashesOpen = true;
         if (const auto known = s.hashes.Find(*stamp)) return hash = *known, true;
