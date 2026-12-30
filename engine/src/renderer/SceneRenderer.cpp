@@ -3624,7 +3624,7 @@ bool SceneRenderer::CopyGBufferDepth() {
 bool SceneRenderer::PassIsUsual() const {
     static const bool asked = [] {
         const char* v = std::getenv("SE_FIXED_PASS");
-        return !v || v[0] != '0';
+        return v && v[0] == '1';
     }();
     const bool probes = screenProbeReady_ && screenProbes_ && screenProbes_->Config().ShortRangeAO;
     const bool sun    = csmEnabled_ && csm_ && csm_->IsInitialized();
