@@ -383,6 +383,8 @@ class ClusterRenderer {
     Eye                     levelsFrom_;  // the camera, or where it was when Frozen
     bool                    wasFrozen_  = false;
     int                     shadowFrom_ = 1;  // the list the shadow maps are culled from
+    bool                    shadowChosen_ = true;  // lists_[1] is this frame's
+    void                    ChooseForShadows();  // ... made so: the sun's maps have lists of their own, so often nothing asks
     Chosen                  chosen_;
     void                    TellSun(uint32_t from, size_t at, uint32_t& first, uint32_t* second);
     std::vector<uint32_t>   stillFlags_;  // a copy: a bit for each cascade whose cache keeps it

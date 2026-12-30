@@ -783,10 +783,14 @@ void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection,
     for (int l = 0; l < kLists; ++l) Grow(lists_[l], std::min(l == 1 || l == kCulled || l == kSun ? room.shadows : room.camera, cap), cap);
     Run(lists_[0], false, levelsFrom_.view, lodScale, nearPlane, planes, eye, 0.0f);
     Mark("clusters: chosen for the camera");
-    chosen_ = {levelsFrom_.view, eye, shadowScale, nearPlane, shadowReach};
-    Run(lists_[1], true, levelsFrom_.view, shadowScale, nearPlane, nullptr, eye, shadowReach);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
-    Mark("clusters: chosen for the shadows");
+    chosen_       = {levelsFrom_.view, eye, shadowScale, nearPlane, shadowReach};
+    shadowChosen_ = false;
+    static const bool always = [] {
+        const char* v = std::getenv("SE_CLUSTER_SHADOWS_ASKED");
+        return v && v[0] == '0';
+    }();
+    if (always) ChooseForShadows();
     if (reportAsked_) {
         reportAsked_ = false;
         report_      = ReadStats();
@@ -803,6 +807,13 @@ bool ClusterRenderer::TakeReport(Stats& out) {
     reportReady_ = false;
     out          = report_;
     return true;
+}
+
+void ClusterRenderer::ChooseForShadows() {
+    if (shadowChosen_ || !lists_[1].visible) return;
+    shadowChosen_ = true;
+    Run(lists_[1], true, chosen_.view, chosen_.scale, chosen_.nearPlane, nullptr, chosen_.eye, chosen_.reach);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 }
 
 void ClusterRenderer::Run(List& list, bool shadow, const glm::mat4& view, float lodScale, float nearPlane, const glm::vec4* planes, const glm::vec3& eye, float reach) {
@@ -1251,6 +1262,7 @@ void ClusterRenderer::KeepDepth(uint32_t depth, int width, int height) {
 }
 
 void ClusterRenderer::BindViewCull(const glm::vec4 planes[6], const glm::mat4& viewProjection, const SunReach* sun, int sunTiles) {
+    if (shadowFrom_ == 1) ChooseForShadows();
     static const char* const names[6] = {"uPlanes[0]", "uPlanes[1]", "uPlanes[2]", "uPlanes[3]", "uPlanes[4]", "uPlanes[5]"};
     cullView_->Bind();
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kVisible, lists_[shadowFrom_].visible);
@@ -1321,6 +1333,7 @@ void ClusterRenderer::DrawView(Shader& shader, int view) {
 void ClusterRenderer::Draw(Shader& shader, int bucket, bool shadow) {
     const List& list = lists_[!shadow ? camera_ : culledLists_ ? static_cast<int>(kCulled) : 1];
     if (!list.commands || bucket < 0 || static_cast<size_t>(bucket) >= list.bucketCapacity || copies_.empty() || !Enabled()) return;
+    if (shadow && !culledLists_ && !shadowChosen_) ChooseForShadows(), shader.bind();
     const Indexed* indexed = !shadow && indexed_[0].of == camera_ ? &indexed_[0] : nullptr;
     DrawFrom(shader, list.draws, list.commands, bucket, shadow, indexed);
     if (indexed && indexed->partial) DrawFrom(shader, list.draws, list.commands, bucket, shadow, nullptr);
@@ -1434,6 +1447,7 @@ std::pair<uint32_t, uint64_t> ClusterRenderer::CpuSelect(const glm::mat4& view, 
 }
 
 ClusterRenderer::Stats ClusterRenderer::ReadStats() {
+    ChooseForShadows();
     Stats s;
     s.Copies        = static_cast<uint32_t>(copies_.size());
     s.SkinnedCopies = skinnedCopies_;
