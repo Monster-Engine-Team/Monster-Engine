@@ -47,84 +47,32 @@ void GBufferPass::Resize(int width, int height) {
     CreateResources();
 }
 
+// A target the size of the picture, on the bound framebuffer.
+uint32_t GBufferPass::MakeTarget(uint32_t attachment, uint32_t format, uint32_t filter) const {
+    const bool depth = attachment == GL_DEPTH_ATTACHMENT;
+    uint32_t   made  = 0;
+    glGenTextures(1, &made);
+    glBindTexture(GL_TEXTURE_2D, made);
+    glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(format), width_, height_, 0, depth ? GL_DEPTH_COMPONENT : GL_RGBA, format == GL_RGBA8 ? GL_UNSIGNED_BYTE : GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(filter));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(filter));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, made, 0);
+    return made;
+}
+
 void GBufferPass::CreateResources() {
     SE_LOG_INFO("Creating GBuffer resources ({}x{})", width_, height_);
-    
-    // Create framebuffer
     glGenFramebuffers(1, &fbo_);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
-    
-    // Position texture (RGBA16F - world space position, must be RGBA for color-renderable)
-    glGenTextures(1, &positionTex_);
-    glBindTexture(GL_TEXTURE_2D, positionTex_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width_, height_, 0, GL_RGBA, GL_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, positionTex_, 0);
-    
-    // Normal texture (RGBA16F - world space normal, must be RGBA for color-renderable)
-    glGenTextures(1, &normalTex_);
-    glBindTexture(GL_TEXTURE_2D, normalTex_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width_, height_, 0, GL_RGBA, GL_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, normalTex_, 0);
-    
-    // Albedo texture (RGBA8 - albedo + alpha)
-    glGenTextures(1, &albedoTex_);
-    glBindTexture(GL_TEXTURE_2D, albedoTex_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width_, height_, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, albedoTex_, 0);
-    
-    // Emissive texture (RGBA16F - emissive color, must be RGBA for color-renderable)
-    glGenTextures(1, &emissiveTex_);
-    glBindTexture(GL_TEXTURE_2D, emissiveTex_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width_, height_, 0, GL_RGBA, GL_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT3, GL_TEXTURE_2D, emissiveTex_, 0);
-    
-    // What each surface moved by (RGBA16F - world space, since the last frame: the temporal filters
-    // look for a pixel's history where its surface was, not only where the eye was)
-    glGenTextures(1, &movedTex_);
-    glBindTexture(GL_TEXTURE_2D, movedTex_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width_, height_, 0, GL_RGBA, GL_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT4, GL_TEXTURE_2D, movedTex_, 0);
-    
-    // Depth texture
-    glGenTextures(1, &depthTex_);
-    glBindTexture(GL_TEXTURE_2D, depthTex_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width_, height_, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depthTex_, 0);
-    
-    // Set draw buffers
-    GLenum attachments[5] = { 
-        GL_COLOR_ATTACHMENT0, 
-        GL_COLOR_ATTACHMENT1, 
-        GL_COLOR_ATTACHMENT2,
-        GL_COLOR_ATTACHMENT3,
-        GL_COLOR_ATTACHMENT4
-    };
-    glDrawBuffers(5, attachments);
-    
+    normalTex_ = MakeTarget(GL_COLOR_ATTACHMENT1, GL_RGBA16F, GL_NEAREST);
+    albedoTex_ = MakeTarget(GL_COLOR_ATTACHMENT2, GL_RGBA8, GL_LINEAR);
+    movedTex_  = MakeTarget(GL_COLOR_ATTACHMENT4, GL_RGBA16F, GL_NEAREST);
+    depthTex_  = MakeTarget(GL_DEPTH_ATTACHMENT, GL_DEPTH_COMPONENT24, GL_NEAREST);
+    if (!lean_) MakeWide();
+    SetDrawBuffers(false);
+
     // Check completeness
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
@@ -132,8 +80,14 @@ void GBufferPass::CreateResources() {
     } else {
         SE_LOG_INFO("GBuffer framebuffer created successfully");
     }
-    
+
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+// What a lean one goes without: made for the first frame that is not.
+void GBufferPass::MakeWide() {
+    positionTex_ = MakeTarget(GL_COLOR_ATTACHMENT0, GL_RGBA16F, GL_NEAREST);
+    emissiveTex_ = MakeTarget(GL_COLOR_ATTACHMENT3, GL_RGBA16F, GL_LINEAR);
 }
 
 void GBufferPass::DestroyResources() {
@@ -150,7 +104,8 @@ void GBufferPass::DestroyResources() {
 void GBufferPass::Bind() {
     glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
     glViewport(0, 0, width_, height_);
-    
+    if (!lean_ && !positionTex_) MakeWide();
+
     // Need to set draw buffers each time we bind (state may have been changed by other FBOs)
     SetDrawBuffers(false);
 }
