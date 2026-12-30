@@ -10,7 +10,6 @@
 #include <gtc/matrix_transform.hpp>
 
 #include "engine/renderer/LeafVoxels.h"
-#include "engine/renderer/VoxelRecord.h"
 #include "engine/resources/AssimpModelLoader.h"
 #include "engine/resources/ModelData.h"
 
@@ -216,50 +215,6 @@ void CheckPlant(const std::vector<se::LeafVoxelPart>& parts, const std::vector<s
     Check(fewer, "the whole plant takes less at each level");
 }
 
-// What the 24 bytes the GPU reads (VoxelRecord) lose of each voxel.
-void CheckRecords(const std::vector<se::LeafVoxelMesh>& plant) {
-    const glm::vec3 ways[] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, glm::normalize(glm::vec3(0.6f, -0.3f, 0.7f)), glm::normalize(glm::vec3(-0.5f, 0.8f, 0.2f))};
-    double          sides = 0.0, sidesSeen = 0.0, turned = 0.0, worstPlace = 0.0, worstTurn = 0.0, worstTexel = 0.0, worstBox = 0.0;
-    size_t          voxels = 0;
-    bool            kept   = true;
-    for (const se::LeafVoxelMesh& made : plant) {
-        uint32_t first = UINT32_MAX;  // (the voxels stand after the input's vertices)
-        for (const se::ClusterMeshCluster& c : made.Mesh.Clusters)
-            for (uint32_t i = c.FirstIndex; c.Voxels && i < c.FirstIndex + 3 * c.TriangleCount; ++i) first = std::min(first, made.Mesh.Indices[i]);
-        for (const se::ClusterMeshCluster& c : made.Mesh.Clusters)
-            for (uint32_t i = c.FirstIndex; c.Voxels && i < c.FirstIndex + 3 * c.TriangleCount; i += 3) {
-                if (i > c.FirstIndex && made.Mesh.Indices[i] == made.Mesh.Indices[i - 1]) continue;
-                const uint32_t         n = made.Mesh.Indices[i] - first;
-                const se::ModelVertex& v = made.Voxels[n];
-                se::VoxelRecord        r;
-                r.Position = v.Position, r.Normal = v.Normal, r.Tangent = v.Tangent, r.TexCoord = v.TexCoord, r.Cover = made.Covers[n];
-                r.Bones = (n * 2654435761u) >> 10, r.Side = (n & 1u) ? -1.0f : 1.0f;
-                const se::VoxelRecord back = se::VoxelRecord::Unpack(r.Pack(c.Bounds, c.LodError).data(), c.Bounds, c.LodError);
-                kept                       = kept && back.Bones == r.Bones && back.Side == r.Side;
-                worstPlace                 = std::max<double>(worstPlace, glm::length(back.Position - r.Position) / c.LodError);
-                const double turn          = std::acos(std::min(glm::dot(back.Normal, glm::normalize(r.Normal)), 1.0f));
-                turned += turn, worstTurn = std::max(worstTurn, turn), ++voxels;
-                worstTexel = std::max<double>(worstTexel, glm::length(back.TexCoord - r.TexCoord) / std::max(1.0f, glm::length(r.TexCoord)));
-                glm::vec3 half, was;
-                if (se::LeafVoxels::IsBox(r.Cover, was)) {
-                    kept     = kept && se::LeafVoxels::IsBox(back.Cover, half);
-                    worstBox = std::max<double>(worstBox, glm::length(half - was) / c.LodError);
-                    continue;
-                }
-                for (const glm::vec3& way : ways) {
-                    const double side = se::LeafVoxels::Side(r.Cover, way) / c.LodError, read = se::LeafVoxels::Side(back.Cover, way) / c.LodError;
-                    sides += (read * read - side * side), sidesSeen += side * side;
-                }
-            }
-    }
-    std::printf("  %zu voxels in 24 bytes each: place off by %.4f of a cell at most, normal %.3f degrees (%.3f at most), texture %.5f, box %.5f of a cell, area covered %+.3f %%\n", voxels,
-                worstPlace, glm::degrees(turned / static_cast<double>(std::max<size_t>(voxels, 1))), glm::degrees(worstTurn), worstTexel, worstBox, 100.0 * sides / std::max(sidesSeen, 1e-9));
-    Check(kept, "a record keeps the bones, the side of the bitangent and what is a box");
-    Check(worstPlace < 0.05 && worstBox < 0.01, "... the place within a twentieth of a cell, a box within a hundredth");
-    Check(worstTurn < glm::radians(0.2) && worstTexel < 0.001, "... the normal within 0.2 degrees, the texture's place within a thousandth");
-    Check(std::abs(sides / std::max(sidesSeen, 1e-9)) < 0.005, "... and covers as much, within half a percent");
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -288,7 +243,6 @@ int main(int argc, char** argv) {
     const auto plant = se::LeafVoxels::BuildPlant(parts);
     std::printf("the whole plant, made in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     CheckPlant(parts, plant);
-    CheckRecords(plant);
     Check(wrong == 0, "leaves, and only leaves, let light through");
     Check(crowns > 0, "the model has a crown");
     std::printf("%s\n", failed ? "FAILED" : "all passed");

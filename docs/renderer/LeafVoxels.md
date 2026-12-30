@@ -41,21 +41,6 @@ The sun cache keeps a swaying tree's shadow in each cascade where the tree moves
 
 In the sun's maps a voxel may be larger again: three times in the first three cascades, twice in the others (`SE_SUN_VOXELS` sets one number for all). Against maps drawn with a quarter of the error, in and above a forest with the sun at two angles, the light on the ground is within 0.1 % and on the trees within 0.2 %. Three times in the fourth cascade too made the trees seen from above 1.8 % lighter.
 
-## On the GPU
-
-A voxel is 24 bytes (`VoxelRecord`), six words in `ClusterRenderer`'s index buffer:
-
-| Word | Bits from the lowest |
-|---|---|
-| 0 | place in the cluster's sphere, the lower 10 bits of x, y and z; kind (0 leaves, 1 box, 2 cube) 2 |
-| 1 | normal on an octahedron 12 + 12; the tangent's angle about it 8 |
-| 2 | texture coordinates, two half floats |
-| 3 | bones 22 (`PlantBones::Pack`); side of the bitangent 1; the upper 3 bits of x, y and z |
-| 4 | what is covered, xx, yy and zz 8 each; their scale 8. A box: half its size in x and y, 16 each |
-| 5 | xy, xz and yz 8 each, signed; the share of one leaf 8. A box: z 16 |
-
-A cluster of voxels begins with a word that says how many of them are of one triangle; those come first, then the ones of six. `VoxelRecord::Pack` and `seVoxelAt` in `cluster_fetch.glsl` must agree. `leaf_voxels_check` says what the packing loses.
-
 ## Look at them
 
 In the editor, *Debug > Mesh clusters > Leaf voxels* paints voxels orange and triangles grey, and *Detail* has their size in pixels. `leaf_voxels_check <model>` compares what the voxels cover with what the plant does, and looks for holes in the trunk.

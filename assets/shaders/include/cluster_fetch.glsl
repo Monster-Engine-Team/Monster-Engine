@@ -9,14 +9,14 @@
 struct SeClusterVertex {
     vec4 posU;     // position, texture coordinate u
     vec4 normalV;  // normal, texture coordinate v
-    vec4 tangent;  // tangent, and which side the bitangent is on (+1 or -1)
+    vec4 tangent;  // tangent, and which side the bitangent is on (+1 or -1; a voxel's also has its bones: seClusterSkin)
 };
 struct SeCluster {
     vec4 bounds;          // a sphere around its triangles, in its mesh's space
     vec4 lodBounds;       // the sphere its own error is judged from
     vec4 groupLodBounds;  // ... and its group's, for the error of what the group became
-    vec2 errors;          // its own error, the group's simplified version's; negative: of voxels, the side of one
-    uint firstIndex;      // into seClusterIndices: its corners' vertices, then 16 bits a corner (cluster_index.comp); of voxels: seVoxelAt
+    vec2 errors;          // its own error, the group's simplified version's; negative: of voxels (seClusterVoxel), the side of one
+    uint firstIndex;      // into seClusterIndices
     uint bits;            // triangles << 24 | its level << 20 | the material list (bucket) it is drawn in
 };
 struct SeClusterCopy {
@@ -61,59 +61,10 @@ vec3 seSeenNormal(float xx, float yy, float zz, float xy, float xz, float yz, ve
     return dot(seen, seen) > 0.0 ? normalize(seen) : own;
 }
 
-// A voxel (LeafVoxels.h), as its six words say it (VoxelRecord.cpp packs them).
-const uint kSeVoxelBox = 1u, kSeVoxelCube = 2u;  // (else its leaves, as one triangle)
-struct SeVoxel {
-    vec3  position, normal, tangent;
-    float side;      // which side the bitangent is on
-    vec2  uv;
-    uint  kind, bones;
-    vec3  own, mixed;  // what its leaves cover: xx yy zz, xy xz yz; a box: half its size
-    float together;    // the share of one leaf
-    float cell;
-    uint  corner;      // of the corner asked for, among the voxel's own
-};
-
-// The voxel corner `corner` of a cluster is of. First a word: how many of its voxels are of one triangle; those come
-// first, then the ones of six.
-SeVoxel seVoxelAt(SeCluster c, uint corner) {
-    uint single = seClusterIndices[c.firstIndex], triangle = corner / 3u;
-    uint k = triangle < single ? triangle : single + (triangle - single) / 6u;
-    uint w = c.firstIndex + 1u + 6u * k;
-    uint w0 = seClusterIndices[w], w1 = seClusterIndices[w + 1u], w3 = seClusterIndices[w + 3u], w4 = seClusterIndices[w + 4u], w5 = seClusterIndices[w + 5u];
-    SeVoxel x;
-    x.corner   = triangle < single ? corner % 3u : (corner - 3u * single) % 18u;
-    x.kind     = w0 >> 30u;
-    uvec3 place = uvec3(w0, w0 >> 10u, w0 >> 20u) & 1023u | (uvec3(w3 >> 23u, w3 >> 26u, w3 >> 29u) & 7u) << 10u;
-    x.position  = c.bounds.xyz + c.bounds.w * (2.0 / 8191.0 * vec3(place) - 1.0);
-    vec2  p     = 2.0 / 4095.0 * vec2(w1 & 4095u, w1 >> 12u & 4095u) - 1.0;
-    vec3  n     = vec3(p, 1.0 - abs(p.x) - abs(p.y));
-    float under = max(-n.z, 0.0);
-    n.xy       += vec2(n.x < 0.0 ? under : -under, n.y < 0.0 ? under : -under);
-    x.normal    = normalize(n);
-    vec3  from  = normalize(abs(x.normal.z) < 0.9 ? vec3(x.normal.y, -x.normal.x, 0.0) : vec3(0.0, x.normal.z, -x.normal.y));
-    float turn  = 6.2831853 / 256.0 * float(w1 >> 24u);
-    x.tangent   = cos(turn) * from + sin(turn) * cross(x.normal, from);
-    x.uv        = unpackHalf2x16(seClusterIndices[w + 2u]);
-    x.bones     = w3 & 0x3FFFFFu;
-    x.side      = (w3 & 0x400000u) != 0u ? -1.0 : 1.0;
-    x.cell      = -c.errors.x;
-    x.mixed     = vec3(0.0), x.together = 0.0;
-    if (x.kind == kSeVoxelBox) {
-        x.own = x.cell / 65535.0 * vec3(w4 & 0xFFFFu, w4 >> 16u, w5 & 0xFFFFu);
-        return x;
-    }
-    float scale = exp2((float(w4 >> 24u) - 160.0) / 8.0);
-    x.own       = scale * unpackUnorm4x8(w4).xyz;
-    x.mixed     = scale * unpackSnorm4x8(w5).xyz;
-    x.together  = float(w5 >> 24u) / 255.0;
-    return x;
-}
-
-// One triangle turned to the eye of `m`, what the picture projects by, as large as what the leaves in
-// it cover from there; a solid part's is a box. LeafVoxels::Side does the same sum.
-// `apart`: how far the corner is from `position`, which moves there; both in the mesh's space.
-void seVoxel(mat4 m, mat4 world, SeVoxel x, inout vec3 position, inout vec3 normal, out vec3 apart) {
+// A voxel (LeafVoxels.h): one triangle turned to the eye of `m`, what the picture projects by, as
+// large as what the leaves in it cover from there. LeafVoxels::Side does the same sum.
+// `apart`: how far its corner is from `position`, which moves there; both in the mesh's space.
+void seVoxel(mat4 m, mat4 world, SeClusterExtra covers, uint corner, inout vec3 position, inout vec3 normal, out vec3 apart) {
     vec3 r0 = vec3(m[0][0], m[1][0], m[2][0]), r1 = vec3(m[0][1], m[1][1], m[2][1]), r2 = vec3(m[0][2], m[1][2], m[2][2]), r3 = vec3(m[0][3], m[1][3], m[2][3]);
     vec4 at = m * world * vec4(position, 1.0);
     // Along the ray through it nothing moves on the picture, with perspective or without.
@@ -125,29 +76,30 @@ void seVoxel(mat4 m, mat4 world, SeVoxel x, inout vec3 position, inout vec3 norm
 
     mat3  turn = mat3(world);
     vec3  v    = normalize(transpose(turn) * ray);  // (a copy may be turned and scaled, not skewed)
-    if (x.kind == kSeVoxelBox) normal = dot(normal, v) > 0.0 ? -normal : normal;
-    else normal = seSeenNormal(x.own.x, x.own.y, x.own.z, x.mixed.x, x.mixed.y, x.mixed.z, v, position, normal);
-    float side = 0.0;
-    if (x.kind != kSeVoxelBox) {
-        float all  = sqrt(max(dot(x.own, v * v) + 2.0 * dot(x.mixed, vec3(v.x * v.y, v.x * v.z, v.y * v.z)), 0.0));
-        float full = 1.0 - (1.0 - min(x.together * all, 1.0)) * exp((x.together - 1.0) * all);
-        side       = x.cell * sqrt(full * (1.0 + 0.1 * full));  // (0.1: kLaidOver in LeafVoxels.cpp)
-    }
-    if (x.kind != 0u) {  // the three faces turned to the eye, of a solid part's box or of a cube that covers `side` squared
+    vec2  a = unpackHalf2x16(floatBitsToUint(covers.lightUV.x)), b = unpackHalf2x16(floatBitsToUint(covers.lightUV.y));
+    vec2  c = unpackHalf2x16(covers.skin.x), d = unpackHalf2x16(covers.skin.y);  // d: the cell's side, the share of one leaf
+    if (d.x < 0.0) normal = dot(normal, v) > 0.0 ? -normal : normal;
+    else normal = seSeenNormal(a.x, a.y, b.x, b.y, c.x, c.y, v, position, normal);
+    bool  cube = d.y >= 2.0;  // (kCube in LeafVoxels.cpp)
+    if (cube) d.y -= 2.0;
+    float all  = sqrt(max(a.x * v.x * v.x + a.y * v.y * v.y + b.x * v.z * v.z + 2.0 * (b.y * v.x * v.y + c.x * v.x * v.z + c.y * v.y * v.z), 0.0));
+    float full = 1.0 - (1.0 - min(d.y * all, 1.0)) * exp((d.y - 1.0) * all);
+    float side = d.x * sqrt(full * (1.0 + 0.1 * full));  // (0.1: kLaidOver in LeafVoxels.cpp)
+    if (cube || d.x < 0.0) {  // the three faces turned to the eye, of a solid part's box or of a cube that covers `side` squared
         const vec2 square[6] = vec2[6](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
-        uint face  = x.corner / 6u;
+        uint face  = corner / 6u % 3u;
         float near = v[face] > 0.0 ? -1.0 : 1.0;
-        vec2  to   = near > 0.0 ? square[x.corner % 6u] : square[x.corner % 6u].yx;
+        vec2  to   = near > 0.0 ? square[corner % 6u] : square[corner % 6u].yx;
         vec3  out3;
         out3[face] = near, out3[(face + 1u) % 3u] = to.x, out3[(face + 2u) % 3u] = to.y;
-        apart = out3 * (x.kind == kSeVoxelCube ? vec3(0.5 * side / sqrt(abs(v.x) + abs(v.y) + abs(v.z))) : x.own);
+        apart = out3 * (cube ? vec3(0.5 * side / sqrt(abs(v.x) + abs(v.y) + abs(v.z))) : vec3(a, b.x));
         position += apart;
         return;
     }
 
     side *= length(turn[0]);
     const vec2 corners[3] = vec2[3](vec2(0.0, 1.0), vec2(-0.8660254, -0.5), vec2(0.8660254, -0.5));
-    vec2 k = 0.8773827 * side * corners[x.corner];  // (a triangle as large as a square of that side)
+    vec2 k = 0.8773827 * side * corners[corner % 3u];  // (a triangle as large as a square of that side)
     apart = inverse(turn) * (right * k.x + up * k.y);
     position += apart;
 }
@@ -167,15 +119,13 @@ uvec4 seClusterViz = uvec4(0xFFFFFFFFu);
 uint seClusterVertex = 0u;
 // ... and how far the corner of its voxel is from it, in its mesh's space (0: a triangle's vertex).
 vec3 seClusterOut = vec3(0.0);
-// Where the vertex, or the voxel's corner, is in its mesh before its bones move it.
-vec3 seClusterRest = vec3(0.0);
-bool    seClusterVoxels = false;
-SeVoxel seClusterVoxel;
+bool seClusterVoxels = false;
 // How many ways the leaves in the voxel read last are turned: 0 all one way, 1 evenly every way.
 float seClusterSpread() {
-    vec3  a = seClusterVoxel.own, b = seClusterVoxel.mixed;
-    float sum = a.x + a.y + a.z, squares = dot(a, a) + 2.0 * dot(b, b);
-    return seClusterVoxel.kind == kSeVoxelBox || squares <= 0.0 ? 0.0 : clamp(0.5 * (sum * sum / squares - 1.0), 0.0, 1.0);  // (a box: one way)
+    SeClusterExtra e = seClusterExtras[seClusterVertex];
+    vec2 a = unpackHalf2x16(floatBitsToUint(e.lightUV.x)), b = unpackHalf2x16(floatBitsToUint(e.lightUV.y)), c = unpackHalf2x16(e.skin.x);
+    float sum = a.x + a.y + b.x, squares = a.x * a.x + a.y * a.y + b.x * b.x + 2.0 * (b.y * b.y + c.x * c.x + c.y * c.y);
+    return unpackHalf2x16(e.skin.y).x < 0.0 || squares <= 0.0 ? 0.0 : clamp(0.5 * (sum * sum / squares - 1.0), 0.0, 1.0);  // (a box: one way)
 }
 vec2 seClusterLightUV() { return seClusterVoxels ? vec2(-1.0) : seClusterExtras[seClusterVertex].lightUV; }
 #ifdef SE_CLUSTER_TINT
@@ -197,13 +147,18 @@ SeClusterSurface seClusterSurface;
 // Which of its list's clusters this vertex is of.
 uint seClusterPlace() { return uClusters == 2 ? uint(gl_VertexID) >> 9u : uint(gl_InstanceID); }
 
+void seClusterVoxel(mat4 world, uint corner, inout vec3 position, inout vec3 normal) {
+    seVoxel(SE_CLUSTER_VIEW_PROJ, world, seClusterExtras[seClusterVertex], corner, position, normal, seClusterOut);
+}
+
 #ifdef SE_CLUSTER_BONES
 // The bones the vertex just read follows, a byte each, and by how much each.
 uint seClusterSkin(out vec4 weights) {
     if (seClusterVoxels) {  // (PlantBones::Pack)
-        float w = float(seClusterVoxel.bones >> 16u) / 63.0;
+        uint  k = uint(abs(seClusterVertices[seClusterVertex].tangent.w)) - 1u;
+        float w = float(k >> 16u) / 63.0;
         weights = vec4(w, 1.0 - w, 0.0, 0.0);
-        return seClusterVoxel.bones & 0xFFFFu;
+        return k & 0xFFFFu;
     }
     uvec2 skin = seClusterExtras[seClusterVertex].skin;
     weights    = unpackUnorm4x8(skin.y);
@@ -227,20 +182,14 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
 #ifdef SE_CLUSTER_TINT
     seClusterTint   = seClusterTints[seClusterCopies[copy].mesh.w + (c.bits & 0xFFFFFu)].rgb;
 #endif
-    float side;
+    seClusterVertex = seClusterIndices[c.firstIndex + min(corner, 3u * tris - 1u)];
+    SeClusterVertex x = seClusterVertices[seClusterVertex];
+    position        = x.posU.xyz;
+    uv              = vec2(x.posU.w, x.normalV.w);
+    normal          = x.normalV.xyz;
+    tangent         = x.tangent.xyz;
     seClusterVoxels = c.errors.x < 0.0;
-    if (seClusterVoxels) {
-        seClusterVoxel = seVoxelAt(c, min(corner, 3u * tris - 1u));
-        position = seClusterVoxel.position, normal = seClusterVoxel.normal, tangent = seClusterVoxel.tangent;
-        uv = seClusterVoxel.uv, side = seClusterVoxel.side;
-        seVoxel(SE_CLUSTER_VIEW_PROJ, world, seClusterVoxel, position, normal, seClusterOut);
-    } else {
-        seClusterVertex   = seClusterIndices[c.firstIndex + min(corner, 3u * tris - 1u)];
-        SeClusterVertex x = seClusterVertices[seClusterVertex];
-        position = x.posU.xyz, normal = x.normalV.xyz, tangent = x.tangent.xyz;
-        uv = vec2(x.posU.w, x.normalV.w), side = x.tangent.w;
-    }
-    seClusterRest = position;
+    if (seClusterVoxels) seClusterVoxel(world, corner, position, normal);
 #ifdef SE_CLUSTER_BONES
     // A skinned copy: the vertex moved by its bones, as the skinned shader moves it. (Compiled in
     // only while skinned copies are placed: SceneRenderer::ShaderFor. Its four matrices held the
@@ -257,7 +206,7 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
         tangent  = normalize(mat3(m) * tangent);
     }
 #endif
-    bitangent       = cross(normal, tangent) * side;
+    bitangent       = cross(normal, tangent) * sign(x.tangent.w);
     return corner < 3u * tris;
 }
 #ifdef SE_CLUSTER_MOTION
@@ -276,7 +225,7 @@ vec3 seClusterMoved(vec3 at) {
     uint copy = seClusterDraws[seClusterDraws[uClusterBucket] + 2u * seClusterPlace()];
     uint i    = seClusterMovedAt[copy];
     if (i == 0u) return vec3(0.0);
-    vec4  p     = vec4(seClusterRest, 1.0);
+    vec4  p     = vec4(seClusterVertices[seClusterVertex].posU.xyz + seClusterOut, 1.0);
 #ifdef SE_CLUSTER_BONES
     uint  bones = seClusterWas[i - 1u].bones.x;
     vec4  w     = vec4(0.0);

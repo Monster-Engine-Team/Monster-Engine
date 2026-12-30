@@ -419,6 +419,10 @@ class ClusterRenderer {
         bool     partial = false;  // some of its clusters may have no indices: their lists' own commands draw them
     };
     Indexed                        indexed_[2];  // the camera's, the shadow maps'
+    std::vector<uint16_t>          corners_;
+    size_t                         cornersOf_ = 0;  // clusters corners_ holds
+    uint32_t                       cornerBuf_ = 0;
+    Sent                           sentCorners_;
     glm::vec2                      size_{0.0f};
     std::shared_ptr<ComputeShader> index_;
     // behind: 1: what the last frame's depth hides is left out, and looked at again by AddLate; 2: what this frame's does.
@@ -449,16 +453,6 @@ class ClusterRenderer {
         glm::vec3 half;
         uint32_t  bones1;
     };
-    struct VoxelSource {  // what Add was given, with the voxels after the triangles' vertices
-        const ModelVertex* vertices;
-        const glm::vec2*   covers01;  // LeafVoxels::PackCover, its first half as floats
-        const glm::uvec2*  covers23;
-        const uint32_t*    follows;
-    };
-    void AddTriangles(const uint32_t* corners, uint32_t count, uint32_t baseVertex);
-    void AddVoxels(const VoxelSource& from, const ClusterMeshCluster& c, const uint32_t* corners);
-    template <typename Each>
-    void ForVoxels(const GpuCluster& cluster, const Each& each) const;
     glm::uvec2                     BonesIn(const GpuCluster& cluster) const;
     std::vector<GpuBox>            boxes_;
     Sent                           sentBoxes_;
