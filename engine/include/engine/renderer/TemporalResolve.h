@@ -33,7 +33,7 @@ class TemporalResolve {
                      uint32_t color2 = 0);  // color2: another picture of the same surfaces (GetSecond)
     uint32_t GetTexture() const { return texture_[cur_]; }
     uint32_t GetSecond() const { return second_[cur_]; }
-    // Red: how far ahead each surface is (m); green: for how many frames it has been in sight (to 64).
+    // With Surfaces. Red: how far ahead each surface is (m); green: for how many frames it has been in sight (to 64).
     uint32_t GetMemory() const { return memory_[cur_]; }
     void     Reset() { valid_ = false; }
     void     Shutdown();
@@ -43,12 +43,14 @@ class TemporalResolve {
     // The picture is light gathered by chance, not a finished one: only pixels of the same surface are
     // read from the history, and one that lost its own begins from its neighbours' mean.
     bool&    Surfaces() { return surfaces_; }
+    // Room for smaller copies of GetTexture, which who wants them makes (PictureHistory); it is left alone until the next Execute but one.
+    int&     Levels() { return levels_; }
 
    private:
     std::shared_ptr<ComputeShader> shader_;
     uint32_t  texture_[2] = {0, 0}, second_[2] = {0, 0}, memory_[2] = {0, 0};
-    int       width_ = 0, height_ = 0, cur_ = 0;
-    bool      valid_ = false, failed_ = false, surfaces_ = false, pair_ = false;
+    int       width_ = 0, height_ = 0, cur_ = 0, levels_ = 1, madeLevels_ = 0;
+    bool      valid_ = false, failed_ = false, surfaces_ = false, pair_ = false, picture_ = false;
     float     currentWeight_ = 0.1f, movingWeight_ = 0.0f, wasPreExposure_ = 1.0f;
     glm::mat4 wasViewProj_{1.0f};
 };

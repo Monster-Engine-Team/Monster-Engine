@@ -19,7 +19,8 @@ void localGi(vec3 worldPos, vec3 n, vec3 r, out vec3 facing, out vec3 mirrored) 
 #else
 layout(binding = 32) uniform sampler2DArray uGiCoef;  // layers: red, green, blue; a probe at (x + z * nx, y + level * ny)
 layout(binding = 33) uniform sampler2D uGiReach;      // a tile a probe, laid out the same way: mean distance, mean of its square
-uniform int  uGiOn;
+#include "pass_facts.glsl"
+SE_LOCAL_GI_FACT(int, uGiOn, 0);
 uniform int  uGiBase;       // the first of the three layers read: 0 all the bounced light, 3 what came after the first bounce
 uniform vec4 uGiOrigin[2];  // xyz: a level's first probe; w: m between its probes
 uniform vec4 uGiInfo;       // xyz: probes along x, y, z; w: texels to a tile's side
@@ -119,7 +120,7 @@ vec3 giOctDir(vec2 e) {
     if (v.z < 0.0) v.xy = (vec2(1.0) - abs(v.yx)) * vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
     return normalize(v);
 }
-uniform vec2 uGiFirstTexel;  // one over the picture's size (0: none, and the probes hold every bounce)
+SE_LOCAL_GI_FACT(vec2, uGiFirstTexel, vec2(0.0));  // one over the picture's size (0: none, and the probes hold every bounce)
 // rgb the first bounce; a the share of the later ones that passes what moves; `mirror`: the same
 // for what the surface mirrors.
 // `later`: the bounces after the first. `found`: false where no texel lies on this surface (glass,

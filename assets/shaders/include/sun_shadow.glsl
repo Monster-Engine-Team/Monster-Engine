@@ -20,7 +20,8 @@
 // first step and the second is not taken.
 // =============================================================================
 #include "sun_reach.glsl"
-uniform int   uUseCSM;
+#include "pass_facts.glsl"
+SE_PASS_FACT(int, uUseCSM, 1);
 layout(binding = 12) uniform sampler2DArray uShadowCascades;
 uniform mat4  uCascadeMatrices[6];  // (CascadedShadowMap.h: CASCADE_COUNT)
 uniform float uCascadeSplits[6];

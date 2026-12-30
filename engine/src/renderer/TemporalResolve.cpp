@@ -3,6 +3,7 @@
 #include <glad/glad.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 
 #include "engine/Log.h"
@@ -18,7 +19,14 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
 // What the next frame must know of this one's surfaces: how far ahead each is (m; was it the same
 // one?) and how many frames its picture has gathered since its history was lost.
+// SE_PICTURE: a finished picture (uSurfaces 0) with only what one needs: the frames, no surfaces told apart.
+#ifdef SE_PICTURE
+layout(r16f, binding = 1) uniform writeonly image2D uOutMemory;
+vec4 memoryOf(float ahead, float frames) { return vec4(frames, 0.0, 0.0, 0.0); }
+#else
 layout(rg16f, binding = 1) uniform writeonly image2D uOutMemory;
+vec4 memoryOf(float ahead, float frames) { return vec4(ahead, frames, 0.0, 0.0); }
+#endif
 uniform sampler2D uNow, uHistory, uDepth, uMoved, uMemory;
 #ifdef SE_PAIR
 layout(rgba16f, binding = 2) uniform writeonly image2D uOut2;
@@ -86,7 +94,7 @@ void main() {
 #ifdef SE_PAIR
         imageStore(uOut2, px, vec4(max(now2.rgb, vec3(0.0)), now2.a));
 #endif
-        imageStore(uOutMemory, px, vec4(ahead, 1.0, 0.0, 0.0));
+        imageStore(uOutMemory, px, memoryOf(ahead, 1.0));
         return;
     }
     Around round = none();
@@ -98,6 +106,9 @@ void main() {
     for (int j = -1; j <= 1; ++j)
         for (int i = -1; i <= 1; ++i) {
             ivec2 q = clamp(px + ivec2(i, j), ivec2(0), uScreen - 1);
+#ifdef SE_PICTURE
+            take(round, uNow, q, false);
+#else
             float d = texelFetch(uDepth, q, 0).r;
             bool  same = abs((1.0 - d) - (1.0 - mid)) <= 0.02 * max(1.0 - mid, 1e-7);
             take(round, uNow, q, same);
@@ -106,6 +117,7 @@ void main() {
 #endif
             if (i == 0 && j != 0) side[j < 0 ? 0 : 1] = d;
             if (j == 0 && i != 0) side[i < 0 ? 2 : 3] = d;
+#endif
         }
     // (As this pixel's own surface moved. Taken from the nearest surface of the nine, as Unreal does, the
     // pixels beside a moving body went with it and carried a ring of dots round its outline.)
@@ -114,6 +126,15 @@ void main() {
     bool lost   = was.w <= 0.0 || any(lessThan(old, vec2(0.0))) || any(greaterThan(old, vec2(1.0)));
     vec3  had    = vec3(0.0), had2 = vec3(0.0);
     float frames = 0.0;
+#ifdef SE_PICTURE
+    if (!lost) {
+        vec2 at = old * vec2(uScreen) - 0.5, b = floor(at), t = at - b;
+        vec4 m  = textureGather(uMemory, (b + 1.0) / vec2(uScreen));  // (left top, right top, right bottom, left bottom)
+        frames  = mix(mix(m.w, m.z, t.x), mix(m.x, m.y, t.x), t.y);
+        had     = historyAt(uHistory, old) * uHistoryScale;
+        lost    = broken(had);
+    }
+#else
     if (!lost) {
         // Was it the same surface there? As far ahead then as this pixel's would have been, give or take
         // a hundredth and what one pixel of slope is worth. Where it was not, something stood in front
@@ -147,25 +168,34 @@ void main() {
             lost = broken(had) || broken(had2);
         }
     }
+#endif
     if (lost) {
         imageStore(uOut, px, begun(round, now));
 #ifdef SE_PAIR
         imageStore(uOut2, px, begun(round2, now2));
 #endif
-        imageStore(uOutMemory, px, vec4(ahead, 1.0, 0.0, 0.0));
+        imageStore(uOutMemory, px, memoryOf(ahead, 1.0));
         return;
     }
     // (more of the new picture where the pixel moved on the screen: Unreal's TAA goes to 0.2 at 40 px a frame)
     float share = mix(uWeight, max(uWeight, uMovingWeight), clamp(length((old - uv) * vec2(uScreen)) / 40.0, 0.0, 1.0));
     // (and an even share of every frame since the history began, until that is less)
     share = max(share, 1.0 / (frames + 1.0));
-    imageStore(uOutMemory, px, vec4(ahead, min(frames + 1.0, kMostFrames), 0.0, 0.0));
+    imageStore(uOutMemory, px, memoryOf(ahead, min(frames + 1.0, kMostFrames)));
     imageStore(uOut, px, mixed(round, now, had, share));
 #ifdef SE_PAIR
     imageStore(uOut2, px, mixed(round2, now2, had2, share));
 #endif
 }
 )";
+
+bool LeanWanted() {
+    static const bool wanted = [] {
+        const char* v = std::getenv("SE_TAA_LEAN");
+        return v && v[0] == '1';
+    }();
+    return wanted;
+}
 
 }  // namespace
 
@@ -182,10 +212,11 @@ void TemporalResolve::Shutdown() {
 
 bool TemporalResolve::Execute(int width, int height, uint32_t color, uint32_t depth, uint32_t moved, const glm::mat4& viewProj, float preExposure, uint32_t color2) {
     if (failed_ || width <= 0 || height <= 0 || !color || !depth || !moved) return false;
-    if ((color2 != 0) != pair_) Shutdown(), pair_ = color2 != 0;
+    const bool picture = !surfaces_ && !color2 && LeanWanted();
+    if ((color2 != 0) != pair_ || picture != picture_) Shutdown(), pair_ = color2 != 0, picture_ = picture;
     if (!shader_) {
         shader_ = std::make_shared<ComputeShader>();
-        if (!shader_->LoadFromSource(std::string("#version 430 core\n") + (pair_ ? "#define SE_PAIR\n" : "") + kResolve)) {
+        if (!shader_->LoadFromSource(std::string("#version 430 core\n") + (pair_ ? "#define SE_PAIR\n" : "") + (picture_ ? "#define SE_PICTURE\n" : "") + kResolve)) {
             SE_LOG_ERROR("[temporal resolve] the shader did not build");
             shader_.reset();
             failed_ = true;
@@ -193,15 +224,16 @@ bool TemporalResolve::Execute(int width, int height, uint32_t color, uint32_t de
         }
         shader_->SetLabel("temporal resolve");
     }
-    if (width != width_ || height != height_) {
+    if (width != width_ || height != height_ || levels_ != madeLevels_) {
         for (uint32_t* p : {&texture_[0], &texture_[1], &second_[0], &second_[1]}) {
             uint32_t& t = *p;
             if (t) glDeleteTextures(1, &t), t = 0;
             if (!pair_ && (p == &second_[0] || p == &second_[1])) continue;
             glGenTextures(1, &t);
             glBindTexture(GL_TEXTURE_2D, t);
-            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, width, height);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexStorage2D(GL_TEXTURE_2D, levels_, GL_RGBA16F, width, height);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, levels_ > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels_ - 1);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -210,18 +242,20 @@ bool TemporalResolve::Execute(int width, int height, uint32_t color, uint32_t de
             if (t) glDeleteTextures(1, &t);
             glGenTextures(1, &t);
             glBindTexture(GL_TEXTURE_2D, t);
-            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RG16F, width, height);
+            glTexStorage2D(GL_TEXTURE_2D, 1, picture_ ? GL_R16F : GL_RG16F, width, height);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         }
         glBindTexture(GL_TEXTURE_2D, 0);
-        width_ = width, height_ = height, valid_ = false;
+        width_ = width, height_ = height, madeLevels_ = levels_, valid_ = false;
     }
     const int prev = cur_;
     cur_           = 1 - cur_;
     shader_->Bind();
     glBindImageTexture(0, texture_[cur_], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-    glBindImageTexture(1, memory_[cur_], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RG16F);
+    glBindImageTexture(1, memory_[cur_], 0, GL_FALSE, 0, GL_WRITE_ONLY, picture_ ? GL_R16F : GL_RG16F);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, color);
     glActiveTexture(GL_TEXTURE1);

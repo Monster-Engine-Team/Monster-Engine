@@ -129,6 +129,12 @@ SceneRenderer::Program SceneRenderer::PickProgram(const Submission& submission) 
     with(unlit_, "SE_UNLIT");
     with(lightingKept_, "SE_RESOLVE");
     with(glassPass_ >= 5, "SE_GLASS_FACTS");
+    if (passIsUsual_ && !IsGlass(submission) && !(look && look->Anisotropy != 0.0f)) {
+        // (Both made at the first draw: the torch's first light would else wait for the compiler.)
+        with(true, "SE_FIXED_PASS");
+        picked.Use->Variant("SE_NO_LOCAL_GI");
+        with(!(localGi_ && localGiOn_ && localGi_->Active()), "SE_NO_LOCAL_GI");
+    }
     // A cluster list: the same program's SE_CLUSTERS variant (ShaderFor).
     if (submission.Cluster >= 0)
         if (std::shared_ptr<Shader> clusters = ClusterVariant(*picked.Use)) picked.Use = clusters;

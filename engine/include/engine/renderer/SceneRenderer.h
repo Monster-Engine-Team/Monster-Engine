@@ -31,6 +31,7 @@
 #include "engine/renderer/SSAOPass.h"
 #include "engine/renderer/CascadedShadowMap.h"
 #include "engine/renderer/LensPass.h"
+#include "engine/renderer/PictureHistory.h"
 #include "engine/renderer/PostProcessPipeline.h"
 #include "engine/renderer/VertexArray.h"
 #include "engine/renderer/VolumetricPass.h"
@@ -846,7 +847,9 @@ class SceneRenderer {
     float    probeNormalOffset_ = 0.3f, probeSkyRef_ = 0.0f;
     uint32_t probeReachTexture_ = 0;   // unit 24
     // The last frame's picture before the lens (unit 26), and how the world was seen then.
-    bool     screenReflections_ = true, historyValid_ = false;
+    bool     screenReflections_ = true;
+    PictureHistory history_;
+    uint32_t picture_ = 0;  // this frame's, before the lens: hdrColorTexture_, or what the temporal pass made of it
     float    contactShadow_ = 0.0f, bounceReach_ = 0.0f;
     Vector3  groundBounce_{0.0f};
     Vector4  bakedScale_{0.0f};
@@ -871,12 +874,11 @@ class SceneRenderer {
     bool     ssgiReady_   = false;  // SSGI traced this frame (it needs last frame's picture)
     float    screenProbeIntensity_ = 1.0f;
     bool     screenProbeGi_ = true, screenProbeReady_ = false, screenProbeGlow_ = true;
-    float    historyPreExposure_ = 1.0f;  // the pre-exposure the history picture was drawn at
     std::unique_ptr<ScreenProbeGather>  screenProbes_;
     std::unique_ptr<gi::ScreenLight>    screenLight_;  // SE_SCREEN_LIGHT=1: in place of the probes' two textures
     bool RunScreenLight(const ScreenProbeGather::Inputs& from);
     // The post passes over hdrColorTexture_ into a framebuffer, set for a view of the probes (0: the picture).
-    void RunPost(int giView, uint32_t framebuffer, int width, int height);
+    void RunPost(uint32_t picture, int giView, uint32_t framebuffer, int width, int height);
     std::unique_ptr<gi::VoxelLighting>  voxelLighting_;
     // The lamps as the GI last saw them, in the order given (the same lamp at the same place in the
     // list: else it moved), and the voxel levels lit since a lamp was last switched on or off.
@@ -920,9 +922,6 @@ class SceneRenderer {
     uint64_t sunCounted_     = 0;  // frames told, over the run
     Vector3  occluderLo_{0.0f}, occluderHi_{0.0f};  // the box round what stands still
     uint64_t sunDark_ = 0;                          // casters left out of the cascades by it, over the run (not the clusters)
-    uint32_t historyTexture_ = 0;
-    int      historyWidth_ = 0, historyHeight_ = 0, historyFormat_ = 0;
-    Matrix4  historyViewProj_{1.0f};
     Vector4  probeReachInfo_{0.0f};
     std::vector<ReflectionProbe> reflectionProbes_;
     uint32_t reflectionArray_ = 0;   // their cubemaps, one after the other, on unit 19
@@ -1012,6 +1011,10 @@ class SceneRenderer {
     void DrawKeptLight(const Shader& shader);
     static void BindSurfaceMaps(const Shader& shader, const TextureMaterial& look);  // surface_maps.glsl's maps
     bool        keepSurfaces_ = false, lightingKept_ = false;
+    // Whether the scene pass is lit as nearly every one is, with what pass_facts.glsl takes as given: its opaque draws then use
+    // model.frag's SE_FIXED_PASS, without the code of what is off. Only with SE_FIXED_PASS=1.
+    bool PassIsUsual() const;
+    bool passIsUsual_ = false;
     // Whether a submission is laid into the depth before the scene pass shades it (SetCutoutDepthPrepass):
     // cut out, seen, not glass, not moved by the wind (foliage: left to the scene pass, as before
     // the G-buffer's shader swayed it too).
@@ -1254,7 +1257,9 @@ class SceneRenderer {
     void FillAirSun(VolumetricPass::Frame& f) const;
     void FillAirLamps(VolumetricPass::Frame& f) const;
     void ResolvePicture();
+    bool KeepsPicture() const;
     void KeepPicture();
+    void CopyPicture(uint32_t from, uint32_t to) const;
     void ShowProbeView();
     // A lamp as the shaders read it (point_lights.glsl's block, air_light.glsl).
     struct LampRows {

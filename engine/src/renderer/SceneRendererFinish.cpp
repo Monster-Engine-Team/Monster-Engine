@@ -3,6 +3,7 @@
 #include <glad/glad.h>
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "engine/debug/FrameProfiler.h"
 #include "engine/renderer/BloomPass.h"
@@ -69,7 +70,9 @@ void SceneRenderer::FinishFrame() {
 
         ShowProbeView();
 
-        RunPost(screenProbeReady_ && screenProbes_ ? screenProbes_->Config().DebugView : 0, static_cast<uint32_t>(originalFBO_), storedViewport_[2], storedViewport_[3]);
+        history_.ShowLevels(false);
+        RunPost(picture_, screenProbeReady_ && screenProbes_ ? screenProbes_->Config().DebugView : 0, static_cast<uint32_t>(originalFBO_), storedViewport_[2], storedViewport_[3]);
+        history_.ShowLevels(true);
 
         UnbindFrameTextures();
     }
@@ -220,54 +223,48 @@ void SceneRenderer::FillAirLamps(VolumetricPass::Frame& f) const {
     for (int i = 0; i < spotShadowCount_ && i < 8; ++i) f.SpotShadowMatrices[i] = spotShadowMatrix_[i];
 }
 
+// The finest level of one picture into another's of the same size.
+void SceneRenderer::CopyPicture(uint32_t from, uint32_t to) const {
+    glCopyImageSubData(from, GL_TEXTURE_2D, 0, 0, 0, 0, to, GL_TEXTURE_2D, 0, 0, 0, 0, screenWidth_, screenHeight_, 1);
+}
+
 // Temporal anti-aliasing: the jittered picture mixed with what it was (TemporalResolve.h), 4 % of
 // the new one a frame (r.TemporalAACurrentFrameWeight).
 void SceneRenderer::ResolvePicture() {
+    static const bool lends = [] {
+        const char* v = std::getenv("SE_LEND_PICTURE");
+        return !v || v[0] != '0';
+    }();
+    picture_ = hdrColorTexture_;
     if (taaOn_ && gbuffer_ && gbufferDrawn_ && hdrColorTexture_ != 0 && Lit()) {
         SE_PROFILE_GPU_COLOR("TemporalAA", ProfilerColors::PeterRiver);
         if (!taaResolve_) taaResolve_ = std::make_unique<TemporalResolve>();
         taaResolve_->CurrentWeight() = 0.04f;
         taaResolve_->MovingWeight()  = 0.2f;
+        taaResolve_->Levels()        = lends && KeepsPicture() ? PictureHistory::kLevels : 1;
         glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
         // (Where each pixel was is worked out without the jitter: with the eye still the history is
         // read at the same pixel, not between pixels, and stays sharp as it gathers the 8 places.)
-        if (taaResolve_->Execute(screenWidth_, screenHeight_, hdrColorTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), taaPlainProjection_ * sceneData_.ViewMatrix, preExposure_))
-            glCopyImageSubData(taaResolve_->GetTexture(), GL_TEXTURE_2D, 0, 0, 0, 0, hdrColorTexture_, GL_TEXTURE_2D, 0, 0, 0, 0, screenWidth_, screenHeight_, 1);
+        if (taaResolve_->Execute(screenWidth_, screenHeight_, hdrColorTexture_, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), taaPlainProjection_ * sceneData_.ViewMatrix, preExposure_)) {
+            if (lends) picture_ = taaResolve_->GetTexture();
+            else CopyPicture(taaResolve_->GetTexture(), hdrColorTexture_);
+        }
         glActiveTexture(GL_TEXTURE0);
     } else if (taaResolve_) {
         taaResolve_->Reset();
     }
 }
 
-// The picture as it is now, before the lens, kept for the next frame's reflections of
-// what is on the screen (a copy: the post-process passes write over their input's chain).
+bool SceneRenderer::KeepsPicture() const { return screenReflections_ || (ssgiPass_ && ssgiPass_->IsReady()) || screenProbeGi_; }
+
+// The picture as it is now, before the lens, kept for the next frame's reflections of what is on the screen. The temporal
+// pass's own is kept as it is, since that is not drawn over before the next frame has read it; the scene's target is, so: a copy.
 void SceneRenderer::KeepPicture() {
-    if ((screenReflections_ || (ssgiPass_ && ssgiPass_->IsReady()) || screenProbeGi_) && hdrColorTexture_ != 0) {
-        // (As InitHDRFramebuffer made it: asked of the texture, the frame waited for all it had queued.)
-        const GLint w = hdrWidth_, h = hdrHeight_, format = kHdrFormat;
-        if (w > 0 && h > 0) {
-            if (historyTexture_ == 0 || w != historyWidth_ || h != historyHeight_ || format != historyFormat_) {
-                if (historyTexture_ != 0) glDeleteTextures(1, &historyTexture_);
-                glGenTextures(1, &historyTexture_);
-                glBindTexture(GL_TEXTURE_2D, historyTexture_);
-                // With smaller copies of itself: a rough surface mirrors a blur of it.
-                glTexStorage2D(GL_TEXTURE_2D, 6, static_cast<GLenum>(format), w, h);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 5);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                historyWidth_ = w, historyHeight_ = h, historyFormat_ = format;
-            }
-            glCopyImageSubData(hdrColorTexture_, GL_TEXTURE_2D, 0, 0, 0, 0, historyTexture_, GL_TEXTURE_2D, 0, 0, 0, 0, w, h, 1);
-            glBindTexture(GL_TEXTURE_2D, historyTexture_);
-            glGenerateMipmap(GL_TEXTURE_2D);
-            historyViewProj_    = sceneData_.ProjectionMatrix * sceneData_.ViewMatrix;
-            historyPreExposure_ = preExposure_;
-            historyValid_       = Lit();
-        }
-        glBindTexture(GL_TEXTURE_2D, 0);
-    }
+    if (!KeepsPicture() || hdrColorTexture_ == 0) return history_.Reset();
+    const PictureHistory::Seen seen{sceneData_.ProjectionMatrix * sceneData_.ViewMatrix, preExposure_};
+    if (picture_ != hdrColorTexture_) history_.Lend(picture_, seen);
+    else history_.Copy(picture_, hdrWidth_, hdrHeight_, kHdrFormat, seen);  // (its size as it was made: asked of the texture, the frame waited)
+    if (!Lit()) history_.Reset();
 }
 
 // A debug view of the probes' light, over the finished picture and after that was kept for the
@@ -278,7 +275,7 @@ void SceneRenderer::ShowProbeView() {
         ScreenProbeGather::Inputs in;
         in.Depth = gbuffer_->GetDepthTexture(), in.Normal = gbuffer_->GetNormalTexture(), in.Moved = gbuffer_->GetMovedTexture();
         in.View = sceneData_.ViewMatrix, in.Projection = sceneData_.ProjectionMatrix;
-        if (uint32_t view = screenProbes_->DrawView(in, hdrColorTexture_, probeGiTexture_, temporalResolveOn_ && temporalResolve_ ? temporalResolve_->GetMemory() : 0, 0, voxelLighting_.get())) {
+        if (uint32_t view = screenProbes_->DrawView(in, picture_, probeGiTexture_, temporalResolveOn_ && temporalResolve_ ? temporalResolve_->GetMemory() : 0, 0, voxelLighting_.get())) {
             const int kind = screenProbes_->Config().DebugView;
             if (taaOn_ && (kind == 1 || kind == 4 || kind == 5)) {
                 if (!viewResolve_) viewResolve_ = std::make_unique<TemporalResolve>();
@@ -287,7 +284,8 @@ void SceneRenderer::ShowProbeView() {
                 if (viewResolve_->Execute(screenWidth_, screenHeight_, view, gbuffer_->GetDepthTexture(), gbuffer_->GetMovedTexture(), taaPlainProjection_ * sceneData_.ViewMatrix, preExposure_))
                     view = viewResolve_->GetTexture();
             }
-            glCopyImageSubData(view, GL_TEXTURE_2D, 0, 0, 0, 0, hdrColorTexture_, GL_TEXTURE_2D, 0, 0, 0, 0, screenWidth_, screenHeight_, 1);
+            CopyPicture(view, hdrColorTexture_);
+            picture_ = hdrColorTexture_;
         }
         glActiveTexture(GL_TEXTURE0);
     } else if (viewResolve_) {
@@ -308,7 +306,7 @@ void SceneRenderer::FinishUnlitFrame() {
     afterSpan_.End();
 }
 
-void SceneRenderer::RunPost(int giView, uint32_t framebuffer, int width, int height) {
+void SceneRenderer::RunPost(uint32_t picture, int giView, uint32_t framebuffer, int width, int height) {
     // Temporarily disable Bloom when debug mode is active
     auto* bloomPass       = postProcessPipeline_->GetPass<BloomPass>();
     bool  bloomWasEnabled = bloomPass ? bloomPass->IsEnabled() : false;
@@ -323,7 +321,7 @@ void SceneRenderer::RunPost(int giView, uint32_t framebuffer, int width, int hei
         const Vector3 light = sun.Active ? sun.Color * sun.Intensity : Vector3(0.0f);
         postProcessPipeline_->SetFlareSun(LensFlare::Sun::Of(-glm::normalize(sun.Direction), light, sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, gbuffer_->GetDepthTexture()));
     }
-    postProcessPipeline_->Execute(hdrColorTexture_, 0, framebuffer, width, height);
+    postProcessPipeline_->Execute(picture, 0, framebuffer, width, height);
     if (bloomPass) bloomPass->SetEnabled(bloomWasEnabled);
 }
 
@@ -348,8 +346,7 @@ bool SceneRenderer::DrawProbeViews(const std::vector<int>& views, const std::fun
     glGenFramebuffers(1, &target);
     glBindFramebuffer(GL_FRAMEBUFFER, target);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, made[1], 0);
-    const auto copy = [&](uint32_t from, uint32_t to) { glCopyImageSubData(from, GL_TEXTURE_2D, 0, 0, 0, 0, to, GL_TEXTURE_2D, 0, 0, 0, 0, screenWidth_, screenHeight_, 1); };
-    copy(hdrColorTexture_, made[0]);
+    CopyPicture(picture_, made[0]);
 
     ScreenProbeGather::Inputs in;
     in.Depth = gbuffer_->GetDepthTexture(), in.Normal = gbuffer_->GetNormalTexture(), in.Moved = gbuffer_->GetMovedTexture();
@@ -362,14 +359,14 @@ bool SceneRenderer::DrawProbeViews(const std::vector<int>& views, const std::fun
             StageDump::Write(("view_" + std::string(view < 10 ? "0" : "") + std::to_string(view)).c_str(), drawn, GL_TEXTURE_2D, 0, 3);
             if (view == 16) StageDump::Write("spread", drawn, GL_TEXTURE_2D, 3, 1);
         }
-        copy(drawn, hdrColorTexture_);
-        RunPost(view, target, w, h);
+        CopyPicture(drawn, hdrColorTexture_);
+        RunPost(hdrColorTexture_, view, target, w, h);
         std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 3);
         glBindFramebuffer(GL_FRAMEBUFFER, target);
         glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
         shown(view, std::move(pixels), w, h);
     }
-    copy(made[0], hdrColorTexture_);
+    CopyPicture(made[0], hdrColorTexture_);
 
     glPixelStorei(GL_PACK_ALIGNMENT, pack);
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(framebuffer));

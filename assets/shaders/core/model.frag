@@ -18,6 +18,7 @@ mat3 v_TBN = mat3(0.0);
 float v_Share2 = 0.0;
 vec3 v_Tint = vec3(1.0);
 #endif
+#include "../include/pass_facts.glsl"
 #include "../include/pbr_types.glsl"
 #include "../include/pbr_common.glsl"
 #include "../include/shading_standard.glsl"
@@ -44,7 +45,7 @@ uniform float uAmbientFloorCut;
 
 // Screen-space ambient occlusion (the renderer's standalone pass), by screen position.
 layout(binding = 13) uniform sampler2D uSSAOTexture;
-uniform int uHasSSAO;
+SE_PASS_FACT(int, uHasSSAO, 0);
 
 // -----------------------------------------------------------------------------
 // Inputs from Vertex Shader
@@ -71,7 +72,7 @@ const uvec4 v_ClusterViz = uvec4(0xFFFFFFFFu);
 #else
 flat in uvec4 v_ClusterViz;
 #endif
-uniform int   uClusterView;  // 0 off, 1 triangles, 2 clusters, 3 groups, 4 levels, 5 voxels
+SE_PASS_FACT(int, uClusterView, 0);  // 0 off, 1 triangles, 2 clusters, 3 groups, 4 levels, 5 voxels
 vec3 seClusterViewColor() {
     uint key = uClusterView == 1 ? v_ClusterViz.x * 128u + v_ClusterViz.y : uClusterView == 2 ? v_ClusterViz.x : v_ClusterViz.z;
     key ^= key >> 16u, key *= 0x7feb352du, key ^= key >> 15u, key *= 0x846ca68bu, key ^= key >> 16u;
@@ -114,24 +115,24 @@ uniform float uEmissiveFactor;
 // Advanced PBR Parameters
 uniform float uClearCoat;
 uniform float uClearCoatRoughness;
-uniform float uAnisotropy;
+SE_PASS_FACT(float, uAnisotropy, 0.0);
 uniform vec3 uAnisotropyDirection;
 uniform vec3 uSheenColor;
 uniform float uSheenRoughness;
 uniform vec3 uSubsurfaceColor;
-uniform float uSubsurfacePower;
+SE_PASS_FACT(float, uSubsurfacePower, 0.0);
 uniform float uThickness;
 uniform float uTransmission;
 uniform float uIOR;
 // Clear glass: the share of what is behind it the pane lets through (0: not glass). Drawn after
 // everything else, blended over it and not into the depth (SceneRenderer::RenderGlassPass).
-uniform float uGlass;
+SE_PASS_FACT(float, uGlass, 0.0);
 uniform float uGlassDirt;    // 0: clean. Up to 1: dust and wiping marks on the pane, that catch the light
 uniform int   uGlassBehindOn;  // 1: the picture behind the glass is in uGlassBehind (it is seen a little bent)
 uniform vec3  uGlassTint;      // the colour of what it lets through straight on (TextureMaterial::GlassTint)
 // What this draw of a pane writes (SceneRenderer::RenderGlassPass): 1 the share of what is behind
 // it that comes through, multiplied in; 2 its own light, added. 0: one draw, blended by alpha.
-uniform int   uGlassPass;      // 3: its offsets of what is seen through it (the distortion pass); 4: how far it is
+SE_PASS_FACT(int, uGlassPass, 0);      // 3: its offsets of what is seen through it (the distortion pass); 4: how far it is
 uniform int   uGlassSolid;     // 1: bent by its whole shape (TextureMaterial::GlassSolid); 0: by how its face waves
 layout(binding = 31) uniform sampler2D uGlassBehind;
 
@@ -160,7 +161,7 @@ uniform vec3 uSkyColor;
 uniform vec3 uGroundColor;
 
 // HDR IBL Cubemap Uniforms
-uniform int uHasIBLCubemaps;
+SE_PASS_FACT(int, uHasIBLCubemaps, 1);
 uniform samplerCube uIrradianceMap;
 uniform samplerCube uPrefilteredMap;
 uniform sampler2D uDfgLut;
@@ -168,23 +169,23 @@ uniform float uMaxPrefilteredLod;
 
 // GI Uniforms
 uniform sampler2D uGIMap;
-uniform int uHasGI;
+SE_PASS_FACT(int, uHasGI, 1);
 // 1: uGIMap is all the diffuse light that comes from round about (the screen probes: their rays
 // see the sky where they meet nothing), so the sky's own diffuse light and the fills give way.
-uniform int uGIFull;
+SE_PASS_FACT(int, uGIFull, 1);
 uniform sampler2D uGISpecMap;  // the probes' light along the mirrored way (rough reflections)
 uniform float uGIIntensity;
 
 // CSM (Cascaded Shadow Maps) Uniforms
 uniform int uCascadeCount;
-uniform int uVisualizeCascades;
+SE_PASS_FACT(int, uVisualizeCascades, 0);
 
 // Camera/Post-processing
 uniform float uExposure;
 uniform mat4 uProjection;
 
 // Debug modes: 0=off, 1=AO only, 2=Normals, 3=Roughness, 4=Metallic
-uniform int uDebugMode;
+SE_PASS_FACT(int, uDebugMode, 0);
 
 uniform vec2 uScreenSize;
 
