@@ -167,6 +167,8 @@ uvec4 seClusterViz = uvec4(0xFFFFFFFFu);
 uint seClusterVertex = 0u;
 // ... and how far the corner of its voxel is from it, in its mesh's space (0: a triangle's vertex).
 vec3 seClusterOut = vec3(0.0);
+// Where the vertex, or the voxel's corner, is in its mesh before its bones move it.
+vec3 seClusterRest = vec3(0.0);
 bool    seClusterVoxels = false;
 SeVoxel seClusterVoxel;
 // How many ways the leaves in the voxel read last are turned: 0 all one way, 1 evenly every way.
@@ -238,6 +240,7 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
         position = x.posU.xyz, normal = x.normalV.xyz, tangent = x.tangent.xyz;
         uv = vec2(x.posU.w, x.normalV.w), side = x.tangent.w;
     }
+    seClusterRest = position;
 #ifdef SE_CLUSTER_BONES
     // A skinned copy: the vertex moved by its bones, as the skinned shader moves it. (Compiled in
     // only while skinned copies are placed: SceneRenderer::ShaderFor. Its four matrices held the
@@ -273,7 +276,7 @@ vec3 seClusterMoved(vec3 at) {
     uint copy = seClusterDraws[seClusterDraws[uClusterBucket] + 2u * seClusterPlace()];
     uint i    = seClusterMovedAt[copy];
     if (i == 0u) return vec3(0.0);
-    vec4  p     = vec4(seClusterVertices[seClusterVertex].posU.xyz + seClusterOut, 1.0);
+    vec4  p     = vec4(seClusterRest, 1.0);
 #ifdef SE_CLUSTER_BONES
     uint  bones = seClusterWas[i - 1u].bones.x;
     vec4  w     = vec4(0.0);
