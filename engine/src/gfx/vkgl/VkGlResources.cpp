@@ -121,10 +121,12 @@ bool CreateImage(Texture& t, GLenum target, const FormatInfo& fmt, uint32_t w, u
             rc.extent = {std::max(w >> l, 1u), std::max(h >> l, 1u), is3d ? std::max(d >> l, 1u) : 1u};
             regions.push_back(rc);
         }
-        Barrier();
+        EndScope();
+        g_waits.Read(t.track, {}, Use::Copy);
+        BeforeCopy();
         vkCmdCopyImage(Cmd(), t.image, VK_IMAGE_LAYOUT_GENERAL, img, VK_IMAGE_LAYOUT_GENERAL,
                        static_cast<uint32_t>(regions.size()), regions.data());
-        MarkWritten();
+        MarkWritten();  // (the new image has no track yet: the next command waits for all)
     }
     ReleaseImage(t);
     t.image   = img;
@@ -136,6 +138,7 @@ bool CreateImage(Texture& t, GLenum target, const FormatInfo& fmt, uint32_t w, u
     t.layers  = is3d ? 1 : std::max(layers, 1u);
     t.levels  = levels;
     t.storage = storage;
+    t.track   = PictureTrack::Of(t.levels, t.layers);
     if (!t.target) t.target = target;
     // Framebuffers holding this texture see a new image.
     for (auto& [n, fb] : g->framebuffers) {
@@ -166,14 +169,15 @@ void Upload(Texture& t, uint32_t level, uint32_t layer, int32_t x, int32_t y, in
     g_tally.uploaded += bytes, ++g_tally.copies;
     ConvertIn(static_cast<const uint8_t*>(data), format, type, g->st.unpackAlignment, w, h, d * layerCount, t.fmt, s.ptr);
     EndScope();
-    Barrier();
+    g_waits.Write(t.track, Part{level, 1, layer, layerCount}, Use::Copy);
+    BeforeCopy();
     VkBufferImageCopy bc{};
     bc.bufferOffset      = s.offset;
     bc.imageSubresource  = {t.fmt.aspect & ~VK_IMAGE_ASPECT_STENCIL_BIT, level, layer, layerCount};
     bc.imageOffset       = {x, y, z};
     bc.imageExtent       = {w, h, d};
     vkCmdCopyBufferToImage(Cmd(), s.buf, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &bc);
-    MarkWritten();
+    AfterCopy();
 }
 
 }  // namespace
@@ -293,14 +297,15 @@ void UploadBlocks(Texture& t, const BlockRegion& at, size_t size, const void* da
     g_tally.uploaded += need, ++g_tally.copies;
     std::memcpy(s.ptr, data, need);
     EndScope();
-    Barrier();
+    g_waits.Write(t.track, Part{at.level, 1, at.layer, at.layers}, Use::Copy);
+    BeforeCopy();
     VkBufferImageCopy bc{};
     bc.bufferOffset     = s.offset;
     bc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, at.level, at.layer, at.layers};
     bc.imageOffset      = {at.x, at.y, 0};
     bc.imageExtent      = {at.w, at.h, 1};
     vkCmdCopyBufferToImage(Cmd(), s.buf, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &bc);
-    MarkWritten();
+    AfterCopy();
 }
 
 }  // namespace
@@ -360,9 +365,11 @@ void GenerateMips(Texture& t) {
     }
     const uint32_t last = std::min(t.levels, wanted);
     const bool linear = (Features(t.fmt.vk) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) && !t.fmt.depth;
-    EndScope();
     for (uint32_t l = 1; l < last; ++l) {
-        Barrier();
+        EndScope();
+        g_waits.Read(t.track, Part{.level = l - 1, .levels = 1}, Use::Copy);
+        g_waits.Write(t.track, Part{.level = l, .levels = 1}, Use::Copy);
+        BeforeCopy();
         VkImageBlit bl{};
         bl.srcSubresource = {t.fmt.aspect, l - 1, 0, t.layers};
         bl.srcOffsets[1]  = {static_cast<int32_t>(std::max(t.width >> (l - 1), 1u)), static_cast<int32_t>(std::max(t.height >> (l - 1), 1u)),
@@ -372,7 +379,7 @@ void GenerateMips(Texture& t) {
                              static_cast<int32_t>(std::max(t.depth >> l, 1u))};
         vkCmdBlitImage(Cmd(), t.image, VK_IMAGE_LAYOUT_GENERAL, t.image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
                        linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
-        MarkWritten();
+        AfterCopy();
     }
 }
 
@@ -571,14 +578,15 @@ void ReadImage(Texture& t, uint32_t level, uint32_t layer, int x, int y, int w, 
     VmaAllocationInfo info{};
     if (vmaCreateBuffer(g->vma, &bi, &ac, &buf, &alloc, &info) != VK_SUCCESS) return;
     EndScope();
-    Barrier();
+    g_waits.Read(t.track, Part{level, 1, t.target == GL_TEXTURE_3D ? 0u : layer, 1}, Use::Copy);
+    BeforeCopy();
     VkImageAspectFlags aspect = t.fmt.depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     VkBufferImageCopy bc{};
     bc.imageSubresource = {aspect, level, t.target == GL_TEXTURE_3D ? 0u : layer, 1};
     bc.imageOffset      = {x, y, t.target == GL_TEXTURE_3D ? static_cast<int32_t>(layer) : 0};
     bc.imageExtent      = {static_cast<uint32_t>(w), static_cast<uint32_t>(h), 1};
     vkCmdCopyImageToBuffer(Cmd(), t.image, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &bc);
-    MarkWritten();
+    AfterCopy();
     Flush(true);
     vmaInvalidateAllocation(g->vma, alloc, 0, VK_WHOLE_SIZE);
     ConvertOut(static_cast<const uint8_t*>(info.pMappedData), t.fmt, format, type, packAlignment, static_cast<uint32_t>(w), static_cast<uint32_t>(h), static_cast<uint8_t*>(dst));
@@ -589,8 +597,6 @@ void CopyImage(Texture& src, GLint srcLevel, GLint sx, GLint sy, GLint sz, Textu
                GLint dy, GLint dz, GLsizei w, GLsizei h, GLsizei d) {
     if (g->tracing) Trace("copy %s level %d -> %s level %d, %dx%dx%d", TexDesc(NameOf(src)).c_str(), srcLevel, TexDesc(NameOf(dst)).c_str(), dstLevel, w, h, d);
     if (!src.image || !dst.image) return;
-    EndScope();
-    Barrier();
     const bool s3 = src.target == GL_TEXTURE_3D, d3 = dst.target == GL_TEXTURE_3D;
     VkImageCopy rc{};
     rc.srcSubresource = {src.fmt.aspect & ~VK_IMAGE_ASPECT_STENCIL_BIT, static_cast<uint32_t>(srcLevel),
@@ -600,8 +606,13 @@ void CopyImage(Texture& src, GLint srcLevel, GLint sx, GLint sy, GLint sz, Textu
                          d3 ? 0u : static_cast<uint32_t>(dz), d3 ? 1u : static_cast<uint32_t>(d)};
     rc.dstOffset      = {dx, dy, d3 ? dz : 0};
     rc.extent         = {static_cast<uint32_t>(w), static_cast<uint32_t>(h), (s3 && d3) ? static_cast<uint32_t>(d) : 1u};
+    const auto part = [](const VkImageSubresourceLayers& s) { return Part{s.mipLevel, 1, s.baseArrayLayer, s.layerCount}; };
+    EndScope();
+    g_waits.Read(src.track, part(rc.srcSubresource), Use::Copy);
+    g_waits.Write(dst.track, part(rc.dstSubresource), Use::Copy);
+    BeforeCopy();
     vkCmdCopyImage(Cmd(), src.image, VK_IMAGE_LAYOUT_GENERAL, dst.image, VK_IMAGE_LAYOUT_GENERAL, 1, &rc);
-    MarkWritten();
+    AfterCopy();
 }
 
 Framebuffer* Fb(GLuint name) {

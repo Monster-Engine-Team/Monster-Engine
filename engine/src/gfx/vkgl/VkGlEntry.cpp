@@ -446,7 +446,7 @@ void APIENTRY X_glDrawElementsIndirect(GLenum mode, GLenum type, const void* ind
     DrawElementsIndirect(mode, type, BoundBuffer(GL_DRAW_INDIRECT_BUFFER), reinterpret_cast<GLintptr>(indirect));
 }
 void APIENTRY X_glMemoryBarrier(GLbitfield) {
-    if (!g->overlap) MarkWritten();
+    if (!g->overlap && !WaitsTracked()) MarkWritten();
 }
 
 // Textures.
@@ -1199,6 +1199,7 @@ namespace {
 void SetOverlap(bool on) {
     static const bool allowed = [] { const char* v = std::getenv("SE_VK_OVERLAP"); return !(v && v[0] == '0'); }();
     g->overlap = on && allowed;
+    g_waits.Overlap(g->overlap);
     if (!g->overlap && g->overlapWritten) MarkWritten();
 }
 void AskOverlap(bool on) {

@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "engine/gfx/GpuWaits.h"
 #include "engine/gfx/VkGl.h"
 
 // S3TC (BC1 to BC3) is an extension's: glad's core header leaves its names out.
@@ -79,6 +80,7 @@ struct Texture {
     bool               storage = false;    // created with STORAGE usage
     std::unordered_map<uint64_t, VkImageView> views;
     std::string        name;
+    PictureTrack       track;  // of the image it has now
     // The last answers of SamplerFor and SampleView, reused while what they came from is unchanged
     // (both ran for every texture of every draw).
     struct SamplerCache {
@@ -118,6 +120,7 @@ struct Buffer {
     // copied into the ring every frame. The next write sends it back to the ring.
     bool                 promoted        = false;
     bool                 promoteQueued   = false;
+    Track                track;  // of the storage it has now
 };
 
 struct Attachment {
@@ -177,6 +180,7 @@ struct Resource {
     VkImageViewType  viewType = VK_IMAGE_VIEW_TYPE_2D;
     bool             shadow   = false;
     VkFormat         imageFormat = VK_FORMAT_UNDEFINED;  // storage images
+    uint8_t          stages = 0, writtenIn = 0;          // VkShaderStageFlags: those that name it, those that store into it
     std::string      name;
     std::vector<int> slot;  // per element: texture unit, image unit or buffer binding point
 };
@@ -452,6 +456,16 @@ void            LogOnce(const std::string& what);
 void            BackbufferResize(uint32_t w, uint32_t h);
 FrameRes&       Frame();
 void            PresentFrame(int w, int h, bool queued, uint32_t logged);  // the window's size; queued: on the worker; the frame log's number
+
+// --- VkGlWaits.cpp: which command waits for which -------------------------------------------------
+// What the next command touches is told to g_waits; then one of these puts the barrier it needs and numbers it.
+extern GpuWaits g_waits;
+bool WaitsTracked();  // false (SE_VK_HAZARDS=0, or overdraw being counted): Barrier and MarkWritten, each command waits for all
+void NextCommand(std::initializer_list<Use> does);
+void NextScope();
+void BeforeCopy();    // a copy, fill or blit: the scope has to be ended before g_waits is told what it touches (as Use::Copy)
+void AfterCopy();
+void RecordBarrier(const VkMemoryBarrier2& mb);
 
 // --- VkGlEntry.cpp: the GL calls' own thread (VkGlQueue.h) --------------------------------------
 void StartQueue();

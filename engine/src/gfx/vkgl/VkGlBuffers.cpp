@@ -43,6 +43,7 @@ bool MakeOwn(Buffer& b, VkDeviceSize size) {
         SE_LOG_ERROR("[vkgl] buffer of {} bytes failed", size);
         return false;
     }
+    b.track = {};
     MemoryTaken(b.ownAlloc, g_site, "small changing buffers");
     return true;
 }
@@ -52,7 +53,8 @@ void CopyIntoOwn(Buffer& b, VkDeviceSize offset, VkDeviceSize size, const void* 
     if (!size || !data) return;
     g_tally.uploaded += size, ++g_tally.copies;
     EndScope();
-    Barrier();
+    g_waits.Write(b.track, Use::Copy);
+    BeforeCopy();
     if (size <= 65536 && (offset % 4) == 0 && (size % 4) == 0) {
         vkCmdUpdateBuffer(Cmd(), b.own, offset, size, data);
     } else {
@@ -61,7 +63,7 @@ void CopyIntoOwn(Buffer& b, VkDeviceSize offset, VkDeviceSize size, const void* 
         VkBufferCopy bc{s.offset, offset, size};
         vkCmdCopyBuffer(Cmd(), s.buf, b.own, 1, &bc);
     }
-    MarkWritten();
+    AfterCopy();
 }
 
 // Ring-backed contents in a new slice of this frame.
@@ -197,12 +199,13 @@ HostCopy CopyToHost(Buffer& b, VkDeviceSize offset, VkDeviceSize size) {
     if (vmaCreateBuffer(g->vma, &bi, &ac, &out.buf, &out.alloc, &info) != VK_SUCCESS) return {};
     out.mapped = info.pMappedData;
     EndScope();
-    Barrier();
+    if (b.own) g_waits.Read(b.track, Use::Copy);
+    BeforeCopy();
     VkBufferCopy region{};
     region.srcOffset = b.cur.offset + offset;
     region.size      = size;
     vkCmdCopyBuffer(Cmd(), b.cur.buf, out.buf, 1, &region);
-    MarkWritten();
+    AfterCopy();
     return out;
 }
 

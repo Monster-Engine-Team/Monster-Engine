@@ -58,6 +58,8 @@ struct Bindings {
     std::vector<uint32_t>               offsets;
     uint64_t                            hash = 0;
 
+    bool                                tracked = false;  // g_waits is told what the command touches
+
     void Start(const Program& p);
     bool Gather(const Program& p);  // false: a storage image without a picture, the command cannot run
 
@@ -73,14 +75,28 @@ private:
     void Sampled(const Resource& r, int slot);
     bool Stored(const Resource& r, int slot);
     void Block(const Resource& r, int slot);
+    template <class T, class... P>
+    void Touch(const Resource& r, T& track, const P&... part) const;
 };
 
 void Bindings::Start(const Program& p) {
     images.clear();
     buffers.clear();
     offsets.clear();
-    hash = 1469598103934665603ull;
+    tracked = WaitsTracked();
+    hash    = 1469598103934665603ull;
     Mix(p.setLayout);
+}
+
+template <class T, class... P>
+void Bindings::Touch(const Resource& r, T& track, const P&... part) const {
+    if (!tracked) return;
+    constexpr std::pair<VkShaderStageFlagBits, Use> kUseOf[] = {
+        {VK_SHADER_STAGE_VERTEX_BIT, Use::Vertex}, {VK_SHADER_STAGE_FRAGMENT_BIT, Use::Fragment}, {VK_SHADER_STAGE_COMPUTE_BIT, Use::Compute}};
+    for (const auto& [stage, use] : kUseOf) {
+        if (r.writtenIn & stage) g_waits.Write(track, part..., use);
+        else if (r.stages & stage) g_waits.Read(track, part..., use);
+    }
 }
 
 void Bindings::Add(const VkDescriptorImageInfo& image) {
@@ -102,6 +118,8 @@ void Bindings::Sampled(const Resource& r, int slot) {
     if (!t || !t->image || (r.shadow && !t->fmt.depth) || (r.viewType == VK_IMAGE_VIEW_TYPE_CUBE && t->layers < 6)) t = Tex(Dummy(r.viewType, r.shadow));
     const GLuint sampler = slot >= 0 && slot < kMaxUnits ? g->st.units[slot].sampler : 0;
     Add({SamplerFor(*t, r.shadow, sampler), SampleView(*t, r.viewType), VK_IMAGE_LAYOUT_GENERAL});
+    const uint32_t first = static_cast<uint32_t>(std::max(t->baseLevel, 0)), last = static_cast<uint32_t>(std::max(t->maxLevel, 0));
+    Touch(r, t->track, Part{.level = first, .levels = last >= first ? last - first + 1 : 1});
 }
 
 bool Bindings::Stored(const Resource& r, int slot) {
@@ -118,6 +136,7 @@ bool Bindings::Stored(const Resource& r, int slot) {
         else if (unit.layered) count = is3 ? std::max(t->depth >> level, 1u) : t->layers;
         else base = static_cast<uint32_t>(unit.layer);
         ii.imageView = View(*t, type, level, 1, base, count, FormatFor(unit.format).vk);
+        Touch(r, t->track, is3 ? Part{.level = level, .levels = 1} : Part{level, 1, base, count});
     }
     if (!ii.imageView) {
         LogOnce("image unit " + std::to_string(slot) + " empty for " + r.name + ": dispatch skipped");
@@ -140,6 +159,7 @@ void Bindings::Block(const Resource& r, int slot) {
     VkDeviceSize range = std::max<VkDeviceSize>(at.size > 0 ? static_cast<VkDeviceSize>(at.size) : b->size - at.offset, 4);
     if (r.kind == ResKind::Ubo) range = std::min<VkDeviceSize>(range, g->props.limits.maxUniformBufferRange);
     Add({b->cur.buf, 0, range}, b->cur.offset + at.offset);
+    if (b->own) Touch(r, b->track);  // (a ring's slice is written before the commands run)
 }
 
 bool Bindings::Gather(const Program& p) {
