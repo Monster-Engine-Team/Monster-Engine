@@ -300,7 +300,11 @@ void CloudPass::Execute(GLuint inputTexture, GLuint outputFBO) {
     if (frame_.Atmosphere) {
         frame_.Atmosphere->BindAerial(*shader_, 5);
         frame_.Atmosphere->BindSkyView(*shader_, 6);
-    } else {
+    } else {  // (nothing left there by another pass: a voxel map holds integers, and the shader declares floats)
+        glActiveTexture(GL_TEXTURE5);
+        glBindTexture(GL_TEXTURE_3D, 0);
+        glActiveTexture(GL_TEXTURE6);
+        glBindTexture(GL_TEXTURE_2D, 0);
         shader_->setInt("uAtmAerialOn", 0);
     }
     const GLuint localAir = frame_.LocalAir ? frame_.LocalAir->AirSeen() : 0;
