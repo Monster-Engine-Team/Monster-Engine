@@ -644,7 +644,8 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     glBindImageTexture(2, frames_[cur_], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
     glBindImageTexture(3, spec_[cur_], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
     if ((config_.KeepTraced || config_.DebugView > 0) && !debug_) debug_ = Make2D(GL_RGBA16F, width, height);
-    if (debug_) glBindImageTexture(4, debug_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    // (With no debug view nothing is written to it, but what is bound must still fit.)
+    glBindImageTexture(4, debug_ ? debug_ : spec_[cur_], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
     temporal_->SetInt("uKeepDebug", debug_ ? 1 : 0);
     Bind2D(7, specNow_), Bind2D(8, spec_[prev]);
     temporal_->SetInt("uNowSpec", 7), temporal_->SetInt("uHistorySpec", 8);
