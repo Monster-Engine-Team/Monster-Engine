@@ -22,6 +22,21 @@ bool seenPast(vec2 lo, vec2 hi, float nearest) {
     return nearest - 2e-6 <= furthest;
 }
 
+// The same with up to kFine texels a side: a gap in what is in front hides nothing beside it. (8: of 4, 8, 16 and 32 the
+// least time for a dense forest's frame.)
+const int kFine = 8;
+bool seenBetween(vec2 lo, vec2 hi, float nearest) {
+    vec2  size  = vec2(textureSize(uFurthest, 0));
+    ivec2 from  = ivec2(floor(clamp(lo, 0.0, 1.0) * size)), to = ivec2(floor(clamp(hi, 0.0, 1.0) * size));
+    int   level = 0;
+    while (level < uLevels - 1 && any(greaterThan((to >> level) - (from >> level), ivec2(kFine - 1)))) ++level;
+    ivec2 last = textureSize(uFurthest, level) - 1, a = min(from >> level, last), b = min(to >> level, last);
+    for (int j = a.y; j <= b.y; ++j)
+        for (int i = a.x; i <= b.x; ++i)
+            if (nearest - 2e-6 <= texelFetch(uFurthest, ivec2(i, j), level).r) return true;
+    return false;
+}
+
 bool inFront(vec3 centre, vec3 half0, mat4 world) {
     mat4 m  = uViewProj * world;
     vec4 c  = m * vec4(centre, 1.0), x = m[0] * half0.x, y = m[1] * half0.y, z = m[2] * half0.z;
@@ -35,7 +50,7 @@ bool inFront(vec3 centre, vec3 half0, mat4 world) {
         nearest = min(nearest, q.z);
     }
     if (any(lessThan(hi, vec2(0.0))) || any(greaterThan(lo, vec2(1.0)))) return true;  // (off that view: not known)
-    return seenPast(lo, hi, nearest);
+    return seenPast(lo, hi, nearest) && seenBetween(lo, hi, nearest);
 }
 
 #endif

@@ -61,13 +61,9 @@ vec3 posed(vec4 at, uint skin, float w, mat4 world, uint bones) {
 void corners(SeCluster c, uint k, mat4 world, uint bones, out vec3 at[3]) {
     if (c.errors.x < 0.0) {
         SeVoxel x = seVoxelAt(c, 3u * k);
-        uint    first = x.corner;
-        for (uint j = 0u; j < 3u; ++j) {
-            vec3 position = x.position, normal = x.normal, apart;
-            x.corner = first + j;
-            seVoxel(uPicture, world, x, position, normal, apart);
-            at[j] = posed(vec4(position, 1.0), x.bones, float(x.bones >> 16u) / 63.0, world, bones);
-        }
+        SeVoxelView s = seVoxelView(uPicture, world, x);
+        for (uint j = 0u; j < 3u; ++j)
+            at[j] = posed(vec4(x.position + seVoxelCorner(x, s, world, x.corner + j), 1.0), x.bones, float(x.bones >> 16u) / 63.0, world, bones);
         return;
     }
     uint i = c.firstIndex + 3u * k;

@@ -110,46 +110,49 @@ SeVoxel seVoxelAt(SeCluster c, uint corner) {
     return x;
 }
 
-// One triangle turned to the eye of `m`, what the picture projects by, as large as what the leaves in
-// it cover from there; a solid part's is a box. LeafVoxels::Side does the same sum.
-// `apart`: how far the corner is from `position`, which moves there; both in the mesh's space.
-void seVoxel(mat4 m, mat4 world, SeVoxel x, inout vec3 position, inout vec3 normal, out vec3 apart) {
+// How a voxel stands to the eye of `m`, what the picture projects by.
+struct SeVoxelView {
+    vec3  right, up;  // the picture's, across the ray through the voxel; in the world
+    vec3  v;          // that ray in the mesh's space
+    float side;       // of the square that covers what its leaves do from there; LeafVoxels::Side does the same sum
+};
+
+SeVoxelView seVoxelView(mat4 m, mat4 world, SeVoxel x) {
     vec3 r0 = vec3(m[0][0], m[1][0], m[2][0]), r1 = vec3(m[0][1], m[1][1], m[2][1]), r2 = vec3(m[0][2], m[1][2], m[2][2]), r3 = vec3(m[0][3], m[1][3], m[2][3]);
-    vec4 at = m * world * vec4(position, 1.0);
+    vec4 at = m * vec4((world * vec4(x.position, 1.0)).xyz, 1.0);
     // Along the ray through it nothing moves on the picture, with perspective or without.
     vec3 ray = normalize(cross(r0 * at.w - at.x * r3, r1 * at.w - at.y * r3));
     if (dot(ray, r3) + (dot(r3, r3) > 0.0 ? 0.0 : dot(ray, r2)) < 0.0) ray = -ray;
-    vec3 right = normalize(r0 - ray * dot(r0, ray));
-    vec3 up    = r1 - ray * dot(r1, ray);
-    up         = normalize(up - right * dot(up, right));
-
-    mat3  turn = mat3(world);
-    vec3  v    = normalize(transpose(turn) * ray);  // (a copy may be turned and scaled, not skewed)
-    if (x.kind == kSeVoxelBox) normal = dot(normal, v) > 0.0 ? -normal : normal;
-    else normal = seSeenNormal(x.own.x, x.own.y, x.own.z, x.mixed.x, x.mixed.y, x.mixed.z, v, position, normal);
-    float side = 0.0;
+    SeVoxelView s;
+    s.right = normalize(r0 - ray * dot(r0, ray));
+    s.up    = r1 - ray * dot(r1, ray);
+    s.up    = normalize(s.up - s.right * dot(s.up, s.right));
+    s.v     = normalize(transpose(mat3(world)) * ray);  // (a copy may be turned and scaled, not skewed)
+    s.side  = 0.0;
     if (x.kind != kSeVoxelBox) {
+        vec3  v    = s.v;
         float all  = sqrt(max(dot(x.own, v * v) + 2.0 * dot(x.mixed, vec3(v.x * v.y, v.x * v.z, v.y * v.z)), 0.0));
         float full = 1.0 - (1.0 - min(x.together * all, 1.0)) * exp((x.together - 1.0) * all);
-        side       = x.cell * sqrt(full * (1.0 + 0.1 * full));  // (0.1: kLaidOver in LeafVoxels.cpp)
+        s.side     = x.cell * sqrt(full * (1.0 + 0.1 * full));  // (0.1: kLaidOver in LeafVoxels.cpp)
     }
+    return s;
+}
+
+// How far corner `corner` of a voxel is from its place, in the mesh's space: one triangle turned to the
+// eye, as large as what the leaves in it cover from there; a solid part's is a box.
+vec3 seVoxelCorner(SeVoxel x, SeVoxelView s, mat4 world, uint corner) {
     if (x.kind != 0u) {  // the three faces turned to the eye, of a solid part's box or of a cube that covers `side` squared
         const vec2 square[6] = vec2[6](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
-        uint face  = x.corner / 6u;
-        float near = v[face] > 0.0 ? -1.0 : 1.0;
-        vec2  to   = near > 0.0 ? square[x.corner % 6u] : square[x.corner % 6u].yx;
+        uint  face = corner / 6u;
+        float near = s.v[face] > 0.0 ? -1.0 : 1.0;
+        vec2  to   = near > 0.0 ? square[corner % 6u] : square[corner % 6u].yx;
         vec3  out3;
         out3[face] = near, out3[(face + 1u) % 3u] = to.x, out3[(face + 2u) % 3u] = to.y;
-        apart = out3 * (x.kind == kSeVoxelCube ? vec3(0.5 * side / sqrt(abs(v.x) + abs(v.y) + abs(v.z))) : x.own);
-        position += apart;
-        return;
+        return out3 * (x.kind == kSeVoxelCube ? vec3(0.5 * s.side / sqrt(abs(s.v.x) + abs(s.v.y) + abs(s.v.z))) : x.own);
     }
-
-    side *= length(turn[0]);
     const vec2 corners[3] = vec2[3](vec2(0.0, 1.0), vec2(-0.8660254, -0.5), vec2(0.8660254, -0.5));
-    vec2 k = 0.8773827 * side * corners[x.corner];  // (a triangle as large as a square of that side)
-    apart = inverse(turn) * (right * k.x + up * k.y);
-    position += apart;
+    vec2 k = 0.8773827 * s.side * corners[corner];  // (a triangle as large as a square of that side)
+    return transpose(mat3(world)) * (s.right * k.x + s.up * k.y) / length(world[0].xyz);  // (into the mesh's space: over its scale squared, times that scale)
 }
 
 #ifndef SE_CLUSTER_SELECT
@@ -165,8 +168,6 @@ uniform int uClusterBucket;  // the material list drawn
 uvec4 seClusterViz = uvec4(0xFFFFFFFFu);
 // The vertex seClusterFetch read (seClusterExtras[seClusterVertex].lightUV: its place in the baked light's map).
 uint seClusterVertex = 0u;
-// ... and how far the corner of its voxel is from it, in its mesh's space (0: a triangle's vertex).
-vec3 seClusterOut = vec3(0.0);
 // Where the vertex, or the voxel's corner, is in its mesh before its bones move it.
 vec3 seClusterRest = vec3(0.0);
 bool    seClusterVoxels = false;
@@ -233,7 +234,10 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
         seClusterVoxel = seVoxelAt(c, min(corner, 3u * tris - 1u));
         position = seClusterVoxel.position, normal = seClusterVoxel.normal, tangent = seClusterVoxel.tangent;
         uv = seClusterVoxel.uv, side = seClusterVoxel.side;
-        seVoxel(SE_CLUSTER_VIEW_PROJ, world, seClusterVoxel, position, normal, seClusterOut);
+        SeVoxelView s = seVoxelView(SE_CLUSTER_VIEW_PROJ, world, seClusterVoxel);
+        if (seClusterVoxel.kind == kSeVoxelBox) normal = dot(normal, s.v) > 0.0 ? -normal : normal;
+        else normal = seSeenNormal(seClusterVoxel.own.x, seClusterVoxel.own.y, seClusterVoxel.own.z, seClusterVoxel.mixed.x, seClusterVoxel.mixed.y, seClusterVoxel.mixed.z, s.v, position, normal);
+        position += seVoxelCorner(seClusterVoxel, s, world, seClusterVoxel.corner);
     } else {
         seClusterVertex   = seClusterIndices[c.firstIndex + min(corner, 3u * tris - 1u)];
         SeClusterVertex x = seClusterVertices[seClusterVertex];
