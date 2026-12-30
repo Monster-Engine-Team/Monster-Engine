@@ -13,7 +13,7 @@ A model with a part made of 1,000 separate pieces or more, most of them smaller 
 - what is in it covers from any direction, as an ellipsoid of six numbers;
 - the normal and texture coordinates of one point in it, picked at random by area.
 
-Leaves are cubes of the size that covers as much. `SE_LEAF_CUBES=0` draws one triangle turned to the camera instead: a sixth of the triangles.
+Leaves are one triangle turned to the camera, of the size that covers as much. `SE_LEAF_CUBES=1` draws cubes instead: six times the triangles, for much the same picture.
 
 A solid part, such as a trunk, is simplified as other meshes are for as long as that errs less. It gives way to voxels where they are fewer than its triangles, or where the triangles have lost a tenth of its surface. A thin branch loses that at once and is voxels from the first level. Where a trunk fills its cells, its voxels are boxes that meet, so nothing shows through.
 

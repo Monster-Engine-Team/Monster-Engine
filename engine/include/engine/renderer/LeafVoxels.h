@@ -4,9 +4,9 @@
  * coarser levels are voxels (docs/renderer/LeafVoxels.md).
  *
  * Simplifying such a mesh takes leaves away, and the crown thins with distance. Here the leaves
- * stay whole until a cell of a grid is as small as a few pixels. A cell is then drawn as a cube (or
- * one triangle turned to the viewer: Cubes), as large as what its leaves cover seen from there, with
- * the normal and texture coordinates of one point of theirs.
+ * stay whole until a cell of a grid is as small as a few pixels. A cell is then drawn as one triangle
+ * turned to the viewer (or a cube: Cubes), as large as what its leaves cover seen from there, with the
+ * normal and texture coordinates of one point of theirs.
  *
  * Every level is made from the original triangles. The levels form a tree: a node's cells are
  * replaced, all together, by its parent's, twice as large.
@@ -65,7 +65,7 @@ class LeafVoxels {
     static constexpr uint32_t kBoxTriangles = 6;
     static glm::uvec4 PackBox(const glm::vec3& half);
     static bool       IsBox(const glm::uvec4& cover, glm::vec3& half);
-    // SE_LEAF_CUBES (on): the leaves' voxels are cubes too, of the size that covers as much; off: one triangle each.
+    // SE_LEAF_CUBES (off): the leaves' voxels are cubes too, of the size that covers as much, not one triangle each.
     static bool Cubes();
     // Whether this one is, and the half of its side seen along `v`.
     static bool IsCube(const glm::uvec4& cover, const glm::vec3& v, float& half);

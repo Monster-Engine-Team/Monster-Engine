@@ -15,7 +15,7 @@ namespace se {
 
 namespace {
 
-constexpr uint32_t kCacheVersion   = 15;
+constexpr uint32_t kCacheVersion   = 16;
 constexpr uint32_t kClusterMax     = ClusterMesh::kMaxTriangles;
 constexpr size_t   kFirstClusters  = 16;    // clusters of leaves the finest voxels of a node stand for
 constexpr size_t   kJoined         = 4;     // nodes that become one a level up: cells twice as large are about a quarter as many
@@ -488,7 +488,8 @@ struct Builder {
             while (to < samples.size() && samples[to].cell == samples[i].cell) ++to;
             const uint32_t       part = MakeVoxel(&samples[i], to - i, cell);
             const LeafVoxelMesh& out  = outs[part];
-            const uint32_t       takes = loose[part] && !LeafVoxels::Cubes() ? 1 : LeafVoxels::kBoxTriangles;
+            glm::vec3            half;
+            const uint32_t       takes = LeafVoxels::Cubes() || LeafVoxels::IsBox(out.Covers.back(), half) ? LeafVoxels::kBoxTriangles : 1;
             filling[part].corners.insert(filling[part].corners.end(), 3 * takes, static_cast<uint32_t>(parts[part].Vertices->size() + out.Voxels.size() - 1));
             filling[part].points.push_back(out.Voxels.back().Position);
             Hide(&samples[i], to - i, out.Covers.back(), kept);
@@ -754,7 +755,7 @@ bool LeafVoxels::IsBox(const glm::uvec4& cover, glm::vec3& half) {
 bool LeafVoxels::Cubes() {
     static const bool on = [] {
         const char* v = std::getenv("SE_LEAF_CUBES");
-        return !(v && v[0] == '0');
+        return v && v[0] == '1';
     }();
     return on;
 }
