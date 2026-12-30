@@ -103,8 +103,8 @@ void CascadedShadowMap::EndShadowPass() {
 
 void CascadedShadowMap::CalculateSplitDepths(float nearPlane, float farPlane) {
     // Practical split scheme (mix of uniform and logarithmic)
-    for (int i = 0; i < CASCADE_COUNT; i++) {
-        float p = static_cast<float>(i + 1) / static_cast<float>(CASCADE_COUNT);
+    for (int i = 0; i < NEAR_CASCADES; i++) {
+        float p = static_cast<float>(i + 1) / static_cast<float>(NEAR_CASCADES);
         float logSplit = nearPlane * std::pow(farPlane / nearPlane, p);
         float uniformSplit = nearPlane + (farPlane - nearPlane) * p;
         cascadeData_[i].SplitDepth = splitLambda_ * logSplit + (1.0f - splitLambda_) * uniformSplit;
@@ -154,15 +154,17 @@ glm::mat4 CascadedShadowMap::CalculateLightSpaceMatrix(const Camera& camera, con
         const char* v = std::getenv("SE_SUN_STEP");
         return !(v && v[0] == '0');
     }();
+    // (The box ends 200 m past the anchor, which is up to half a step off the middle: a wider slice has it as many times as deep.)
+    const float     deep     = std::max(radius / 184.0f, 1.0f), step = 32.0f * deep;
     const float     along    = glm::dot(center, lightDir);
-    const glm::vec3 anchor   = stepped ? center + lightDir * (std::round(along / 32.0f) * 32.0f - along) : center;
-    glm::vec3       lightPos = anchor - lightDir * 200.0f;
+    const glm::vec3 anchor   = stepped ? center + lightDir * (std::round(along / step) * step - along) : center;
+    glm::vec3       lightPos = anchor - lightDir * (200.0f * deep);
     glm::mat4 lightView = glm::lookAt(lightPos, anchor, up);
     
     // Create orthographic projection based on sphere radius
     // This makes the projection invariant to camera rotation
-    glm::vec3 minBounds = glm::vec3(-radius, -radius, -400.0f);
-    glm::vec3 maxBounds = glm::vec3(radius, radius, 400.0f);
+    glm::vec3 minBounds = glm::vec3(-radius, -radius, -400.0f * deep);
+    glm::vec3 maxBounds = glm::vec3(radius, radius, 400.0f * deep);
     
     // Stabilization: Snap center to texel grid
     glm::mat4 lightProj = glm::ortho(minBounds.x, maxBounds.x, minBounds.y, maxBounds.y, minBounds.z, maxBounds.z);
@@ -182,14 +184,17 @@ glm::mat4 CascadedShadowMap::CalculateLightSpaceMatrix(const Camera& camera, con
     return lightProj * lightView;
 }
 
-void CascadedShadowMap::CalculateCascades(const Camera& camera, const glm::vec3& lightDir, float aspectRatio, float maxDistance) {
+void CascadedShadowMap::CalculateCascades(const Camera& camera, const glm::vec3& lightDir, float aspectRatio, float maxDistance, float farDistance) {
     float nearPlane = 0.1f;
     float farPlane = glm::min(maxDistance, 300.0f); // Increase max distance
     
     CalculateSplitDepths(nearPlane, farPlane);
-    
+    count_ = farDistance > farPlane * 1.01f ? CASCADE_COUNT : NEAR_CASCADES;
+    for (int i = NEAR_CASCADES; i < count_; ++i)
+        cascadeData_[i].SplitDepth = farPlane * std::pow(farDistance / farPlane, static_cast<float>(i + 1 - NEAR_CASCADES) / static_cast<float>(CASCADE_COUNT - NEAR_CASCADES));
+
     float prevSplit = nearPlane;
-    for (int i = 0; i < CASCADE_COUNT; i++) {
+    for (int i = 0; i < count_; i++) {
         cascadeData_[i].ViewProjection = CalculateLightSpaceMatrix(camera, lightDir, aspectRatio, prevSplit, cascadeData_[i].SplitDepth, cascadeData_[i]);
         prevSplit = cascadeData_[i].SplitDepth;
     }

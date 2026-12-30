@@ -15,7 +15,7 @@ light.Intensity   = 3.0f;
 light.CastShadows = true;
 ```
 
-Shadows: cascaded shadow maps out to `SetCascadeDistance` metres (default 100).
+Shadows: four cascaded shadow maps out to `SetCascadeDistance` metres (default 100), then two coarser ones out to `SetSunFar` (1600; 0 for none), each drawn every fourth frame or kept in the sun cache. `sun_cascades_check` tells whether each map holds what it is for.
 
 ## Lamps and spots
 

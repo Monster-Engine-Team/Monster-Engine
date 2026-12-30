@@ -151,6 +151,16 @@ bool& ClusterRenderer::Frozen() {
 // How many times the error of a triangle a voxel's may be: it covers what the leaves do, however large.
 static float VoxelError() { return std::max(LeafVoxels::Pixels(), 1e-3f) / std::max(ClusterRenderer::Pixels(), 1e-3f); }
 
+// ... and how many times that again in the sun's maps, where only its outline shows, through a filter some texels wide
+// (docs/renderer/LeafVoxels.md has the errors measured). SE_SUN_VOXELS: another.
+static float SunVoxels() {
+    static const float times = [] {
+        const char* v = std::getenv("SE_SUN_VOXELS");
+        return v && v[0] ? std::max(static_cast<float>(std::atof(v)), 1.0f) : 2.0f;
+    }();
+    return times;
+}
+
 // ... and the least of a mesh's: what the most clusters drawn of it are counted by.
 static float LeastError(bool voxels, bool simplified) { return !voxels ? 1.0f : simplified ? std::min(VoxelError(), 1.0f) : VoxelError(); }
 
@@ -724,7 +734,7 @@ void ClusterRenderer::SelectClusters(List& list, bool shadow, const Chosen& from
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, stillBuf_);
     cs.SetInt("uStillOnly", static_cast<int>(which));
     const int buckets = static_cast<int>(buckets_.size());
-    cs.SetFloat("uVoxelError", VoxelError());
+    cs.SetFloat("uVoxelError", VoxelError() * (shadow && leastDepth > 0.0f ? SunVoxels() : 1.0f));
     cs.SetFloat("uCutoutError", shadow && leastDepth <= 0.0f ? CutoutShadowError() : 1.0f);  // (in the sun's maps, leaves at the texel's error too: thinner crowns let light through)
     cs.SetInt("uBuckets", buckets);
     cs.SetInt("uCapacity", static_cast<int>(list.capacity));
@@ -816,7 +826,7 @@ void ClusterRenderer::TellSun(uint32_t from, size_t at, uint32_t& first, uint32_
 bool ClusterRenderer::TakeSunReport(SunStats (&out)[4]) {
     if (!sunReady_) return false;
     sunReady_ = false;
-    std::copy(std::begin(sunStats_), std::end(sunStats_), std::begin(out));
+    std::copy_n(std::begin(sunStats_), 4, std::begin(out));  // (the near ones)
     return true;
 }
 

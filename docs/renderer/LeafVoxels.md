@@ -25,7 +25,9 @@ The cluster lists choose the level. The error of a voxel is the side of its cell
 
 `Wind::Speed()` is in m/s, 10 m above the ground (4 at the start, 0 stills everything), `Wind::Way()` where it blows to. In the editor: *Debug > Mesh clusters*, or `wind <m/s> [degrees]` in the console. `plant_bones_check <model>` tells the bones found and how far the top moves.
 
-A swaying tree costs more than a still one: its pose is worked out every frame, and the sun cache cannot keep its shadow.
+The GPU works out the poses (`SwayPass`, `plant_sway.comp`); `PlantSway::Pose` is the same sum on the CPU, for the check. A swaying tree still costs more than a still one: the sun cache cannot keep its shadow.
+
+In the sun's maps a voxel may be twice as large again (`SE_SUN_VOXELS`). Against voxels of half a texel, in a forest with the sun at three angles, the shadow on the ground keeps its share (off by 0.07 points at most) and the light on the trees is within 0.8 %.
 
 ## Look at them
 

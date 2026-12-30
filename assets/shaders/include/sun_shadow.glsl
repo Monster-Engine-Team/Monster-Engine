@@ -1,7 +1,7 @@
 #ifndef SUN_SHADOW_GLSL
 #define SUN_SHADOW_GLSL
 // =============================================================================
-// The sun's shadow, from the cascades (SceneRenderer, CascadedShadowMap): four
+// The sun's shadow, from the cascades (SceneRenderer, CascadedShadowMap): six
 // maps of the scene's depth seen from the sun, each covering more ground than
 // the one before, the first the finest.
 //
@@ -22,14 +22,15 @@
 #include "sun_reach.glsl"
 uniform int   uUseCSM;
 layout(binding = 12) uniform sampler2DArray uShadowCascades;
-uniform mat4  uCascadeMatrices[4];
-uniform float uCascadeSplits[4];
+uniform mat4  uCascadeMatrices[6];  // (CascadedShadowMap.h: CASCADE_COUNT)
+uniform float uCascadeSplits[6];
+uniform int   uSunCascades;         // how many there are: the near four, or the far ones too
 #ifdef SE_SURFACE_FAST
 // The maps' own axes in the world, the same for a whole frame (SceneRenderer::SendCascades): across,
 // up and into each, of length 1; w: the metres a texel covers, then the depth a metre in is.
-uniform vec4  uCascadeAcross[4];
-uniform vec4  uCascadeUp[4];
-uniform vec4  uCascadeInto[4];
+uniform vec4  uCascadeAcross[6];
+uniform vec4  uCascadeUp[6];
+uniform vec4  uCascadeInto[6];
 #endif
 uniform float uSunSoftness;  // the tangent of the sun's half angle, as it softens a shadow's edge (0: 0.012)
 
@@ -57,7 +58,7 @@ float CalculateCascadedShadow(vec3 worldPos, float viewDepth, vec3 normal, vec3 
     if (ndotl <= 0.0) return 1.0;  // faces away: the sun does not reach it anyway
     if (sunReachDark(vec4(worldPos, 0.05))) return 1.0;  // under a roof: no map read
     vec2 size = vec2(textureSize(uShadowCascades, 0).xy);
-    for (int c = 0; c < 4; ++c) {
+    for (int c = 0; c < uSunCascades; ++c) {
         mat4  M     = uCascadeMatrices[c];
 #ifdef SE_SURFACE_FAST
         vec3  axisU = uCascadeAcross[c].xyz, axisV = uCascadeUp[c].xyz, axisZ = uCascadeInto[c].xyz;
@@ -112,7 +113,7 @@ float CalculateCascadedShadow(vec3 worldPos, float viewDepth, vec3 normal, vec3 
                 }
                 shadow = sum / 6.0;
             }
-            if (c == 3) {
+            if (c == uSunCascades - 1) {
                 vec2 a = abs(uvz.xy * 2.0 - 1.0);
                 shadow *= 1.0 - smoothstep(0.9, 1.0, max(a.x, a.y));
             }
@@ -148,7 +149,7 @@ float CalculateCascadedShadow(vec3 worldPos, float viewDepth, vec3 normal, vec3 
             }
             shadow = sum / 16.0;
         }
-        if (c == 3) {  // the last map ends: its shadow fades out over its last tenth
+        if (c == uSunCascades - 1) {  // the last map ends: its shadow fades out over its last tenth
             vec2 a = abs(uvz.xy * 2.0 - 1.0);
             shadow *= 1.0 - smoothstep(0.9, 1.0, max(a.x, a.y));
         }

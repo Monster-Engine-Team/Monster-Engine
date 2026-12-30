@@ -248,13 +248,13 @@ void main() {
 constexpr GLint kHdrFormat = GL_RGBA16F;  // the picture before the lens
 
 // Pre-computed uniform names to avoid string allocations in render loop
-constexpr const char* kCascadeMatrixNames[4] = {
-    "uCascadeMatrices[0]", "uCascadeMatrices[1]",
-    "uCascadeMatrices[2]", "uCascadeMatrices[3]"
+constexpr const char* kCascadeMatrixNames[se::CASCADE_COUNT] = {
+    "uCascadeMatrices[0]", "uCascadeMatrices[1]", "uCascadeMatrices[2]",
+    "uCascadeMatrices[3]", "uCascadeMatrices[4]", "uCascadeMatrices[5]"
 };
-constexpr const char* kCascadeSplitNames[4] = {
-    "uCascadeSplits[0]", "uCascadeSplits[1]",
-    "uCascadeSplits[2]", "uCascadeSplits[3]"
+constexpr const char* kCascadeSplitNames[se::CASCADE_COUNT] = {
+    "uCascadeSplits[0]", "uCascadeSplits[1]", "uCascadeSplits[2]",
+    "uCascadeSplits[3]", "uCascadeSplits[4]", "uCascadeSplits[5]"
 };
 constexpr const char* kShadingParamNames[6] = {"uShadingParams[0]", "uShadingParams[1]", "uShadingParams[2]",
                                                "uShadingParams[3]", "uShadingParams[4]", "uShadingParams[5]"};
@@ -773,7 +773,7 @@ void SceneRenderer::RenderLightPasses() {
     // sphere so wide that no culling of the CPU's leaves a list out: the GPU culls its clusters.
     if (clusters_ && clusters_->Copies() > 0 && ClusterRenderer::Enabled()) {
         clusters_->Select(sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, static_cast<float>(viewport[3]),
-                          std::max(cascadeFar_, sceneData_.ShadowDistance));
+                          std::max({cascadeFar_, sceneData_.ShadowDistance, csmEnabled_ ? 1.5f * SunFar() : 0.0f}));
         static thread_local std::vector<uint32_t> mergedLists;  // which of them a shadow map draws all at once
         mergedLists.assign(clusters_->BucketCount(), 0u);
         for (int list : clusters_->Lists()) {
@@ -1109,7 +1109,7 @@ void SceneRenderer::RenderLightPasses() {
                 {
                     glm::mat4 cascades[4] = {glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)};
                     if (csm_)
-                        for (int c = 0; c < std::min(CASCADE_COUNT, 4); ++c) cascades[c] = csm_->GetCascadeMatrix(c);
+                        for (int c = 0; c < NEAR_CASCADES; ++c) cascades[c] = csm_->GetCascadeMatrix(c);
                     voxelLighting_->SetSunGlass(glassShadowsOn_ ? glassShadowColour_ : glassShadowNoneColour_, glassShadowsOn_ ? glassShadowDepth_ : glassShadowNoneDepth_, cascades,
                                                 glassShadowsOn_);
                 }
@@ -2020,8 +2020,8 @@ void SceneRenderer::FinishFrame() {
                 f.CloudShade   = cloudShade_;
                 f.CloudShadeOn = cloudShade_.Texture != 0 && clouds_.Enabled && clouds_.Shadows;
                 f.CascadeArray = f.UseCSM ? csm_->GetTextureArray() : 0;
-                f.CascadeCount = CASCADE_COUNT;
-                for (int i = 0; i < CASCADE_COUNT && i < 4 && f.UseCSM; ++i) {
+                f.CascadeCount = NEAR_CASCADES;
+                for (int i = 0; i < NEAR_CASCADES && f.UseCSM; ++i) {
                     f.Sun = sunReach_.get();
                     f.CascadeMatrices[i] = csm_->GetCascadeMatrix(i);
                     f.CascadeSplits[i]   = csm_->GetCascadeSplit(i);
@@ -3405,10 +3405,11 @@ void SceneRenderer::SetReflectionProbes(const std::vector<ReflectionProbe>& prob
 
 void SceneRenderer::SendCascades(const Shader& shader) const {
     if (sunReach_) sunReach_->Bind(shader);
-    static const char* const kAcross[4] = {"uCascadeAcross[0]", "uCascadeAcross[1]", "uCascadeAcross[2]", "uCascadeAcross[3]"};
-    static const char* const kUp[4]     = {"uCascadeUp[0]", "uCascadeUp[1]", "uCascadeUp[2]", "uCascadeUp[3]"};
-    static const char* const kInto[4]   = {"uCascadeInto[0]", "uCascadeInto[1]", "uCascadeInto[2]", "uCascadeInto[3]"};
-    for (int i = 0; i < CASCADE_COUNT; i++) {
+    static const char* const kAcross[CASCADE_COUNT] = {"uCascadeAcross[0]", "uCascadeAcross[1]", "uCascadeAcross[2]", "uCascadeAcross[3]", "uCascadeAcross[4]", "uCascadeAcross[5]"};
+    static const char* const kUp[CASCADE_COUNT]     = {"uCascadeUp[0]", "uCascadeUp[1]", "uCascadeUp[2]", "uCascadeUp[3]", "uCascadeUp[4]", "uCascadeUp[5]"};
+    static const char* const kInto[CASCADE_COUNT]   = {"uCascadeInto[0]", "uCascadeInto[1]", "uCascadeInto[2]", "uCascadeInto[3]", "uCascadeInto[4]", "uCascadeInto[5]"};
+    shader.setInt("uSunCascades", csm_->Count());
+    for (int i = 0; i < csm_->Count(); i++) {
         const glm::mat4& m = csm_->GetCascadeMatrix(i);
         shader.setMat4(kCascadeMatrixNames[i], m);
         shader.setFloat(kCascadeSplitNames[i], csm_->GetCascadeSplit(i));
@@ -3481,20 +3482,20 @@ void SceneRenderer::RenderGlassShadows() {
             if (f != 0) glDeleteFramebuffers(1, &f), f = 0;
         glGenTextures(1, &glassShadowColour_);
         glBindTexture(GL_TEXTURE_2D_ARRAY, glassShadowColour_);
-        glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, res, res, CASCADE_COUNT);
+        glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, res, res, NEAR_CASCADES);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glGenTextures(1, &glassShadowDepth_);
         glBindTexture(GL_TEXTURE_2D_ARRAY, glassShadowDepth_);
-        glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_DEPTH_COMPONENT32F, res, res, CASCADE_COUNT);
+        glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_DEPTH_COMPONENT32F, res, res, NEAR_CASCADES);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_MODE, GL_NONE);
-        for (int c = 0; c < CASCADE_COUNT; ++c) {
+        for (int c = 0; c < NEAR_CASCADES; ++c) {
             glGenFramebuffers(1, &glassShadowFbo_[c]);
             glBindFramebuffer(GL_FRAMEBUFFER, glassShadowFbo_[c]);
             glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, glassShadowColour_, 0, c);
@@ -3522,7 +3523,7 @@ void SceneRenderer::RenderGlassShadows() {
     Shader& shader = *glassShadowShader_;
     shader.bind();
     shader.setVec3("uToLight", Vector3(toLight.x, toLight.y, toLight.z));
-    for (int c = 0; c < CASCADE_COUNT; ++c) {
+    for (int c = 0; c < NEAR_CASCADES; ++c) {
         glBindFramebuffer(GL_FRAMEBUFFER, glassShadowFbo_[c]);
         glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -5226,7 +5227,7 @@ int SceneRenderer::DrawSunClusters(SunCasters which, int cascade, const Matrix4&
     sunClusters_ = clusters_->ChooseForSun(cascade, planes, SunTexel(cascade), casters);
     if (!sunClusters_) return -1;
     // (What the cache keeps is read later too, from places nobody looks at now.)
-    const bool      told  = sunTilesTold_ && which != SunCasters::Still;
+    const bool      told  = sunTilesTold_ && which != SunCasters::Still && cascade < NEAR_CASCADES;
     const SunReach* reach = which != SunCasters::Still ? sunReach_.get() : nullptr;
     if (told) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, sunTiles_);
     const int       view  = clusters_->CullView(planes, lightSpace, csm_->GetResolution(), reach, told ? cascade : -1);
@@ -5236,6 +5237,23 @@ int SceneRenderer::DrawSunClusters(SunCasters which, int cascade, const Matrix4&
 }
 
 float SceneRenderer::SunTexel(int cascade) const { return 2.0f * csm_->GetCascade(cascade).Radius / static_cast<float>(csm_->GetResolution()); }
+
+// How far the sun's shadows go, past the near cascades (m). SE_SUN_FAR: another; 0: no further than those.
+float SceneRenderer::SunFar() const {
+    static const char* const asked = std::getenv("SE_SUN_FAR");
+    static const float       far0  = asked && asked[0] ? static_cast<float>(std::atof(asked)) : -1.0f;
+    return far0 >= 0.0f ? far0 : sunFar_;
+}
+
+// Whether a far cascade, drawn every fourth frame, may be read as it was drawn: a sun that turned by less than a
+// quarter of a degree since moves the tip of a 30 m tree's shadow 0.13 m, under a texel of the first of them.
+bool SceneRenderer::KeepFarCascade(int cascade, const SunTurn& was, const glm::vec3& lightDir) const {
+    constexpr uint64_t kPeriod = 4;
+    constexpr float    kTurned = 0.99999048f;  // cos(0.25 degrees)
+    const CascadeData& now     = csm_->GetCascade(cascade);
+    return was.drawn != 0 && sunTurn_ - was.drawn < kPeriod && (sunTurn_ + 2u * static_cast<uint64_t>(cascade)) % kPeriod != 0 && was.res == csm_->GetResolution() &&
+           was.data.Radius == now.Radius && glm::dot(was.dir, lightDir) > kTurned && glm::length(was.data.Center - now.Center) < 0.05f * now.Radius;
+}
 
 bool SceneRenderer::CountSun() {
     static const bool on = [] {
@@ -5313,7 +5331,7 @@ bool SceneRenderer::RenderCSMPass() {
     // Light direction should be normalized and pointing FROM the light
     float aspectRatio = (float)screenWidth_ / (float)screenHeight_;
     glm::vec3 lightDir = glm::normalize(sceneData_.directional_light.Direction);
-    csm_->CalculateCascades(*sceneData_.CurrentCamera, lightDir, aspectRatio, cascadeFar_);
+    csm_->CalculateCascades(*sceneData_.CurrentCamera, lightDir, aspectRatio, cascadeFar_, SunFar());
 
     static const bool reachOn = [] {
         const char* v = std::getenv("SE_SUN_REACH");
@@ -5336,7 +5354,7 @@ bool SceneRenderer::RenderCSMPass() {
     }();
     bool keptCascade[CASCADE_COUNT] = {};
     ++sunTurn_;
-    for (int c = 2; c < CASCADE_COUNT; ++c) {
+    for (int c = 2; c < csm_->Count(); ++c) {
         SunTurn&           was = sunTurns_[c];
         const CascadeData& now = csm_->GetCascade(c);
         // (Not one with a sun cache: what came or went is told to it once, the frame it happens.
@@ -5344,6 +5362,7 @@ bool SceneRenderer::RenderCSMPass() {
         keptCascade[c] = sunTurns && !sunTilesTold_ && was.drawn != 0 && was.drawn + 1 == sunTurn_ && ((sunTurn_ + static_cast<uint64_t>(c)) & 1u) && !sunCache_[c].worth &&
                          was.res == csm_->GetResolution() && was.data.Radius == now.Radius && glm::dot(was.dir, lightDir) > 0.999999f &&
                          glm::length(was.data.Center - now.Center) < 0.05f * now.Radius;
+        if (c >= NEAR_CASCADES) keptCascade[c] = sunTurns && !sunCache_[c].worth && KeepFarCascade(c, was, lightDir);
         if (keptCascade[c]) csm_->KeepCascade(c, was.data), ++sunKept_;
         else was.data = now, was.dir = lightDir, was.drawn = sunTurn_, was.res = csm_->GetResolution();
     }
@@ -5410,7 +5429,7 @@ bool SceneRenderer::RenderCSMPass() {
     if (sunCache) PrepareSunCache();
     else
         for (SunCacheSlot& slot : sunCache_) slot.valid = false;
-    for (int cascade = 0; cascade < CASCADE_COUNT; cascade++) {
+    for (int cascade = 0; cascade < csm_->Count(); cascade++) {
         if (keptCascade[cascade]) continue;
         glm::mat4 lightSpaceMatrix = csm_->GetCascadeMatrix(cascade);
         const CascadeData& slice   = csm_->GetCascade(cascade);
@@ -5719,9 +5738,9 @@ bool SceneRenderer::RenderCSMPass() {
             drawSubmissions(SunCasters::Moving, casts, lightSpaceMatrix);
             drawMoving();
         }
-        sunCacheTriangles_[cascade & 3] += slot.triangles;
-        static constexpr const char* kCascadeMarks[4] = {"sun: cascade 0", "sun: cascade 1", "sun: cascade 2", "sun: cascade 3"};
-        giMarks_.Mark(kCascadeMarks[cascade & 3]);
+        sunCacheTriangles_[cascade] += slot.triangles;
+        static constexpr const char* kCascadeMarks[CASCADE_COUNT] = {"sun: cascade 0", "sun: cascade 1", "sun: cascade 2", "sun: cascade 3", "sun: far cascade 4", "sun: far cascade 5"};
+        giMarks_.Mark(kCascadeMarks[cascade]);
     }
     ++sunCacheFrames_;
     

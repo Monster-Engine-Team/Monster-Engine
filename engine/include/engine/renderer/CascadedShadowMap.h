@@ -8,7 +8,10 @@ class Camera;  // Global namespace
 
 namespace se {
 
-constexpr int CASCADE_COUNT = 4;
+constexpr int CASCADE_COUNT = 6;
+// The first four hold what is within the cascades' distance; the others the shadows further off, each as many times
+// as far as the one before (a texel then covers as many pixels in each). The air and the glass read the near ones alone.
+constexpr int NEAR_CASCADES = 4;
 
 struct CascadeData {
     glm::mat4 ViewProjection;
@@ -31,8 +34,10 @@ public:
     void BeginCascade(int cascadeIndex, bool clear = true);
     void EndShadowPass();
     
-    void CalculateCascades(const Camera& camera, const glm::vec3& lightDir, float aspectRatio, float maxDistance = 100.0f);
+    void CalculateCascades(const Camera& camera, const glm::vec3& lightDir, float aspectRatio, float maxDistance = 100.0f, float farDistance = 0.0f);
     
+    // Those there are this frame: NEAR_CASCADES, or all where farDistance is past maxDistance.
+    int Count() const { return count_; }
     uint32_t GetTextureArray() const { return shadowTextureArray_; }
     // A second array of the same size, a layer a cascade: what stands still in each (SceneRenderer's
     // sun cache). Made the first time it is asked for.
@@ -58,6 +63,7 @@ private:
     uint32_t shadowTextureArray_ = 0;
     uint32_t cacheArray_ = 0;
     int resolution_ = 2048;
+    int count_ = NEAR_CASCADES;
     bool initialized_ = false;
     
     std::array<CascadeData, CASCADE_COUNT> cascadeData_;

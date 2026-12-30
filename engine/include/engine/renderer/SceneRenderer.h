@@ -717,6 +717,8 @@ class SceneRenderer {
     // How far from the camera the cascades reach (m). 100 by default.
     void  SetCascadeDistance(float metres) { cascadeFar_ = metres > 1.0f ? metres : 1.0f; }
     float GetCascadeDistance() const { return cascadeFar_; }
+    // How far the sun's shadows go past the cascades' distance, in two coarser maps (m; 0: no further).
+    void SetSunFar(float metres) { sunFar_ = metres; }
     // Cluster geometry (ClusterRenderer.h): meshes added once, their copies placed each frame
     // between BeginScene and EndScene; drawn in every pass as the scene's own meshes are.
     ClusterRenderer& Clusters();
@@ -1203,6 +1205,8 @@ class SceneRenderer {
     bool cascadeCulling_ = true;
     bool casterReachCull_ = true;
     float cascadeFar_ = 100.0f;
+    float sunFar_     = 1600.0f;
+    float SunFar() const;
     uint32_t shadowTimer_[6] = {};  // GPU timestamps round the sun's shadow maps: three frames of a start and an end
     // A span of the frame timed on the GPU (RenderStats' *GpuMs): its start and end each frame, read
     // back three frames later, when the GPU is long done with them.
@@ -1256,7 +1260,7 @@ class SceneRenderer {
     std::vector<SunCacheItem> sunItems_, sunItemsWere_;
     std::vector<glm::vec4>    sunChanged_;  // the spheres of what came or went since the last frame
     bool                      sunUnbounded_ = false;  // ... one of them with no bounds
-    SunCacheSlot              sunCache_[4];
+    SunCacheSlot              sunCache_[CASCADE_COUNT];
     // The two far cascades drawn every other frame, in turn (RenderCSMPass): how each was last drawn.
     struct SunTurn {
         CascadeData data;
@@ -1264,12 +1268,13 @@ class SceneRenderer {
         uint64_t    drawn = 0;  // the turn it was drawn in (0: never)
         int         res   = 0;
     };
-    SunTurn                   sunTurns_[4];
+    SunTurn                   sunTurns_[CASCADE_COUNT];
+    bool                      KeepFarCascade(int cascade, const SunTurn& was, const glm::vec3& lightDir) const;
     uint64_t                  sunTurn_ = 0;
     uint64_t                  sunKept_ = 0;  // cascades kept as they were, over the run
     void                      SendCascades(const Shader& shader) const;
     uint64_t                  sunCacheCounts_[5] = {};  // cascades kept as they were, patched, drawn again; tiles' rectangles drawn; drawn whole as before (not worth keeping)
-    uint64_t                  sunCacheTriangles_[4] = {}, sunCacheFrames_ = 0;  // what stays put in each cascade, summed over the frames
+    uint64_t                  sunCacheTriangles_[CASCADE_COUNT] = {}, sunCacheFrames_ = 0;  // what stays put in each cascade, summed over the frames
     uint64_t                  sunCacheWhy_[9]    = {};  // why drawn again (RenderCSMPass)
     
     // Post-Processing Pipeline

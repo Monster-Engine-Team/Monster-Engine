@@ -383,7 +383,7 @@ class ClusterRenderer {
     int                     sunCascade_ = -1;  // being drawn
     int                     sunAsked_ = 0;  // frames still to be told
     bool                    sunReady_ = false;
-    SunStats                sunStats_[4];
+    SunStats                sunStats_[6];  // (CASCADE_COUNT)
     int                     camera_ = 0;  // which of them the camera's passes draw now
     uint64_t                tested_ = 0, fullTriangles_ = 0, leafTotal_ = 0;
     uint32_t                skinnedCopies_ = 0;
