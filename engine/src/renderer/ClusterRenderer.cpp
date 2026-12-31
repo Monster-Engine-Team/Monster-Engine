@@ -82,7 +82,7 @@ static bool SeenOn() {
         const char* v = std::getenv("SE_CLUSTER_SEEN");
         return !v || v[0] != '0';
     }();
-    return on;
+    return on && ClusterRenderer::TriangleTest() == 0;
 }
 
 ClusterRenderer::ClusterRenderer() : sway_(std::make_unique<SwayPass>()) {}
@@ -155,6 +155,11 @@ static bool CullListsOn() {
 float& ClusterRenderer::Pixels() {
     static float pixels = 1.0f;
     return pixels;
+}
+
+int& ClusterRenderer::TriangleTest() {
+    static int test = 0;
+    return test;
 }
 
 bool& ClusterRenderer::Frozen() {
@@ -1383,7 +1388,7 @@ void ClusterRenderer::Index(int which, int of, const glm::mat4& viewProjection, 
     Indexed& x = indexed_[which];
     x.of       = -1;
     const size_t holds = which == 1 ? viewRoom_ : lists_[of].capacity, lists = which == 1 ? 0 : buckets_.size();
-    if (!on || View() != 0 || holds == 0 || size.x <= 0.0f || !MakeIndexShader()) return;  // (the debug view tells triangles by their corners)
+    if (!on || TriangleTest() >= 2 || View() != 0 || holds == 0 || size.x <= 0.0f || !MakeIndexShader()) return;  // (the debug view tells triangles by their corners)
     MakeIndexed(x, holds, std::max<size_t>(lists, 1));
     x.merged  = which == 0 && (of == kFirst || of == kSecond);
     x.partial = holds * 384 > x.room;

@@ -403,6 +403,12 @@ void DebugViews::AddCommand() {
             se::ConsoleSystem::Get().AddOutput(std::to_string(se::LeafVoxels::Pixels()));
         });
     se::ConsoleSystem::Get().RegisterCommand(
+        "debug_triangle_test", "A test: no cluster triangle left out for being hidden (1), none looked at (2)",
+        "debug_triangle_test <0 to 2>", [](const std::vector<std::string>& args) {
+            if (!args.empty()) se::ClusterRenderer::TriangleTest() = std::clamp(std::atoi(args[0].c_str()), 0, 2);
+            se::ConsoleSystem::Get().AddOutput(std::to_string(se::ClusterRenderer::TriangleTest()));
+        });
+    se::ConsoleSystem::Get().RegisterCommand(
         "debug_leaf_plain", "A test: leaf voxels without their maps (1), of one colour (2), and without bones (3)",
         "debug_leaf_plain <0 to 3>", [](const std::vector<std::string>& args) {
             if (!args.empty()) se::LeafVoxels::Plain() = std::clamp(std::atoi(args[0].c_str()), 0, 3);

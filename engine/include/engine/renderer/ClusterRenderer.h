@@ -266,6 +266,9 @@ class ClusterRenderer {
     static float& Pixels();
     // The levels stay as they are chosen now, wherever the eye goes (to look at them from near).
     static bool& Frozen();
+    // A test of what the look at each triangle is worth, not a way to draw. 0: as it is. 1: none is left out for standing
+    // behind what is drawn (SE_CLUSTER_SEEN=0). 2: no triangle is looked at: all of a chosen cluster's are drawn.
+    static int& TriangleTest();
     // The debug view, as Nanite's: each drawn triangle (1), cluster (2) or group (3) a flat colour
     // of its own, or each level a colour of a ramp (4: level 0 blue, then cyan, green, yellow,
     // red), or voxels orange and triangles grey (5); 0 off. SE_CLUSTER_VIEW sets it at the start. In the scene pass (model.frag).
