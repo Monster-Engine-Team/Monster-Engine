@@ -77,6 +77,8 @@ class LeafVoxels {
     static bool       IsBox(const glm::uvec4& cover, glm::vec3& half);
     // SE_LEAF_CUBES (off): the leaves' voxels are cubes too, of the size that covers as much, not one triangle each.
     static bool Cubes();
+    // SE_LEAF_THIN_WOOD (on): of the cells with nothing but a thin branch in them, a few have a voxel, as much larger.
+    static bool ThinsWood();
     // Whether this one is, and the half of its side seen along `v`.
     static bool IsCube(const glm::uvec4& cover, const glm::vec3& v, float& half);
     // The side of the square drawn for a voxel seen along `v` (cluster_fetch.glsl does the same).

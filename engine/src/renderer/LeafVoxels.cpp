@@ -17,7 +17,7 @@ namespace se {
 
 namespace {
 
-constexpr uint32_t kCacheVersion   = 35;
+constexpr uint32_t kCacheVersion   = 36;
 constexpr uint32_t kClusterMax     = ClusterMesh::kMaxTriangles;
 constexpr size_t   kFirstClusters  = 16;    // clusters of leaves the finest voxels of a node stand for
 constexpr size_t   kJoined         = 4;     // nodes that become one a level up: cells twice as large are about a quarter as many
@@ -32,6 +32,9 @@ constexpr float    kUnseen         = 0.001f;  // of its area: what a triangle co
 constexpr float    kClosed         = 0.2f;  // of its area: a crown's piece whose sides come to less than this together has a back for its front
 constexpr float    kWall           = 0.8f;  // of a cell: a solid part less wide than this gives way to the leaves round it
 constexpr float    kKeeps          = 0.9f;  // of its surface: a part simplified to less is drawn better by voxels
+// Of a cell's side squared: wood alone in a cell that shows less than this from every side is thin (Thinned). No more,
+// or a trunk's box could be among them: one that Fills shows 0.22 at least.
+constexpr float    kThinWood       = 0.2f;
 constexpr float    kVoxelPixels    = LeafVoxels::kVoxelPixels;
 constexpr float    kSampleSide     = 0.5f;  // of a cell: a triangle has a sample for each square of this side
 constexpr uint32_t kMostSamples    = 256;   // ... at most
@@ -169,6 +172,7 @@ struct Builder {
     std::vector<uint32_t>    firstVertex;     // a part's first in `vertices`
     std::vector<uint32_t>    partOf;          // a triangle's
     std::vector<uint8_t>     loose;           // a part: 1 of small separate pieces, 0 solid
+    std::vector<uint8_t>     crown;           // a part: 1 of leaves; a thin branch drawn as leaves are is loose and not of the crown
     std::vector<ClusterMesh> solids;          // a solid part's own levels
     std::vector<uint32_t>    levelsBelow;     // a part: how many more levels than the others it has before its first voxels
     uint32_t                 joined = kMaxLevels;  // the first level with the solid parts in it
@@ -383,8 +387,29 @@ struct Builder {
         return *std::find_if(s, s + n, [&](const Sample& x) { return x.triangle == one.triangle && x.inside == one.inside; });
     }
 
+    // How many times its area a cell's voxel is drawn with; 0: the cell has none. A thin branch alone in its cells takes a
+    // voxel in each and shows little in any: one in so many of them is kept, as much larger, and the plant covers the same.
+    float Thinned(const Sample* s, size_t n, const float (&cover)[6]) const {
+        if (!LeafVoxels::ThinsWood()) return 1.0f;
+        for (size_t i = 0; i < n; ++i)
+            if (crown[partOf[s[i].triangle]]) return 1.0f;
+        const float most = std::sqrt(cover[0] + cover[1] + cover[2]);  // no side shows more of the cell
+        if (most >= kThinWood || most <= 0.0f) return 1.0f;
+        const float kept = most / kThinWood;
+        const float drew = static_cast<float>(Scatter(static_cast<uint32_t>(s->cell ^ s->cell >> 32) ^ 0x9E3779B9u)) / 4294967296.0f;
+        return drew < kept ? 1.0f / kept : 0.0f;
+    }
+
+    // What the cell's voxel covers (Cover, as large as Thinned has it). False: the cell has no voxel.
+    bool CoverOf(const Sample* s, size_t n, float cell, float (&cover)[6]) const {
+        Cover(s, n, cell, cover);
+        const float larger = Thinned(s, n, cover);
+        for (float& c : cover) c *= larger * larger;  // (what it shows from a side is the root of these)
+        return larger > 0.0f;
+    }
+
     // The part it is of.
-    uint32_t MakeVoxel(const Sample* s, size_t n, float cell) {
+    uint32_t MakeVoxel(const Sample* s, size_t n, float cell, const float (&cover)[6]) {
         float area = 0.0f;
         for (size_t i = 0; i < n; ++i) area += s[i].area;
         const Sample&      one = PickPart(s, n, cell);
@@ -399,8 +424,6 @@ struct Builder {
         made.TexCoord  = w * a.TexCoord + u * b.TexCoord + v * c.TexCoord;
         made.Tangent   = unit(w * a.Tangent + u * b.Tangent + v * c.Tangent, a.Tangent);
         made.Bitangent = unit(w * a.Bitangent + u * b.Bitangent + v * c.Bitangent, a.Bitangent);
-        float cover[6];
-        Cover(s, n, cell, cover);
         outs[part].Voxels.push_back(made);
         const uint32_t nearest = w >= u && w >= v ? 0 : u >= v ? 1 : 2;
         outs[part].From.push_back(indices[3 * one.triangle + nearest] - firstVertex[part]);
@@ -498,7 +521,12 @@ struct Builder {
         for (size_t i = 0; i < samples.size();) {
             size_t to = i + 1;
             while (to < samples.size() && samples[to].cell == samples[i].cell) ++to;
-            const uint32_t       part = MakeVoxel(&samples[i], to - i, cell);
+            float cover[6];
+            if (!CoverOf(&samples[i], to - i, cell, cover)) {
+                i = to;
+                continue;
+            }
+            const uint32_t       part = MakeVoxel(&samples[i], to - i, cell, cover);
             const LeafVoxelMesh& out  = outs[part];
             glm::vec3            half;
             const uint32_t       takes = LeafVoxels::Cubes() || LeafVoxels::IsBox(out.Covers.back(), half) ? LeafVoxels::kBoxTriangles : 1;
@@ -536,6 +564,7 @@ struct Builder {
             partOf.insert(partOf.end(), p.Indices->size() / 3, part);
         }
         levelsBelow.assign(parts.size(), 0);
+        crown = loose;
     }
 
     void Prepare() {
@@ -732,8 +761,8 @@ std::vector<LeafVoxelMesh> LeafVoxels::BuildPlant(const std::vector<LeafVoxelPar
     SE_LOAD_SCOPE("LeafVoxels::BuildPlant");
     std::vector<LeafVoxelMesh> outs(parts.size());
     Hasher                     key;
-    const uint32_t             cubes = Cubes();
-    key.Add(&cubes, sizeof(cubes));
+    const uint32_t             cubes = Cubes(), thins = ThinsWood();
+    key.Add(&cubes, sizeof(cubes)).Add(&thins, sizeof(thins));
     for (const LeafVoxelPart& p : parts) {
         const uint64_t sizes[2] = {p.Vertices->size(), p.Indices->size()};
         if (sizes[0] < 3 || sizes[1] < 3) return outs;
@@ -770,6 +799,14 @@ bool LeafVoxels::Cubes() {
     static const bool on = [] {
         const char* v = std::getenv("SE_LEAF_CUBES");
         return v && v[0] == '1';
+    }();
+    return on;
+}
+
+bool LeafVoxels::ThinsWood() {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_LEAF_THIN_WOOD");
+        return !(v && v[0] == '0');
     }();
     return on;
 }

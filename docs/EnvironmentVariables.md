@@ -63,6 +63,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_CLUSTER_VIEW` | off | `triangles`, `clusters`, `groups`, `levels`, `voxels` |
 | `SE_LEAF_LIGHT` | on | `0`: a glTF model's leaves are drawn as solid walls, one-sided and with no sun through them |
 | `SE_LEAF_CUBES` | off | `1`: a voxel of leaves is a cube, not one triangle turned to the camera |
+| `SE_LEAF_THIN_WOOD` | on | `0`: every cell with nothing but a thin branch in it has a voxel, not one in a few, as much larger |
 | `SE_USED_MIPS` | on | `0`: the unused parts of a leaf sheet mix into its mip levels, and leaves cut out as geometry darken far off |
 | `SE_LEAF_VOXELS` | off | `1`: crowns of many small leaves become voxels far off ([Leaf voxels](renderer/LeafVoxels.md)) |
 | `SE_CLUSTER_CAPACITY` | per mesh | test: shorter cluster list |
