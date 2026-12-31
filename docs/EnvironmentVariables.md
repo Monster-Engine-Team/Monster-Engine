@@ -57,6 +57,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_CLUSTER_SHADOWS_ASKED` | on | `0`: the clusters for the shadow maps other than the sun's are chosen every frame, not only when one is drawn |
 | `SE_SUN_CENSUS_TREES` | on | `0`: where trees sway, the four near sun maps are drawn whole, not only the tiles the picture can read |
 | `SE_SUN_FAR` | 1600 | how far the sun's shadows go, in metres; `0`: no further than the near cascades |
+| `SE_SUN_SWING` | on | `0`: the sun cache keeps a swaying plant's shadow by the most its bones can move it, not by its gusts alone |
 | `SE_SUN_VOXELS` | 3 near, 2 far | how many times as large a plant's voxels may be in the sun's maps |
 | `SE_WIND` | 4 | wind over plants made into voxels, in m/s; `0`: still |
 | `SE_WIND_TIME` | off | test: the wind held at that second |

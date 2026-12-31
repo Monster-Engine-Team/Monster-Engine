@@ -52,6 +52,8 @@ class PlantSway {
 
     // The most Pose returns in the wind there is now, for a copy that is not scaled.
     float Reach();
+    // How far the gusts take it from where the steady wind holds it, nine times in ten at least: what moves in time. No more than Reach.
+    float Swing();
     // Radians a bone may turn.
     float Most() const {
         return most_;
@@ -79,7 +81,7 @@ class PlantSway {
     std::vector<float> force_;  // the steady wind's bend for each N/m2 it presses with, of a bone
     std::vector<std::complex<float>> answers_;           // a bone's to each wave
     float                            most_     = 1.0f;   // radians a bone may turn
-    float                            reach_    = 0.0f;
+    float                            reach_    = 0.0f, swing_ = 0.0f;
     float                            answered_ = -1.0f;  // the wind's speed those are for
 };
 

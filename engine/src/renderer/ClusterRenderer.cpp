@@ -135,6 +135,15 @@ static float SunTexels() {
 }
 
 // SE_CLUSTER_CULL_LISTS=0: the shadows' lists drawn whole (to compare).
+// SE_SUN_SWING=0: a swaying plant's shadow is kept by the most its bones can ever move it, not by its gusts alone.
+static bool SunBySwing() {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_SUN_SWING");
+        return !v || v[0] != '0';
+    }();
+    return on;
+}
+
 static bool CullListsOn() {
     static const bool on = [] {
         const char* v = std::getenv("SE_CLUSTER_CULL_LISTS");
@@ -466,13 +475,14 @@ void ClusterRenderer::PlaceSkinned(int mesh, const glm::mat4& world, uint32_t bo
     ++skinnedCopies_;
 }
 
-void ClusterRenderer::PlaceSwaying(int mesh, const glm::mat4& world, uint32_t bones, float reach, bool castsShadows, const Look& look) {
+void ClusterRenderer::PlaceSwaying(int mesh, const glm::mat4& world, uint32_t bones, const Sways& sways, bool castsShadows, const Look& look) {
     if (mesh < 0 || static_cast<size_t>(mesh) >= meshes_.size() || meshes_[static_cast<size_t>(mesh)].dead || !look.Shading || bones == 0) return;
-    const MeshInfo& m = meshes_[static_cast<size_t>(mesh)];
+    const MeshInfo& m     = meshes_[static_cast<size_t>(mesh)];
+    const float     reach = sways.reach;
     const glm::vec4 around(glm::vec3(world * glm::vec4(glm::vec3(m.sphere), 1.0f)), m.sphere.w * MaxScale(world) + reach);
     PlaceAt(mesh, LookLists(mesh, look), world, castsShadows, bones, &around);
     if (reach <= kMostReach) copies_.back().mesh.z |= std::max(static_cast<uint32_t>(std::ceil(reach * 32.0f)), 1u) << kReachShift;
-    swayed_.emplace_back(static_cast<uint32_t>(copies_.size() - 1), reach);
+    swayed_.emplace_back(static_cast<uint32_t>(copies_.size() - 1), SunBySwing() ? sways.swing : sways.reach);
     ++skinnedCopies_;
 }
 
@@ -789,6 +799,7 @@ ClusterRenderer::StillCasters ClusterRenderer::CountStillIn(size_t first, size_t
             uint32_t   flags = BonesOf(copies_[i].mesh.z) == 0 ? kAll : 0u;  // (else its limbs may move where it stands)
             if (sways != swayed_.end() && sways->first == i) {
                 for (int c = 0; c < kSunCascades; ++c) {
+                    // (Its shadow as the cache keeps it is off by its gusts alone: the steady wind's bend is in it.)
                     const bool still = sways->second <= 0.5f * sunTexels_[c];
                     flags |= still ? 1u << c : 0u;
                     sum.swaying[c] += !still && casts;

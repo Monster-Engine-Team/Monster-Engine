@@ -130,7 +130,12 @@ class ClusterRenderer {
     static constexpr float kMostReach = 255.0f / 32.0f;
     // `bones` is PushSway's: the plant's pose in the wind, worked out on the GPU.
     uint32_t PushSway(const std::shared_ptr<PlantSway>& plant, const glm::mat4& world);
-    void   PlaceSwaying(int mesh, const glm::mat4& world, uint32_t bones, float reach, bool castsShadows, const Look& look);
+    // How far a plant's bones move it, metres in the world: at the very most (it is culled by that), and by its gusts
+    // about where the steady wind holds it (what a shadow kept of it may be off by).
+    struct Sways {
+        float reach = 0.0f, swing = 0.0f;
+    };
+    void   PlaceSwaying(int mesh, const glm::mat4& world, uint32_t bones, const Sways& sways, bool castsShadows, const Look& look);
     size_t Copies() const { return front_.Open() ? front_.Last().copies : copies_.size(); }
     size_t Bones() const;  // the poses' matrices this frame (PushBones)
     size_t Meshes() const { return meshes_.size() - deadMeshes_; }  // added and not removed
@@ -435,7 +440,7 @@ class ClusterRenderer {
     void                    TellSun(uint32_t from, size_t at, uint32_t& first, uint32_t* second);
     std::vector<uint32_t>   stillFlags_;  // a copy: a bit for each cascade whose cache keeps it
     std::vector<uint32_t>   stillSent_;   // ... as the GPU reads them: a cascade's (StillRow apart), 1 or 0 a copy
-    std::vector<std::pair<uint32_t, float>> swayed_;  // the copies that sway and how far, m
+    std::vector<std::pair<uint32_t, float>> swayed_;  // the copies that sway and how far their gusts take them, m (Sways::swing)
     std::array<float, kSunCascades>    sunTexels_{};
     std::array<uint32_t, kSunCascades> movingCasters_{}, swayingCasters_{};  // (the second: of the first, those that only sway)
     DeltaBuffer             stillBuf_;

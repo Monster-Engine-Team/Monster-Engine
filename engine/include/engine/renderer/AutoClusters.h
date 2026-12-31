@@ -148,7 +148,7 @@ class AutoClusters {
         const PlantSway* plant = nullptr;
         glm::mat4        world{1.0f};
         uint32_t         pose  = 0;
-        float            reach = 0.0f;
+        float            reach = 0.0f, swing = 0.0f;
     };
     const Swayed& Sway(ClusterRenderer& clusters, const std::shared_ptr<PlantSway>& plant, const glm::mat4& world);
     // With voxels far off if the parts of its model, or it alone, are a plant. False: they cannot be.

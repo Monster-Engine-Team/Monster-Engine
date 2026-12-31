@@ -149,6 +149,33 @@ void CheckWind(const se::PlantBones& plant) {
     Check(smooth, "the top never goes faster than the wind");
 }
 
+// The gusts take the top no further than the swing told from where the steady wind holds it, but for one frame in ten.
+void CheckSwing(const se::PlantBones& plant) {
+    se::PlantSway          sway(plant.Bones);
+    std::vector<glm::mat4> pose;
+    size_t                 top = 0;
+    for (size_t b = 1; b < plant.Bones.size(); ++b)
+        if (plant.Bones[b].To.y > plant.Bones[top].To.y) top = b;
+    bool less = true, holds = true;
+    for (float speed : {2.0f, 4.0f, 8.0f, 16.0f}) {
+        se::Wind::Speed() = speed;
+        const float            swing = sway.Swing();
+        std::vector<glm::vec3> at;
+        glm::vec3              mean(0.0f);
+        for (int frame = 0; frame < 3600; ++frame) {
+            sway.Pose(glm::mat4(1.0f), frame / 60.0, pose);
+            at.push_back(glm::vec3(pose[top] * glm::vec4(plant.Bones[top].To, 1.0f)));
+            mean += at.back() / 3600.0f;
+        }
+        const auto past = std::count_if(at.begin(), at.end(), [&](const glm::vec3& p) { return glm::length(p - mean) > swing; });
+        std::printf("  wind of %4.1f m/s: swing told %.3f m of a reach of %.2f m; the top past it in %.1f %% of the frames\n", speed, swing, sway.Reach(), past / 36.0);
+        less = less && swing > 0.0f && swing <= sway.Reach(), holds = holds && past <= 360;
+    }
+    se::Wind::Speed() = se::Wind::kBreeze;
+    Check(less, "the swing told is some of the reach, never more");
+    Check(holds, "the top is within the swing told of its mean place nine frames in ten");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -167,7 +194,7 @@ int main(int argc, char** argv) {
         "found in %.0f ms\n",
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     Check(!plant.Bones.empty(), "the plant has bones");
-    if (!plant.Bones.empty()) CheckTree(plant), CheckBend(parts, plant), CheckWind(plant);
+    if (!plant.Bones.empty()) CheckTree(plant), CheckBend(parts, plant), CheckWind(plant), CheckSwing(plant);
     std::printf("%s\n", failed ? "FAILED" : "all passed");
     return failed ? 1 : 0;
 }

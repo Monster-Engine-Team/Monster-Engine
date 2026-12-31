@@ -166,21 +166,29 @@ float PlantSway::Reach() {
     if (answered_ == Wind::Speed()) return reach_;
     Answer();
     // Every wave at its most at once, and every bone before it turned the same way.
-    std::vector<float> turns(bones_.size(), 0.0f);
-    reach_ = 0.0f;
+    std::vector<float> turns(bones_.size(), 0.0f), gusts(bones_.size(), 0.0f);
+    reach_ = swing_ = 0.0f;
     for (size_t b = 1; b < bones_.size(); ++b) {
-        float swing = 0.0f;
-        for (int i = 0; i < Wind::kWaves; ++i) swing += std::abs(answers_[b * Wind::kWaves + i]);
+        float swing = 0.0f, power = 0.0f;
+        for (int i = 0; i < Wind::kWaves; ++i) swing += std::abs(answers_[b * Wind::kWaves + i]), power += std::norm(answers_[b * Wind::kWaves + i]);
+        // (Waves out of step with each other: two standard deviations of their sum, along the wind and across it.)
+        gusts[b] = std::min(std::sqrt(2.0f * power * (1.0f + Wind::kAcross * Wind::kAcross)), most_);
         const float asked  = glm::length(glm::vec2(beams_[b].bend + swing, Wind::kAcross * swing));
         turns[b]           = most_ * std::tanh(asked / most_);
         const auto& sphere = bones_[b].Sphere;
-        float       off    = 0.0f;
-        for (int up = static_cast<int>(b); up > 0; up = bones_[static_cast<size_t>(up)].Parent)
-            off += turns[static_cast<size_t>(up)] *
-                   (glm::length(glm::vec3(sphere) - bones_[static_cast<size_t>(up)].From) + sphere.w);
-        reach_ = std::max(reach_, off);
+        float       off = 0.0f, away = 0.0f;
+        for (int up = static_cast<int>(b); up > 0; up = bones_[static_cast<size_t>(up)].Parent) {
+            const float arm = glm::length(glm::vec3(sphere) - bones_[static_cast<size_t>(up)].From) + sphere.w;
+            off += turns[static_cast<size_t>(up)] * arm, away += gusts[static_cast<size_t>(up)] * arm;
+        }
+        reach_ = std::max(reach_, off), swing_ = std::max(swing_, std::min(away, off));
     }
     return reach_;
+}
+
+float PlantSway::Swing() {
+    Reach();
+    return swing_;
 }
 
 void PlantSway::Write(std::vector<GpuBone>& out) {

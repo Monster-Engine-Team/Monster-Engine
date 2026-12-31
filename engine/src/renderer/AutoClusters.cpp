@@ -181,7 +181,7 @@ bool AutoClusters::Place(ClusterRenderer& clusters, const std::shared_ptr<Vertex
     }
     if (slot.sway && Wind::Speed() > 0.0f) {
         const Swayed& s = Sway(clusters, slot.sway, world);
-        clusters.PlaceSwaying(slot.mesh, world, s.pose, s.reach, castsShadows, look);
+        clusters.PlaceSwaying(slot.mesh, world, s.pose, {s.reach, s.swing}, castsShadows, look);
     } else {
         clusters.Place(slot.mesh, world, castsShadows, look);
     }
@@ -196,6 +196,7 @@ const AutoClusters::Swayed& AutoClusters::Sway(ClusterRenderer& clusters, const 
         if (it->second.plant == plant.get() && it->second.world == world) return it->second;
     Swayed s{plant.get(), world};
     s.reach = plant->Reach() * glm::length(glm::vec3(world[0]));
+    s.swing = plant->Swing() * glm::length(glm::vec3(world[0]));
     s.pose  = clusters.PushSway(plant, world);
     return swayed_.emplace(key, s)->second;
 }
