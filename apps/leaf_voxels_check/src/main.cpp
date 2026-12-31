@@ -400,6 +400,12 @@ int main(int argc, char** argv) {
     const auto t0    = std::chrono::steady_clock::now();
     const auto plant = se::LeafVoxels::BuildPlant(parts);
     std::printf("the whole plant, made in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    for (const auto& part : plant) {
+        uint32_t largest = 0;
+        for (const auto& cluster : part.Mesh.Clusters) largest = std::max(largest, cluster.TriangleCount);
+        std::printf("largest cluster: %u triangles\n", largest);
+        Check(largest <= se::ClusterMesh::kMaxTriangles, "each cluster fits the triangle mask");
+    }
     CheckPlant(parts, plant);
     CheckHandOver(plant);
     CheckRecords(plant);

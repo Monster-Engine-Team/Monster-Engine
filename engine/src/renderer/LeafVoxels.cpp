@@ -17,7 +17,7 @@ namespace se {
 
 namespace {
 
-constexpr uint32_t kCacheVersion   = 36;
+constexpr uint32_t kCacheVersion   = 37;
 constexpr uint32_t kClusterMax     = ClusterMesh::kMaxTriangles;
 constexpr size_t   kFirstClusters  = 16;    // clusters of leaves the finest voxels of a node stand for
 constexpr size_t   kJoined         = 4;     // nodes that become one a level up: cells twice as large are about a quarter as many
@@ -530,10 +530,10 @@ struct Builder {
             const LeafVoxelMesh& out  = outs[part];
             glm::vec3            half;
             const uint32_t       takes = LeafVoxels::Cubes() || LeafVoxels::IsBox(out.Covers.back(), half) ? LeafVoxels::kBoxTriangles : 1;
+            if (filling[part].corners.size() + 3 * takes > 3 * kClusterMax) flush(part);
             filling[part].corners.insert(filling[part].corners.end(), 3 * takes, static_cast<uint32_t>(parts[part].Vertices->size() + out.Voxels.size() - 1));
             filling[part].points.push_back(out.Voxels.back().Position);
             Hide(&samples[i], to - i, out.Covers.back(), kept);
-            if (filling[part].corners.size() + 3 * takes > 3 * kClusterMax) flush(part);
             i = to;
         }
         for (uint32_t part = 0; part < parts.size(); ++part) {
