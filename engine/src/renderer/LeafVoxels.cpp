@@ -811,6 +811,11 @@ bool LeafVoxels::ThinsWood() {
     return on;
 }
 
+int& LeafVoxels::Plain() {
+    static int plain = 0;
+    return plain;
+}
+
 bool& LeafVoxels::Whole() {
     static bool whole = false;
     return whole;

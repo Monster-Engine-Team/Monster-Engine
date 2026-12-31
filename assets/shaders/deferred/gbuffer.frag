@@ -22,6 +22,7 @@ uniform float uMirror;     // how much of a mirror it is (a smooth metal: 1): wh
 #ifdef SE_CLUSTERS
 uniform int uClusterSurface;  // 1: one draw of many materials, each one's own handed on by gbuffer.vert
 flat in vec4 v_SurfaceBase, v_SurfaceGlow;
+flat in float v_VoxelPlain;  // over 0: a voxel drawn plain, a test (cluster_fetch.glsl: uVoxelPlain)
 #endif
 
 #ifdef SE_MATERIAL
@@ -61,12 +62,17 @@ float seAlpha() {
 
 void main() {
     vec3 n = normalize(v_Normal);
+#ifdef SE_CLUSTERS
+    float plain = v_VoxelPlain;
+#else
+    float plain = 0.0;
+#endif
 #ifdef SE_CUTOUT
-    if (v_LodFade != 0.0) {
+    if (plain < 0.5 && v_LodFade != 0.0) {
         float d = seDither(gl_FragCoord.xy);
         if (v_LodFade > 0.0 ? d >= v_LodFade : d < -v_LodFade) discard;
     }
-    if (uAlphaCutoff > 0.0 && seAlpha() < uAlphaCutoff) discard;
+    if (plain < 0.5 && uAlphaCutoff > 0.0 && seAlpha() < uAlphaCutoff) discard;
     if (uTwoSided == 1 && !gl_FrontFacing) n = -n;
 #endif
     vec3  base   = uBaseColor, glowColour = uEmissiveColor;
@@ -88,9 +94,15 @@ void main() {
     gMoved = vec4(v_Moved, rough);  // a: how rough it is (1 where not known)
 #ifdef SE_MATERIAL
     MaterialInputs m = initMaterialInputs();
-    surfaceFromMaps(m);
+    if (plain < 0.5) {
+        surfaceFromMaps(m);
+    } else {  // (over 1.5: the colour of its whole map, read at its coarsest)
+        if (uHasAlbedo == 1) m.baseColor = plain < 1.5 ? seMap(uAlbedoMap) : textureLod(uAlbedoMap, vec2(0.5), 32.0);
+        m.baseColor.rgb = pow(m.baseColor.rgb, vec3(2.2)) * v_Tint;
+        m.roughness     = uRoughnessFactor;
+    }
     vec3 along = vec3(0.0), up = vec3(0.0), bent = normalize(v_Normal);
-    if (uHasNormal == 1) bent = mappedNormal(along, up);
+    if (plain < 0.5 && uHasNormal == 1) bent = mappedNormal(along, up);
     float through = 0.0;
 #ifdef SE_CUTOUT
     if (uTwoSided == 1 && !gl_FrontFacing) bent = -bent;

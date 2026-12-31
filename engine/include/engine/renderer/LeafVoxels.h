@@ -61,6 +61,9 @@ class LeafVoxels {
     // Whether a voxel of leaves is drawn as large as its cell from wherever it is seen, not as what its leaves cover from
     // there: the crown closes more than its leaves do.
     static bool& Whole();
+    // A test of what a voxel's parts cost, not a way to draw them. 0: as they are. 1: a voxel's pixels read its colour and no
+    // other map; 2: one colour for a whole material, no map read where the voxel is; 3: and no bones, nor a normal turned to the eye.
+    static int& Plain();
     // A solid part's triangle levels end where their error is this many times smaller than the cell of the voxels that
     // take over: with voxels of up to so many pixels for a pixel of a triangle's error, all of them have given way by then.
     static constexpr float kVoxelPixels = 4.0f;

@@ -43,6 +43,7 @@ uniform float uWasShadingTime;
 #define SE_CLUSTER_VIEW_PROJ (uProj * uView)
 #include "../include/cluster_fetch.glsl"
 flat out vec4 v_SurfaceBase, v_SurfaceGlow;  // (SeClusterSurface)
+flat out float v_VoxelPlain;  // uVoxelPlain where the vertex is a voxel's, else 0
 #endif
 uniform int uShading;  // 5: an impostor's card (model.vert)
 vec3 windSway(vec3 at, vec2 tc, float time) {
@@ -78,7 +79,8 @@ void main() {
     v_Atlas2 = vec2(0.0);
     v_Share2 = 0.0;
 #ifdef SE_CLUSTERS
-    if (uClusters >= 1 && seClusterVoxels) v_Share2 = -seClusterSpread();
+    v_VoxelPlain = 0.0;
+    if (uClusters >= 1 && seClusterVoxels) v_Share2 = -seClusterSpread(), v_VoxelPlain = float(uVoxelPlain);
 #endif
 #ifdef SE_MATERIAL
     v_TBN = mat3(0.0);

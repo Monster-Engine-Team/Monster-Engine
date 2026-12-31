@@ -1,6 +1,7 @@
 #include "DebugViews.h"
 
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
 
 #include <imgui.h>
@@ -257,6 +258,15 @@ void DebugViews::Menu(se::SceneRenderer& renderer) {
     if (se::LeafVoxels::Enabled()) {
         ImGui::MenuItem("Leaf voxels fill their cells", nullptr, &se::LeafVoxels::Whole());
         ui::Tip("A voxel of leaves keeps the size of its cell, not the size its leaves cover from the camera.");
+        if (ImGui::BeginMenu("Plain leaf voxels (a test)")) {
+            static const char* const kPlain[] = {"As they are", "Colour, no other map", "One colour a material", "One colour, no bones"};
+            for (int i = 0; i < 4; ++i) {
+                ImGui::PushID(i);
+                if (ImGui::MenuItem(kPlain[i], nullptr, se::LeafVoxels::Plain() == i)) se::LeafVoxels::Plain() = i;
+                ImGui::PopID();
+            }
+            ImGui::EndMenu();
+        }
     }
     if (se::gi::VoxelLighting* voxels = renderer.GetVoxelLighting()) {
         if (ImGui::MenuItem("Freeze the GI voxels", nullptr, voxels->Frozen()))
@@ -391,6 +401,12 @@ void DebugViews::AddCommand() {
             const float pixels = args.empty() ? 0.0f : std::strtof(args[0].c_str(), nullptr);
             if (pixels > 0.0f) se::LeafVoxels::Pixels() = pixels;
             se::ConsoleSystem::Get().AddOutput(std::to_string(se::LeafVoxels::Pixels()));
+        });
+    se::ConsoleSystem::Get().RegisterCommand(
+        "debug_leaf_plain", "A test: leaf voxels without their maps (1), of one colour (2), and without bones (3)",
+        "debug_leaf_plain <0 to 3>", [](const std::vector<std::string>& args) {
+            if (!args.empty()) se::LeafVoxels::Plain() = std::clamp(std::atoi(args[0].c_str()), 0, 3);
+            se::ConsoleSystem::Get().AddOutput(std::to_string(se::LeafVoxels::Plain()));
         });
     se::ConsoleSystem::Get().RegisterCommand(
         "debug_fly", "Takes the viewport's camera forward, to time frames while it moves",

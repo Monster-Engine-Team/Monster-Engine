@@ -65,6 +65,9 @@ vec3 seSeenNormal(float xx, float yy, float zz, float xy, float xz, float yz, ve
 #include "voxel_record.glsl"
 SeVoxel seVoxelAt(SeCluster c, uint corner) { return seVoxelIn(c.firstIndex, c.bounds, -c.errors.x, corner); }
 
+// A test of what a voxel's parts cost (LeafVoxels::Plain). 1: its pixels read its colour and no other map; 2: one colour for its
+// whole material; 3: and no bones, and its own normal where it is not a box's.
+uniform int uVoxelPlain;
 uniform int uVoxelWhole;  // 1: a voxel of leaves is as large as its cell from wherever it is seen (LeafVoxels::Whole)
 
 // How a voxel stands to the eye of `m`, what the picture projects by.
@@ -191,7 +194,7 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
         uv = seClusterVoxel.uv, side = seClusterVoxel.side;
         SeVoxelView s = seVoxelView(SE_CLUSTER_VIEW_PROJ, world, seClusterVoxel);
         if (seClusterVoxel.kind == kSeVoxelBox) normal = dot(normal, s.v) > 0.0 ? -normal : normal;
-        else normal = seSeenNormal(seClusterVoxel.own.x, seClusterVoxel.own.y, seClusterVoxel.own.z, seClusterVoxel.mixed.x, seClusterVoxel.mixed.y, seClusterVoxel.mixed.z, s.v, position, normal);
+        else if (uVoxelPlain < 3) normal = seSeenNormal(seClusterVoxel.own.x, seClusterVoxel.own.y, seClusterVoxel.own.z, seClusterVoxel.mixed.x, seClusterVoxel.mixed.y, seClusterVoxel.mixed.z, s.v, position, normal);
         position += seVoxelCorner(seClusterVoxel, s, world, seClusterVoxel.corner);
     } else {
         seClusterVertex   = seClusterIndices[c.firstIndex + min(corner, 3u * tris - 1u)];
@@ -206,7 +209,7 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
     // registers of every cluster vertex.)
     uint bones = seBones(seClusterCopies[copy].mesh.z);
     vec4 w     = vec4(0.0);
-    uint skin  = bones != 0u ? seClusterSkin(w) : 0u;
+    uint skin  = bones != 0u && !(uVoxelPlain >= 3 && seClusterVoxels) ? seClusterSkin(w) : 0u;
     if (w != vec4(0.0)) {
         uint b = bones - 1u;
         mat4 m = w.x * seClusterBones[b + (skin & 0xFFu)] + w.y * seClusterBones[b + ((skin >> 8u) & 0xFFu)] +
@@ -239,7 +242,7 @@ vec3 seClusterMoved(vec3 at) {
 #ifdef SE_CLUSTER_BONES
     uint  bones = seClusterWas[i - 1u].bones.x;
     vec4  w     = vec4(0.0);
-    uint  skin  = bones != 0u ? seClusterSkin(w) : 0u;
+    uint  skin  = bones != 0u && !(uVoxelPlain >= 3 && seClusterVoxels) ? seClusterSkin(w) : 0u;
     if (w != vec4(0.0)) {
         uint b = bones - 1u;
         p = (w.x * seClusterWasBones[b + (skin & 0xFFu)] + w.y * seClusterWasBones[b + ((skin >> 8u) & 0xFFu)] +

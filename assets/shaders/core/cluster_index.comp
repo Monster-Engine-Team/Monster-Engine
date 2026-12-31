@@ -65,7 +65,7 @@ void voxelCorners(SeCluster c, uint k, mat4 world, uint bones, out vec3 at[3]) {
     SeVoxelView s     = seVoxelView(uPicture, world, x);
     mat3        turn  = mat3(world);
     vec3        place = x.position;
-    if (bones != 0u) {
+    if (bones != 0u && uVoxelPlain < 3) {
         float w = float(x.bones >> 16u) / 63.0;
         mat4  bone = seBone[bones - 1u + (x.bones & 0xFFu)] * w + seBone[bones - 1u + (x.bones >> 8u & 0xFFu)] * (1.0 - w);
         place = (bone * vec4(place, 1.0)).xyz;
