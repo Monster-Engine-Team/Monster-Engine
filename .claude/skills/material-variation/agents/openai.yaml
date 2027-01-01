@@ -1,0 +1,4 @@
+interface:
+  display_name: "Material Variation"
+  short_description: "Prevent visible texture repeats and terrain seams"
+  default_prompt: "Use $material-variation to author or review materials for visible repetition and consistent physical scale."
