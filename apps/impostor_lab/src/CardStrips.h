@@ -22,14 +22,17 @@ struct AtlasPixels {
 
 struct StripOptions {
     int   strips  = 8;     // 0: the whole square, uncut; 1: one box round the outline
-    int   blended = 3;     // pictures the shader blends, 1 or 3
+    int   blended = 3;     // the shader's (uOctaHow.x): 1 the nearest picture, 2 one picked by each pixel, 3 all blended, 4 all traced
     float relief  = 1.0f;  // the shader's (uOctaHow.y)
     float cutoff  = 0.5f;
+    bool  field   = true;  // the alpha is the distance to the outline (Alpha::Distance)
     // The shader's (uOctaFine).
     float soft    = 0.0f;
     int   steps   = 1;
     float miss    = 5.0f;  // m: more than the tree's depth, nothing is refused
     float sharp   = 4.0f;
+    float fill    = 0.6f;  // m (uOctaFill)
+    float finer   = 1.5f;  // levels (uOctaFiner)
 };
 
 // A strip across, a cell down: left, right, and the card's foot and top, in half widths of a picture.

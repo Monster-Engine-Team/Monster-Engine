@@ -39,6 +39,8 @@ void SceneRenderer::BindOctahedral(Shader& shader, const TextureMaterial& look) 
     shader.setVec4("uOctaGrid", look.ShadingParams[1]);
     shader.setVec4("uOctaHow", look.ShadingParams[2]);
     shader.setVec4("uOctaFine", look.ShadingParams[3]);
+    shader.setFloat("uOctaFiner", look.ShadingParams[4].x);
+    shader.setFloat("uOctaFill", look.ShadingParams[4].y);
     look.Normal->Bind(2);
     shader.setInt("uNormalMap", 2);
     glActiveTexture(GL_TEXTURE0 + kStripsUnit);

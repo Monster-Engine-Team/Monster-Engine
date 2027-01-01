@@ -38,7 +38,7 @@ void chooseViews(vec3 d) {
     vec2  cells[3] = vec2[3](base, base + (f.x > f.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0)), base + 1.0);
     v_Shares = pow(vec3(1.0 - max(f.x, f.y), abs(f.x - f.y), min(f.x, f.y)), vec3(uOctaFine.w));
     v_Shares /= v_Shares.x + v_Shares.y + v_Shares.z;
-    if (uOctaHow.x < 2.0) {
+    if (uOctaHow.x < 1.5) {
         int nearest = v_Shares.x >= v_Shares.y && v_Shares.x >= v_Shares.z ? 0 : v_Shares.y >= v_Shares.z ? 1 : 2;
         cells[0]    = cells[nearest];
         v_Shares    = vec3(1.0, 0.0, 0.0);

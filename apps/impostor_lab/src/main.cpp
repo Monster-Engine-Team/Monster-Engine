@@ -2,7 +2,7 @@
 // stands for the tree.
 //
 //   impostor_lab --model tree.gltf [--count 6] [--size 2048] [--dome upper|whole] [--out folder]
-//                [--show both|tree|card|forest|none] [--strips 8] [--blend 3] [--relief 1] [--cutoff 0.5] [--soft 0] [--steps 1] [--miss 5] [--sharp 4] [--forest 16] [--orbit turn,height,away] [--bare 1]
+//                [--show both|tree|card|forest|none] [--strips 8] [--blend 3] [--relief 1] [--cutoff 0.5] [--soft 0] [--steps 1] [--miss 5] [--sharp 4] [--field 1] [--finer 1.5] [--fill 0.6] [--taa 1] [--fxaa 1] [--forest 16] [--orbit turn,height,away] [--bare 1]
 //
 // --count: cameras along each side of the grid (6: 36 cameras). --out: saves the first atlas there once it is whole.
 // --strips: the card's (0: the whole square). --forest: trees along each side. --orbit: the camera round the tree, degrees and
@@ -26,7 +26,9 @@
 #include "engine/Application.h"
 #include "engine/Log.h"
 #include "engine/renderer/AutoClusters.h"
+#include "engine/renderer/FXAAPass.h"
 #include "engine/renderer/GpuMarks.h"
+#include "engine/renderer/PostProcessPipeline.h"
 #include "engine/resources/MeshManager.h"
 
 namespace {
@@ -46,7 +48,7 @@ struct LabOptions {
     int               size = 2048, show = 0, forest = 16;
     lab::Dome         dome = lab::Dome::Upper;
     lab::StripOptions card;
-    bool              bare = false, orbits = false;
+    bool              bare = false, orbits = false, taa = true, fxaa = true;
     glm::vec3         orbit{0.0f};  // degrees round, degrees up, radii away
     std::string       out;
 };
@@ -96,7 +98,7 @@ class ImpostorLab : public samples::SampleLayer {
         const lab::ViewGrid grid(side_, static_cast<lab::Dome>(dome_));
         measure_  = grid.Measure();
         selected_ = -1;
-        baker_->Start(tree_, grid, size_);
+        baker_->Start(tree_, grid, size_, cut_.field ? lab::Alpha::Distance : lab::Alpha::Share);
         PlaceCameras(grid);
     }
 
@@ -105,6 +107,10 @@ class ImpostorLab : public samples::SampleLayer {
     void Frame(float dt) override {
         if (!loaded_) return;
         ReadMarks(dt);
+        se::SceneRenderer& r = se::Application::Get().GetRenderer().GetSceneRenderer();
+        r.SetTaa(options.taa);
+        if (auto* post = r.GetPostProcessPipeline())
+            if (auto* fxaa = post->GetPass<se::FXAAPass>()) fxaa->SetEnabled(options.fxaa);
         if (!baker_->Step(tree_)) return;
         card_->Make(tree_, *baker_, cut_);
         TellCard();
@@ -242,6 +248,7 @@ class ImpostorLab : public samples::SampleLayer {
                 if (ImGui::Selectable(std::to_string(size).c_str(), size == size_)) size_ = size, changed = true;
             ImGui::EndCombo();
         }
+        changed |= ImGui::Checkbox("Distance field", &cut_.field);
         if (changed) Bake();
 
         ImGui::SeparatorText("What it gives");
@@ -253,6 +260,9 @@ class ImpostorLab : public samples::SampleLayer {
         ImGui::SeparatorText("Scene");
         ImGui::Combo("Show", &show_, kShows, IM_ARRAYSIZE(kShows));
         if (static_cast<Show>(show_) == Show::Forest && ImGui::SliderInt("Trees a side", &forestSide_, 2, 64, "%d", ImGuiSliderFlags_AlwaysClamp)) PlantForest();
+        ImGui::Checkbox("TAA", &options.taa);
+        ImGui::SameLine();
+        ImGui::Checkbox("FXAA", &options.fxaa);
         ImGui::Checkbox("Cameras", &showCameras_);
         ImGui::SameLine();
         ImGui::Checkbox("Atlas window", &showAtlas_);
@@ -266,14 +276,17 @@ class ImpostorLab : public samples::SampleLayer {
         int                          cut       = static_cast<int>(std::find(std::begin(kStrips), std::end(kStrips), cut_.strips) - std::begin(kStrips));
         bool                         changed   = ImGui::Combo("Cut", &cut, kCuts, IM_ARRAYSIZE(kCuts));
         if (changed) cut_.strips = kStrips[cut];
-        bool blends = cut_.blended > 1;
-        if (ImGui::Checkbox("Blend 3 pictures", &blends)) cut_.blended = blends ? 3 : 1, changed = true;
+        static constexpr const char* kMixes[] = {"Nearest alone", "One picked by pixel", "Blended", "Traced"};
+        int                          mix      = cut_.blended - 1;
+        if (ImGui::Combo("Pictures", &mix, kMixes, IM_ARRAYSIZE(kMixes))) cut_.blended = mix + 1, changed = true;
         const auto slide = [&](const char* name, float& value, float from, float to) {
             ImGui::SliderFloat(name, &value, from, to, "%.2f", ImGuiSliderFlags_AlwaysClamp);
             changed |= ImGui::IsItemDeactivatedAfterEdit();
         };
         slide("Soft cut-out", cut_.soft, 0.0f, 1.0f);
         slide("Nearest picture's weight", cut_.sharp, 1.0f, 8.0f);
+        if (cut_.blended == 4) slide("Inside filled from (m)", cut_.fill, 0.1f, 7.0f);
+        slide("Finer than a pixel", cut_.finer, 0.0f, 3.0f);
         slide("Relief", cut_.relief, 0.0f, 1.0f);
         ImGui::SliderInt("Relief steps", &cut_.steps, 1, 8, "%d", ImGuiSliderFlags_AlwaysClamp);
         changed |= ImGui::IsItemDeactivatedAfterEdit();
@@ -377,13 +390,18 @@ std::vector<char*> TakeLabArgs(int argc, char** argv) {
         else if (i + 1 < argc && key == "--out") options.out = argv[++i];
         else if (i + 1 < argc && key == "--show") options.show = std::max(0, static_cast<int>(std::find(std::begin(kShowNames), std::end(kShowNames), std::string(argv[++i])) - kShowNames)) % IM_ARRAYSIZE(kShowNames);
         else if (i + 1 < argc && key == "--strips") options.card.strips = std::clamp(std::atoi(argv[++i]), 0, 64);
-        else if (i + 1 < argc && key == "--blend") options.card.blended = std::atoi(argv[++i]) > 1 ? 3 : 1;
+        else if (i + 1 < argc && key == "--blend") options.card.blended = std::clamp(std::atoi(argv[++i]), 1, 4);
         else if (i + 1 < argc && key == "--relief") options.card.relief = std::clamp(static_cast<float>(std::atof(argv[++i])), 0.0f, 1.0f);
         else if (i + 1 < argc && key == "--cutoff") options.card.cutoff = std::clamp(static_cast<float>(std::atof(argv[++i])), 0.01f, 0.99f);
         else if (i + 1 < argc && key == "--soft") options.card.soft = std::clamp(static_cast<float>(std::atof(argv[++i])), 0.0f, 1.0f);
         else if (i + 1 < argc && key == "--steps") options.card.steps = std::clamp(std::atoi(argv[++i]), 1, 8);
         else if (i + 1 < argc && key == "--miss") options.card.miss = std::max(static_cast<float>(std::atof(argv[++i])), 0.001f);
         else if (i + 1 < argc && key == "--sharp") options.card.sharp = std::clamp(static_cast<float>(std::atof(argv[++i])), 1.0f, 16.0f);
+        else if (i + 1 < argc && key == "--taa") options.taa = std::atoi(argv[++i]) != 0;
+        else if (i + 1 < argc && key == "--fxaa") options.fxaa = std::atoi(argv[++i]) != 0;
+        else if (i + 1 < argc && key == "--fill") options.card.fill = std::max(static_cast<float>(std::atof(argv[++i])), 0.0f);
+        else if (i + 1 < argc && key == "--finer") options.card.finer = std::clamp(static_cast<float>(std::atof(argv[++i])), 0.0f, 4.0f);
+        else if (i + 1 < argc && key == "--field") options.card.field = std::atoi(argv[++i]) != 0;
         else if (i + 1 < argc && key == "--forest") options.forest = std::clamp(std::atoi(argv[++i]), 2, 64);
         else if (i + 1 < argc && key == "--bare") options.bare = std::atoi(argv[++i]) != 0;
         else if (i + 1 < argc && key == "--orbit") options.orbits = std::sscanf(argv[++i], "%f,%f,%f", &options.orbit.x, &options.orbit.y, &options.orbit.z) == 3;

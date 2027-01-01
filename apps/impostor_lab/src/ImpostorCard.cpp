@@ -116,6 +116,8 @@ void ImpostorCard::Cut(const StripOptions& o) {
     look_->ShadingParams[2].x = static_cast<float>(o.blended);
     look_->ShadingParams[2].y = o.relief;
     look_->ShadingParams[3]   = glm::vec4(o.soft, o.relief > 0.0f ? o.steps : 0, o.miss, o.sharp);
+    look_->ShadingParams[4].x = o.finer;
+    look_->ShadingParams[4].y = o.fill;
 }
 
 // Each strip's four corners: its side, its edge and its number (octahedral.vert).

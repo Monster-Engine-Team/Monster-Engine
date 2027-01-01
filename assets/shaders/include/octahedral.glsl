@@ -4,9 +4,11 @@
 #define SE_OCTAHEDRAL_GLSL
 uniform vec4 uOctaPlace;  // the model's center, and half the width of a picture (m)
 uniform vec4 uOctaGrid;   // views along a side, 1: of the whole sphere, the card's strips, cells along a side of their table
-uniform vec4 uOctaHow;    // pictures blended (1 or 3), the relief's share (0 flat, 1 whole), m a shadow is pushed back, the model's radius
+uniform vec4 uOctaHow;    // 1: the nearest picture, 2: one of three, picked by each pixel, 3: the three blended, 4: the three traced (octahedral.frag); the relief's share (0 flat, 1 whole), m a shadow is pushed back, the model's radius
 uniform vec4 uOctaFine;   // how far the cut-off strays from uAlphaCutoff by a pattern that changes each frame (0 none, 1 wholly), steps
                           // into the relief, m a step may miss the relief by and still count, the power the three shares are raised to
+uniform float uOctaFill;   // traced: metres of the ray hidden from a picture before the inside of the crown is taken to be there
+uniform float uOctaFiner;  // how many levels finer than a pixel the pictures are read: cut out after a blur, leaves grow together
 
 float seOctaSign(float v) { return v < 0.0 ? -1.0 : 1.0; }
 

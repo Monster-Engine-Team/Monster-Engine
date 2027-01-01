@@ -109,17 +109,65 @@ void main() {
 }
 )";
 
+// The same over a shrunk picture already there: its alpha turned into the distance to the outline of the large one, and, past
+// the outline, the colour, normal and depth of the covered sample nearest to the texel, for the filters that read across it.
+constexpr const char* kMeasureFragment = R"(#version 430 core
+uniform sampler2D uColour;
+uniform sampler2D uNormalDepth;
+uniform int  uSamples;
+uniform int  uReach;
+uniform vec2 uCorner;
+layout(location = 0) out vec4 oColour;
+layout(location = 1) out vec4 oNormalDepth;
+vec3 ToLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
+vec3 ToSrgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }
+void main() {
+    ivec2 from = ivec2(gl_FragCoord.xy - uCorner) * uSamples, size = textureSize(uColour, 0), nearest = ivec2(-1);
+    vec2  middle = vec2(from) + 0.5 * float(uSamples);
+    int   wide   = uReach * uSamples;
+    float covered = 0.0, empty = float(wide), filled = float(wide), texels = 0.0;
+    vec3  light = vec3(0.0), normal = vec3(0.0);
+    float depth = 0.0;
+    for (int y = -wide; y < wide; ++y)
+        for (int x = -wide; x < wide; ++x) {
+            ivec2 at   = ivec2(middle) + ivec2(x, y);
+            bool  out_ = any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, size));
+            vec4  c    = out_ ? vec4(0.0) : texelFetch(uColour, at, 0);
+            float away = length(vec2(at) + 0.5 - middle);
+            if (c.a < 0.5) {
+                empty = min(empty, away);
+                continue;
+            }
+            if (away < filled) filled = away, nearest = at;
+            if (any(lessThan(at, from)) || any(greaterThanEqual(at, from + uSamples))) continue;
+            vec4 n = texelFetch(uNormalDepth, at, 0);
+            light += ToLinear(c.rgb), normal += n.xyz * 2.0 - 1.0, depth += n.a, covered += 1.0;
+        }
+    oColour      = vec4(0.0);
+    oNormalDepth = vec4(0.5);
+    if (nearest.x < 0) return;
+    if (covered == 0.0) {
+        vec4 n = texelFetch(uNormalDepth, nearest, 0);
+        light = ToLinear(texelFetch(uColour, nearest, 0).rgb), normal = n.xyz * 2.0 - 1.0, depth = n.a, covered = 1.0;
+    }
+    oColour      = vec4(ToSrgb(light / covered), clamp(0.5 + 0.5 * (empty - filled) / float(wide), 0.0, 1.0));
+    oNormalDepth = vec4(dot(normal, normal) > 1e-6 ? normalize(normal) * 0.5 + 0.5 : vec3(0.5), depth / covered);
+}
+)";
+
 constexpr const char* kShowFragment = R"(#version 430 core
 uniform sampler2D uColour;
 uniform sampler2D uNormalDepth;
 uniform int uView;
+uniform int uDistance;
 layout(location = 0) out vec4 oColour;
 void main() {
     vec4 c = texelFetch(uColour, ivec2(gl_FragCoord.xy), 0);
     vec4 n = texelFetch(uNormalDepth, ivec2(gl_FragCoord.xy), 0);
-    vec3 shown = c.rgb * c.a;
-    if (uView == 1) shown = n.rgb * c.a;
-    if (uView == 2) shown = vec3(n.a * c.a);
+    float kept = uDistance == 1 ? step(0.5, c.a) : c.a;
+    vec3 shown = c.rgb * kept;
+    if (uView == 1) shown = n.rgb * kept;
+    if (uView == 2) shown = vec3(n.a * kept);
     if (uView == 3) shown = vec3(c.a);
     oColour = vec4(shown, 1.0);
 }
@@ -204,6 +252,7 @@ void AtlasBaker::Target::Free() {
 AtlasBaker::AtlasBaker()
     : photograph_(std::make_unique<se::Shader>(kPhotographVertex, kPhotographFragment)),
       shrink_(std::make_unique<se::Shader>(kWholeTarget, kShrinkFragment)),
+      measure_(std::make_unique<se::Shader>(kWholeTarget, kMeasureFragment)),
       show_(std::make_unique<se::Shader>(kWholeTarget, kShowFragment)) {
     glGenVertexArrays(1, &noVertices_);
 }
@@ -213,10 +262,11 @@ AtlasBaker::~AtlasBaker() {
     glDeleteVertexArrays(1, &noVertices_);
 }
 
-void AtlasBaker::Start(const TreeModel& tree, const ViewGrid& grid, int atlasPixels) {
+void AtlasBaker::Start(const TreeModel& tree, const ViewGrid& grid, int atlasPixels, Alpha alpha) {
     const KeepState keep;
     const int       pixelsBefore = pixels_, photoBefore = frame_ * samples_;
     grid_       = grid;
+    alpha_      = alpha;
     frame_      = atlasPixels / grid.Side();
     pixels_     = frame_ * grid.Side();
     samples_    = std::clamp(kLargestPhoto / frame_, 1, kSamples);
@@ -276,11 +326,13 @@ void AtlasBaker::Shrink(int column, int row) {
     glBindFramebuffer(GL_FRAMEBUFFER, atlas_.framebuffer);
     glViewport(column * frame_, row * frame_, frame_, frame_);
     glDisable(GL_DEPTH_TEST);
-    shrink_->bind();
-    shrink_->setInt("uColour", 0);
-    shrink_->setInt("uNormalDepth", 1);
-    shrink_->setInt("uSamples", samples_);
-    shrink_->setVec2("uCorner", glm::vec2(column, row) * static_cast<float>(frame_));
+    se::Shader& shader = alpha_ == Alpha::Distance ? *measure_ : *shrink_;
+    shader.bind();
+    shader.setInt("uColour", 0);
+    shader.setInt("uNormalDepth", 1);
+    shader.setInt("uSamples", samples_);
+    shader.setInt("uReach", kFieldReach);
+    shader.setVec2("uCorner", glm::vec2(column, row) * static_cast<float>(frame_));
     BindPicture(0, large_.textures[0]);
     BindPicture(1, large_.textures[1]);
     glBindVertexArray(noVertices_);
@@ -299,6 +351,7 @@ uint32_t AtlasBaker::Picture(AtlasView view) {
     show_->setInt("uColour", 0);
     show_->setInt("uNormalDepth", 1);
     show_->setInt("uView", static_cast<int>(view));
+    show_->setInt("uDistance", alpha_ == Alpha::Distance ? 1 : 0);
     BindPicture(0, atlas_.textures[0]);
     BindPicture(1, atlas_.textures[1]);
     glBindVertexArray(noVertices_);
@@ -337,13 +390,14 @@ bool AtlasBaker::Save(const std::string& folder) const {
 
 AtlasCheck AtlasBaker::Check() const {
     const std::vector<uint8_t> rgba = Read(0);
+    const int                  covered = alpha_ == Alpha::Distance ? 127 : 0;
     AtlasCheck                 check;
     for (int cell = 0; cell < grid_.Count(); ++cell) {
         const int left = cell % grid_.Side() * frame_, bottom = cell / grid_.Side() * frame_;
         bool      any = false, border = false;
         for (int y = 0; y < frame_; ++y)
             for (int x = 0; x < frame_; ++x) {
-                if (rgba[(static_cast<size_t>(bottom + y) * pixels_ + left + x) * 4 + 3] == 0) continue;
+                if (rgba[(static_cast<size_t>(bottom + y) * pixels_ + left + x) * 4 + 3] <= covered) continue;
                 any = true;
                 if (x == 0 || y == 0 || x == frame_ - 1 || y == frame_ - 1) border = true;
             }

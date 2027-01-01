@@ -10,6 +10,7 @@ namespace {
 
 constexpr int   kMask       = 128;    // the outline is worked out on a square of so many points a side, or a picture's own if fewer
 constexpr int   kLeastCover = 8;      // of 255: a texel covered less never reaches the cut-off
+constexpr int   kLeastField = 96;     // ... and one half a texel outside the outline: between two such the outline may pass
 constexpr float kPadding    = 1.5f;   // points left free round the outline
 constexpr int   kDirections = 5;      // tried in a cell: its corners and its middle
 
@@ -59,7 +60,7 @@ class Measurer {
                     const size_t at = (static_cast<size_t>(row * atlas.frame + y * step_ + i / step_) * atlas.size + column * atlas.frame + x * step_ + i % step_) * 4 + 3;
                     if (atlas.colour[at] > cover) cover = atlas.colour[at], height = atlas.normalDepth[at];
                 }
-                if (cover < kLeastCover) continue;
+                if (cover < (options_.field ? kLeastField : kLeastCover)) continue;
                 const glm::vec2 on    = (glm::vec2(x, y) + 0.5f) / static_cast<float>(side_) * 2.0f - 1.0f;
                 const float     front = (static_cast<float>(height) / 255.0f * 2.0f - 1.0f) * options_.relief;
                 points_[static_cast<size_t>(cell)].push_back(view.right * on.x + view.up * on.y + view.toEye * front);
@@ -99,7 +100,7 @@ class Measurer {
             }
         }
         bool enough[8];
-        for (int b = 0; b < 8; ++b) enough[b] = b != 0 && (b & 1) * views.shares[0] + (b >> 1 & 1) * views.shares[1] + (b >> 2) * views.shares[2] >= std::max(glm::mix(options_.cutoff, 0.0f, options_.soft), 0.05f) - 1e-3f;
+        for (int b = 0; b < 8; ++b) enough[b] = b != 0 && (b & 1) * views.shares[0] + (b >> 1 & 1) * views.shares[1] + (b >> 2) * views.shares[2] >= std::max(glm::mix(options_.cutoff, 0.0f, options_.blended == 2 || options_.blended == 4 ? 1.0f : options_.soft), 0.05f) - 1e-3f;
         for (size_t i = 0; i < bits_.size(); ++i) drawn_[i] |= enough[bits_[i]] ? 1 : 0;
     }
 

@@ -3,7 +3,7 @@
  * AtlasBaker - Photographs a model from every camera of a ViewGrid into one square atlas, a picture per camera, a few cameras a
  * frame so that the window stays alive.
  *
- * Two textures, rows from the bottom up: the colour (sRGB) with how much of the texel is covered in its alpha, and the normal in the
+ * Two textures, rows from the bottom up: the colour (sRGB) with the cut-out in its alpha (Alpha), and the normal in the
  * model's space with the depth in its alpha (1 at the side of the camera, 0.5 in the plane through the model's center).
  * Each picture is parallel (no perspective) and drawn kSamples times larger on each side than it is kept: most leaves are smaller
  * than a texel.
@@ -21,6 +21,10 @@ namespace lab {
 
 enum class AtlasView { Colour, Normal, Depth, Coverage };
 
+// What the colour's alpha says: how much of the texel is covered, or how far its middle is from the outline, kFieldReach texels
+// inside it 1, as many outside it 0, 0.5 on it. Read between texels the second gives back the outline's shape, the first a blur.
+enum class Alpha { Share, Distance };
+
 struct AtlasCheck {
     int empty   = 0;  // pictures with nothing in them
     int clipped = 0;  // pictures whose model reaches their border
@@ -28,7 +32,8 @@ struct AtlasCheck {
 
 class AtlasBaker {
    public:
-    static constexpr int kSamples = 4;
+    static constexpr int kSamples = 8;
+    static constexpr int kFieldReach = 2;  // texels
 
     AtlasBaker();
     ~AtlasBaker();
@@ -36,7 +41,7 @@ class AtlasBaker {
     AtlasBaker& operator=(const AtlasBaker&) = delete;
 
     // `atlasPixels`: the most the atlas may measure on a side; it is what whole pictures fill of it.
-    void Start(const TreeModel& tree, const ViewGrid& grid, int atlasPixels);
+    void Start(const TreeModel& tree, const ViewGrid& grid, int atlasPixels, Alpha alpha);
     // Takes the next pictures. True once, when the last one is in.
     bool Step(const TreeModel& tree);
     bool Done() const { return next_ >= grid_.Count(); }
@@ -69,6 +74,7 @@ class AtlasBaker {
     void Shrink(int column, int row);
 
     ViewGrid   grid_{2, Dome::Upper};
+    Alpha      alpha_ = Alpha::Distance;
     int        next_ = 4, pixels_ = 0, frame_ = 0, samples_ = kSamples;
     float      half_ = 0.0f;
     glm::vec3  center_{0.0f};
@@ -76,7 +82,7 @@ class AtlasBaker {
     AtlasView  shownView_  = AtlasView::Colour;
     int        shownTaken_ = -1;
     uint32_t   noVertices_ = 0;
-    std::unique_ptr<se::Shader> photograph_, shrink_, show_;
+    std::unique_ptr<se::Shader> photograph_, shrink_, measure_, show_;
 };
 
 }  // namespace lab
