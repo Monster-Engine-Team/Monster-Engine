@@ -79,6 +79,7 @@ void SampleLayer::OnAttach() {
         ownImGui_ = std::make_unique<se::ImGuiLayer>("cluster_samples");
         ownImGui_->SetWindow(static_cast<GLFWwindow*>(se::Application::Get().GetWindow().GetNativeWindow()));
         ownImGui_->OnAttach();
+        ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;  // the panels stay inside the window, and in its capture
     }
     scene_ = std::make_unique<se::Scene>(GetName(), se::SceneSettings{.EnablePhysics = false});
     se::Application::Get().SetActiveScene(scene_.get());
@@ -197,11 +198,7 @@ void SampleLayer::OnImGuiRender() {
     if (!ownImGui_) DrawPanel();
 }
 
-void SampleLayer::DrawPanel() {
-    ImGui::SetNextWindowPos({12.0f, 12.0f}, ImGuiCond_FirstUseEver);
-    ImGui::Begin(GetName().c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-    ImGui::Text("%.1f ms a frame (%.0f a second)", ms_, 1000.0f / std::max(ms_, 0.01f));
-    Panel();
+void SampleLayer::ClusterControls() {
     ImGui::SeparatorText("Clusters");
     static const char* const kViews[] = {"Shaded", "Triangles", "Clusters", "Groups", "Levels"};
     ImGui::Combo("View", &se::ClusterRenderer::View(), kViews, IM_ARRAYSIZE(kViews));
@@ -210,6 +207,14 @@ void SampleLayer::DrawPanel() {
         ImGui::Text("%u copies, %.1f M triangles whole", stats_.Copies, static_cast<double>(stats_.FullTriangles) * 1e-6);
         ImGui::Text("%.2f M triangles drawn, %u clusters", static_cast<double>(stats_.Triangles) * 1e-6, stats_.Clusters);
     }
+}
+
+void SampleLayer::DrawPanel() {
+    ImGui::SetNextWindowPos({12.0f, 12.0f}, ImGuiCond_FirstUseEver);
+    ImGui::Begin(GetName().c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::Text("%.1f ms a frame (%.0f a second)", ms_, 1000.0f / std::max(ms_, 0.01f));
+    Panel();
+    if (ShowsClusters()) ClusterControls();
     ImGui::SeparatorText("Camera");
     for (int i = 0; i < Views(); ++i) {
         ImGui::PushID(i);
