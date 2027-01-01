@@ -72,79 +72,109 @@ float probeSeen(vec4 s, vec3 n) {
     return clamp(num / max(den, 1e-3 * uProbeSkyOpen.x + 1e-6), 0.0, 1.0);
 }
 
-// The eight probes round q, each by nearness and only as far as it sees q: those of the grid's cell
-// `base` (f: where q is in it, 0..1).
-void probeEight(vec3 q, vec3 n, ivec3 base, vec3 f, out vec4 cr, out vec4 cg, out vec4 cb, out vec4 cs) {
-    cr = cg = cb = cs = vec4(0.0);
+// How much of what probe c holds reaches the surface at `receiver` facing n. x: by how far the probe sees it;
+// y: by which side of the surface the probe is on. -1: it is inside something.
+vec2 probeSees(ivec3 c, vec3 receiver, vec3 n, vec3 metres) {
     bool  world = uProbeSlabs >= 4;
-    bool  reach = uProbeReachInfo.z > 0.5;
-    ivec3 last  = ivec3(uProbeCount) - ivec3(1);
-    vec3  cell   = 1.0 / max(uProbeCount - vec3(1.0), vec3(1.0));
-    vec3  metres = vec3(uProbeInvSpan.x > 0.0 ? 1.0 / uProbeInvSpan.x : 0.0, uProbeInvSpan.y > 0.0 ? 1.0 / uProbeInvSpan.y : 0.0, uProbeInvSpan.z > 0.0 ? 1.0 / uProbeInvSpan.z : 0.0) * cell;
-    float tile   = max(uProbeReachInfo.y, 1.0);
+    float tile  = max(uProbeReachInfo.y, 1.0);
     int   perRow = max(int(uProbeReachInfo.x), 1);
-    vec2  atlas  = vec2(textureSize(uProbeReach, 0));
-    // Keep the full grid bias for interpolation. Test visibility halfway back to the
-    // surface so the offset does not put a contact on the other side of a thin wall.
-    vec3 receiver = world ? q - 0.5 * uProbeNormalOffset * n : q;
-    float total  = 0.0, all = 0.0;  // what the probes that see the point weigh; what they would if all saw it
+    vec2  atlas = vec2(textureSize(uProbeReach, 0));
+    int   index = c.x + int(uProbeCount.x) * (c.y + int(uProbeCount.y) * c.z);
+    vec3  to    = receiver - (uProbeMin + vec3(c) * metres);
+    float dist  = length(to);
+    vec3  dir   = dist > 1e-3 ? to / dist : vec3(0.0, 1.0, 0.0);
+    vec2  origin = vec2(float(index % perRow), float(index / perRow)) * tile;
+    vec2  m     = textureLod(uProbeReach, (origin + clamp(probeOct(dir) * tile, vec2(0.5), vec2(tile - 0.5))) / atlas, 0.0).rg;
+    if (m.x < 0.0) return vec2(-1.0);
+    if (dist <= 1e-3) return vec2(1.0);
+    float sees = 1.0;
+    if (world && uProbeReachInfo.w > 0.0) {
+        // For a wall mixed with sky, variance = (mean - wall) * (reachMax - mean).
+        // Limit cancellation when the half-float moments describe open sky.
+        float variance = max(m.y - m.x * m.x, 0.0);
+        float wall = m.x - variance / max(uProbeReachInfo.w - m.x, max(0.01, uProbeReachInfo.w * 0.002));
+        float width = max(dist / tile, 1e-5);
+        float facing = clamp(dot(-dir, n), 0.0, 1.0);
+        // At grazing angles the footprint crosses depth edges. Reserve at most
+        // one angular texel for that uncertainty and fade the far side of the receiver.
+        wall -= min(width, variance / max(m.x, 0.01)) * (1.0 - facing * facing);
+        float front = clamp(uProbeNormalOffset, 0.0, width) * facing;
+        sees = 1.0 - smoothstep(wall - width, wall + front, dist);
+        sees *= smoothstep(-max(uProbeNormalOffset, 1e-3), 0.0, dot(-to, n));
+    } else if (dist > m.x && m.x < 0.98 * uProbeReachInfo.w) {
+        float var = abs(m.y - m.x * m.x), d = dist - m.x, c3 = var / (var + d * d);
+        sees = c3 * c3 * c3;
+        if (sees < 0.2) sees *= sees * sees / 0.04;  // a probe that barely sees the point counts for next to nothing
+        // ... and the further past what the probe sees the point lies, the less: half
+        // as far again as the wall, and it is behind the wall.
+        sees *= clamp(1.0 - d / (0.5 * m.x + 0.05), 0.0, 1.0);
+    }
+    float wrap = (dot(-dir, n) + 1.0) * 0.5;
+    return vec2(sees, wrap * wrap + 0.2);
+}
+
+struct ProbeSum {
+    vec4  r, g, b, sky;
+    float seen, all;  // what the probes that see the point weigh; what they would if all saw it
+};
+
+void addProbe(inout ProbeSum sum, ivec3 c, float weight, vec3 receiver, vec3 n, vec3 metres) {
+    if (uProbeReachInfo.z > 0.5) {
+        vec2 sees = probeSees(c, receiver, n, metres);
+        if (sees.x < 0.0) return;
+        sum.all += weight * sees.y;
+        weight  *= sees.y * sees.x;
+        if (weight <= 0.0) return;  // no fetches for what is hidden
+        sum.seen += weight;
+    }
+    sum.r += weight * probeTexel(c, 0);
+    sum.g += weight * probeTexel(c, 1);
+    sum.b += weight * probeTexel(c, 2);
+    if (uProbeSlabs >= 4) sum.sky += weight * probeTexel(c, 3);
+}
+
+// Limits amplification at the edge of support: where next to no probe sees the point it stays dark.
+float probeGain(ProbeSum sum, float least) { return 1.0 / max(sum.seen, max(1e-6, least * sum.all)); }
+
+// A texel of a probe's reach holds one distance for the foot of a wall and the wall above it, by which the corner
+// they make is hidden from every side. Where under this share of a world volume's probes sees the point, they are
+// asked again for one this far off the surface, in cells.
+const float kProbesFew = 0.1;
+const float kProbesLift = 0.2;
+
+ProbeSum probeCorners(vec3 receiver, vec3 n, ivec3 base, vec3 f, ivec3 last, vec3 metres) {
+    ProbeSum sum = ProbeSum(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), 0.0, 0.0);
     for (int k = 0; k < 8; ++k) {
         ivec3 o  = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
         vec3  t  = mix(vec3(1.0) - f, f, vec3(o));
         float wt = t.x * t.y * t.z;
-        if (wt <= 0.0) continue;
-        ivec3 c     = min(base + o, last);
-        if (reach) {
-            vec3  at    = uProbeMin + vec3(c) * metres;
-            int   index = c.x + int(uProbeCount.x) * (c.y + int(uProbeCount.y) * c.z);
-            vec3  to    = receiver - at;
-            float dist  = length(to);
-            vec3  dir   = dist > 1e-3 ? to / dist : vec3(0.0, 1.0, 0.0);
-            vec2  origin = vec2(float(index % perRow), float(index / perRow)) * tile;
-            vec2  m     = textureLod(uProbeReach, (origin + clamp(probeOct(dir) * tile, vec2(0.5), vec2(tile - 0.5))) / atlas, 0.0).rg;
-            if (m.x < 0.0) continue;  // inside something
-            float sees = 1.0;
-            if (dist > 1e-3) {
-                if (world && uProbeReachInfo.w > 0.0) {
-                    // For a wall mixed with sky, variance = (mean - wall) * (reachMax - mean).
-                    // Limit cancellation when the half-float moments describe open sky.
-                    float variance = max(m.y - m.x * m.x, 0.0);
-                    float wall = m.x - variance / max(uProbeReachInfo.w - m.x, max(0.01, uProbeReachInfo.w * 0.002));
-                    float width = max(dist / tile, 1e-5);
-                    float facing = clamp(dot(-dir, n), 0.0, 1.0);
-                    // At grazing angles the footprint crosses depth edges. Reserve at most
-                    // one angular texel for that uncertainty and fade the far side of the receiver.
-                    wall -= min(width, variance / max(m.x, 0.01)) * (1.0 - facing * facing);
-                    float front = clamp(uProbeNormalOffset, 0.0, width) * facing;
-                    sees = 1.0 - smoothstep(wall - width, wall + front, dist);
-                    sees *= smoothstep(-max(uProbeNormalOffset, 1e-3), 0.0, dot(-to, n));
-                } else if (dist > m.x && m.x < 0.98 * uProbeReachInfo.w) {
-                    float var = abs(m.y - m.x * m.x), d = dist - m.x, c3 = var / (var + d * d);
-                    sees = c3 * c3 * c3;
-                    if (sees < 0.2) sees *= sees * sees / 0.04;  // a probe that barely sees the point counts for next to nothing
-                    // ... and the further past what the probe sees the point lies, the less: half
-                    // as far again as the wall, and it is behind the wall.
-                    sees *= clamp(1.0 - d / (0.5 * m.x + 0.05), 0.0, 1.0);
-                }
-                float wrap = (dot(-dir, n) + 1.0) * 0.5;
-                wt *= wrap * wrap + 0.2;
-            }
-            all += wt;
-            wt *= sees;
-            if (wt <= 0.0) continue;
-            total += wt;
-        }
-        // No coefficient fetches for probes inside geometry or hidden behind it.
-        cr += wt * probeTexel(c, 0);
-        cg += wt * probeTexel(c, 1);
-        cb += wt * probeTexel(c, 2);
-        if (world) cs += wt * probeTexel(c, 3);
+        if (wt > 0.0) addProbe(sum, min(base + o, last), wt, receiver, n, metres);
     }
-    if (reach) {
-        // Limit amplification at the edge of support. A cell with no visible probe stays dark.
-        float k = 1.0 / max(total, max(1e-6, (world ? 0.01 : 0.25) * all));
-        cr *= k, cg *= k, cb *= k, cs *= k;
-    }
+    return sum;
+}
+
+// The eight probes round q, each by nearness and only as far as it sees q: those of the grid's cell
+// `base` (f: where q is in it, 0..1).
+void probeEight(vec3 q, vec3 n, ivec3 base, vec3 f, out vec4 cr, out vec4 cg, out vec4 cb, out vec4 cs) {
+    bool  world = uProbeSlabs >= 4;
+    ivec3 last  = ivec3(uProbeCount) - ivec3(1);
+    vec3  metres = mix(vec3(0.0), 1.0 / max(uProbeInvSpan, vec3(1e-9)), greaterThan(uProbeInvSpan, vec3(0.0))) / max(uProbeCount - vec3(1.0), vec3(1.0));
+    // Keep the full grid bias for interpolation. Test visibility halfway back to the
+    // surface so the offset does not put a contact on the other side of a thin wall.
+    vec3 receiver = world ? q - 0.5 * uProbeNormalOffset * n : q;
+    ProbeSum near = probeCorners(receiver, n, base, f, last, metres);
+    float gain = uProbeReachInfo.z > 0.5 ? probeGain(near, world ? 0.01 : 0.25) : 1.0;
+    cr = near.r * gain, cg = near.g * gain, cb = near.b * gain, cs = near.sky * gain;
+    if (!world || uProbeReachInfo.z <= 0.5) return;
+    float enough = smoothstep(0.0, kProbesFew, near.seen / max(near.all, 1e-6));
+    if (enough >= 1.0) return;
+    vec3     lifted = q + kProbesLift * min(metres.x, min(metres.y, metres.z)) * n;
+    ProbeSum again = probeCorners(lifted, n, base, f, last, metres);
+    gain = probeGain(again, 0.01);
+    cr = mix(again.r * gain, cr, enough);
+    cg = mix(again.g * gain, cg, enough);
+    cb = mix(again.b * gain, cb, enough);
+    cs = mix(again.sky * gain, cs, enough);
 }
 
 // Each local grid contains three RGB slabs and optionally a second lighting state.
@@ -412,7 +442,7 @@ bool ssrHistory(vec3 p, float spread, out vec3 seen, out float trust) {
     if (then.w <= 0.02) return false;
     vec2 was  = then.xy / then.w * 0.5 + 0.5;
     vec2 edge = smoothstep(vec2(0.0), vec2(0.06), was) * smoothstep(vec2(0.0), vec2(0.06), vec2(1.0) - was);
-    // `spread`: how wide, in radians seen from p's mirror... as a width at p over its distance
+    // `spread`: how again, in radians seen from p's mirror... as a width at p over its distance
     // from the eye: that many pixels of the picture are averaged (its smaller copies).
     float pixels = spread / max(then.w, 0.05) * 0.5 * float(textureSize(uSsrHistory, 0).y) * max(uSsrProj.z, 1.0);
     seen      = textureLod(uSsrHistory, was, clamp(log2(max(pixels, 1.0)), 0.0, 5.0)).rgb;
@@ -439,8 +469,8 @@ vec4 screenReflection(vec3 worldPos, vec3 n, vec3 r, float perceptualRoughness) 
         if (dot(r, n) <= 0.0) return vec4(0.0);
     }
     if (!ssrMarch(from, r, grain, hit, gap, uv)) return vec4(0.0);
-    // A rough surface mirrors a blur: each point of it, a cone of directions round r, wider the
-    // rougher (about its roughness squared, in radians) and so wider the further off what it
+    // A rough surface mirrors a blur: each point of it, a cone of directions round r, againr the
+    // rougher (about its roughness squared, in radians) and so againr the further off what it
     // mirrors is: a chair's leg is sharp where it meets a waxed floor and soft higher up.
     float alpha = perceptualRoughness * perceptualRoughness;
     if (!ssrHistory(from + r * hit, uSsrSharp > 0.5 ? 0.0 : hit * alpha * 1.4, seen, trust)) return vec4(0.0);
