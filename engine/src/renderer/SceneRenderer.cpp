@@ -4484,13 +4484,14 @@ bool SceneRenderer::RenderCSMPass() {
                 for (uint32_t i = b.first; i < b.first + b.count; ++i) casterTop = std::max(casterTop, batchSpheres_[i].y + batchSpheres_[i].w);
     }
     const float sunUp = std::max(-lightDir.y, 0.05f);  // sin of the sun's elevation (a low sun: reach capped near 20 x height)
-    // True if a caster's sphere can shade the cascade's slice (towards the sun from its centre,
-    // no further than its radius and the reach; nor wholly beyond the slice, away from the sun).
+    // True if a caster's sphere can shade what reads the cascade (towards the sun from its centre, no further than its radius
+    // and the reach). Nothing is left out for being beyond the slice, away from the sun: a point reads the finest cascade
+    // that covers it across the sun, wherever it is along it (sun_shadow.glsl).
     auto withinReach = [&](const CascadeData& c, const glm::vec3& centre, float radius) {
         if (!casterReachCull_ || casterTop == -std::numeric_limits<float>::max()) return true;
         const float reach = std::max(casterTop - (c.Center.y - c.Radius), 0.0f) / sunUp;
         const float along = glm::dot(centre - c.Center, -lightDir);
-        return along - radius <= c.Radius + reach && along + radius >= -c.Radius;
+        return along - radius <= c.Radius + reach;
     };
 
     // Save current state
@@ -4694,7 +4695,6 @@ bool SceneRenderer::RenderCSMPass() {
             float needLo = -1e30f, needHi = 1e30f;
             if (casterReachCull_ && casterTop != -std::numeric_limits<float>::max()) {
                 const float along = glm::dot(slice.Center, up);
-                needLo            = along - slice.Radius;
                 needHi            = along + slice.Radius + std::max(casterTop - (slice.Center.y - slice.Radius), 0.0f) / sunUp;
             }
             // Why it is drawn again whole (sunCacheWhy_): 0 not drawn yet, 1 the sun or the
