@@ -1,11 +1,18 @@
 """How far a renderer's diffuse light is from a path traced reference of the same picture, in stops.
 
-  python score.py measure <reference> <drawn under the sun alone> <under the sky alone> [--both <under both>] --out folder
+  python score.py measure <reference> <drawn under the sun alone> <under the sky alone> [--both <under both>] [--albedo <layer>] [--clouds <layer>] --out folder
+  python score.py compare <reference> <drawn> <drawn another way> --out file
   python score.py proof <reference> <the same with another seed> [--out folder]
 
 A <drawn> folder has the frames of one view, each a folder with the layer scene_hdr.bin (se::StageDump), and
 lighting.json: "sun" (irradiance) and "sky" (radiance) as they were set, "pre_exposure", and whatever goes in the
 report's "options". Colour by colour the light is brought to the reference's own: that needs a renderer with no ceiling.
+
+Where the first frame has the layers position.bin and normal.bin, the pixels that show another surface than the reference's
+are left out, and counted. --albedo: the renderer's own colour of each pixel, taken for the reference's; --clouds: the share
+of the sun the clouds let through to each pixel, for the reference's sun (what the sun's bounce lost is taken to be the same).
+
+compare: how much brighter each region of the second is than of the first, in stops, and the 95th percentile over blocks.
 
 The proof takes the reference for the renderer's own picture and breaks one part of its light at a time: every fault
 has to land on the number made for it. A <reference> is a folder light_reference wrote.
@@ -28,6 +35,8 @@ FEWEST = 200  # pixels a region needs to be measured
 FLAT = 0.9  # least cosine between a block's normals and their mean: under it there is an edge
 MOST_NOISE = 0.02  # standard error of a region's mean, as a share of it
 MOST_LEFT = 0.05  # stops between a picture under both lights and the sum of the two
+APART, NEARLY = 0.05, 0.015  # metres, and share of the distance, two pictures of the same point may be apart by
+ALIKE = 0.9  # least cosine between their normals
 BUILT = ("engine_commit", "engine_uncommitted", "game_commit", "game_uncommitted", "tool_commit")
 REGIONS = ("sunlit", "open_shade", "deep_shade", "contact")
 
@@ -72,19 +81,40 @@ class Picture:
 class Reference:
     PARTS = ("sun_straight", "sun_bounce", "sky_straight", "sky_bounce")
 
-    def __init__(self, folder):
+    def __init__(self, folder, shown=None, albedo=None, clouds=None):
+        """`shown`: a renderer's own frame of the view, `albedo` and `clouds` layers of it (see above)."""
         folder = Path(folder)
         self.about = json.loads((folder / "reference.json").read_text(encoding="utf-8"))
         self.albedo, self.normal = read_layer(folder / "albedo.bin"), read_layer(folder / "normal.bin")
         self.mesh, self.open = read_layer(folder / "mesh.bin")[..., 0], read_layer(folder / "open.bin")[..., 0]
         self.facing, self.share, self.near = np.moveaxis(read_layer(folder / "sun.bin"), -1, 0)
         light = {name: read_layer(folder / f"{name}.bin") for name in self.PARTS}
+        self.other = np.zeros(self.mesh.shape, bool)
+        if shown and (Path(shown) / "position.bin").exists() and (folder / "place.bin").exists():
+            self.other = self._other_surface(read_layer(folder / "place.bin"), read_layer(Path(shown) / "position.bin"), read_layer(Path(shown) / "normal.bin"))
+        if albedo: self.albedo = np.where(self.other[..., None], self.albedo, read_layer(albedo)[..., :3])
+        if clouds:
+            for name in ("sun_straight", "sun_bounce"): light[name] = light[name] * read_layer(clouds)[..., :1]
         self.parts = {name: self.albedo * layer[..., :3] for name, layer in light.items()}
         self.variance = sum((self.albedo * layer[..., 3:]) ** 2 for layer in light.values())
-        self.seen = self.mesh > 0
+        self.seen = (self.mesh > 0) & ~self.other
         self.regions = {name: eroded(mask) for name, mask in self._regions().items()}
         self.smooth = self._smooth_blocks()
         self.picture = self.compose(self.parts)
+
+    def _other_surface(self, place, position, normal):
+        """Where the renderer shows another surface: farther off than APART and NEARLY allow, or turned another way."""
+        eye = np.array(self.about["from"])
+        far = np.linalg.norm(place - eye, axis=-1)
+        apart = np.abs(np.linalg.norm(position[..., :3] - eye, axis=-1) - far)
+        length = np.maximum(np.linalg.norm(normal[..., :3], axis=-1), 1e-6)
+        alike = np.abs((normal[..., :3] * self.normal).sum(-1)) / length
+        there = np.linalg.norm(position[..., :3], axis=-1) > 0
+        return np.where((self.mesh > 0) & there, (apart > np.maximum(APART, NEARLY * far)) | (alike < ALIKE), (self.mesh > 0) != there)
+
+    def disagreement(self):
+        """The share of the pixels, of those that show a surface in either picture, that show another one."""
+        return float(self.other.sum() / max((self.other | (self.mesh > 0)).sum(), 1))
 
     def _regions(self):
         dark = self.seen & (self.share < 0.02)
@@ -97,7 +127,7 @@ class Reference:
         mesh, normal = blocks(self.mesh)[..., 0], blocks(self.normal)
         mean = normal.mean(2, keepdims=True)
         mean = mean / np.maximum(np.linalg.norm(mean, axis=-1, keepdims=True), 1e-9)
-        return (mesh[..., 0] > 0) & (mesh.min(2) == mesh.max(2)) & ((normal * mean).sum(-1).min(2) > FLAT)
+        return ~blocks(self.other)[..., 0].any(2) & (mesh[..., 0] > 0) & (mesh.min(2) == mesh.max(2)) & ((normal * mean).sum(-1).min(2) > FLAT)
 
     def compose(self, parts):
         """The parts as a picture, the bare sky behind them."""
@@ -185,6 +215,7 @@ def error_map(errors, reference):
         known, amount = ~np.isnan(full), np.clip(np.nan_to_num(full), -1, 1)
         colour = np.stack([1 - np.maximum(-amount, 0), 1 - np.abs(amount), 1 - np.maximum(amount, 0)], -1)
         picture[: full.shape[0], : full.shape[1]][known] = colour[known]
+    picture[reference.other] = (0.55, 0.45, 0.65)
     for name, line in {"sunlit": (0.85, 0.6, 0.0), "open_shade": (0.0, 0.45, 0.2), "deep_shade": (0.3, 0.0, 0.4), "contact": (0.0, 0.0, 0.0)}.items():
         picture[reference.regions[name] & ~eroded(reference.regions[name])] = line
     return Image.fromarray((picture * 255 + 0.5).astype(np.uint8))
@@ -206,6 +237,7 @@ class Drawn:
         self.about = json.loads((Path(folder) / "lighting.json").read_text(encoding="utf-8"))
         paths = sorted(Path(folder).glob("*/scene_hdr.bin"))
         if not paths: raise SystemExit(f"no scene_hdr.bin in the folders of {folder}")
+        self.first = paths[0].parent
         self.frames = np.stack([read_layer(path)[..., :3] for path in paths]) / self.about["pre_exposure"]
         self.mean = self.frames.mean(0)
 
@@ -235,18 +267,32 @@ def built_from(*drawn):
 
 
 def measure(options):
-    reference, sun, sky = Reference(options.reference), Drawn(options.sun), Drawn(options.sky)
+    sun, sky = Drawn(options.sun), Drawn(options.sky)
+    reference = Reference(options.reference, sun.first, options.albedo, options.clouds)
     both = Drawn(options.both) if options.both else None
     if sun.mean.shape != reference.albedo.shape: raise SystemExit(f"the pictures are {sun.mean.shape}, the reference {reference.albedo.shape}")
     drawn = Picture(sun.mean * sun.scale("sun", reference.about["sun"]), sky.mean * sky.scale("sky", reference.about["sky"]))
     options_of = {k: v for k, v in sun.about.items() if k not in ("sun", "sky", *BUILT)}
     about = {**built_from(sun, sky, *([both] if both else [])), "options": options_of,
+             "other_surface": rounded(reference.disagreement()),
              "frame_noise_ev": rounded(max(frame_noise(sun.frames, reference), frame_noise(sky.frames, reference)))}
     if both: about["linearity_ev"] = rounded(linearity(sun.mean, sky.mean, both.mean, reference))
     report, errors = score(drawn, reference, about)
     write(options.out, report, errors, reference)
     print(json.dumps(report, indent=2))
     return 0 if about.get("linearity_ev", 0) <= MOST_LEFT else 1
+
+
+def compare(options):
+    one, other = Drawn(options.one), Drawn(options.other)
+    reference = Reference(options.reference, one.first)
+    errors = Errors(other.mean, one.mean, reference)
+    whole = reference.smooth & ~np.isnan(errors.blocks) if errors.blocks is not None else None
+    local = None if whole is None or not whole.any() else np.percentile(np.abs(errors.blocks[whole] + errors.region["sunlit"]), 95)
+    report = {**built_from(one, other), "camera": reference.about["camera"], "stops": {name: rounded(value) for name, value in errors.region.items()}, "local_p95": rounded(local)}
+    Path(options.out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="")
+    print(json.dumps(report, indent=2))
+    return 0
 
 
 # --- the proof
@@ -305,8 +351,11 @@ def main():
     one.add_argument("reference"), one.add_argument("other"), one.add_argument("--out")
     one.set_defaults(run=proof)
     one = kinds.add_parser("measure")
-    one.add_argument("reference"), one.add_argument("sun"), one.add_argument("sky"), one.add_argument("--both"), one.add_argument("--out", required=True)
+    one.add_argument("reference"), one.add_argument("sun"), one.add_argument("sky"), one.add_argument("--both"), one.add_argument("--albedo"), one.add_argument("--clouds"), one.add_argument("--out", required=True)
     one.set_defaults(run=measure)
+    one = kinds.add_parser("compare")
+    one.add_argument("reference"), one.add_argument("one"), one.add_argument("other"), one.add_argument("--out", required=True)
+    one.set_defaults(run=compare)
     options = words.parse_args()
     return options.run(options)
 

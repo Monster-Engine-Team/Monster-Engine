@@ -53,6 +53,7 @@
 #include "engine/renderer/SSAOPass.h"
 #include "engine/renderer/VolumetricPass.h"
 #include "engine/animation/SkinnedMesh.h"
+#include "engine/renderer/SceneDump.h"
 #include "engine/renderer/StageDump.h"
 #include "engine/renderer/BloomPass.h"
 #include "engine/renderer/TonemappingPass.h"
@@ -875,7 +876,9 @@ void SceneRenderer::RenderLightPasses() {
         if (StageDump::Active()) {
             StageDump::Write("depth", gbuffer_->GetDepthTexture(), GL_TEXTURE_2D, 0, 1, true);
             StageDump::Write("normal", gbuffer_->GetNormalTexture(), GL_TEXTURE_2D, 0, 4);
+            StageDump::Write("position", gbuffer_->GetPositionTexture(), GL_TEXTURE_2D, 0, 4);
             StageDump::Write("albedo", gbuffer_->GetAlbedoTexture(), GL_TEXTURE_2D, 0, 4);
+            if (SceneDump::Wanted()) DumpScene();
         }
         // Light bounced off what is not baked, from the last frame's picture (BouncePass; SSGI
         // does the same further out, and takes its place when on).
@@ -1976,7 +1979,7 @@ void SceneRenderer::FinishFrame() {
             lensPrevValid_    = true;
         }
         if (auto* clouds = postProcessPipeline_->GetPass<CloudPass>()) {
-            const bool on = clouds_.Enabled && gbuffer_ && gbuffer_->IsInitialized() && Lit();
+            const bool on = clouds_.Enabled && gbuffer_ && gbuffer_->IsInitialized() && (Lit() || debugMode_ == 18);
             clouds->SetEnabled(on);
             if (!on) clouds->ClearShade();
             cloudShade_ = clouds->ShadeMap();  // what the next frame's surfaces read
@@ -2695,7 +2698,7 @@ void SceneRenderer::SetDirectionalLight(const DirectionalLightData& light) {
             glm::normalize(sceneData_.directional_light.Direction);
     }
 
-    sunGiven_                              = glm::max(light.Intensity, 0.0f);
+    sunGiven_                              = glm::max(light.Intensity, 0.0f) * SceneDump::Parts().sun;
     sceneData_.directional_light.Intensity = sunGiven_ * preExposure_;
 }
 
@@ -2769,7 +2772,7 @@ float PreExposure() { return gPreExposure; }
 
 void SceneRenderer::SetEnvironmentLighting(const IBLData& ibl) {
     iblGiven_   = ibl;
-    const float k = preExposure_ / (ibl.PreExposed > 0.0f ? ibl.PreExposed : 1.0f);
+    const float k = SceneDump::Parts().sky * preExposure_ / (ibl.PreExposed > 0.0f ? ibl.PreExposed : 1.0f);
     iblData_      = ibl;
     iblData_.Intensity *= k;
     for (auto& sh : iblData_.SphericalHarmonics) sh *= k;
@@ -2785,7 +2788,7 @@ void SceneRenderer::SetEnvironmentLighting(const IBLData& ibl) {
 void SceneRenderer::SetPointLights(const std::vector<PointLightData>& lights) {
     lampsGiven_.assign(lights.begin(), lights.begin() + std::min<size_t>(lights.size(), kMaxPointLights));
     pointLights_ = lampsGiven_;
-    for (PointLightData& l : pointLights_) l.Intensity *= preExposure_;
+    for (PointLightData& l : pointLights_) l.Intensity *= SceneDump::Parts().lamps * preExposure_;
     ++lampBlockAge_;
     // The light profiles on their unit for every pass that lights by the lamps (the scene, the air,
     // the GI's voxels): nothing else takes unit 40.
@@ -2823,7 +2826,7 @@ void SceneRenderer::SetPreExposure(float p) {
     preExposure_ = gPreExposure = p;
     SetEnvironmentLighting(iblGiven_);
     pointLights_ = lampsGiven_;
-    for (PointLightData& l : pointLights_) l.Intensity *= preExposure_;
+    for (PointLightData& l : pointLights_) l.Intensity *= SceneDump::Parts().lamps * preExposure_;
     ++lampBlockAge_;
     sceneData_.directional_light.Intensity = sunGiven_ * preExposure_;
 }
@@ -4273,6 +4276,7 @@ void SceneRenderer::DrawSubmission(const Submission& submission) {
         shader->setFloat("uAOStrength", sceneData_.AOStrength);
         shader->setFloat("uAORadius", sceneData_.AORadius);
         shader->setInt("uDebugMode", debugMode_);
+        shader->setInt("uMatt", SceneDump::Matt() ? 1 : 0);
     }
 
     // Bind SSAO texture if available
@@ -4734,6 +4738,7 @@ void SceneRenderer::RenderScenePass() {
         shader->setFloat("uAOStrength", sceneData_.AOStrength);
         shader->setFloat("uAORadius", sceneData_.AORadius);
         shader->setInt("uDebugMode", debugMode_);
+        shader->setInt("uMatt", SceneDump::Matt() ? 1 : 0);
         
         // Bind SSAO texture if available
         const bool probeAo = screenProbeReady_ && screenProbes_ && screenProbes_->Config().ShortRangeAO;

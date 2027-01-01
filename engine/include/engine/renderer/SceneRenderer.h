@@ -1023,6 +1023,7 @@ class SceneRenderer {
     // batches that cast shadows only if `castersOnly`.
     void CullBatches(BatchView& view, const std::function<bool(const glm::vec4&)>& keep, bool castersOnly);
     const BatchView& AllBatches();
+    void             DumpScene() const;  // (SceneDump.h)
     const BatchView& CameraBatches();
     // Draws a submission's mesh with `shader` (bound): at its transform, or, a batch, the copies
     // `view` keeps of it (each pass's own; none: all of them).

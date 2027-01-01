@@ -18,6 +18,7 @@ def plate(shade=True):
     r.mesh, r.open, r.facing = np.ones(size), np.ones(size), np.ones(size)
     r.share, r.near = np.ones(size), np.zeros(size)
     if shade: r.share[:, 40:], r.open[:, 60:], r.near[:, 40:50] = 0, 0.1, 1
+    r.other = np.zeros(size, bool)
     r.seen, r.variance = r.mesh > 0, np.zeros((*size, 3))
     sky, sun = r.albedo * r.open[..., None], r.albedo * r.share[..., None] * 4
     r.parts = {"sun_straight": sun, "sun_bounce": 0 * sun, "sky_straight": sky, "sky_bounce": 0 * sky}
@@ -81,6 +82,16 @@ class Score(unittest.TestCase):
         r = plate()
         self.assertEqual(score.frame_noise(np.stack([r.picture.both] * 3), r), 0)
         self.assertAlmostEqual(score.frame_noise(np.stack([r.picture.both, 2 * r.picture.both]), r), 0.5)
+
+    def test_another_surface_is_left_out(self):
+        r = plate()
+        r.about["from"] = [0, 10, 0]
+        place = np.zeros((*r.mesh.shape, 3)) + [0.5, 0, 0]
+        position, normal = np.concatenate([place, np.ones((*r.mesh.shape, 1))], -1), np.concatenate([r.normal, np.ones((*r.mesh.shape, 1))], -1)
+        position[:, :10, 1], normal[:, 10:20, :3], position[:, 20:30] = 1, [1, 0, 0], 0
+        other = r._other_surface(place, position, normal)
+        self.assertTrue(other[:, :30].all())
+        self.assertFalse(other[:, 30:].any())
 
     def test_pictures_have_to_say_what_drew_them(self):
         drawn = lambda **about: type("Drawn", (), {"about": {**dict.fromkeys(score.BUILT, "a"), **about}})()

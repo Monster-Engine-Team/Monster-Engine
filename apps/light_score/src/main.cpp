@@ -3,6 +3,7 @@
 //   light_reference check
 //   light_reference export <file.gltf> [bench|black|plate]
 //   light_reference trace <folder> [--camera sun|shade|close] [--size 960x540] [--paths 4096] [--seed 0]
+//                         [--scene <file, see Placed.h> --camera <one of its own>]
 //
 // `check`: places whose light is known on paper, each within 1 %. `export`: meshes for a renderer
 // to draw: the bench's, the bench's with every albedo 0, or a bare grey plate. `trace` writes a
@@ -24,6 +25,7 @@
 #include "Bench.h"
 #include "Gltf.h"
 #include "Layers.h"
+#include "Placed.h"
 #include "engine/lightbake/Bvh.h"
 #include "engine/lightbake/Light.h"
 #include "engine/lightbake/Tracer.h"
@@ -41,7 +43,7 @@ constexpr double   kContactFrom = 0.01, kContactTo = 0.45,
 constexpr int kFormat = 1;       // of the folder: another number makes every reference again
 
 struct Options {
-    std::string folder, camera = "sun";
+    std::string folder, camera = "sun", scene;
     int         width = 960, height = 540;
     uint32_t    paths = 4096, seed = 0;
 };
@@ -143,6 +145,9 @@ std::string HashOf(const Scene& scene, const Options& options) {
     hash.Value(camera.from), hash.Value(camera.at), hash.Value(camera.fov),
         hash.Value(camera.width), hash.Value(camera.height);
     hash.Value(options.paths), hash.Value(options.seed);
+    for (const Texture& texture : scene.textures) hash.Values(texture.texels);
+    if (!scene.textures.empty())
+        for (const Material& material : scene.materials) hash.Value(material.texture), hash.Value(material.cutout);
     return hash.Text();
 }
 
@@ -191,11 +196,22 @@ void SaveLight(const Picture& picture, Tracer& tracer, const TraceAsk& ask,
 }
 
 struct Stood {
-    uint32_t mesh    = 0;
+    uint32_t  mesh = 0;
+    glm::vec3 albedo{0.0f};
     bool     contact = false;
 };
 
-// Which mesh each pixel shows, and whether only what stands within kContactTo keeps the sun's
+glm::vec3 AlbedoAt(const Scene& scene, const Hit& hit) {
+    const Mesh&     mesh     = scene.meshes[hit.mesh];
+    const Material& material = scene.materials[mesh.material];
+    if (material.texture < 0) return material.albedo;
+    const uint32_t* corner = &mesh.index[hit.triangle * size_t{3}];
+    const glm::vec2 uv     = mesh.uv[corner[0]] * (1.0f - hit.u - hit.v) + mesh.uv[corner[1]] * hit.u +
+                         mesh.uv[corner[2]] * hit.v;
+    return material.albedo * glm::vec3(scene.textures[material.texture].At(uv));
+}
+
+// Which mesh each pixel shows and its colour, and whether only what stands within kContactTo keeps the sun's
 // middle from it.
 std::vector<Stood> LookAround(const Scene& scene, const Picture& picture) {
     const Bvh           bvh(scene);
@@ -209,23 +225,24 @@ std::vector<Stood> LookAround(const Scene& scene, const Picture& picture) {
         const double distance = glm::length(away);
         Hit          hit;
         if (bvh.Closest(eye, away / distance, 0.0, distance + kOffSurface, hit))
-            stood[i].mesh = hit.mesh;
+            stood[i].mesh = hit.mesh, stood[i].albedo = AlbedoAt(scene, hit);
         stood[i].contact = bvh.Blocked(from, sun, kContactFrom, kContactTo) &&
                            !bvh.Blocked(from, sun, kContactTo, kFar);
     });
     return stood;
 }
 
-void SaveSurfaces(const Scene& scene, const Picture& picture, Tracer& sunlit,
+void SaveSurfaces(const Scene& scene, const Picture& picture, const std::vector<Share>& shares,
                   const std::filesystem::path& folder) {
     const std::vector<Stood> stood  = LookAround(scene, picture);
-    const std::vector<Share> shares = sunlit.Shares(picture.places, picture.ranges, kSun, kSunRays);
     const glm::vec3          toSun  = glm::normalize(scene.sun.to);
     picture.Save(folder / "albedo.bin", 3, [&](size_t i, float* out) {
-        Put(out, scene.materials[scene.meshes[stood[i].mesh].material].albedo);
+        Put(out, stood[i].albedo);
     });
     picture.Save(folder / "normal.bin", 3,
                  [&](size_t i, float* out) { Put(out, picture.places[i].normal); });
+    picture.Save(folder / "place.bin", 3,
+                 [&](size_t i, float* out) { Put(out, picture.places[i].at); });
     picture.Save(folder / "mesh.bin", 1,
                  [&](size_t i, float* out) { *out = static_cast<float>(stood[i].mesh + 1); });
     picture.Save(folder / "sun.bin", 3, [&](size_t i, float* out) {
@@ -248,11 +265,66 @@ std::string Json(const glm::vec3& v) {
     return text;
 }
 
+// The scene asked for, looked at by the camera asked for.
+Scene SceneOf(const Options& options) {
+    if (options.scene.empty()) {
+        const auto camera = light_score::BenchCamera(options.camera, options.width, options.height);
+        if (!camera) throw std::runtime_error("no camera " + options.camera);
+        Scene scene  = light_score::Bench();
+        scene.camera = *camera;
+        return scene;
+    }
+    light_score::PlacedScene read  = light_score::ReadPlaced(options.scene);
+    const auto               found = read.cameras.find(options.camera);
+    if (found == read.cameras.end()) throw std::runtime_error("no camera " + options.camera);
+    read.scene.camera        = found->second;
+    read.scene.camera.width  = options.width;
+    read.scene.camera.height = options.height;
+    return std::move(read.scene);
+}
+
+struct Lit {
+    double             seconds = 0.0;  // on the card
+    std::vector<Share> shares;         // of the sun
+};
+
+// The light that comes straight and the light off surfaces, one tracer at a time: the card may not
+// hold a large scene twice.
+Lit SaveParts(const Scene& scene, const Picture& picture, const Options& options,
+              const std::filesystem::path& folder) {
+    const TraceAsk straight{
+        .paths = options.paths, .seed = options.seed, .sky = false, .surfaces = false};
+    const TraceAsk sky{
+        .paths = options.paths, .seed = options.seed, .straight = false, .surfaces = false};
+    const TraceAsk surfaces{
+        .paths = options.paths, .seed = options.seed, .straight = false, .sky = false};
+    Lit lit;
+    {
+        Scene noSky = scene;
+        light_score::SetUniformSky(noSky, glm::vec3(0.0f));
+        Tracer sunlit(noSky);
+        noSky = {};
+        SaveLight(picture, sunlit, straight, folder / "sun_straight.bin");
+        SaveLight(picture, sunlit, surfaces, folder / "sun_bounce.bin");
+        lit.shares  = sunlit.Shares(picture.places, picture.ranges, kSun, kSunRays);
+        lit.seconds = sunlit.Spending().seconds;
+    }
+    Scene noSun          = scene;
+    noSun.sun.irradiance = glm::vec3(0.0f);
+    Tracer skylit(noSun);
+    SaveLight(picture, skylit, sky, folder / "sky_straight.bin");
+    SaveLight(picture, skylit, surfaces, folder / "sky_bounce.bin");
+    lit.seconds += skylit.Spending().seconds;
+    return lit;
+}
+
+Picture LookAt(const Scene& scene) {
+    Tracer tracer(scene);
+    return Picture(scene, tracer);
+}
+
 int Trace(const Options& options) {
-    const auto camera = light_score::BenchCamera(options.camera, options.width, options.height);
-    if (!camera) throw std::runtime_error("no camera " + options.camera);
-    Scene scene  = light_score::Bench();
-    scene.camera = *camera;
+    const Scene scene = SceneOf(options);
 
     const std::string           hash   = HashOf(scene, options);
     const std::filesystem::path folder = std::filesystem::path(options.folder) / hash;
@@ -263,32 +335,20 @@ int Trace(const Options& options) {
     std::filesystem::create_directories(folder);
     const auto started = std::chrono::steady_clock::now();
 
-    Scene noSky = scene, noSun = scene;
-    light_score::SetUniformSky(noSky, glm::vec3(0.0f));
-    noSun.sun.irradiance = glm::vec3(0.0f);
-    Tracer         sunlit(noSky), skylit(noSun);
-    const Picture  picture(scene, sunlit);
-    const TraceAsk straight{
-        .paths = options.paths, .seed = options.seed, .sky = false, .surfaces = false};
-    const TraceAsk sky{
-        .paths = options.paths, .seed = options.seed, .straight = false, .surfaces = false};
-    const TraceAsk surfaces{
-        .paths = options.paths, .seed = options.seed, .straight = false, .sky = false};
-    SaveLight(picture, sunlit, straight, folder / "sun_straight.bin");
-    SaveLight(picture, sunlit, surfaces, folder / "sun_bounce.bin");
-    SaveLight(picture, skylit, sky, folder / "sky_straight.bin");
-    SaveLight(picture, skylit, surfaces, folder / "sky_bounce.bin");
-    const double onCard = sunlit.Spending().seconds + skylit.Spending().seconds;
-    SaveSurfaces(scene, picture, sunlit, folder);
+    const Picture picture = LookAt(scene);
+    const Lit     lit     = SaveParts(scene, picture, options, folder);
+    SaveSurfaces(scene, picture, lit.shares, folder);
 
     const double wall =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     std::ofstream file(folder / "reference.json", std::ios::binary);
     file << "{\"scene\": \"" << scene.name << "\", \"camera\": \"" << options.camera
          << "\", \"hash\": \"" << hash << "\", \"paths\": " << options.paths
-         << ", \"seed\": " << options.seed << ", \"card_seconds\": " << onCard
+         << ", \"seed\": " << options.seed << ", \"card_seconds\": " << lit.seconds
          << ", \"seconds\": " << wall << ", \"sky\": " << Json(scene.SkyAt({0, 1, 0}))
-         << ", \"sun\": " << Json(scene.sun.irradiance) << "}\n";
+         << ", \"sun\": " << Json(scene.sun.irradiance) << ", \"to_sun\": " << Json(scene.sun.to)
+         << ", \"from\": " << Json(scene.camera.from) << ", \"at\": " << Json(scene.camera.at)
+         << ", \"fov\": " << scene.camera.fov << "}\n";
     if (!file) throw std::runtime_error("cannot write in " + folder.string());
     std::printf("%s\n", folder.generic_string().c_str());
     return 0;
@@ -315,6 +375,8 @@ Options Read(int count, char** words) {
         const std::string name = words[i], value = words[i + 1];
         if (name == "--camera")
             options.camera = value;
+        else if (name == "--scene")
+            options.scene = value;
         else if (name == "--paths")
             options.paths = static_cast<uint32_t>(std::stoul(value));
         else if (name == "--seed")
@@ -335,7 +397,7 @@ int main(int count, char** words) try {
         return Export(words[2], count > 3 ? words[3] : "bench");
     std::fprintf(stderr,
                  "light_reference check | export <file.gltf> [bench|black|plate] | trace <folder> "
-                 "[--camera sun|shade|close] [--size WxH] [--paths N] [--seed N]\n");
+                 "[--camera sun|shade|close] [--scene file] [--size WxH] [--paths N] [--seed N]\n");
     return 2;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "light_reference: %s\n", error.what());

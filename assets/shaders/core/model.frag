@@ -184,6 +184,7 @@ uniform mat4 uProjection;
 
 // Debug modes: 0=off, 1=AO only, 2=Normals, 3=Roughness, 4=Metallic
 uniform int uDebugMode;
+uniform int uMatt;  // 1: nothing mirrored, by any surface
 
 uniform vec2 uScreenSize;
 
@@ -404,6 +405,7 @@ void main() {
     
     // 4. Convert to PixelParams for shading
     PixelParams pixel = getPixelParams(material, shading);
+    if (uMatt == 1) pixel.f0 = vec3(0.0), pixel.f90 = 0.0, pixel.clearCoat = 0.0, pixel.sheenColor = vec3(0.0);
     // Glass scatters none of the light, it mirrors and lets it through; the dirt on it does: a
     // film of dust, thicker in patches, and the streaks a cloth left (fine, along the pane).
     float glassDirt = 0.0;
@@ -551,6 +553,9 @@ void main() {
 #endif
     vec3 lampLight   = evaluatePointLights(SE_LIT, shading, v_FragPos, normal);
     // Debug views of the direct light's parts: 11 the sun's, 12 the lamps'.
+    // 17 the colour the surface scatters light with, 18 the share of the sun the clouds let through.
+    if (uDebugMode == 17) { FragColor = vec4(SE_LIT.diffuseColor, 1.0); return; }
+    if (uDebugMode == 18) { FragColor = vec4(vec3(cloudShade(v_FragPos)), 1.0); return; }
     if (uDebugMode == 11) { FragColor = vec4(directLight, 1.0); return; }
     if (uDebugMode == 12) { FragColor = vec4(lampLight, 1.0); return; }
     directLight += lampLight;

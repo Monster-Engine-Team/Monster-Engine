@@ -21,6 +21,9 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | Variable | Default | Values |
 |----------|---------|--------|
 | `SE_FRAME_LOG` | off | `<file>`: each frame's times on every thread and the GPU's passes, read by `tools/frame_log.py` ([Frame log](FrameLog.md)) |
+| `SE_STAGE_SCENE` | off | `1`: with a stage dump, the meshes, sun and sky the frame is made of (`SceneDump.h`) |
+| `SE_LIGHT_PARTS` | 1,1,1 | what the sun, the sky and the lamps are multiplied by, to see one alone |
+| `SE_GLOSS` | on | `0`: no surface mirrors anything |
 | `SE_FRAME_DETAIL` | off | `1`: with `SE_FRAME_LOG`, every small part, its allocations and what the GPU ran in each pass (slower) |
 | `SE_MEMORY_LOG` | off | `1`: with `SE_FRAME_LOG`, which function holds the RAM at the end (much slower to load) |
 
