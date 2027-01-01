@@ -138,6 +138,8 @@ struct ScreenProbeConfig {
     bool  RadianceCache = true;
     bool  ShortRangeAO  = true;
     float ShortAoReject = 0.3f;
+    // Each pixel's against that of the probes its light is from: their rays have already met what is near them.
+    bool  ShortAoToProbes = true;
     // Each pixel takes one of the four probes round it, picked by its weight, not their mix
     // (r.Lumen.ScreenProbeGather.StochasticInterpolation): for when the picture is resolved over time
     // after (SceneRenderer::SetTemporalResolve); the renderer sets it with that.
@@ -286,7 +288,7 @@ class ScreenProbeGather {
     // rays_[0] the traced rays; 1 to 3 the texels, in turn (one kept for the next frame's sampling).
     uint32_t          probePos_[2] = {0, 0}, probeNormal_ = 0, rayInfo_ = 0, rays_[4] = {0, 0, 0, 0}, sh_ = 0, now_ = 0, history_[2] = {0, 0}, geo_[2] = {0, 0};
     uint32_t          source_ = 0, debug_ = 0, view_ = 0, viewOut_ = 0, traced_ = 0;  // each ray's source; the temporal pass's numbers; the voxels' views; the view drawn; the texels before the filter (KeepTraced)
-    uint32_t          frames_[2] = {0, 0}, moving_ = 0, probeMoving_ = 0, specNow_ = 0, near_[2] = {0, 0}, spec_[2] = {0, 0};  // moving_: 1 where a ray's light is changing; probeMoving_: each probe's share of such rays
+    uint32_t          aoShown_ = 0, frames_[2] = {0, 0}, moving_ = 0, probeMoving_ = 0, specNow_ = 0, near_[2] = {0, 0}, spec_[2] = {0, 0};  // moving_: 1 where a ray's light is changing; probeMoving_: each probe's share of such rays
     std::unique_ptr<gi::RadianceCache> cache_;
     std::unique_ptr<gi::SplitCascades> cascades_;
     gi::StageViews                     stages_;

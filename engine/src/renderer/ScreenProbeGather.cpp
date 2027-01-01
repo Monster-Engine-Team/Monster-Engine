@@ -1335,7 +1335,16 @@ const char* kIntegrate = R"(
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
 layout(rgba16f, binding = 1) uniform writeonly image2D uOutSpec;
-uniform sampler2D uDepth, uNormal, uSH, uProbePos, uProbeScreen;
+layout(r16f, binding = 2) uniform writeonly image2D uOutAo;
+uniform sampler2D uDepth, uNormal, uSH, uProbePos, uProbeScreen, uAo;
+uniform int   uAoToProbes;
+// What hides the sky round a probe: its rays have met it, so that its light has it in it already.
+float probeAo(ivec2 probe) {
+    ivec2 at  = ivec2(texelFetch(uProbeScreen, probe, 0).xy);
+    float sum = texelFetch(uAo, at, 0).r;
+    for (int i = 0; i < 4; ++i) sum += texelFetch(uAo, clamp(at + ivec2(1 - 2 * (i & 1), i & 2) - ivec2(0, 1), ivec2(0), uScreen - 1), 0).r;
+    return sum / 5.0;
+}
 uniform usampler2D uTileHeader, uTileList;
 uniform mat4  uInvViewProj;
 uniform vec2  uProj;
@@ -1358,7 +1367,7 @@ void main() {
     vec2  uv    = (vec2(px) + 0.5) / vec2(uScreen);
     float depth = textureLod(uDepth, uv, 0.0).r;
     vec3  n     = textureLod(uNormal, uv, 0.0).xyz;
-    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) { imageStore(uOut, px, vec4(0.0)); imageStore(uOutSpec, px, vec4(0.0)); return; }
+    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) { imageStore(uOut, px, vec4(0.0)); imageStore(uOutSpec, px, vec4(0.0)); imageStore(uOutAo, px, vec4(1.0)); return; }
     n = normalize(n);
     vec4  w     = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
     vec3  p     = w.xyz / w.w;
@@ -1423,7 +1432,7 @@ void main() {
         }
     }
     vec3  nearSum = vec3(0.0), nearS = vec3(0.0);
-    float mn = 0.0, sn = 0.0;
+    float mn = 0.0, sn = 0.0, hidden = 0.0, probes = 0.0;
     for (int c = 0; c < 4; ++c) {
         if (bw[c] <= 0.0 || (only >= 0 && c != only)) continue;
         ivec2 q = qc[c];
@@ -1432,6 +1441,8 @@ void main() {
         // (the one probe drawn stands for them all: by the whole weight)
         float k = only >= 0 ? ws : kw[c], d = only >= 0 ? wd : dw[c], b = only >= 0 ? wl : bw[c];
         vec3  es = irradiance(q, mirrorWay);
+        float share = ws > 0.01 ? k : (wd > 1e-4 ? d : b);
+        if (uAoToProbes == 1) hidden += probeAo(q) * share, probes += share;
         sum += e * k, mv += m * k, sw += s * k, sumS += es * k;
         nearSum += e * d, mn += m * d, sn += s * d, nearS += es * d;
         loose += e * b, ml += m * b, sl += s * b, looseS += es * b;
@@ -1447,6 +1458,10 @@ void main() {
         atomicAdd(uStats[7], 1u);
         if (ws <= 0.01) atomicAdd(uStats[6], 1u);
     }
+    // (a pixel more open than its probes gets back what they lack, up to a quarter)
+    float ao = texelFetch(uAo, px, 0).r;
+    if (probes > 0.0) ao = clamp(ao * probes / max(hidden, 0.1 * probes), 0.03, 1.25);
+    imageStore(uOutAo, px, vec4(ao));
     // (alpha: how much of the pixel's light is changing, from its probes)
     imageStore(uOut, px, vec4(e / kPi, mvOut));
     // (the reflection's alpha: how much is from a lamp switched on or off)
@@ -2094,7 +2109,7 @@ bool ScreenProbeGather::Init() {
 void ScreenProbeGather::Destroy() {
     if (statsBuffer_) glDeleteBuffers(1, &statsBuffer_), statsBuffer_ = 0;
     if (adaptiveBuffer_) glDeleteBuffers(1, &adaptiveBuffer_), adaptiveBuffer_ = 0;
-    for (uint32_t* t : {&probePos_[0], &probePos_[1], &probeNormal_, &rayInfo_, &rays_[0], &rays_[1], &rays_[2], &rays_[3], &sh_, &now_, &history_[0], &history_[1], &geo_[0], &geo_[1], &near_[0], &near_[1], &frames_[0], &frames_[1], &moving_, &probeMoving_, &specNow_, &spec_[0], &spec_[1], &probeScreen_, &tileHeader_, &tileList_, &placeMask_, &source_, &debug_, &view_, &viewOut_, &traced_, &truth_})
+    for (uint32_t* t : {&probePos_[0], &probePos_[1], &probeNormal_, &rayInfo_, &rays_[0], &rays_[1], &rays_[2], &rays_[3], &sh_, &now_, &history_[0], &history_[1], &geo_[0], &geo_[1], &near_[0], &near_[1], &aoShown_, &frames_[0], &frames_[1], &moving_, &probeMoving_, &specNow_, &spec_[0], &spec_[1], &probeScreen_, &tileHeader_, &tileList_, &placeMask_, &source_, &debug_, &view_, &viewOut_, &traced_, &truth_})
         if (*t) glDeleteTextures(1, t), *t = 0;
     width_ = height_ = 0;
     historyValid_ = probeHistory_ = false;
@@ -2132,6 +2147,7 @@ void ScreenProbeGather::Resize(int width, int height) {
     now_ = Make2D(GL_RGBA16F, width, height);
     for (int i = 0; i < 2; ++i) history_[i] = Make2D(GL_RGBA16F, width, height), geo_[i] = Make2D(GL_RGBA16F, width, height), frames_[i] = Make2D(GL_R16F, width, height);
     shortAo_.Resize(width, height);
+    aoShown_ = Make2D(GL_R16F, width, height);
     moving_ = Make2D(GL_R8, probesX_ * 8, totalY_ * 8);
     source_ = Make2D(GL_R8, probesX_ * 8, totalY_ * 8);
     debug_  = Make2D(GL_RGBA16F, width, height);
@@ -2569,6 +2585,9 @@ void ScreenProbeGather::GatherProbes(const Inputs& in, const gi::VoxelLighting* 
     integrate_->SetInt("uStochastic", config_.StochasticInterpolation ? 1 : 0);
     integrate_->SetInt("uAdaptive", config_.AdaptiveProbes ? 1 : 0);
     Bind2D(4, probeScreen_), Bind2D(5, tileHeader_), Bind2D(6, tileList_);
+    glBindImageTexture(2, aoShown_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
+    Bind2D(7, shortAo_.Texture());
+    integrate_->SetInt("uAo", 7), integrate_->SetInt("uAoToProbes", config_.ShortAoToProbes && config_.ShortRangeAO ? 1 : 0);
     integrate_->SetInt("uProbeScreen", 4), integrate_->SetInt("uTileHeader", 5), integrate_->SetInt("uTileList", 6);
     glUniform1ui(glGetUniformLocation(integrate_->GetID(), "uFrame"), jitterFrame);
     glUniform2i(glGetUniformLocation(integrate_->GetID(), "uScreen"), width, height);
@@ -2610,10 +2629,10 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     const GLbitfield wrote = GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT;
 
     const bool world = config_.World && config_.Voxels && voxels && voxels->Ready();
-    if (!(world && GatherWorld(in, *voxels))) GatherProbes(in, voxels, jitterFrame);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, statsBuffer_);
-
     TraceShortAo(in);
+    const bool byWorld = world && GatherWorld(in, *voxels);
+    if (!byWorld) GatherProbes(in, voxels, jitterFrame);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, statsBuffer_);
 
     const int prev = cur_;
     cur_           = 1 - cur_;
@@ -2626,7 +2645,7 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     Bind2D(7, specNow_), Bind2D(8, spec_[prev]);
     temporal_->SetInt("uNowSpec", 7), temporal_->SetInt("uHistorySpec", 8);
     Bind2D(0, now_), Bind2D(1, history_[prev]), Bind2D(2, geo_[prev]), Bind2D(3, in.Depth), Bind2D(4, in.Normal);
-    Bind2D(5, shortAo_.Texture()), Bind2D(6, frames_[prev]);
+    Bind2D(5, byWorld ? shortAo_.Texture() : aoShown_), Bind2D(6, frames_[prev]);
     temporal_->SetInt("uNow", 0), temporal_->SetInt("uHistory", 1), temporal_->SetInt("uHistoryGeo", 2), temporal_->SetInt("uDepth", 3), temporal_->SetInt("uNormal", 4);
     Bind2D(9, in.Moved);
     temporal_->SetInt("uAo", 5), temporal_->SetInt("uFrames", 6), temporal_->SetInt("uMoved", 9);
