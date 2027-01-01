@@ -762,6 +762,10 @@ void SceneRenderer::RenderLightPasses() {
         clusters_->Select(sceneData_.ViewMatrix, sceneData_.ProjectionMatrix, static_cast<float>(viewport[3]),
                           std::max({cascadeFar_, sceneData_.ShadowDistance, csmEnabled_ ? 1.5f * SunFar() : 0.0f}));
         static thread_local std::vector<uint32_t> mergedLists;  // which of them a shadow map draws all at once
+        static const bool mergeWholeLeaves = [] {
+            const char* v = std::getenv("SE_CLUSTER_WHOLE_SHADOWS");
+            return v && v[0] == '1';
+        }();
         mergedLists.assign(clusters_->BucketCount(), 0u);
         for (int list : clusters_->Lists()) {
             const ClusterRenderer::Bucket& b = clusters_->GetBucket(list);
@@ -779,7 +783,9 @@ void SceneRenderer::RenderLightPasses() {
             s.BoundingRadius  = sphere.w;
             s.BoundsKnown     = true;
             s.Cluster         = list;
-            s.Merged          = s.CastsShadows && !IsCutout(s) && !IsImpostor(s);
+            // Two-sided shading alone need not send solid shadow casters through the alpha shader.
+            const bool whole = mergeWholeLeaves && s.LodFade == 0.0f && b.Look && b.Look->AlphaCutoff == 0.0f && b.Look->Glass == 0.0f;
+            s.Merged          = s.CastsShadows && (!IsCutout(s) || whole) && !IsImpostor(s);
             mergedLists[static_cast<size_t>(list)] = s.Merged ? 1u : 0u;
             sceneData_.Submissions.push_back(std::move(s));
         }
@@ -3065,8 +3071,17 @@ static std::string WithClusterFetch(const char* source) {
 
 std::shared_ptr<Shader> SceneRenderer::ClusterVariant(const Shader& shader) const {
     std::shared_ptr<Shader> clusters = shader.Variant("SE_CLUSTERS");
-    if (clusters && clusters_ && clusters_->SkinnedCopies() > 0)
-        if (std::shared_ptr<Shader> bones = clusters->Variant("SE_CLUSTER_BONES")) clusters = bones;
+    if (clusters && clusters_ && clusters_->SkinnedCopies() > 0) {
+        if (std::shared_ptr<Shader> bones = clusters->Variant("SE_CLUSTER_BONES")) {
+            static const bool plantPair = [] {
+                const char* v = std::getenv("SE_CLUSTER_PLANT_PAIR");
+                return v && v[0] == '1';
+            }();
+            if (plantPair)
+                if (auto pair = bones->Variant("SE_PLANT_PAIR")) return pair;
+            clusters = bones;
+        }
+    }
     return clusters;
 }
 
@@ -4558,7 +4573,7 @@ bool SceneRenderer::RenderCSMPass() {
                     ++stats_.CascadeCulled;
                     continue;
                 }
-                if (IsCutout(submission) && sceneData_.CutoutShadowShader) {
+                if (!(submission.Merged && clusterView >= 0) && IsCutout(submission) && sceneData_.CutoutShadowShader) {
                     anyCutout = true;
                     continue;
                 }
@@ -4576,7 +4591,7 @@ bool SceneRenderer::RenderCSMPass() {
             // What is cut out or fading: its shadow with the same holes.
             if (anyCutout) {
                 for (const auto& submission : sceneData_.Submissions) {
-                    if (!submission.CastsShadows || !submission.vertex_array || !IsCutout(submission)) continue;
+                    if (!submission.CastsShadows || !submission.vertex_array || (submission.Merged && clusterView >= 0) || !IsCutout(submission)) continue;
                     if (!among(submission, which) || (submission.Cluster >= 0 && !sunClusters_)) continue;
                     if (PassesSun(submission)) continue;
                     if (submission.BoundsKnown && !keep(submission.Center, submission.BoundingRadius)) continue;

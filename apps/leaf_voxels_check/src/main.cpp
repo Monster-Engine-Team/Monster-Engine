@@ -2,9 +2,13 @@
 // as much of the picture as the leaves it stands for. Beside it, what the ordinary cluster levels cover.
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
+#include <set>
+#include <tuple>
 #include <vector>
 
 #include <glm.hpp>
@@ -76,8 +80,7 @@ struct Picture {
         return static_cast<double>(n) / std::max(Covered(), 1.0);
     }
     // The share this leaves open of what the other covers further than a pixel and a half from its edge.
-    double Holes(const Picture& o) const {
-        constexpr int kEdge = kFine * 3 / 2;
+    double Holes(const Picture& o, size_t* interior = nullptr, int kEdge = kFine * 3 / 2) const {
         size_t        open = 0, all = 0;
         for (int y = kEdge; y < height - kEdge; ++y)
             for (int x = kEdge; x < width - kEdge; ++x) {
@@ -86,7 +89,8 @@ struct Picture {
                 for (int k = 1; k <= kEdge && within; ++k) within = o.covered[at(x + k, y)] && o.covered[at(x - k, y)] && o.covered[at(x, y + k)] && o.covered[at(x, y - k)];
                 all += within, open += within && !covered[at(x, y)];
             }
-        return all > 200 ? static_cast<double>(open) / static_cast<double>(all) : 0.0;
+        if (interior) *interior = all;
+        return all > (interior ? 0u : 200u) ? static_cast<double>(open) / static_cast<double>(all) : 0.0;
     }
     // How far the shares covered in squares of `pixels` pixels are apart, of the mean share where there is anything.
     double Apart(const Picture& o, int pixels) const {
@@ -289,8 +293,101 @@ void CheckCuts(const std::vector<Crown>& drawn, const glm::vec4& all, float fine
     Check(fewer, "and are fewer the coarser");
 }
 
+// Distinct occupied cells and containment together rule out any positive volume intersection.
+// Check decoded records, since rounding a centre independently of its half lengths can break containment.
+void CheckWood(const std::vector<se::LeafVoxelPart>& parts, const std::vector<se::LeafVoxelMesh>& plant) {
+    glm::vec3 corner(std::numeric_limits<float>::max());
+    for (const auto& p : parts)
+        for (uint32_t i : *p.Indices) corner = glm::min(corner, (*p.Vertices)[i].Position);
+    std::set<std::tuple<float, int, int, int>> occupied;
+    size_t singles = 0, outside = 0, repeated = 0, triangles = 0;
+    for (size_t part = 0; part < plant.size(); ++part) {
+        const auto& made = plant[part];
+        if (!made.Solid) continue;
+        for (const auto& c : made.Mesh.Clusters) {
+            if (!c.Voxels) continue;
+            triangles += c.TriangleCount;
+            for (uint32_t i = c.FirstIndex; i < c.FirstIndex + c.TriangleCount * 3; i += 3) {
+                if (i != c.FirstIndex && made.Mesh.Indices[i] == made.Mesh.Indices[i - 1]) continue;
+                const size_t index = made.Mesh.Indices[i] - parts[part].Vertices->size();
+                if (index >= made.Voxels.size() || index >= made.Covers.size()) {
+                    Check(false, "a voxel index is in range");
+                    return;
+                }
+                const auto& v = made.Voxels[index];
+                se::VoxelRecord r;
+                r.Position = v.Position, r.Normal = v.Normal, r.Tangent = v.Tangent, r.Cover = made.Covers[index];
+                const float cell = c.LodError;
+                const auto back = se::VoxelRecord::Unpack(r.Pack(c.Bounds, cell).data(), c.Bounds, cell);
+                const glm::ivec3 key(glm::floor((v.Position - corner) / cell));
+                if (!occupied.emplace(cell, key.x, key.y, key.z).second) ++repeated;
+                glm::vec3 half;
+                if (!se::LeafVoxels::IsBox(back.Cover, half)) {
+                    ++singles;
+                    continue;
+                }
+                const glm::vec3 lo = corner + glm::vec3(key) * cell;
+                if (glm::any(glm::lessThanEqual(half, glm::vec3(0))) || glm::any(glm::lessThan(back.Position - half, lo)) ||
+                    glm::any(glm::greaterThan(back.Position + half, lo + cell))) ++outside;
+            }
+        }
+    }
+    size_t mixed = 0;
+    for (size_t part = 0; part < plant.size() && !occupied.empty(); ++part) {
+        const auto& made = plant[part];
+        if (made.Solid) continue;
+        for (const auto& c : made.Mesh.Clusters) {
+            if (!c.Voxels || c.LodError < std::get<0>(*occupied.begin())) continue;
+            for (uint32_t i = c.FirstIndex; i < c.FirstIndex + c.TriangleCount * 3; i += 3) {
+                if (i != c.FirstIndex && made.Mesh.Indices[i] == made.Mesh.Indices[i - 1]) continue;
+                const size_t index = made.Mesh.Indices[i] - parts[part].Vertices->size();
+                if (index >= made.Voxels.size()) {
+                    Check(false, "a leaf voxel index is in range");
+                    return;
+                }
+                const glm::ivec3 key(glm::floor((made.Voxels[index].Position - corner) / c.LodError));
+                mixed += occupied.count({c.LodError, key.x, key.y, key.z});
+            }
+        }
+    }
+    std::printf("wood triangles %zu, loose voxels sharing wood cells %zu\n", triangles, mixed);
+    Check(mixed == 0, "wood cells have no separate loose voxel");
+    std::printf("wood cells %zu, repeated %zu, outside %zu, single triangles %zu\n", occupied.size(), repeated, outside, singles);
+    if (occupied.empty()) std::printf("no solid part reaches the voxel levels\n");
+    Check(repeated == 0 && outside == 0, "wood boxes neither overlap nor leave their cell");
+    Check(singles == 0, "solid wood has no camera-facing triangles");
+}
+
+// Include the light direction. Sample the trunk more finely than the full canopy, since
+// the canopy test alone often has too few interior samples at the coarsest levels.
+void CheckTrunk(const std::vector<Crown>& parts, const glm::vec4& sphere, float cell) {
+    const glm::vec3 views[] = {{1, 0, 0}, {0, 0, 1}, {1, 0, 1}, {-1, 0, 1}, {0.6f, -0.3f, 0.7f}, {0.3214f, -0.7660f, 0.5567f}};
+    size_t sampled = 0;
+    double worst = 0.0;
+    for (const auto& view : views) {
+        Picture source(view, sphere, sphere.w / 256.0f), drawn = source;
+        for (const auto& part : parts) {
+            if (!part.voxels.Solid) continue;
+            const auto& mesh = part.voxels.Mesh;
+            for (uint32_t c = 0; c < mesh.Clusters.size(); ++c) {
+                const auto& k = mesh.Clusters[c];
+                if (k.Level == 0) part.Draw(source, mesh, c);
+                if (DrawnAt(mesh, k, cell)) part.Draw(drawn, mesh, c);
+            }
+        }
+        size_t interior = 0;
+        // Keep the same 3/16-cell inset when increasing the sampling resolution.
+        const int edge = std::max(1, static_cast<int>(std::ceil(cell * 0.1875f / source.step)));
+        const double missing = drawn.Holes(source, &interior, edge);
+        std::printf("    view % .2f % .2f % .2f: %zu interior samples, %.2f %% open\n", view.x, view.y, view.z, interior, 100.0 * missing);
+        if (interior) ++sampled, worst = std::max(worst, missing);
+    }
+    std::printf("    wood interior: %zu of 6 directions measurable, worst open %.2f %%\n", sampled, 100.0 * worst);
+    if (sampled) Check(worst < 0.05, "solid wood closes the trunk without leaves from each measured direction");
+}
+
 // The whole plant from one side: its parts drawn at the level where voxels of `cell` are, or what stands for them.
-void CheckPlant(const std::vector<se::LeafVoxelPart>& parts, const std::vector<se::LeafVoxelMesh>& plant) {
+void CheckPlant(const std::vector<se::LeafVoxelPart>& parts, const std::vector<se::LeafVoxelMesh>& plant, bool checkWood) {
     std::vector<Crown> drawn;
     float              finest = 0.0f, coarsest = 0.0f;
     glm::vec4          all(0.0f);
@@ -306,14 +403,19 @@ void CheckPlant(const std::vector<se::LeafVoxelPart>& parts, const std::vector<s
     for (float cell = finest; cell > 0.0f && cell <= coarsest * 1.01f; cell *= 2.0f) {
         Picture truth({0.6f, -0.3f, 0.7f}, all, cell), ours = truth, trunk = truth, wood = truth;
         size_t  number[2] = {};
+        bool solidVoxels = false;
         for (const Crown& part : drawn) {
             const se::ClusterMesh& mesh  = part.voxels.Mesh;
-            const bool             solid = !se::LeafVoxels::Suits(se::ClusterInputOf({&part.vertices, &part.indices}));
+            const bool             solid = part.voxels.Solid != 0;
             for (uint32_t c = 0; c < mesh.Clusters.size(); ++c) {
                 const se::ClusterMeshCluster& k = mesh.Clusters[c];
                 if (k.Level == 0) part.Draw(truth, mesh, c);
                 if (k.Level == 0 && solid) part.Draw(trunk, mesh, c);
-                if (DrawnAt(mesh, k, cell)) part.Draw(ours, mesh, c), solid ? part.Draw(wood, mesh, c) : void(), number[k.Voxels] += Things(mesh, k);
+                if (!DrawnAt(mesh, k, cell)) continue;
+                part.Draw(ours, mesh, c);
+                if (solid) part.Draw(wood, mesh, c);
+                solidVoxels |= solid && k.Voxels;
+                number[k.Voxels] += Things(mesh, k);
             }
         }
         std::printf("  cells of %.3f m: %7zu triangles, %7zu voxels, %6.1f %% covered (%4.1f %% apart); trunk %5.1f %%, holes %4.1f %%\n", cell, number[0], number[1],
@@ -321,7 +423,8 @@ void CheckPlant(const std::vector<se::LeafVoxelPart>& parts, const std::vector<s
         const double off = CheckShown(drawn, all, cell);
         if (number[1] > 1000) Check(off < 0.07, "bark and leaves show as much as on the plant, within 7 points");
         if (number[1] > 1000) Check(std::abs(ours.Covered() / truth.Covered() - 1.0) < 0.06, "within 6 % of the whole plant's cover");
-        if (number[1] > 1000) Check(ours.Holes(trunk) < 0.05, "the trunk lets nothing through");
+        Check(ours.Holes(trunk) < 0.05, "the trunk lets nothing through");
+        if (solidVoxels && checkWood) CheckTrunk(drawn, all, cell);
         fewer  = fewer && number[0] + number[1] < before;
         before = number[0] + number[1];
     }
@@ -376,12 +479,15 @@ void CheckRecords(const std::vector<se::LeafVoxelMesh>& plant) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) return std::printf("leaf_voxels_check <model>\n"), 2;
+    if (argc < 2) return std::printf("leaf_voxels_check <model> [--wood]\n"), 2;
     const auto model = se::AssimpModelLoader().Load(argv[1]);
     if (!model) return std::printf("cannot read %s\n", argv[1]), 2;
+    const bool wood = argc > 2 && std::strcmp(argv[2], "--wood") == 0;
     int crowns = 0, wrong = 0;
     for (const se::MaterialData& m : model->Materials) {
-        const bool foliage = m.Name.find("leaves") != std::string::npos || m.Name.find("twig") != std::string::npos;
+        std::string name = m.Name;
+        for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const bool foliage = name.find("leaves") != std::string::npos || name.find("twig") != std::string::npos;
         if (m.Leaf != foliage) std::printf("%s: %s\n", m.Name.c_str(), foliage ? "a leaf read as solid" : "a solid part read as a leaf"), ++wrong;
     }
     std::vector<se::LeafVoxelPart> parts;
@@ -392,6 +498,7 @@ int main(int argc, char** argv) {
         std::printf("mesh of %zu triangles: %s\n", sub.Indices.size() / 3, suits ? "a crown" : "not a crown");
         if (!suits) continue;
         ++crowns;
+        if (wood) continue;
         Crown crown{sub.Vertices, sub.Indices, se::LeafVoxels::Build(sub.Vertices, sub.Indices), se::ClusterMesh::Build(in)};
         CheckGraph(crown);
         for (float away : {10.0f, 30.0f, 60.0f, 120.0f, 250.0f}) CheckCut(crown, away, glm::radians(60.0f), 1080.0f);
@@ -406,7 +513,8 @@ int main(int argc, char** argv) {
         std::printf("largest cluster: %u triangles\n", largest);
         Check(largest <= se::ClusterMesh::kMaxTriangles, "each cluster fits the triangle mask");
     }
-    CheckPlant(parts, plant);
+    if (wood || se::LeafVoxels::GridWood()) CheckWood(parts, plant);
+    CheckPlant(parts, plant, wood || se::LeafVoxels::GridWood());
     CheckHandOver(plant);
     CheckRecords(plant);
     Check(wrong == 0, "leaves, and only leaves, let light through");

@@ -41,6 +41,14 @@ SeVoxel seVoxelIn(uint first, vec4 bounds, float cell, uint corner) {
     x.cell      = cell;
     x.mixed     = vec3(0.0), x.together = 0.0;
     if (x.kind == kSeVoxelBox) {
+        if ((w5 >> 31u) != 0u) {
+            // Wood uses the nearest grid position with the stored low ten bits (VoxelRecord::Pack).
+            float stepSize = max(uintBitsToFloat(floatBitsToUint(cell) & 0x7f800000u) / 1024.0, 1.0 / 16777216.0);
+            vec3 low = vec3(uvec3(w4, w4 >> 10u, w4 >> 20u) & 1023u);
+            x.position = stepSize * (low + 1024.0 * round((x.position / stepSize - low) / 1024.0));
+            x.own = stepSize * (vec3(uvec3(w5, w5 >> 10u, w5 >> 20u) & 1023u) + 1.0);
+            return x;
+        }
         x.own = x.cell / 65535.0 * vec3(w4 & 0xFFFFu, w4 >> 16u, w5 & 0xFFFFu);
         return x;
     }

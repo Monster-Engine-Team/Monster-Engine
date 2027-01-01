@@ -72,9 +72,21 @@ VoxelRecord::Words VoxelRecord::Pack(const glm::vec4& bounds, float cell) const 
     uint32_t        kind = kBox;
     glm::vec3       half;
     if (LeafVoxels::IsBox(Cover, half)) {
-        half /= std::max(cell, 1e-12f);
-        w[4] = Steps(half.x, kBoxSteps) | Steps(half.y, kBoxSteps) << 16;
-        w[5] = Steps(half.z, kBoxSteps);
+        if (Cover.z == 1u) {
+            // The usual 13-bit centre selects a block of the wood grid. Retain the low bits
+            // as well so the same face is decoded identically in different cluster bounds.
+            const float step = LeafVoxels::WoodStep(cell);
+            const auto pack = [](glm::vec3 v) {
+                const glm::uvec3 q = glm::uvec3(glm::ivec3(glm::round(v))) & 1023u;
+                return q.x | (q.y << 10) | (q.z << 20);
+            };
+            w[4] = pack(Position / step);
+            w[5] = pack(half / step - 1.0f) | 0x80000000u;
+        } else {
+            half /= std::max(cell, 1e-12f);
+            w[4] = Steps(half.x, kBoxSteps) | Steps(half.y, kBoxSteps) << 16;
+            w[5] = Steps(half.z, kBoxSteps);
+        }
     } else {
         PackCover(Cover, kind, w[4], w[5]);
     }
@@ -106,7 +118,14 @@ VoxelRecord VoxelRecord::Unpack(const uint32_t* words, const glm::vec4& bounds, 
     r.TexCoord           = glm::unpackHalf2x16(words[2]);
     r.Bones              = BonesOf(words);
     r.Side               = (words[3] >> 22 & 1u) != 0u ? -1.0f : 1.0f;
-    if (kind == kBox) r.Cover = LeafVoxels::PackBox(cell * glm::vec3(words[4] & 0xFFFFu, words[4] >> 16, words[5] & 0xFFFFu) / kBoxSteps);
+    if (kind == kBox && (words[5] >> 31)) {
+        const float step = LeafVoxels::WoodStep(cell);
+        const auto bits = [](uint32_t w) { return glm::vec3(w & 1023u, (w >> 10) & 1023u, (w >> 20) & 1023u); };
+        const glm::vec3 low = bits(words[4]);
+        r.Position = step * (low + 1024.0f * glm::round((r.Position / step - low) / 1024.0f));
+        r.Cover = LeafVoxels::PackBox(step * (bits(words[5]) + 1.0f));
+        r.Cover.z = 1u;
+    } else if (kind == kBox) r.Cover = LeafVoxels::PackBox(cell * glm::vec3(words[4] & 0xFFFFu, words[4] >> 16, words[5] & 0xFFFFu) / kBoxSteps);
     else r.Cover = UnpackCover(kind, words[4], words[5], cell);
     return r;
 }

@@ -17,7 +17,7 @@ namespace se {
 
 namespace {
 
-constexpr uint32_t kCacheVersion   = 37;
+constexpr uint32_t kCacheVersion   = 50;
 constexpr uint32_t kClusterMax     = ClusterMesh::kMaxTriangles;
 constexpr size_t   kFirstClusters  = 16;    // clusters of leaves the finest voxels of a node stand for
 constexpr size_t   kJoined         = 4;     // nodes that become one a level up: cells twice as large are about a quarter as many
@@ -221,11 +221,54 @@ struct Builder {
         }
     }
 
+    // A centre sample can miss one end of a long thin triangle. Integrate each clipped
+    // piece so a stem that crosses a cell boundary contributes to both sides.
+    void SampleWood(uint32_t t, float cell, std::vector<Sample>& out) const {
+        const glm::vec3 a = At(t, 0), b = At(t, 1), c = At(t, 2);
+        const glm::uvec3 lo(glm::max((glm::min(a, glm::min(b, c)) - corner) / cell, glm::vec3(0.0f)));
+        const glm::uvec3 hi(glm::max((glm::max(a, glm::max(b, c)) - corner) / cell, glm::vec3(0.0f)));
+        const glm::vec3 count = glm::vec3(hi - lo) + 1.0f;
+        if (lo == hi || count.x * count.y * count.z > kMostSamples) return SampleTriangle(t, cell, out);
+        const glm::vec3 normal = glm::cross(b - a, c - a);
+        const float twice = glm::length(normal);
+        if (!(twice > 0.0f)) return;
+        const glm::vec3 unit = normal / twice;
+        std::vector<glm::vec3> cut;
+        for (uint32_t z = lo.z; z <= hi.z; ++z)
+            for (uint32_t y = lo.y; y <= hi.y; ++y)
+                for (uint32_t x = lo.x; x <= hi.x; ++x) {
+                    const glm::uvec3 index(x, y, z);
+                    const glm::vec3 lower = corner + glm::vec3(index) * cell;
+                    cut.assign({a, b, c});
+                    for (int k = 0; k < 3 && !cut.empty(); ++k) {
+                        if (lo[k] == hi[k]) continue;
+                        CutOff(cut, k, 1.0f, lower[k]);
+                        CutOff(cut, k, -1.0f, lower[k] + cell);
+                    }
+                    float area = 0.0f;
+                    glm::vec3 sum(0.0f);
+                    for (size_t i = 2; i < cut.size(); ++i) {
+                        const float weight = glm::length(glm::cross(cut[i - 1] - cut[0], cut[i] - cut[0]));
+                        area += weight;
+                        sum += weight * (cut[0] + cut[i - 1] + cut[i]);
+                    }
+                    if (!(area > 0.0f)) continue;
+                    const glm::vec3 point = sum / (3.0f * area);
+                    const float u = glm::clamp(glm::dot(glm::cross(point - a, c - a), unit) / twice, 0.0f, 1.0f);
+                    const float v = glm::clamp(glm::dot(glm::cross(b - a, point - a), unit) / twice, 0.0f, 1.0f - u);
+                    out.push_back({Interleave(index), point, unit, 0.5f * area * shows[t], t, {u, v}});
+                }
+    }
+
     // `solids`: of the solid parts too.
-    std::vector<Sample> Samples(size_t from, size_t to, float cell, bool solids) const {
+    std::vector<Sample> Samples(size_t from, size_t to, float cell, bool solids, bool grid = false) const {
         std::vector<Sample> samples;
-        for (size_t i = from; i < to; ++i)
-            if (solids || loose[partOf[order[i]]]) SampleTriangle(order[i], cell, samples);
+        for (size_t i = from; i < to; ++i) {
+            const uint32_t t = order[i];
+            if (loose[partOf[t]]) SampleTriangle(t, cell, samples);
+            else if (grid) SampleWood(t, cell, samples);
+            else if (solids) SampleTriangle(t, cell, samples);
+        }
         std::stable_sort(samples.begin(), samples.end(), [](const Sample& a, const Sample& b) { return a.cell < b.cell; });
         return samples;
     }
@@ -374,27 +417,34 @@ struct Builder {
     }
 
     // One of a solid part's where those are as wide as the cell (a leaf in its place would leave a hole in a trunk), else of all.
-    const Sample& PickPart(const Sample* s, size_t n, float cell) const {
+    const Sample& PickPart(const Sample* s, size_t n, float cell, float (&woodCover)[6]) const {
         std::vector<Sample> solid;
         std::copy_if(s, s + n, std::back_inserter(solid), [&](const Sample& x) { return !loose[partOf[x.triangle]]; });
         if (solid.empty() || solid.size() == n) return Pick(s, n);
-        float cover[6];
-        Cover(solid.data(), solid.size(), cell, cover);
+        Cover(solid.data(), solid.size(), cell, woodCover);
         const Box       box  = BoxOf(solid.data(), solid.size(), cell);
         const glm::vec3 size = (box.hi - box.lo) / cell;
-        if (!Wide(size) || !Fills(cover, size)) return Pick(s, n);
+        // A continuous stem or one that would survive thinning must not be displaced by a leaf.
+        const bool stem = LeafVoxels::GridWood() && size.y >= kWall && woodCover[0] + woodCover[2] >= kThinWood * kThinWood;
+        if (!stem && (!Wide(size) || !Fills(woodCover, size))) return Pick(s, n);
         const Sample& one = Pick(solid.data(), solid.size());
         return *std::find_if(s, s + n, [&](const Sample& x) { return x.triangle == one.triangle && x.inside == one.inside; });
     }
 
     // How many times its area a cell's voxel is drawn with; 0: the cell has none. A thin branch alone in its cells takes a
     // voxel in each and shows little in any: one in so many of them is kept, as much larger, and the plant covers the same.
-    float Thinned(const Sample* s, size_t n, const float (&cover)[6]) const {
+    float Thinned(const Sample* s, size_t n, float cell, const float (&cover)[6]) const {
         if (!LeafVoxels::ThinsWood()) return 1.0f;
         for (size_t i = 0; i < n; ++i)
             if (crown[partOf[s[i].triangle]]) return 1.0f;
         const float most = std::sqrt(cover[0] + cover[1] + cover[2]);  // no side shows more of the cell
         if (most >= kThinWood || most <= 0.0f) return 1.0f;
+        // A distant trunk can be much narrower than a cell. Dropping one full-height
+        // section would disconnect it even when its projected area is small.
+        if (LeafVoxels::GridWood() && !loose[partOf[s->triangle]]) {
+            const Box bounds = BoxOf(s, n, cell);
+            if (bounds.hi.y - bounds.lo.y >= cell * (1.0f - 1e-5f)) return 1.0f;
+        }
         const float kept = most / kThinWood;
         const float drew = static_cast<float>(Scatter(static_cast<uint32_t>(s->cell ^ s->cell >> 32) ^ 0x9E3779B9u)) / 4294967296.0f;
         return drew < kept ? 1.0f / kept : 0.0f;
@@ -403,16 +453,28 @@ struct Builder {
     // What the cell's voxel covers (Cover, as large as Thinned has it). False: the cell has no voxel.
     bool CoverOf(const Sample* s, size_t n, float cell, float (&cover)[6]) const {
         Cover(s, n, cell, cover);
-        const float larger = Thinned(s, n, cover);
+        const float larger = Thinned(s, n, cell, cover);
         for (float& c : cover) c *= larger * larger;  // (what it shows from a side is the root of these)
         return larger > 0.0f;
+    }
+
+    // A centre and half lengths on a binary grid remain exact in the half-float cover. Round the two
+    // ends independently, inside the cell, so neighbouring boxes cannot grow into each other.
+    static void FitWood(Box& box, const glm::vec3& lower, float cell) {
+        const float step = 2.0f * LeafVoxels::WoodStep(cell);
+        const glm::vec3 lo = glm::ceil(lower / step), hi = glm::floor((lower + cell) / step);
+        box.lo = step * glm::clamp(glm::round(box.lo / step), lo, hi - 1.0f);
+        box.hi = step * glm::clamp(glm::round(box.hi / step), box.lo / step + 1.0f, hi);
     }
 
     // The part it is of.
     uint32_t MakeVoxel(const Sample* s, size_t n, float cell, const float (&cover)[6]) {
         float area = 0.0f;
         for (size_t i = 0; i < n; ++i) area += s[i].area;
-        const Sample&      one = PickPart(s, n, cell);
+        // In mixed cells PickPart replaces the total cover with that of the wood alone.
+        float visible[6];
+        std::copy_n(cover, 6, visible);
+        const Sample&      one = PickPart(s, n, cell, visible);
         const ModelVertex &a = vertices[indices[3 * one.triangle]], &b = vertices[indices[3 * one.triangle + 1]], &c = vertices[indices[3 * one.triangle + 2]];
         const float        u = one.inside.x, v = one.inside.y, w = 1.0f - u - v;
         const auto         unit = [](const glm::vec3& x, const glm::vec3& other) { return glm::dot(x, x) > 1e-12f ? glm::normalize(x) : other; };
@@ -427,13 +489,63 @@ struct Builder {
         outs[part].Voxels.push_back(made);
         const uint32_t nearest = w >= u && w >= v ? 0 : u >= v ? 1 : 2;
         outs[part].From.push_back(indices[3 * one.triangle + nearest] - firstVertex[part]);
-        const Box box = loose[part] ? Box{} : BoxOf(s, n, cell);
+        Box box = loose[part] ? Box{} : BoxOf(s, n, cell);
+        const bool wood = !loose[part] && LeafVoxels::GridWood();
+        if (wood) {
+            const glm::vec3 lower = corner + glm::vec3(CellOf(s[0].cell)) * cell;
+            const glm::vec3 span = (box.hi - box.lo) / cell;
+            if (!Wide(span) || !Fills(visible, span)) {
+                // A clipped cylinder has no caps. Match the side projections along the
+                // two transverse axes and leave the ends of the stem in place.
+                const int major = span.y >= kWall || (span.y >= span.x && span.y >= span.z) ? 1 : (span.x > span.z ? 0 : 2);
+                // A root or a twig may touch the boundary far from the stem. Fit around
+                // the area centroid instead of pinning the entire face to that outlier.
+                glm::vec3 centre(0.0f);
+                float weight = 0.0f;
+                bool singleStem = true;
+                for (size_t i = 0; i < n; ++i) {
+                    if (loose[partOf[s[i].triangle]]) continue;
+                    singleStem &= piece[s[i].triangle] == piece[one.triangle];
+                    centre += s[i].area * s[i].at;
+                    weight += s[i].area;
+                }
+                centre = weight > 0.0f ? centre / weight : box.Centre();
+                // A round stem of radius r has transverse variance r*r/2 on its surface.
+                // Subtract the linear tilt so a diagonal twig does not turn into a wall.
+                glm::vec3 square(0.0f), along(0.0f);
+                // With separate twigs the variance measures the empty space between them.
+                if (singleStem && weight > 0.0f) {
+                    for (size_t i = 0; i < n; ++i) {
+                        if (loose[partOf[s[i].triangle]]) continue;
+                        const glm::vec3 d = (s[i].at - centre) / cell;
+                        square += s[i].area * d * d;
+                        along += s[i].area * d * d[major];
+                    }
+                    square /= weight;
+                    along /= weight;
+                }
+                for (int axis = 0; axis < 3; ++axis) {
+                    if (axis == major || span[major] <= 0.0f) continue;
+                    const int side = 3 - axis - major;
+                    const float tilt = square[major] > 0.0f ? along[axis] * along[axis] / square[major] : 0.0f;
+                    const float spread = std::sqrt(8.0f * std::max(0.0f, square[axis] - tilt));
+                    const float width = std::max(std::sqrt(visible[side]) / span[major], spread);
+                    const float extent = cell * std::min(span[axis], width);
+                    const float left = std::max(box.lo[axis], std::min(centre[axis] - 0.5f * extent, box.hi[axis] - extent));
+                    box.lo[axis] = left;
+                    box.hi[axis] = left + extent;
+                }
+            }
+            FitWood(box, lower, cell);
+        }
         if (!loose[part]) outs[part].Voxels.back().Position = box.Centre();  // (a thin trunk stays straight)
         const glm::vec3 size = (box.hi - box.lo) / cell;
-        if (loose[part] || !Wide(size) || !Fills(cover, size)) {
+        if (!wood && (loose[part] || !Wide(size) || !Fills(cover, size))) {
             outs[part].Covers.push_back(LeafVoxels::PackCover(cover, cell, Together(s, n, area) + (LeafVoxels::Cubes() ? kCube : 0.0f)));
         } else {
-            outs[part].Covers.push_back(LeafVoxels::PackBox(0.5f * (box.hi - box.lo)));
+            glm::uvec4 record = LeafVoxels::PackBox(0.5f * (box.hi - box.lo));
+            if (wood) record.z = 1u;
+            outs[part].Covers.push_back(record);
         }
         return part;
     }
@@ -494,8 +606,26 @@ struct Builder {
         ++LevelOf(part, g.Level).Groups;
     }
 
+    // From the solid handover on all nodes share one LOD sphere. Keep leaf-only cells in their
+    // original nodes, but decide a mixed cell once, with all its parts present.
+    std::vector<std::vector<Sample>> SharedCells(const std::vector<Node>& nodes, float cell) const {
+        std::vector<uint32_t> owner(order.size());
+        for (uint32_t i = 0; i < nodes.size(); ++i)
+            for (size_t j = nodes[i].from; j < nodes[i].to; ++j) owner[order[j]] = i;
+        const auto all = Samples(0, order.size(), cell, true, true);
+        std::vector<std::vector<Sample>> byNode(nodes.size());
+        for (size_t i = 0; i < all.size();) {
+            size_t to = i + 1;
+            while (to < all.size() && all[to].cell == all[i].cell) ++to;
+            size_t solid = i;
+            while (solid < to && loose[partOf[all[solid].triangle]]) ++solid;
+            for (; i < to; ++i) byNode[owner[all[solid < to ? solid : i].triangle]].push_back(all[i]);
+        }
+        return byNode;
+    }
+
     // The node's clusters are replaced by voxels of `cell`: a group of each part, all judged from the node's sphere.
-    void Coarsen(Node& node, float cell, uint32_t level) {
+    void Coarsen(Node& node, float cell, uint32_t level, const std::vector<Sample>& samples) {
         struct Filling {
             std::vector<uint32_t>  corners;
             std::vector<glm::vec3> points;
@@ -505,7 +635,6 @@ struct Builder {
         for (uint32_t part = 0; part < parts.size(); ++part)
             if (!node.clusters[part].empty()) CloseGroup(part, node, cell, level), closed[part] = 1, node.clusters[part].clear();
 
-        const std::vector<Sample> samples = Samples(node.from, node.to, cell, level >= joined);
         std::vector<Filling>      filling(parts.size());
         const auto                flush = [&](uint32_t part) {
             Filling& f = filling[part];
@@ -517,11 +646,10 @@ struct Builder {
             node.clusters[part].push_back(made);
             f = {};
         };
-        for (size_t i = node.from; i < node.to; ++i) kept[order[i]] = glm::vec2(0.0f);
         for (size_t i = 0; i < samples.size();) {
             size_t to = i + 1;
             while (to < samples.size() && samples[to].cell == samples[i].cell) ++to;
-            float cover[6];
+            float cover[6]{};
             if (!CoverOf(&samples[i], to - i, cell, cover)) {
                 i = to;
                 continue;
@@ -540,8 +668,6 @@ struct Builder {
             flush(part);
             if (closed[part]) outs[part].Mesh.Groups.back().Parents = static_cast<uint32_t>(node.clusters[part].size());
         }
-        for (size_t i = node.from; i < node.to; ++i)
-            if (const glm::vec2& k = kept[order[i]]; k.y > 0.0f) shows[order[i]] *= k.x / k.y;
     }
 
     // Never less than its parts' spheres, so that no part is judged nearer than the whole.
@@ -631,6 +757,7 @@ struct Builder {
         }
         for (uint32_t part = 0; part < parts.size(); ++part) {
             if (loose[part]) continue;
+            outs[part].Solid = 1;
             outs[part].Mesh = joined == kMaxLevels ? std::move(solids[part]) : UpTo(solids[part], side * std::exp2(static_cast<float>(joined - 1)), whole);
             const uint32_t levels = static_cast<uint32_t>(outs[part].Mesh.Levels.size());
             levelsBelow[part]     = levels > joined ? levels - joined : 0;
@@ -703,7 +830,15 @@ struct Builder {
         };
         float cell = side;
         for (uint32_t level = 1; level < kMaxLevels && cell < whole.w; ++level, cell *= 2.0f) {
-            for (Node& n : nodes) Coarsen(n, cell, level);
+            std::fill(kept.begin(), kept.end(), glm::vec2(0.0f));
+            if (level >= joined && nodes.size() > 1 && LeafVoxels::GridWood()) {
+                const auto shared = SharedCells(nodes, cell);
+                for (size_t i = 0; i < nodes.size(); ++i) Coarsen(nodes[i], cell, level, shared[i]);
+            } else {
+                for (Node& n : nodes) Coarsen(n, cell, level, Samples(n.from, n.to, cell, level >= joined, level >= joined && LeafVoxels::GridWood()));
+            }
+            for (size_t i = 0; i < kept.size(); ++i)
+                if (const glm::vec2& k = kept[i]; k.y > 0.0f) shows[i] *= k.x / k.y;
             if (smallest() && (joined == kMaxLevels || level >= joined)) break;
             nodes = Join(nodes);
         }
@@ -762,7 +897,8 @@ std::vector<LeafVoxelMesh> LeafVoxels::BuildPlant(const std::vector<LeafVoxelPar
     std::vector<LeafVoxelMesh> outs(parts.size());
     Hasher                     key;
     const uint32_t             cubes = Cubes(), thins = ThinsWood();
-    key.Add(&cubes, sizeof(cubes)).Add(&thins, sizeof(thins));
+    const uint32_t wood = GridWood();
+    key.Add(&cubes, sizeof(cubes)).Add(&thins, sizeof(thins)).Add(&wood, sizeof(wood));
     for (const LeafVoxelPart& p : parts) {
         const uint64_t sizes[2] = {p.Vertices->size(), p.Indices->size()};
         if (sizes[0] < 3 || sizes[1] < 3) return outs;
@@ -771,6 +907,7 @@ std::vector<LeafVoxelMesh> LeafVoxels::BuildPlant(const std::vector<LeafVoxelPar
     if (CacheBlob blob = DiskCache::Open("leafvoxels", kCacheVersion, key.Value())) {
         BlobReader in(blob.Data(), blob.Size());
         for (LeafVoxelMesh& out : outs) in.Vec(out.Mesh.Indices), in.Vec(out.Mesh.Clusters), in.Vec(out.Mesh.Groups), in.Vec(out.Mesh.Levels), in.Vec(out.Voxels), in.Vec(out.Covers), in.Vec(out.From);
+        for (LeafVoxelMesh& out : outs) in.Pod(out.Solid);
         if (in.AtEnd()) return outs;
         outs.assign(parts.size(), {});
     }
@@ -778,6 +915,7 @@ std::vector<LeafVoxelMesh> LeafVoxels::BuildPlant(const std::vector<LeafVoxelPar
     BlobWriter blob;
     for (const LeafVoxelMesh& out : outs)
         blob.Vec(out.Mesh.Indices), blob.Vec(out.Mesh.Clusters), blob.Vec(out.Mesh.Groups), blob.Vec(out.Mesh.Levels), blob.Vec(out.Voxels), blob.Vec(out.Covers), blob.Vec(out.From);
+    for (const LeafVoxelMesh& out : outs) blob.Pod(out.Solid);
     DiskCache::Write("leafvoxels", kCacheVersion, key.Value(), blob.bytes.data(), blob.bytes.size());
     return outs;
 }
@@ -801,6 +939,18 @@ bool LeafVoxels::Cubes() {
         return v && v[0] == '1';
     }();
     return on;
+}
+
+bool LeafVoxels::GridWood() {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_VOXEL_WOOD");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+
+float LeafVoxels::WoodStep(float cell) {
+    return std::ldexp(1.0f, std::max(-24, std::ilogb(cell) - 10));
 }
 
 bool LeafVoxels::ThinsWood() {

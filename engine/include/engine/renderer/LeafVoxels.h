@@ -42,6 +42,8 @@ struct LeafVoxelMesh {
     std::vector<glm::uvec4>  Covers;    // ... and what it covers: PackCover
     std::vector<uint32_t>    From;      // ... and the input's vertex nearest to that point
 
+    uint32_t Solid = 0;  // remains solid after testing how much of the part survives mesh simplification
+
     bool Empty() const { return Mesh.Empty(); }
 };
 
@@ -82,6 +84,9 @@ class LeafVoxels {
     static bool Cubes();
     // SE_LEAF_THIN_WOOD (on): of the cells with nothing but a thin branch in them, a few have a voxel, as much larger.
     static bool ThinsWood();
+    // Keep the solid parts on a single grid at the levels where their triangles give way to voxels.
+    static bool GridWood();
+    static float WoodStep(float cell);
     // Whether this one is, and the half of its side seen along `v`.
     static bool IsCube(const glm::uvec4& cover, const glm::vec3& v, float& half);
     // The side of the square drawn for a voxel seen along `v` (cluster_fetch.glsl does the same).

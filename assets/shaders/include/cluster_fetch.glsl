@@ -212,8 +212,12 @@ bool seClusterFetch(out mat4 world, out vec3 position, out vec3 normal, out vec2
     uint skin  = bones != 0u && !(uVoxelPlain >= 3 && seClusterVoxels) ? seClusterSkin(w) : 0u;
     if (w != vec4(0.0)) {
         uint b = bones - 1u;
-        mat4 m = w.x * seClusterBones[b + (skin & 0xFFu)] + w.y * seClusterBones[b + ((skin >> 8u) & 0xFFu)] +
-                 w.z * seClusterBones[b + ((skin >> 16u) & 0xFFu)] + w.w * seClusterBones[b + (skin >> 24u)];
+        mat4 m = w.x * seClusterBones[b + (skin & 0xFFu)] + w.y * seClusterBones[b + ((skin >> 8u) & 0xFFu)];
+#ifdef SE_PLANT_PAIR
+        // Only swaying copies carry a nonzero reach. Their vertices follow a bone and its parent.
+        if (seLoose(seClusterCopies[copy].mesh.z))
+#endif
+            m = m + w.z * seClusterBones[b + ((skin >> 16u) & 0xFFu)] + w.w * seClusterBones[b + (skin >> 24u)];
         position = (m * vec4(position, 1.0)).xyz;
         normal   = normalize(mat3(m) * normal);
         tangent  = normalize(mat3(m) * tangent);
@@ -245,8 +249,12 @@ vec3 seClusterMoved(vec3 at) {
     uint  skin  = bones != 0u && !(uVoxelPlain >= 3 && seClusterVoxels) ? seClusterSkin(w) : 0u;
     if (w != vec4(0.0)) {
         uint b = bones - 1u;
-        p = (w.x * seClusterWasBones[b + (skin & 0xFFu)] + w.y * seClusterWasBones[b + ((skin >> 8u) & 0xFFu)] +
-             w.z * seClusterWasBones[b + ((skin >> 16u) & 0xFFu)] + w.w * seClusterWasBones[b + (skin >> 24u)]) * p;
+        mat4 m = w.x * seClusterWasBones[b + (skin & 0xFFu)] + w.y * seClusterWasBones[b + ((skin >> 8u) & 0xFFu)];
+#ifdef SE_PLANT_PAIR
+        if (seLoose(seClusterCopies[copy].mesh.z))
+#endif
+            m = m + w.z * seClusterWasBones[b + ((skin >> 16u) & 0xFFu)] + w.w * seClusterWasBones[b + (skin >> 24u)];
+        p = m * p;
     }
 #endif
     return at - (seClusterWas[i - 1u].world * vec4(p.xyz, 1.0)).xyz;

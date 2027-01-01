@@ -17,6 +17,8 @@ Leaves are one triangle turned to the camera, of the size that covers as much. `
 
 A solid part, such as a trunk, is simplified as other meshes are for as long as that errs less. It gives way to voxels where they are fewer than its triangles, or where the triangles have lost a tenth of its surface. A thin branch loses that at once and is voxels from the first level. Where a trunk fills its cells, its voxels are boxes that meet, so nothing shows through. A cell with a thinner branch in it may become leaves. A thin branch alone in its cells would take a voxel in each and show little in any: where it shows less than a fifth of the cell from every side, one cell in so many keeps its voxel, as much larger, so that the plant covers the same with fewer (`SE_LEAF_THIN_WOOD=0`: a voxel in each).
 
+With `SE_VOXEL_WOOD=1` (experimental, off by default), nodes sharing the plant's level decision pool the samples of each cell containing solid wood. A cell chooses one part. A solid winner gets a box inside that cell, even where it used to be a single triangle. The fit keeps the length of the stem and estimates each transverse width from its side projection. A box takes six triangles. The switch is part of the plant cache key.
+
 The cluster lists choose the level. The error of a voxel is the side of its cell, and `LeafVoxels::Pixels()` says how many pixels that may be (2). Above 4, in the sun's maps too, a plant's triangles are chosen coarser by as much (`LeafVoxels::TriangleError`), so that they have given way where its voxels are drawn. `cluster_fetch.glsl` places the corners; the shadow maps use the same path, turned to the light.
 
 ## The same light on both
@@ -54,6 +56,8 @@ A voxel is 24 bytes (`VoxelRecord`), six words in `ClusterRenderer`'s index buff
 | 4 | what is covered, xx, yy and zz 8 each; their scale 8. A box: half its size in x and y, 16 each |
 | 5 | xy, xz and yz 8 each, signed; the share of one leaf 8. A box: z 16 |
 
+For a box with bit 31 of word 5 set, word 4 holds the low ten bits of each grid coordinate and word 5 holds three ten-bit half lengths minus one. The ordinary 13-bit position selects the nearest matching grid point. The decoder in `voxel_record.glsl` and `VoxelRecord::Unpack` use the same power-of-two spacing.
+
 A cluster of voxels begins with a word that says how many of them are of one triangle; those come first, then the ones of six. `VoxelRecord::Pack` and `seVoxelAt` in `cluster_fetch.glsl` must agree. `leaf_voxels_check` says what the packing loses.
 
 ## In the light's voxels
@@ -62,4 +66,4 @@ The GI keeps the scene in voxels round the eye (`gi/VoxelLighting.h`). A plant f
 
 ## Look at them
 
-In the editor, *Debug > Mesh clusters > Leaf voxels* paints voxels orange and triangles grey, and *Detail* has their size in pixels. `leaf_voxels_check <model>` compares what the voxels cover with what the plant does, tells how much shows of the bark and of the leaves, and looks for holes in the trunk.
+In the editor, *Debug > Mesh clusters > Leaf voxels* paints voxels orange and triangles grey, and *Detail* has their size in pixels. `leaf_voxels_check <model>` compares what the voxels cover with what the plant does, tells how much shows of the bark and of the leaves, and looks for holes in the trunk. Add `--wood` for the whole-plant checks including cell ownership and containment after packing. With grid wood enabled the check also tests the trunk alone from six directions and reports how many directions have measurable interior.

@@ -53,6 +53,9 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_STILL_BLOCKS` | on | `0`: every model is submitted part by part in every frame, also those of a block of 64 that stands still (`StillModels.h`) |
 | `SE_STILL_FRONT` | on | `0`: the blocks of still models a frame begins with are copied, compared and counted again in every frame (`PlacedFront.h`) |
 | `SE_CLUSTER_SEEN` | on | `0`: hidden triangles are drawn too, to compare |
+| `SE_CLUSTER_WHOLE_SHADOWS` | off | `1`: test merging shadow casters with zero alpha cutoff, no fade and no impostor |
+| `SE_CLUSTER_REAL_DISPATCH` | off | `1`: size list scattering and cluster occlusion dispatches from the GPU pair count |
+| `SE_CLUSTER_PLANT_PAIR` | off | `1`: test two influences for swaying plant vertices in the current and previous pose |
 | `SE_CLUSTER_BIG_VIEWS` | on | `0`: with more shadow clusters than views can be culled for, each sun map draws those of the whole scene, not only its own |
 | `SE_CLUSTER_SHADOWS_ASKED` | on | `0`: the clusters for the shadow maps other than the sun's are chosen every frame, not only when one is drawn |
 | `SE_SUN_CENSUS_TREES` | on | `0`: where trees sway, the four near sun maps are drawn whole, not only the tiles the picture can read |
@@ -64,6 +67,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_CLUSTER_VIEW` | off | `triangles`, `clusters`, `groups`, `levels`, `voxels` |
 | `SE_LEAF_LIGHT` | on | `0`: a glTF model's leaves are drawn as solid walls, one-sided and with no sun through them |
 | `SE_LEAF_CUBES` | off | `1`: a voxel of leaves is a cube, not one triangle turned to the camera |
+| `SE_VOXEL_WOOD` | off | `1` packs solid trunk voxels in non-overlapping grid cells. Changes the plant cache key. |
 | `SE_LEAF_THIN_WOOD` | on | `0`: every cell with nothing but a thin branch in it has a voxel, not one in a few, as much larger |
 | `SE_USED_MIPS` | on | `0`: the unused parts of a leaf sheet mix into its mip levels, and leaves cut out as geometry darken far off |
 | `SE_LEAF_VOXELS` | off | `1`: crowns of many small leaves become voxels far off ([Leaf voxels](renderer/LeafVoxels.md)) |

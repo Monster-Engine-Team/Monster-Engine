@@ -67,6 +67,26 @@ float MaxScale(const glm::mat4& m) {
 
 }  // namespace
 
+static bool RealDispatch(const ComputeShader& select) {
+    static const bool enabled = [] {
+        const char* v = std::getenv("SE_CLUSTER_REAL_DISPATCH");
+        return v && v[0] == '1';
+    }();
+    return enabled && glGetUniformLocation(select.GetID(), "uRealGroups") >= 0;
+}
+
+static void DispatchPairs(const ComputeShader& shader, size_t capacity, GLuint commands, size_t buckets) {
+    if (commands) {
+        glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, commands);
+        glDispatchComputeIndirect(static_cast<GLintptr>(16 * buckets));
+        glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
+        return;
+    }
+    const auto groups = static_cast<uint32_t>((capacity + kGroupSize - 1) / kGroupSize);
+    if (groups <= kMaxGroups) shader.Dispatch(groups, 1, 1);
+    else shader.Dispatch(32768, (groups + 32767) / 32768, 1);
+}
+
 // SE_CLUSTER_MERGE=0: a draw a list and a pass, as before lists were drawn together (to compare).
 static bool MergeOn() {
     static const bool on = [] {
@@ -757,7 +777,7 @@ void ClusterRenderer::Grow(List& list, size_t capacity, size_t limit) {
     list.bucketCapacity = std::max(buckets + 256, list.bucketCapacity);  // (a list more each time something new is seen: not all four made again for each)
     Fill(list.visible, nullptr, 16 + 8 * list.capacity, GL_DYNAMIC_COPY);
     Fill(list.buckets, nullptr, 8 * list.bucketCapacity, GL_DYNAMIC_COPY);
-    Fill(list.commands, nullptr, 16 * list.bucketCapacity, GL_DYNAMIC_COPY);
+    Fill(list.commands, nullptr, 16 * (list.bucketCapacity + 1), GL_DYNAMIC_COPY);  // dispatch follows the draw commands
     Fill(list.draws, nullptr, 4 * (list.bucketCapacity + 2 * list.capacity), GL_DYNAMIC_COPY);
 }
 
@@ -1119,11 +1139,13 @@ bool ClusterRenderer::TakeSunReport(SunStats (&out)[4]) {
 void ClusterRenderer::Finish(List& list) {
     ComputeShader& cs = *select_;
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    const bool indirect = RealDispatch(cs);
+    if (indirect) cs.SetInt("uRealGroups", 1);
     cs.SetInt("uStep", 2);
     cs.Dispatch(1, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | (indirect ? GL_COMMAND_BARRIER_BIT : 0));
     cs.SetInt("uStep", 3);
-    cs.Dispatch(static_cast<uint32_t>((list.capacity + kGroupSize - 1) / kGroupSize), 1, 1);
+    DispatchPairs(cs, list.capacity, indirect ? list.commands : 0, buckets_.size());
 }
 
 // The clusters the camera's list holds that cluster_occlude.comp keeps, into lists_[to] and its draws.
@@ -1154,7 +1176,7 @@ void ClusterRenderer::Occlude(int to, int phase) {
     occlude_->SetInt("uFurthest", 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, furthest_);
-    occlude_->Dispatch(static_cast<uint32_t>((lists_[0].capacity + kGroupSize - 1) / kGroupSize), 1, 1);
+    DispatchPairs(*occlude_, lists_[0].capacity, RealDispatch(*select_) ? lists_[0].commands : 0, buckets_.size());
     const bool late = phase == 1 && lateReady_;
     Mark("hidden clusters: test");
     if (late) AddLate(list), Mark("hidden triangles: test again");
