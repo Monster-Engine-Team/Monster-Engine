@@ -21,7 +21,7 @@ struct LodView;
 class FarPlants {
    public:
     struct Options {
-        float                      pixels = 1.0f;  // of the screen that a texel may cover where the impostor takes over
+        float                      pixels = 1.7f;  // of the screen that a texel may cover where the impostor takes over
         impostor::PlantBakeOptions bake;
     };
 

@@ -22,7 +22,7 @@ struct PlantBake {
 
 struct PlantBakeOptions {
     int          side  = 12;    // cameras along each side of the grid
-    int          atlas = 2048;  // pixels a side
+    int          atlas = 4096;  // pixels a side
     StripOptions card;
     std::string  file;  // the model's own. Empty, or one that cannot be read: nothing is kept on disk
 };
