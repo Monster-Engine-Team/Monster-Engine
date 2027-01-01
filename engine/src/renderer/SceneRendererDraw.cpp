@@ -45,6 +45,7 @@ void ProbeVariants(const std::shared_ptr<Shader>& shader) {
 
 // The flags of the material's maps off: the shader then reads the plain values.
 void ForgetMaps(Shader& shader) {
+    shader.setFloat("uSpecularLoss", 0.0f);
     for (const char* map : {"uHasAlbedo", "uHasNormal", "uHasMetallic", "uHasRoughness", "uHasAO", "uHasEmissive", "uHasMetallicRoughness"}) shader.setInt(map, 0);
 }
 
@@ -59,6 +60,7 @@ void SendNoLook(Shader& shader) {
     shader.setInt("uHasEmissive", 0);
     shader.setInt("uHasMetallicRoughness", 0);
     shader.setVec4("uBaseColor", glm::vec4(0.7f, 0.7f, 0.7f, 1.0f));
+    shader.setFloat("uSpecularLoss", 0.0f);
     shader.setFloat("uMetallicFactor", 0.0f);
     shader.setFloat("uRoughnessFactor", 0.5f);
     shader.setFloat("uReflectance", 0.5f);
@@ -145,6 +147,10 @@ SceneRenderer::Program SceneRenderer::PickProgram(const Submission& submission) 
 // How the material is shaded, where it is not a plain surface (uShading): glass, water, ground, layers.
 void SceneRenderer::SendShading(Shader& shader, const Submission& submission, bool layered) const {
     shader.setFloat("uGlass", submission.textureMaterial ? submission.textureMaterial->Glass : 0.0f);
+    if (submission.textureMaterial && submission.textureMaterial->Glass > 0.f) {
+        const auto* air = postProcessPipeline_ ? postProcessPipeline_->GetPass<AtmospherePass>() : nullptr;
+        shader.setFloat("uGlassSkyBlocked", air ? air->BlockedSky(sceneData_.CameraPosition) : 0.f);
+    }
     shader.setFloat("uGlassDirt", submission.textureMaterial ? submission.textureMaterial->GlassDirt : 0.0f);
     shader.setInt("uGlassBehindOn", glassBehindOn_ ? 1 : 0);
     shader.setVec3("uGlassTint", submission.textureMaterial ? submission.textureMaterial->GlassTint : glm::vec3(1.0f));

@@ -33,6 +33,7 @@ uniform int   uBuckets;    // material lists
 uniform int   uCapacity;   // pairs seVisible holds
 uniform int   uCopyBase;   // step 1: the first copy of this dispatch
 uniform mat4  uView;       // the camera's: the levels are always chosen from where it is
+uniform vec4 uDistanceLod;
 uniform float uLodScale;   // 0.5 x projection[1][1] x the viewport's height, over the pixels an error may cover
 uniform float uNear;
 uniform int   uCull;       // 1: what is outside uPlanes is left out
@@ -92,6 +93,28 @@ bool seInView(vec3 c, float r) {
     return uReach <= 0.0 || distance(c, uEye) - r <= uReach;
 }
 
+uniform int uSkipFine;  // 1: a copy's clusters that are too fine for all of it are not looked at
+// How many of a copy's clusters may be taken. They lie from the coarsest to the finest by what their group became
+// (ClusterRenderer::CoarseFirst): past the first whose group's version is good enough even where the copy is nearest, all are too fine.
+uint seWorthLooking(SeClusterCopy copy) {
+    uint count = copy.mesh.y;
+    if (uSkipFine == 0 || count <= gl_WorkGroupSize.x || seLoose(copy.mesh.z)) return count;
+    float scale = max(length(copy.world[0].xyz), max(length(copy.world[1].xyz), length(copy.world[2].xyz)));
+    vec4  all1  = seClusters[copy.mesh.x].groupLodBounds;  // (a root's: round every sphere of the mesh that an error is judged from)
+    float depth = max(-(uView * copy.world * vec4(all1.xyz, 1.0)).z - all1.w * scale - seReach(copy.mesh.z), uNear);
+    if (uLeastDepth > 0.0) depth = uStillOnly == 1 ? uLeastDepth : max(depth, uLeastDepth);
+    // (Measured: a copy's voxels still show at half of uVoxelError; the tenth is for spheres judged from nearer than this depth.)
+    float good  = 0.9 * depth / (uLodScale * scale) * min(uCutoutError, 1.0) * min(min(0.5 * uVoxelError, 1.0) / 4.0, 1.0);
+    uint  first = 0u, past = count;
+    while (first < past) {
+        uint  mid = (first + past) / 2u;
+        float e   = seClusters[copy.mesh.x + mid].errors.y;
+        if ((e < 0.0 ? -e / 4.0 : e) > good) first = mid + 1u;
+        else past = mid;
+    }
+    return first;
+}
+
 void main() {
     if (uStep == 0) {
         uint b = gl_GlobalInvocationID.x;
@@ -104,12 +127,19 @@ void main() {
         SeClusterCopy copy = seClusterCopies[ci];
         if ((uShadow == 1 && (copy.mesh.z & 1u) == 0u) || !seInView(copy.sphere.xyz, copy.sphere.w)) return;
         if (uStillOnly != 0 && (seStill[ci] == 1u) != (uStillOnly == 1)) return;
+        copy.mesh.y = seWorthLooking(copy);
         bool  loose = seLoose(copy.mesh.z);
         mat4  world = copy.world;
         mat4  mv    = uView * world;
         vec3  s     = vec3(length(world[0].xyz), length(world[1].xyz), length(world[2].xyz));
         float maxS  = max(s.x, max(s.y, s.z));
         precise float pixel = uLodScale * min(s.x, min(s.y, s.z));  // an error e at edge depth d covers e * pixel / d pixels
+        // One factor per copy keeps both sides of a LOD cut in agreement. Cached
+        // sun casters cannot depend on the eye while their map is being reused.
+        if (uDistanceLod.w > 1.0 && copy.sphere.w > uDistanceLod.z && !loose && uStillOnly != 1) {
+            float d = distance(copy.sphere.xyz, uEye) - copy.sphere.w;
+            pixel /= mix(1.0, uDistanceLod.w, smoothstep(uDistanceLod.x, uDistanceLod.y, d));
+        }
         for (uint k = gl_LocalInvocationID.x; k < copy.mesh.y; k += 64u) {
             uint      id = copy.mesh.x + k;
             SeCluster c  = seClusters[id];

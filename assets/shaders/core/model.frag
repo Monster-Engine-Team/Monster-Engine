@@ -127,6 +127,7 @@ uniform float uIOR;
 // Clear glass: the share of what is behind it the pane lets through (0: not glass). Drawn after
 // everything else, blended over it and not into the depth (SceneRenderer::RenderGlassPass).
 SE_PASS_FACT(float, uGlass, 0.0);
+uniform float uGlassSkyBlocked;
 uniform float uGlassDirt;    // 0: clean. Up to 1: dust and wiping marks on the pane, that catch the light
 uniform int   uGlassBehindOn;  // 1: the picture behind the glass is in uGlassBehind (it is seen a little bent)
 uniform vec3  uGlassTint;      // the colour of what it lets through straight on (TextureMaterial::GlassTint)
@@ -600,6 +601,25 @@ void main() {
         vec3 ambientColor = mix(uGroundColor, uSkyColor, normal.y * 0.5 + 0.5);
         skyDiffuse = pixel.diffuseColor * ambientColor * uAmbientStrength;
     }
+    if (uGlass > 0.0) {
+        skySpecular *= 1.0 - uGlassSkyBlocked;
+        // The screen probes describe the opaque surface behind a pane. For a static
+        // window, project the reflected direction into its captured exterior instead.
+        if (uShading == 6 && uHasShadingMap == 1) {
+            vec3 axis = uShadingParams[0].xyz;
+            float ahead = dot(shading.reflected, axis);
+            float side = dot(v_FragPos, axis) - uShadingParams[0].w;
+            if (ahead > 0.0 && abs(side) < uShadingParams[3].x) {
+                vec2 projected = vec2(dot(shading.reflected, uShadingParams[1].xyz),
+                                      dot(shading.reflected, uShadingParams[2].xyz)) / max(ahead, 1e-4);
+                float weight = 1.0 - smoothstep(0.86, 1.0, max(abs(projected.x), abs(projected.y)));
+                vec3 incoming = textureLod(uOwShadingMap, projected * 0.5 + 0.5, 0.0).rgb;
+                vec2 dfg = prefilteredDFG_Karis(shading.NoV, pixel.perceptualRoughness);
+                skySpecular = mix(skySpecular, incoming * (pixel.f0 * dfg.x + vec3(pixel.f90 * dfg.y)), weight);
+            }
+        }
+    }
+
     // Debug views of the environment light's parts: 7 its specular, 8 its diffuse, 9 the DFG
     // table's two terms (red: scale, green: bias), 10 the environment as this roughness sees it.
     if (uDebugMode == 7) { FragColor = vec4(skySpecular, 1.0); return; }
@@ -611,7 +631,7 @@ void main() {
     // Rough surfaces mirror the screen probes' light (Lumen: above MaxRoughnessToTraceReflections,
     // 0.4, over RoughnessFadeLength, 0.1, the reflection is the probes' light along the mirrored
     // way, times the surface's own share of what it mirrors).
-    if (uHasGI == 1 && uGIFull == 1) {
+    if (uHasGI == 1 && uGIFull == 1 && uGlass <= 0.0) {
         vec2  giUv   = clamp(gl_FragCoord.xy / vec2(textureSize(uGISpecMap, 0)), vec2(0.001), vec2(0.999));
         vec2  giDfg  = prefilteredDFG_Karis(shading.NoV, pixel.perceptualRoughness);
         vec4  told   = texture(uGISpecMap, giUv);  // a: 1 where a ray went along the mirrored way

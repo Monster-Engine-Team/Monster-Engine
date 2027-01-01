@@ -41,7 +41,9 @@ vec3 ambientAt(vec3 p, vec3 way) {
     vec3 ambient = textureLod(uFogGi, at, 0.0).rgb;
     vec3 towards = textureLod(uFogGiDirectional, at, 0.0).rgb;  // y, z, x
     vec3 tint    = ambient / (dot(ambient, vec3(0.3, 0.59, 0.11)) + 1e-5);
-    return max(ambient + tint * (uAnisotropy * (towards.x * way.y + towards.y * way.z + towards.z * way.x)), vec3(0.0));
+    // Undo pi * Y00 and project the signed first band onto the phase function.
+    float lean = dot(towards, vec3(-way.y, way.z, -way.x));
+    return max(ambient * 1.12837917 + tint * (1.95441 * uAnisotropy * lean), vec3(0.0));
 }
 
 void main() {

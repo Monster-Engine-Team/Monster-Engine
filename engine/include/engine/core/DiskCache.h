@@ -97,6 +97,8 @@ class DiskCache {
     static std::filesystem::path PathFor(const char* kind, uint32_t version, uint64_t key);
 
     static CacheBlob Open(const char* kind, uint32_t version, uint64_t key);
+    // Packaged data has the same checksum and layout. Never remove a bad entry from a game's assets.
+    static CacheBlob OpenFile(const std::filesystem::path& path, const char* kind, uint32_t version, uint64_t key, bool readOnly = true);
     static bool      Read(const char* kind, uint32_t version, uint64_t key, std::vector<uint8_t>& out);
     static bool      Write(const char* kind, uint32_t version, uint64_t key, const void* data, size_t size);
 

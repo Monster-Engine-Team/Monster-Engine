@@ -54,6 +54,8 @@ renderer.SetAtmosphere(se::ClearDayAir(day));                         // the sky
 renderer.SetEnvironmentLighting(se::MakeSkyIbl(day));                 // what it lights
 ```
 
+In a scene file this is the `Sky` component. Its `lightReach` (m) makes the light's voxels reach further than their four levels do: `512` for forests seen from above, at 440 MB more; `0` for cities and rooms.
+
 Add the sun as a `DirectionalLightComponent` with `day.SunLight`. For a sky of your own, `MakeSkyPanorama` gives the panorama and `SkyIrradiance` the nine irradiance numbers of any panorama. While the day moves, feed panoramas to `IBLRefresher` in place of calling `MakeSkyIbl` again.
 
 ## Clouds

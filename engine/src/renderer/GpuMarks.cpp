@@ -27,9 +27,18 @@ void GpuMarks::Frame() {
     if (frame_ >= kLate && n > 0) {
         GLint ready = 0;
         glGetQueryObjectiv(queries_[slot][n], GL_QUERY_RESULT_AVAILABLE, &ready);
+        GLuint64 at[kMax + 1] = {};
         if (ready) {
-            GLuint64 at[kMax + 1] = {};
-            for (int i = 0; i <= n; ++i) glGetQueryObjectui64v(queries_[slot][i], GL_QUERY_RESULT, &at[i]);
+            const GLenum read = vkgl::Active() ? GL_QUERY_RESULT_NO_WAIT : GL_QUERY_RESULT;
+            for (int i = 0; i <= n; ++i) {
+                glGetQueryObjectui64v(queries_[slot][i], read, &at[i]);
+                if (!at[i]) {
+                    ready = 0;
+                    break;
+                }
+            }
+        }
+        if (ready) {
             // (Each name once a frame: its stretches added up.)
             for (Kept& k : kept_) k.Ms[read_ % kFramesKept] = 0.0f;
             for (int i = 0; i < n; ++i) {
@@ -44,7 +53,7 @@ void GpuMarks::Frame() {
             when_[read_ % kFramesKept] = frame_ - kLate + 1;
             ++read_;
         } else {
-            perf::FrameLog::Get().Count("GPU marks not ready", 1.0);
+            perf::FrameLog::Get().CountOf(logged_[slot], "", "GPU marks not ready", n);
             if (JoinFile()) std::fprintf(JoinFile(), "L,%d\n", join_[slot]);
         }
     }

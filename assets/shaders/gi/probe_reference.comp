@@ -2,6 +2,8 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(rgba32f, binding = 0) uniform image2D uSum;
 layout(rgba16f, binding = 1) uniform writeonly image2D uOut;
+// RGB: irradiance / pi from escaped rays. Alpha: cosine-weighted sky visibility.
+layout(rgba32f, binding = 2) uniform image2D uSkyMean;
 uniform sampler2D   uDepth, uNormal;
 uniform samplerCube uSky;
 uniform mat4  uInvViewProj;
@@ -15,12 +17,18 @@ void main() {
     vec2  uv    = (vec2(px) + 0.5) / vec2(uScreen);
     float depth = textureLod(uDepth, uv, 0.0).r;
     vec3  n     = textureLod(uNormal, uv, 0.0).xyz;
-    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) { imageStore(uOut, px, vec4(0.0, 0.0, 0.0, 1.0)); return; }
+    if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) {
+        imageStore(uSum, px, vec4(0.0));
+        imageStore(uSkyMean, px, vec4(0.0));
+        imageStore(uOut, px, vec4(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
     n = normalize(n);
     vec4  w     = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
     float ahead = uProj.y / (depth * 2.0 - 1.0 + uProj.x);
     vec3  o     = w.xyz / w.w + n * max(2.0 * ahead * uPixelScale, 0.005);
     vec3  side  = normalize(abs(n.z) < 0.9 ? cross(n, vec3(0.0, 0.0, 1.0)) : cross(n, vec3(1.0, 0.0, 0.0))), up = cross(n, side), sum = vec3(0.0);
+    vec4 sky = vec4(0.0);
     uint  seed  = pcg(uint(px.x) + pcg(uint(px.y) + pcg(uFrame)));
     for (int i = 0; i < 2; ++i) {
         seed = pcg(seed);
@@ -36,16 +44,20 @@ void main() {
         vec3  light;
         int   met = voxelsTell(o, d, 0.0, uMaxDistance, n, 0.0, 0.1, light, th, lv, cell);
         if (met == 2) sum += light;
-        else if (met == 0 && uHasSky == 1) sum += textureLod(uSky, d, uSkyLod).rgb * uSkyScale;
+        bool openSky = met == 0;
 #else
-        if (voxMarchNear(o, d, 1.0e6, 0.0, uMaxDistance, lv, cell, th)) sum += voxRadiance(lv, cell, d);
-        else if (!voxBack && uHasSky == 1) sum += textureLod(uSky, d, uSkyLod).rgb * uSkyScale;
+        bool hit = voxMarchNear(o, d, 1.0e6, 0.0, uMaxDistance, lv, cell, th);
+        if (hit) sum += voxRadiance(lv, cell, d);
+        bool openSky = !hit && !voxBack;
 #endif
+        if (openSky) sky += vec4(uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0), 1.0);
     }
     vec4 had = uFresh == 1 ? vec4(0.0) : imageLoad(uSum, px);
     if (any(isnan(had))) had = vec4(0.0);
     float frames = min(had.a + 1.0, uMost);  // (the voxels take seconds to settle: what they held before goes)
-    had = vec4(mix(had.rgb, 0.5 * sum, 1.0 / frames), frames);
+    vec4 prevSky = frames == 1.0 ? vec4(0.0) : imageLoad(uSkyMean, px);
+    imageStore(uSkyMean, px, mix(prevSky, 0.5 * sky, 1.0 / frames));
+    had = vec4(mix(had.rgb, 0.5 * (sum + sky.rgb), 1.0 / frames), frames);
     imageStore(uSum, px, had);
     imageStore(uOut, px, vec4(had.rgb, 1.0));
 }

@@ -82,7 +82,11 @@ class Log:
                     self.memory = {k: v for k, v in self.memory.items() if v[0] != frame or k[1].split(":")[0] != key[1].split(":")[0]}
                 if key not in self.memory or self.memory[key][0] <= frame: self.memory[key] = (frame, value + (self.memory[key][1] if key in self.memory and self.memory[key][0] == frame else 0.0))
                 continue
-            if frame in self.frames: self.frames[frame]["asked"][key] += value
+            if frame in self.frames:
+                asked = self.frames[frame]["asked"]
+                # Occlusion can revisit the same pass. Work adds up, target dimensions do not.
+                if key[1] in ("target width", "target height"): asked[key] = max(asked[key], value)
+                else: asked[key] += value
             if not key[0]: self.sums[key[1]] += value
         # (who no longer holds any is not in the last look)
         last = {name: max(f for (_, n), (f, _) in self.memory.items() if n == name) for _, name in self.memory}
@@ -114,6 +118,9 @@ class Log:
                     if ms > 0:
                         f["parts"]["cpu", thread, self.names[name]] += ms
                         f["parts"]["cpu", thread, inside] -= ms
+                        # This interval includes the GL call nested under it. Keep the total
+                        # separate from the exclusive CPU breakdown so time is not counted twice.
+                        if self.names[name] == "vk: wait for an answer": f["answer_ms"] = f.get("answer_ms", 0.0) + ms
                         if self.names[name] == WAIT_FOR_GPU and ms > f.get("longest", 0.0): f["waited_for"], f["longest"] = waited_for, ms
                     i += 1
             for f in self.frames.values():
@@ -127,16 +134,17 @@ class Log:
         parts = {}
         for k in keys:
             values = [f["parts"].get(k, 0.0) for f in self.frames.values()]
-            parts[k] = {"p50": share(values, 0.5), "p99": share(values, 0.99), "max": max(values), "mean": statistics.fmean(values)}
-        whole = lambda v: {"p50": share(v, 0.5), "p99": share(v, 0.99), "max": max(v), "mean": statistics.fmean(v)} if v else None
-        return {"frames": len(ms), "frame": whole(ms), "gpu": whole(gpu), "parts": parts, "counts": dict(self.sums), "asked": self.asked()}
+            parts[k] = {"p50": share(values, 0.5), "p90": share(values, 0.9), "p99": share(values, 0.99), "max": max(values), "mean": statistics.fmean(values)}
+        whole = lambda v: {"p50": share(v, 0.5), "p90": share(v, 0.9), "p99": share(v, 0.99), "max": max(v), "mean": statistics.fmean(v)} if v else None
+        waits = [f.get("answer_ms", 0.0) for f in self.frames.values()]
+        return {"frames": len(ms), "answer_wait": whole(waits) if any(waits) else None, "frame": whole(ms), "gpu": whole(gpu), "parts": parts, "counts": dict(self.sums), "asked": self.asked()}
 
     def asked(self):
         keys = {k for f in self.frames.values() for k in f["asked"]}
         found = {}
         for k in keys:
             values = [f["asked"].get(k, 0.0) for f in self.frames.values()]
-            found[k] = {"p50": share(values, 0.5), "p99": share(values, 0.99), "max": max(values), "mean": statistics.fmean(values)}
+            found[k] = {"p50": share(values, 0.5), "p90": share(values, 0.9), "p99": share(values, 0.99), "max": max(values), "mean": statistics.fmean(values)}
         return found
 
 
@@ -214,6 +222,9 @@ def drop_oldest_logs(db):
 
 def tell_crowded(log, run=""):
     """Past what the system gives the game of the card's memory, some of it lies in the RAM, and a few passes take many times as long."""
+    for counter in ("GPU marks dropped", "GPU marks not ready", "Vulkan timestamps dropped", "Vulkan statistics dropped", "Vulkan occlusion slots dropped"):
+        if log.sums[counter]:
+            print(f"{run}{': ' if run else ''}INCOMPLETE GPU DATA: {counter} = {log.sums[counter]:g}")
     used, room = (log.memory.get(("", f"VRAM: MB {what}"), 0.0) for what in ("used", "there is room for"))
     if room and used > room: print(f"{run}{': ' if run else ''}TIMES DO NOT COUNT: the game held {used:.0f} MB of the card's memory, {room:.0f} were free for it; close what holds the rest")
 
@@ -232,10 +243,11 @@ def show(a):
     if not s["frames"]: raise SystemExit("no whole frame in it")
     if a.json: return flat(s)
     tell_crowded(log)
-    line = lambda name, v: print(f"{name:44} {v['p50']:8.2f} {v['p99']:8.2f} {v['max']:8.2f} {v['mean']:8.2f}")
-    print(f"{s['frames']} frames{'':33} {'p50':>8} {'p99':>8} {'max':>8} {'mean':>8}")
+    line = lambda name, v: print(f"{name:44} {v['p50']:8.2f} {v['p90']:8.2f} {v['p99']:8.2f} {v['max']:8.2f} {v['mean']:8.2f}")
+    print(f"{s['frames']} frames{'':33} {'p50':>8} {'p90':>8} {'p99':>8} {'max':>8} {'mean':>8}")
     line("frame", s["frame"])
     if s["gpu"]: line("gpu frame", s["gpu"])
+    if s["answer_wait"]: line("vk: wait for an answer (inclusive)", s["answer_wait"])
     for k, v in sorted(s["parts"].items(), key=lambda kv: (kv[0][0] == "gpu", kv[0][1] != "main", kv[0][1], -kv[1]["mean"])):
         if v["p99"] >= a.least: line("  " + label(k), v)
     for (owner, name), v in sorted(s["asked"].items()):

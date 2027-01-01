@@ -77,12 +77,11 @@ class FogGiVolume {
     void Reset();  // (its history and its cache's probes: after a cut)
 
     // What a shader needs to read it. A point p: clip = ViewProj * p, uv = clip.xy / clip.w / 2 + 0.5,
-    // the slice log(clip.w / Near) / log(Far / Near). Ambient: the harmonics' first band (rgb).
+    // the slice log(clip.w / Near) / log(Far / Near). Ambient: first band (rgb), upper hemisphere occlusion estimate (a).
     // Directional: the second band's y, z, x coefficients, each weighed over the three colours by their
     // luminance; a colour's own is that times ambient / luminance(ambient) (Lumen's
     // GetTranslucencyGIVolumeLighting). The light scattered towards the eye along a way v by a phase of
-    // anisotropy g: ambient + g (y v.y + z v.z + x v.x) for each colour, none below zero
-    // (VolumetricFog.usf's RotatedHGZonalHarmonic).
+    // anisotropy g: 1.12838 ambient + 1.95441 g (-y v.y + z v.z - x v.x), clamped at zero.
     uint32_t         GetAmbientTexture() const { return gi0_[cur_]; }
     uint32_t         GetDirectionalTexture() const { return gi1_[cur_]; }
     const glm::mat4& ViewProj() const { return viewProj_; }

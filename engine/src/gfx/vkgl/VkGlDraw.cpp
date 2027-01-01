@@ -426,10 +426,13 @@ void BindGraphicsShaders(const Program& p) {
     g->boundGraphics = &p;
 }
 
-uint32_t AllocQuerySlot(int pool) {
+uint32_t AllocQuerySlot(int pool, bool frameEnd = false) {
     FrameRes& f = Frame();
-    if (f.querySlotsUsed[pool] >= Ctx::kQueriesPerFrame) {
-        LogOnce("more than 2048 queries in a frame");
+    // Even a frame that overflows must report the whole frame time.
+    const uint32_t reserved = pool == 0 && !frameEnd ? 1u : 0u;
+    if (f.querySlotsUsed[pool] >= Ctx::kQueriesPerFrame - reserved) {
+        ++f.droppedQueries[pool];
+        LogOnce("Vulkan query capacity exhausted; see the frame log for lost samples");
         return ~0u;
     }
     return g->frameIndex * Ctx::kQueriesPerFrame + f.querySlotsUsed[pool]++;
@@ -439,7 +442,12 @@ void OpenOcclusion() {
     auto it = g->queries.find(g->st.activeOcclusion);
     if (it == g->queries.end()) return;
     const uint32_t slot = AllocQuerySlot(1);
-    if (slot == ~0u) return;
+    if (slot == ~0u) {
+        // Partial results cannot prove occlusion, even if a later scope fits.
+        it->second->ready = true;
+        it->second->result = 1;
+        return;
+    }
     vkCmdBeginQuery(Cmd(), g->queryPools[1], slot, 0);
     it->second->slots.push_back(slot);
     it->second->frame  = g->frameSerial;
@@ -917,7 +925,7 @@ void QueryBegin(Query& q) {
 void QueryEnd(Query& q) {
     if (g_occlusionOpen) OnScopeEnd();
     q.submit = g->submitSerial;
-    if (q.slots.empty()) {  // nothing drawn while it ran
+    if (!q.ready && q.slots.empty()) {  // nothing drawn while it ran
         q.ready  = true;
         q.result = 0;
     }
@@ -951,7 +959,7 @@ bool QueryResult(Query& q, bool wait) {
 void FrameTimestamp(bool end) {
     FrameRes& f    = Frame();
     uint32_t& slot = end ? f.gpuEnd : f.gpuStart;
-    slot           = AllocQuerySlot(0);
+    slot           = AllocQuerySlot(0, end);
     if (slot == ~0u) return;
     vkCmdWriteTimestamp2(Cmd(), end ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, g->queryPools[0], slot);
 }
@@ -979,16 +987,29 @@ void PrintFrameStats() {
 }
 
 void FrameBegin() {
-    // The slot range of the frame now reused: results still unread are read before it is reset.
+    // The fence for this slot has signalled. Never wait for an unavailable result or
+    // leave it pointing into the next frame after recycling the pool.
+    FrameRes& f = Frame();
     for (auto& [n, q] : g->queries)
         if (!q->ready && !q->slots.empty() && q->frame + kFrames <= g->frameSerial) {
             const uint32_t base = g->frameIndex * Ctx::kQueriesPerFrame;
-            if (q->slots.front() >= base && q->slots.front() < base + Ctx::kQueriesPerFrame) QueryResult(*q, true);
+            if (q->slots.front() < base || q->slots.front() >= base + Ctx::kQueriesPerFrame || QueryResult(*q, false)) continue;
+            const bool timestamp = q->target == GL_TIMESTAMP;
+            ++f.droppedQueries[timestamp ? 0 : 1];
+            q->ready = true;
+            q->result = timestamp ? 0 : 1;  // Missing occlusion data cannot hide a surface.
+            PublishQuery(*q);
         }
-    FrameRes& f = Frame();
+    if (perf::FrameLog::On() && f.logged) {
+        auto& log = perf::FrameLog::Get();
+        log.CountOf(f.logged, "", "Vulkan timestamps", f.querySlotsUsed[0]);
+        log.CountOf(f.logged, "", "Vulkan occlusion slots", f.querySlotsUsed[1]);
+        if (f.droppedQueries[0]) log.CountOf(f.logged, "", "Vulkan timestamps dropped", f.droppedQueries[0]);
+        if (f.droppedQueries[1]) log.CountOf(f.logged, "", "Vulkan occlusion slots dropped", f.droppedQueries[1]);
+    }
     for (int i = 0; i < 2; ++i) {
         if (f.querySlotsUsed[i]) vkResetQueryPool(g->dev, g->queryPools[i], g->frameIndex * Ctx::kQueriesPerFrame, f.querySlotsUsed[i]);
-        f.querySlotsUsed[i] = 0;
+        f.querySlotsUsed[i] = f.droppedQueries[i] = 0;
     }
 }
 

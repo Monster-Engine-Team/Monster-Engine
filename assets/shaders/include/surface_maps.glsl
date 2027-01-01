@@ -33,6 +33,7 @@ uniform int uHasRoughness;
 uniform int uHasEmissive;
 uniform int uHasMetallicRoughness;
 
+uniform float uSpecularLoss;
 uniform float uMetallicFactor;
 uniform float uRoughnessFactor;
 uniform float uAOFactor;
@@ -46,6 +47,7 @@ uniform vec4 uBaseColor;
 #endif
 
 void surfaceFromMaps(inout MaterialInputs m) {
+    m.specularWeight = 1.0 - uSpecularLoss;
     // Base Color
     if (uHasAlbedo == 1) {
         m.baseColor = seMap(uAlbedoMap);

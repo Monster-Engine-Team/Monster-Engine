@@ -442,9 +442,27 @@ void SceneRenderer::Init() {
     csm_->Init(2048);  // 2048x2048 per cascade
     CreateGlassShadowNone();
     
-    // Initialize Post-Processing Pipeline (will add passes on first frame)
+    // SkySystem applies the scene before BeginFrame. Register passes now so the first image
+    // uses the scene's exposure and grade. GPU resources still wait for a sized viewport.
     postProcessPipeline_ = std::make_unique<PostProcessPipeline>();
-    SE_LOG_INFO("Post-process pipeline created (lazy init)");
+    // The planet's air over the world (off until SetAtmosphere): first, on the picture as
+    // the scene drew it; the local air, the clouds and the lens come after it.
+    postProcessPipeline_->AddPass<AtmospherePass>();
+    postProcessPipeline_->AddPass<VolumetricPass>();  // Light scattered by the air (off until SetVolumetric)
+    // Clouds as volumes (off until SetClouds). After the air, not before it: the air pass
+    // takes a pixel of sky for something infinitely far and lays all its mist over it, and
+    // a cloud drawn there first was wiped out by it (a bank cut in two where the ground
+    // behind it gave way to the sky). The clouds fade into the distance by themselves.
+    postProcessPipeline_->AddPass<CloudPass>();
+    postProcessPipeline_->AddPass<UnderwaterPass>();    // The camera under water (off until SetUnderwater)
+    postProcessPipeline_->AddPass<DepthOfFieldPass>();  // A lens in focus at one distance (off until SetDepthOfField)
+    postProcessPipeline_->AddPass<MotionBlurPass>();    // The camera's own movement, smeared (off until SetMotionBlur)
+    postProcessPipeline_->AddPass<BloomPass>();  // HDR bloom effect
+    postProcessPipeline_->AddPass<ColorGradingPass>();  // Color adjustments
+    postProcessPipeline_->AddPass<TonemappingPass>();  // HDR->LDR conversion
+    postProcessPipeline_->AddPass<FXAAPass>();   // Anti-aliasing, on the picture as it is shown (on HDR it misses bright edges)
+    postProcessPipeline_->AddPass<ScreenBlurPass>();  // The whole picture blurred under a menu (off until enabled)
+    postProcessPipeline_->AddPass<PictureMeter>();  // A histogram and the exposure (off until enabled); last: it reads the picture as shown
     
     initialized_ = true;
 }
@@ -599,26 +617,8 @@ void SceneRenderer::BeginFrame() {
             SE_LOG_INFO("[PostProcess] HDR FBO initialized: {}x{}", width, height);
         }
         
-        // Initialize post-process pipeline with passes
+        // Allocate the passes for this viewport.
         if (postProcessPipeline_ && !postProcessPipeline_->IsInitialized()) {
-            // The planet's air over the world (off until SetAtmosphere): first, on the picture as
-            // the scene drew it; the local air, the clouds and the lens come after it.
-            postProcessPipeline_->AddPass<AtmospherePass>();
-            postProcessPipeline_->AddPass<VolumetricPass>();  // Light scattered by the air (off until SetVolumetric)
-            // Clouds as volumes (off until SetClouds). After the air, not before it: the air pass
-            // takes a pixel of sky for something infinitely far and lays all its mist over it, and
-            // a cloud drawn there first was wiped out by it (a bank cut in two where the ground
-            // behind it gave way to the sky). The clouds fade into the distance by themselves.
-            postProcessPipeline_->AddPass<CloudPass>();
-            postProcessPipeline_->AddPass<UnderwaterPass>();    // The camera under water (off until SetUnderwater)
-            postProcessPipeline_->AddPass<DepthOfFieldPass>();  // A lens in focus at one distance (off until SetDepthOfField)
-            postProcessPipeline_->AddPass<MotionBlurPass>();    // The camera's own movement, smeared (off until SetMotionBlur)
-            postProcessPipeline_->AddPass<BloomPass>();  // HDR bloom effect
-            postProcessPipeline_->AddPass<ColorGradingPass>();  // Color adjustments
-            postProcessPipeline_->AddPass<TonemappingPass>();  // HDR->LDR conversion
-            postProcessPipeline_->AddPass<FXAAPass>();   // Anti-aliasing, on the picture as it is shown (on HDR it misses bright edges)
-            postProcessPipeline_->AddPass<ScreenBlurPass>();  // The whole picture blurred under a menu (off until enabled)
-            postProcessPipeline_->AddPass<PictureMeter>();  // A histogram and the exposure (off until enabled); last: it reads the picture as shown
             postProcessPipeline_->Init(viewport[2], viewport[3]);
             SE_LOG_INFO("[PostProcess] Pipeline initialized with Bloom, FXAA, ColorGrading, Tonemapping");
         }
@@ -867,6 +867,7 @@ void SceneRenderer::RenderLightPasses() {
             StageDump::Write("depth", gbuffer_->GetDepthTexture(), GL_TEXTURE_2D, 0, 1, true);
             StageDump::Write("normal", gbuffer_->GetNormalTexture(), GL_TEXTURE_2D, 0, 4);
             StageDump::Write("albedo", gbuffer_->GetAlbedoTexture(), GL_TEXTURE_2D, 0, 4);
+            StageDump::Write("coverage", gbuffer_->GetEmissiveTexture(), GL_TEXTURE_2D, 3, 1);
             StageDump::Write("moved", gbuffer_->GetMovedTexture(), GL_TEXTURE_2D, 0, 4);
         }
         // Light bounced off what is not baked, from the last frame's picture (BouncePass; SSGI
@@ -926,12 +927,14 @@ void SceneRenderer::RenderLightPasses() {
                 if (giVoxelScene_ > 0.0f) voxelConfig.FinestVoxel = giVoxelScene_;
                 if (const char* v = std::getenv("SE_GI_VOXEL")) voxelConfig.FinestVoxel = std::max(0.02f, static_cast<float>(std::atof(v)));
                 if (const char* v = std::getenv("SE_GI_BOUNCE")) voxelConfig.Bounce = v[0] != '0';  // (0: no light from surface to surface)
-                if (const char* v = std::getenv("SE_GI_VOXEL_LEVELS")) voxelConfig.Levels = std::atoi(v);
                 if (const char* v = std::getenv("SE_GI_VOXEL_RES")) voxelConfig.Resolution = std::clamp(std::atoi(v), 16, 256);
                 if (giVoxelSize_ > 0.0f) voxelConfig.FinestVoxel = std::max(0.02f, giVoxelSize_);
                 if (giVoxelRes_ > 0) voxelConfig.Resolution = std::clamp(giVoxelRes_, 16, 256);
                 voxelConfig.Resolution = std::max(8, voxelConfig.Resolution / 4 * 4);
-                const bool changed = voxelLighting_ && (voxelLighting_->Config().FinestVoxel != voxelConfig.FinestVoxel || voxelLighting_->Config().Resolution != voxelConfig.Resolution);
+                voxelConfig.ReachTo(giReachScene_);
+                if (const char* v = std::getenv("SE_GI_VOXEL_LEVELS")) voxelConfig.Levels = std::clamp(std::atoi(v), 1, gi::VoxelLighting::kMaxLevels);
+                const bool changed = voxelLighting_ && (voxelLighting_->Config().FinestVoxel != voxelConfig.FinestVoxel || voxelLighting_->Config().Resolution != voxelConfig.Resolution ||
+                                                        voxelLighting_->Config().Levels != voxelConfig.Levels);
                 if (!voxelLighting_ || changed) {
                     if (!voxelLighting_) voxelLighting_ = std::make_unique<gi::VoxelLighting>();
                     if (!voxelLighting_->Init(voxelConfig)) SE_LOG_ERROR("[gi] the voxels could not be made: the screen probes trace the screen only");
@@ -3285,7 +3288,7 @@ void SceneRenderer::RenderGBufferPass() {
     
     // Bind G-Buffer and clear. Its position and emissive targets only for what reads them: the
     // radiance cascades and the voxels taken from the G-buffer (with neither, a lean G-buffer).
-    gbuffer_->SetLean(leanGBuffer_ && !(radianceCascades_ && radianceCascades_->IsEnabled()) && !(sparseRC_ && sparseRC_->IsEnabled()));
+    gbuffer_->SetLean(leanGBuffer_ && !StageDump::Active() && !(radianceCascades_ && radianceCascades_->IsEnabled()) && !(sparseRC_ && sparseRC_->IsEnabled()));
     gbuffer_->Bind();
     gbuffer_->Clear();
     
@@ -3416,7 +3419,7 @@ void SceneRenderer::RenderGBufferPass() {
     };
     drawSubmissions(false);
     giMarks_.Mark("gbuffer");
-    if (keepSurfaces_) DrawKeptSurfaces(cull ? &view : nullptr), bound = nullptr, giMarks_.Mark("gbuffer: kept surfaces");
+    if (keepSurfaces_) DrawKeptSurfaces(cull ? &view : nullptr), bound = nullptr, giMarks_.Mark("gbuffer: kept cutouts");
     
     // Render instanced submissions with per-batch emissive
     gbufferInstancedShader_->bind();
@@ -3440,7 +3443,7 @@ void SceneRenderer::RenderGBufferPass() {
         TestFigures();
         bound = nullptr;
         drawSubmissions(true);
-        if (keepSurfaces_) DrawKeptSurfaces(cull ? &view : nullptr, true), bound = nullptr, giMarks_.Mark("gbuffer: kept surfaces");
+        if (keepSurfaces_) DrawKeptSurfaces(cull ? &view : nullptr, true), bound = nullptr, giMarks_.Mark("gbuffer: kept cutouts");
         giMarks_.Mark("gbuffer");
     }
 
@@ -3531,7 +3534,9 @@ void SceneRenderer::BindCutout(Shader& shader, const Submission& s, bool colourM
     }
     shader.setFloat("uAlphaCutoff", cutoff);
     shader.setFloat("uLodFade", s.LodFade);
-    shader.setInt("uTwoSided", m && m->TwoSided ? 1 : 0);
+    // Wind foliage uses the tuft volume normal on both sides. Keep rasterizing the
+    // backs, but do not turn that upward normal into the ground in either pass.
+    shader.setInt("uTwoSided", m && m->TwoSided && m->Shading != TextureMaterial::kShadingFoliage ? 1 : 0);
     shader.setFloat("uTranslucency", m ? m->Translucency : 0.0f);
     if (colourMap && cutoff > 0.0f) {
         m->Albedo->Bind(1);
@@ -3636,8 +3641,10 @@ void SceneRenderer::RenderScenePass() {
     }
 
     occlusionCuller_.SetViewProjection(sceneData_.view_projection_matrix);
-    occlusionCuller_.BeginFrame();
     occlusionCuller_.ResetStats();
+    const bool depthChanged = occlusionCullingEnabled_ &&
+        std::any_of(moversNow_.begin(), moversNow_.end(), [](const auto& mover) { return mover.Moved; });
+    occlusionCuller_.BeginFrame(taaPlainProjection_ * sceneData_.ViewMatrix, screenWidth_, screenHeight_, depthChanged);
 
     // Separate into occluders (large) and occludees (small)
     std::vector<const Submission*> occluders;
@@ -3736,9 +3743,6 @@ void SceneRenderer::RenderScenePass() {
                                                Vector3(submission->BoundingRadius));
             occlusionCuller_.EndQuery();
         }
-
-        // Collect results immediately (blocking) to use this frame
-        occlusionCuller_.CollectResults();
     }
 
     // PHASE 3: Render occludees that passed the visibility test
@@ -4147,6 +4151,7 @@ void SceneRenderer::UpdateAtmosphere() {
     f.InvViewProj            = glm::inverse(sceneData_.ProjectionMatrix * sceneData_.ViewMatrix);
     f.InvViewRot             = glm::inverse(sceneData_.ProjectionMatrix * glm::mat4(glm::mat3(sceneData_.ViewMatrix)));
     f.DepthTexture           = depthThere ? gbuffer_->GetDepthTexture() : 0;
+    f.FogVolume              = 0;  // SetUpAir borrows it only after the volume is ready for this view.
     air->Update();
     air->SetEnabled(depthThere && air->Ready());
 }

@@ -121,7 +121,9 @@ void main() {
     if (any(greaterThanEqual(c, uGrid))) return;
     ivec2 t  = id.xy - c.xy * 3;
     vec4  pp = texelFetch(uPos, ivec2(c.x, c.y + c.z * uGrid.y), 0);
-    if (pp.w <= 0.0) { imageStore(uOut, id, vec4(0.0)); return; }
+    // A skipped ray has neither radiance nor coverage data. Zero is a valid
+    // sample, so use negative coverage to keep it out of all three filters.
+    if (pp.w <= 0.0) { imageStore(uOut, id, vec4(0.0, 0.0, 0.0, -1.0)); return; }
     // (where in its texel the ray goes: one of 8 places in turn, the set scrambled by the cell's column)
     uint  i = uFrame % 8u;
     uint  h = pcg(uint(c.x) + pcg(uint(c.y)));
@@ -137,12 +139,15 @@ void main() {
     ivec3 cell;
     float th;
     // (each ray a ninth of the sphere: its cone's half angle has a cosine of 1 - 2 / 9)
-    if (voxMarch(pp.xyz, d, 0.0, cache ? min(reach, uMaxDistance) : uMaxDistance, lv, cell, th)) light = voxRadianceCone(lv, cell, pp.xyz + d * (th + 0.05 * voxSize(lv)), d, 0.808 * th);
+    bool blocked = voxMarch(pp.xyz, d, 0.0, cache ? min(reach, uMaxDistance) : uMaxDistance, lv, cell, th);
+    if (blocked) light = voxRadianceCone(lv, cell, pp.xyz + d * (th + 0.05 * voxSize(lv)), d, 0.808 * th);
     else if (cache) light = cached;
     else light = uHasSky == 1 ? textureLod(uSky, d, uSkyLod).rgb * uSkyScale : vec3(0.0);
     float top = max(max(light.r, light.g), light.b);
     if (top > uMaxRay) light *= uMaxRay / top;
-    imageStore(uOut, id, vec4(max(light, vec3(0.0)), 1.0));
+    // The rays sample the whole sphere uniformly. Twice the share hitting geometry
+    // above the cell estimates how much of its upper hemisphere is blocked.
+    imageStore(uOut, id, vec4(max(light, vec3(0.0)), blocked && d.y > 0.0 ? 2.0 : 0.0));
 }
 )";
 
@@ -158,22 +163,27 @@ void main() {
     ivec3 id = ivec3(gl_GlobalInvocationID);
     ivec3 c  = ivec3(id.xy / 3, id.z);
     if (any(greaterThanEqual(c, uGrid))) return;
+    vec4 centre = texelFetch(uIn, id, 0);
+    if (centre.a < 0.0) { imageStore(uOut, id, centre); return; }
     ivec2 t   = id.xy - c.xy * 3;
-    vec3  sum = vec3(0.0);
-    float all = 0.0;
+    vec4  sum = centre;
+    float all = 1.0;
     for (int o = -uSamples; o <= uSamples; ++o) {
         ivec3 n = c + uAxis * o;
         if (any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, uGrid))) continue;
-        float w = exp(-float(o * o) / (2.0 * uDeviation * uDeviation)) / (uDeviation * sqrt(2.0 * kPi));
-        sum += texelFetch(uIn, ivec3(n.xy * 3 + t, n.z), 0).rgb * w;
+        if (o == 0) continue;
+        vec4 ray = texelFetch(uIn, ivec3(n.xy * 3 + t, n.z), 0);
+        if (ray.a < 0.0) continue;
+        float w = exp(-float(o * o) / (2.0 * uDeviation * uDeviation));
+        sum += ray * w;
         all += w;
     }
-    imageStore(uOut, id, vec4(sum / max(all, 1e-5), 1.0));
+    imageStore(uOut, id, sum / all);
 }
 )";
 
 // 4. A cell's rays as two bands of spherical harmonics (Unreal's basis: 0.282095, -0.488603 y,
-// 0.488603 z, -0.488603 x), each ray at its texel's centre, times pi / 9; then mixed with what the
+// 0.488603 z, -0.488603 x), each ray at its texel's mean direction, times pi / 9; then mixed with what the
 // cell's place held last frame (its centre, through last frame's matrix): uKeep of the history, all
 // of it where the cell is not seen now, none where its place was outside the grid (Lumen's
 // TranslucencyGIVolumeHistory; the directional band kept as one number a coefficient, weighed over the
@@ -191,12 +201,21 @@ const vec3 kLuma = vec3(0.3, 0.59, 0.11);
 void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(c, uGrid))) return;
+    float cover = 0.0;
     vec3 band0 = vec3(0.0), by = vec3(0.0), bz = vec3(0.0), bx = vec3(0.0);
     bool seen  = texelFetch(uPos, ivec2(c.x, c.y + c.z * uGrid.y), 0).w > 0.0;
     if (seen) {
         for (int t = 0; t < 9; ++t) {
-            vec3 l = texelFetch(uRays, ivec3(c.xy * 3 + ivec2(t % 3, t / 3), c.z), 0).rgb;
-            vec3 d = octDir((vec2(t % 3, t / 3) + 0.5) / 3.0);
+            vec4 ray = texelFetch(uRays, ivec3(c.xy * 3 + ivec2(t % 3, t / 3), c.z), 0);
+            vec3 l = ray.rgb;
+            cover += ray.a * (1.0 / 9.0);
+            // First moments of the equal-area octahedral map over its nine
+            // texels. The centre directions alone bias uniform light towards +Z.
+            vec2 cell = vec2(t % 3 - 1, t / 3 - 1);
+            int ring = int(dot(cell, cell));
+            const vec3 xy = vec3(0.0, 0.842261, 0.506615);
+            const vec3 z = vec3(0.87037037, 0.26851852, -0.48611111);
+            vec3 d = vec3(cell * xy[ring], z[ring]);
             band0 += l * 0.282095, by += l * (-0.488603 * d.y), bz += l * (0.488603 * d.z), bx += l * (-0.488603 * d.x);
         }
         band0 *= kPi / 9.0, by *= kPi / 9.0, bz *= kPi / 9.0, bx *= kPi / 9.0;
@@ -205,16 +224,18 @@ void main() {
         vec4 was = uPrevViewProj * vec4(cellPoint(vec3(c) + 0.5), 1.0);
         vec3 at  = was.w > 0.0 ? vec3(was.xy / was.w * 0.5 + 0.5, sliceOfAhead(was.w) / float(uGrid.z)) : vec3(-1.0);
         if (all(greaterThanEqual(at, vec3(0.0))) && all(lessThan(at, vec3(1.0)))) {
-            vec3 a = textureLod(uWasAmbient, at, 0.0).rgb * uHistoryScale;
+            vec4 old = textureLod(uWasAmbient, at, 0.0);
+            vec3 a = old.rgb * uHistoryScale;
             vec3 d = textureLod(uWasDirectional, at, 0.0).rgb * uHistoryScale;
             if (!any(isnan(a)) && !any(isinf(a)) && !any(isnan(d)) && !any(isinf(d))) {
                 vec3  tint = a / (dot(a, kLuma) + 1e-5);
                 float keep = seen ? uKeep : 1.0;
+                if (!isnan(old.a) && !isinf(old.a)) cover = mix(cover, old.a, keep);
                 band0 = mix(band0, a, keep), by = mix(by, d.x * tint, keep), bz = mix(bz, d.y * tint, keep), bx = mix(bx, d.z * tint, keep);
             }
         }
     }
-    imageStore(uAmbient, c, vec4(band0, 0.0));
+    imageStore(uAmbient, c, vec4(band0, cover));
     imageStore(uDirectional, c, vec4(dot(by, kLuma), dot(bz, kLuma), dot(bx, kLuma), 0.0));
 }
 )";

@@ -15,6 +15,7 @@ struct MaterialInputs {
     vec4  baseColor;           // Base color RGBA (linear)
     float roughness;           // Perceptual roughness [0-1]
     float metallic;            // Metallic factor [0-1]
+    float specularWeight;
     float reflectance;         // Dielectric reflectance [0-1], default 0.5 = 4% F0
     float ambientOcclusion;    // AO [0-1]
     vec4  emissive;            // Emission RGB + exposure attenuation factor
@@ -48,6 +49,7 @@ MaterialInputs initMaterialInputs() {
     m.baseColor = vec4(1.0);
     m.roughness = 0.5;
     m.metallic = 0.0;
+    m.specularWeight = 1.0;
     m.reflectance = 0.5;
     m.ambientOcclusion = 1.0;
     m.emissive = vec4(0.0);

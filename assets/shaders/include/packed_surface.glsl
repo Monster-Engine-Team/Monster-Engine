@@ -15,15 +15,17 @@ vec3 psUnfold(vec2 p) {
 }
 
 uvec4 packSurface(MaterialInputs m, vec3 normal, float translucency, float depth) {
+    // Kept samples have already passed the alpha test. They are opaque when resolved.
     return uvec4(floatBitsToUint(depth), packSnorm2x16(psFold(normal)), packUnorm4x8(vec4(pow(m.baseColor.rgb, vec3(1.0 / 2.2)), m.roughness)),
-                 packUnorm4x8(vec4(m.ambientOcclusion, m.metallic, translucency, m.baseColor.a)));
+                 packUnorm4x8(vec4(m.ambientOcclusion, m.metallic, translucency, m.specularWeight)));
 }
 
 void unpackSurface(uvec4 p, inout MaterialInputs m, out vec3 normal, out float translucency) {
     vec4 colour = unpackUnorm4x8(p.z), rest = unpackUnorm4x8(p.w);
     normal             = psUnfold(unpackSnorm2x16(p.y));
     m.normal           = normal;
-    m.baseColor        = vec4(pow(colour.rgb, vec3(2.2)), rest.a);
+    m.baseColor        = vec4(pow(colour.rgb, vec3(2.2)), 1.0);
+    m.specularWeight   = rest.a;
     m.roughness        = colour.a;
     m.ambientOcclusion = rest.x;
     m.metallic         = rest.y;

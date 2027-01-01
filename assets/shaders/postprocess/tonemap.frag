@@ -217,6 +217,8 @@ void main() {
     float exposure = uExposure;
     float seen     = 1.0;
     if (uAutoExposure > 0.5) {
+        // In a dark interior the metering pass can measure down to 1e-4.
+        // Retain the legacy floor for scenes using the usual exposure range.
         seen = max(texelFetch(uAdaptedLuminance, ivec2(0), 0).r, 1e-3);
         exposure *= clamp(uKey / seen, uMinExposure, uMaxExposure);
     }

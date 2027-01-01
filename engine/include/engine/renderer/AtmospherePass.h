@@ -20,6 +20,7 @@
 #include "engine/renderer/PostProcessPass.h"
 #include <glm.hpp>
 #include <memory>
+#include <vector>
 
 namespace se {
 
@@ -61,6 +62,8 @@ class AtmospherePass : public PostProcessPass {
 public:
     struct Frame {
         GLuint    DepthTexture = 0;
+        GLuint    FogVolume = 0;  // Borrowed for this frame. Alpha holds local sky occlusion.
+        glm::vec2 FogRange{};
         glm::mat4 InvViewProj{1.0f};
         glm::mat4 InvViewRot{1.0f};  // clip space to world directions: the projection and the view's rotation only
         glm::vec3 CameraPos{0.0f};
@@ -74,6 +77,25 @@ public:
     void        Resize(uint32_t width, uint32_t height) override;
     void        Execute(GLuint inputTexture, GLuint outputFBO) override;
     const char* GetName() const override { return "Atmosphere"; }
+
+    // Refilled with the active scene each frame, including in the editor.
+    // The reflected hemisphere of a thin pane faces the observer. Let local
+    // reflections take over from the far sky as the eye moves under cover.
+    float BlockedSky(glm::vec3 eye) const {
+        float blocked = 0.f;
+        for (const auto& m : shelters_) {
+            const glm::vec3 p = glm::abs(glm::vec3(m * glm::vec4(eye, 1.f)));
+            const float edge = glm::max(glm::max(p.x, p.y), p.z);
+            blocked = glm::max(blocked, m[3].w * (1.f - glm::smoothstep(.92f, 1.06f, edge)));
+        }
+        return blocked;
+    }
+    void BindShelters(const Shader& shader, const glm::vec3& eye) const;
+    void ClearShelters() { shelters_.clear(); }
+    void AddShelter(glm::mat4 worldToBox, float skyShare) {
+        worldToBox[3].w = 1.f - glm::clamp(skyShare, 0.f, 1.f);
+        shelters_.push_back(worldToBox);
+    }
 
     AtmosphereSettings& Settings() { return settings_; }
     Frame&              FrameData() { return frame_; }
@@ -98,6 +120,7 @@ public:
     float MeasuredSkyLight() const { return measured_; }
 
 private:
+    std::vector<glm::mat4> shelters_;  // world to unit box, with the blocked share in [3].w
     void SetAir(const Shader& shader) const;
     void SetLights(const Shader& shader, float gain, const glm::vec3* toSun = nullptr, bool moon = true) const;
     float MeasureSkyLight();

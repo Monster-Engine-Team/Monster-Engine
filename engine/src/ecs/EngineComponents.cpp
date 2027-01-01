@@ -2,6 +2,7 @@
 #include "engine/ecs/AnimatorComponent.h"
 #include "engine/ecs/BoneAttachmentComponent.h"
 #include "engine/ecs/ComponentRegistry.h"
+#include "engine/ecs/FoliageComponent.h"
 #include "engine/ecs/ModelComponent.h"
 #include "engine/ecs/SimpleComponents.h"
 #include "engine/ecs/SkinnedModelComponent.h"
@@ -198,6 +199,22 @@ void RegisterEngineComponents(ComponentRegistry& r) {
         .Field("receiveShadows", &MeshRenderComponent::ReceiveShadows)
         .OnChanged(LoadMesh);
 
+    r.Register<FoliageComponent>("Foliage")
+        .Category("Rendering")
+        .Field("enabled", &FoliageComponent::Enabled)
+        .Field("file", &FoliageComponent::File).File(kModels)
+        .Field("placements", &FoliageComponent::Placements).File(".fol")
+        .Field("reach", &FoliageComponent::Reach).Range(0, 500)
+        .Field("fullDensity", &FoliageComponent::FullDensity).Range(0, 500)
+        .Field("growth", &FoliageComponent::Growth).Range(1, 2)
+        .Field("wind", &FoliageComponent::Wind)
+        .Field("fade", &FoliageComponent::Fade).Range(.1f, 100)
+        .Field("spread", &FoliageComponent::Spread).Range(0, 500)
+        .Field("shadowReach", &FoliageComponent::ShadowReach).Range(0, 500)
+        .Field("residentCopies", &FoliageComponent::ResidentCopies).Range(0, 4000000)
+        .Field("shadowCopies", &FoliageComponent::ShadowCopies).Range(0, 4000000)
+        .OnChanged([](Entity, FoliageComponent& c) { c.Reload(); });
+
     r.Register<ModelComponent>("Model")
         .Category("Rendering")
         .Field("file", &ModelComponent::File).File(kModels)
@@ -241,11 +258,41 @@ void RegisterEngineComponents(ComponentRegistry& r) {
         .Field("enabled", &DirectionalLightComponent::Enabled)
         .Field("castShadows", &DirectionalLightComponent::CastShadows);
 
+    r.Register<SkyShelterComponent>("SkyShelter")
+        .Category("Rendering")
+        .Field("halfSize", &SkyShelterComponent::HalfSize).Step(0.05f)
+        .Field("skyShare", &SkyShelterComponent::SkyShare).Range(0, 1);
+
     r.Register<SkyComponent>("Sky")
         .Category("Rendering")
         .Field("enabled", &SkyComponent::Enabled)
         .Field("haze", &SkyComponent::Haze).Range(0, 1).Step(0.005f)
-        .Field("ground", &SkyComponent::Ground).Color();
+        .Field("ground", &SkyComponent::Ground).Color()
+        .Field("neutralGrade", &SkyComponent::NeutralGrade)
+        .Field("film", &SkyComponent::Film)
+        .Field("exposureKey", &SkyComponent::ExposureKey).Range(0.01f, 1.f).Step(0.01f)
+        .Field("maxExposure", &SkyComponent::MaxExposure).Range(0.45f, 128.f).Step(0.5f)
+        .Field("lightReach", &SkyComponent::LightReach).Range(0, 512).Step(8.0f)
+        .Field("sceneWeather", &SkyComponent::SceneWeather)
+        .Field("cloudLayer", &SkyComponent::CloudLayer)
+        .Field("cloudCoverage", &SkyComponent::CloudCoverage).Range(0, 1).Step(0.01f)
+        .Field("cloudBase", &SkyComponent::CloudBase).Range(0, 30000)
+        .Field("cloudTop", &SkyComponent::CloudTop).Range(1, 30001)
+        .Field("fogDensity", &SkyComponent::FogDensity).Range(0, 1).Step(0.0001f)
+        .Field("fogFalloff", &SkyComponent::FogFalloff).Range(0, 10).Step(0.01f)
+        .Field("fogBase", &SkyComponent::FogBase).Step(0.1f)
+        .Field("fogFar", &SkyComponent::FogFar).Range(1, 100000)
+        .Field("shadowStrength", &SkyComponent::ShadowStrength).Range(0, 1).Step(0.01f)
+        .Field("giVoxel", &SkyComponent::GiVoxel).Range(0, 10).Step(0.01f)
+        .Field("cameraLod", &SkyComponent::CameraLod)
+        .Field("shadowLod", &SkyComponent::ShadowLod);
+
+    r.Register<PointLightComponent>("PointLight")
+        .Category("Rendering")
+        .Field("enabled", &PointLightComponent::Enabled)
+        .Field("color", &PointLightComponent::Color).Color()
+        .Field("range", &PointLightComponent::Range).Range(0.01f, 1000).Step(0.1f)
+        .Field("intensity", &PointLightComponent::Intensity).Range(0, 10000).Step(0.01f);
 
     r.Register<CameraComponent>("Camera")
         .Category("Rendering")

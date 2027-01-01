@@ -101,12 +101,16 @@ void GroundCover::Build(const GroundCoverOptions& options) {
 }
 
 float GroundCover::Kept(float distance) const {
-    if (distance >= options_.reach) return 0.0f;
-    const float full = std::max(options_.full, 0.01f);
+    return Density(distance, options_.full, options_.reach);
+}
+
+float GroundCover::Density(float distance, float full, float reach) {
+    if (distance >= reach) return 0.0f;
+    full = std::max(full, 0.01f);
     float       k    = distance <= full ? 1.0f : (full / distance) * (full / distance);
-    const float from = 0.8f * options_.reach;
+    const float from = 0.8f * reach;
     if (distance > from) {
-        const float t = (distance - from) / std::max(options_.reach - from, 1e-4f);
+        const float t = (distance - from) / std::max(reach - from, 1e-4f);
         k *= 1.0f - t * t * (3.0f - 2.0f * t);
     }
     return k;

@@ -11,6 +11,7 @@
 #include "Platform.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
+#include "engine/renderer/StageDump.h"
 #include "engine/input/GamepadManager.h"
 #include "engine/input/InputManager.h"
 
@@ -24,6 +25,7 @@ const char* const kUsage =
     "  --frames <n>            plays n frames of 1/60 s, without a window, and ends\n"
     "  --scene <file>          instead of the first scene\n"
     "  --size <w>x<h>          of the picture; 1280x720 if left out\n"
+    "  --stages <frame>:<dir> writes the raw pipeline layers for one frame\n"
     "  --shot [<frame>:]<file> writes a frame as PNG; the last if left out\n"
     "  --key <name>@<frames>   holds a key or mouse button: W@10-60, Space@70, MouseLeft@5\n"
     "  --click <x>,<y>@<frame> clicks there, in pixels from the picture's top left\n"
@@ -89,9 +91,9 @@ bool TestRun::ReadPress(const std::string& option, const std::string& text) {
 }
 
 bool TestRun::Read(const std::vector<std::string>& args, std::string* error) {
-    static const std::vector<std::string> valued = {"--frames", "--scene", "--size", "--shot",
+    static const std::vector<std::string> valued = {"--frames", "--scene", "--size", "--shot", "--stages",
                                                     "--key",    "--click", "--pad",  "--save"},
-                                          alone  = {"--window", "--real-time"};
+                                          alone  = {"--window", "--real-time", "--cook-textures"};
     const auto among = [](const std::vector<std::string>& all, const std::string& one) {
         return std::find(all.begin(), all.end(), one) != all.end();
     };
@@ -106,6 +108,10 @@ bool TestRun::Read(const std::vector<std::string>& args, std::string* error) {
             *error = option + why + "\n" + kUsage;
             return false;
         };
+        if (option == "--cook-textures") {
+            cookTextures = true;
+            continue;
+        }
         if (option == "--window") {
             window_ = true;
             continue;
@@ -131,7 +137,7 @@ bool TestRun::Read(const std::vector<std::string>& args, std::string* error) {
             scene = value;
         } else if (option == "--save") {
             save = fs::absolute(FromUtf8(value));
-        } else if (option == "--shot") {
+        } else if (option == "--shot" || option == "--stages") {
             // (Not the colon of a drive.)
             Picture      picture;
             const size_t digits = value.find_first_not_of("0123456789");
@@ -140,7 +146,16 @@ bool TestRun::Read(const std::vector<std::string>& args, std::string* error) {
             const std::string file = framed ? value.substr(digits + 1) : value;
             good                   = !file.empty() && (!framed || picture.frame > 0);
             // Before the program goes to its own folder.
-            if (good) picture.file = fs::absolute(FromUtf8(file)), pictures_.push_back(picture);
+            if (option == "--stages") {
+                good = good && framed && !stageFrame_;
+                if (good) {
+                    stageFrame_ = picture.frame;
+                    stageDir_   = ToUtf8(fs::absolute(FromUtf8(file)));
+                }
+            } else if (good) {
+                picture.file = fs::absolute(FromUtf8(file));
+                pictures_.push_back(picture);
+            }
         } else {
             good = ReadPress(option, value);
         }
@@ -148,6 +163,10 @@ bool TestRun::Read(const std::vector<std::string>& args, std::string* error) {
             *error = option + " cannot be '" + value + "'. There are:\n" + kUsage;
             return false;
         }
+    }
+    if (stageFrame_ > frames_) {
+        *error = "--stages: the frame must be in the range given by --frames";
+        return false;
     }
     if (!frames_ && !(pictures_.empty() && presses_.empty())) {
         *error = "--shot, --key, --click and --pad go with --frames";
@@ -163,6 +182,7 @@ bool TestRun::Read(const std::vector<std::string>& args, std::string* error) {
 
 void TestRun::Begin() {
     ++frame_;
+    if (stageFrame_ == frame_) se::StageDump::Arm(stageDir_);
     if (!frames_) return;
     if (frame_ == 1) from_ = last_ = glfwGetTime();
     auto&            input = se::InputManager::Get();
@@ -197,6 +217,7 @@ void TestRun::Begin() {
 }
 
 bool TestRun::End() {
+    if (stageFrame_ && stageFrame_ == frame_) se::StageDump::EndFrame();
     if (!frames_) return false;
     const bool over = frame_ >= frames_;
     for (const auto& picture : pictures_)

@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
+#include <cmath>
+#include <string_view>
 #include <utility>
 
 #include <gtc/type_ptr.hpp>
@@ -285,7 +287,16 @@ MaterialData AssimpModelLoader::ProcessMaterial(const aiMaterial* material, cons
         material->Get(AI_MATKEY_METALLIC_FACTOR, matData.Metallic);
         material->Get(AI_MATKEY_ROUGHNESS_FACTOR, matData.Roughness);
         material->Get(AI_MATKEY_TRANSMISSION_FACTOR, matData.Transmission);
-        matData.Leaf                = IsLeaf(*material, matData);
+        matData.Leaf = IsLeaf(*material, matData);
+        float weight = 1.0f;
+        if (material->Get(AI_MATKEY_SPECULAR_FACTOR, weight) == AI_SUCCESS && std::isfinite(weight))
+            matData.SpecularWeight = std::clamp(weight, 0.0f, 1.0f);
+        aiString mode;
+        if (material->Get(AI_MATKEY_GLTF_ALPHAMODE, mode) == AI_SUCCESS && std::string_view(mode.C_Str()) == "MASK") {
+            float cutoff = 0.5f;
+            material->Get(AI_MATKEY_GLTF_ALPHACUTOFF, cutoff);
+            matData.AlphaCutoff = std::isfinite(cutoff) && cutoff >= 0.0f ? cutoff : 0.5f;
+        }
         matData.PackedTexturePath = std::exchange(matData.RoughnessTexturePath, "");
         matData.MetallicTexturePath.clear();
         return matData;  // (it names its pictures itself: none is to be guessed from the folder)

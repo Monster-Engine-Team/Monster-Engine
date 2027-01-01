@@ -105,10 +105,19 @@ bool covered(vec3 lo, vec3 hi) {
     ivec2 from = max(ivec2(ceil(lo.xy * size - 0.52)), ivec2(0)), to = min(ivec2(floor(hi.xy * size - 0.48)), ivec2(size) - 1);
     if (any(greaterThan(from, to))) return false;  // (between that view's pixels)
     if (any(greaterThan(to - from, ivec2(3)))) return !seenPast(lo.xy, hi.xy, lo.z);
-    for (int y = from.y; y <= to.y; ++y)
-        for (int x = from.x; x <= to.x; ++x)
-            if (lo.z - 2e-6 <= texelFetch(uDepth, ivec2(x, y), 0).r) return false;
-    return true;
+    // A gather is centred between four pixel centres. For a one-pixel strip keep
+    // only the first column or row. Overlap the last pair for odd widths.
+    ivec2 span = to - from;
+    vec2 invSize = 1.0 / size;
+    vec4 z = textureGather(uDepth, vec2(from + 1) * invSize);
+    if (span.x > 1) z = max(z, textureGather(uDepth, vec2(to.x, from.y + 1) * invSize));
+    if (span.y > 1) z = max(z, textureGather(uDepth, vec2(from.x + 1, to.y) * invSize));
+    if (min(span.x, span.y) > 1) z = max(z, textureGather(uDepth, vec2(to) * invSize));
+    float farthest = z.w;
+    if (span.x > 0) farthest = max(farthest, z.z);
+    if (span.y > 0) farthest = max(farthest, z.x);
+    if (min(span.x, span.y) > 0) farthest = max(farthest, z.y);
+    return lo.z - 2e-6 > farthest;
 }
 
 // The same of a triangle.
@@ -129,7 +138,20 @@ bool touches(vec3 a, vec3 b, vec3 c, bool backCull) {
     if (any(greaterThan(lo, vec2(1.0001))) || any(lessThan(hi, vec2(-1.0001)))) return false;
     vec2 pl = (lo * 0.5 + 0.5) * uSize, ph = (hi * 0.5 + 0.5) * uSize;
     // (The 0.02 of a pixel: more than the hardware's own rounding of a corner, 1/256.)
-    if (any(equal(round(pl - 0.02), round(ph + 0.02)))) return false;
+    vec2 first = round(pl - 0.02), last = round(ph + 0.02);
+    if (any(equal(first, last))) return false;
+    // A thin triangle can pass the bounds test yet miss every sample. If the
+    // rectangle of candidate pixel centres lies outside an edge, that edge
+    // separates it from the triangle. Pad for vertex rounding as above.
+    if (all(lessThanEqual(last - first, vec2(64.0)))) {
+        vec2 mid = (first + last) * 0.5;
+        vec2 extent = (last - first - 1.0) * 0.5 + 0.02;
+        vec3 x = (vec3(qa.x, qb.x, qc.x) * 0.5 + 0.5) * uSize.x - mid.x;
+        vec3 y = (vec3(qa.y, qb.y, qc.y) * 0.5 + 0.5) * uSize.y - mid.y;
+        vec3 side = x * y.yzx - y * x.yzx;
+        vec3 reach = abs(y - y.yzx) * extent.x + abs(x - x.yzx) * extent.y;
+        if (any(greaterThan(side, reach)) && any(lessThan(side, -reach))) return false;
+    }
     if (backCull) {
         vec2  u = (qb - qa) * uSize, v = (qc - qa) * uSize;
         float s = u.x * v.y - u.y * v.x;
@@ -202,7 +224,9 @@ void look(uint t, SeClusterCopy copy, SeCluster c, uint tris, bool backCull, uve
         if (!loose) {
             vec3 at[3];
             corners(c, k, copy.world, bones, at);
-            if (!touches(at[0], at[1], at[2], backCull)) continue;
+            // Step 4 revisits only the bits that passed the current picture test in step 1.
+            // The available depth changed in between, the camera and the pose did not.
+            if (uStep != 4 && !touches(at[0], at[1], at[2], backCull)) continue;
             if (uBehind != 0 && behind(at[0], at[1], at[2])) {
                 atomicOr(seHide[word], bit);
                 continue;
@@ -224,14 +248,17 @@ void main() {
         return;
     }
     uint p = gl_WorkGroupID.y * kAcross + gl_WorkGroupID.x, t = gl_LocalInvocationIndex;
-    if (t < 4u) seKeep[t] = 0u, seHide[t] = 0u;
-    barrier();
+    // One workgroup per cluster. Padding at the end of a dispatch has no mask or output.
+    if (p >= (uStep == 4 ? seLate[3] : seIndexed[3])) return;
+    if (uStep != 3) {
+        if (t < 4u) seKeep[t] = 0u, seHide[t] = 0u;
+        barrier();
+    }
     if (uStep == 4) {
-        bool past = p >= seLate[3];
-        uint from = 4u + 6u * (past ? 0u : p), ci = seLate[from], cluster = seLate[from + 1u];
+        uint from = 4u + 6u * p, ci = seLate[from], cluster = seLate[from + 1u];
         SeClusterCopy copy = seClusterCopies[ci];
         SeCluster     c    = seClusters[cluster];
-        look(t, copy, c, past ? 0u : c.bits >> 24u, false, uvec4(seLate[from + 2u], seLate[from + 3u], seLate[from + 4u], seLate[from + 5u]));
+        look(t, copy, c, c.bits >> 24u, false, uvec4(seLate[from + 2u], seLate[from + 3u], seLate[from + 4u], seLate[from + 5u]));
         barrier();
         if (t != 0u || (seKeep[0] | seKeep[1] | seKeep[2] | seKeep[3]) == 0u) return;
         uint at = 4u + 2u * atomicAdd(seKept[0], 1u);
@@ -241,22 +268,20 @@ void main() {
         atomicAdd(seCommand[2u * seGroup[copy.mesh.w + (c.bits & 0xFFFFFu)]], 1u);
         return;
     }
-    bool          past = p >= seIndexed[3];  // (the last row's end)
-    if (past) p = 0u;
     uint          ci   = sePairs[uint(uBase) + 2u * p], cluster = sePairs[uint(uBase) + 2u * p + 1u];
     bool          late = (ci & kSeLate) != 0u;
     uint          from4 = 4u + 6u * (ci & ~kSeLate);
     if (late) ci = seLate[from4];
     SeClusterCopy copy = seClusterCopies[ci];
     SeCluster     c    = seClusters[cluster];
-    uint          tris = past ? 0u : c.bits >> 24u, list = copy.mesh.w + (c.bits & 0xFFFFFu);
+    uint          tris = c.bits >> 24u, list = copy.mesh.w + (c.bits & 0xFFFFFu);
     uint          b    = uLists == 0 ? 0u : seGroup[list], from = uLists == 0 ? 0u : (sePairs[b] - uint(uBase)) / 2u;
     if (uMerged == 1 && seTints[list].w > 0.5) b = uint(uLists), from = 0u;
     uint          at   = 4u + 5u * b;
     if (uStep == 1) {
         if (!late) look(t, copy, c, tris, uBackCull == 1 && seTints[list].w > 0.5, uvec4(0xFFFFFFFFu));
         barrier();
-        if (t != 0u || past) return;
+        if (t != 0u) return;
         if (late) sePairs[uint(uBase) + 2u * p] = ci;  // (as the draws read it)
         uvec4 keep = late ? uvec4(seLate[from4 + 2u], seLate[from4 + 3u], seLate[from4 + 4u], seLate[from4 + 5u]) : uvec4(seKeep[0], seKeep[1], seKeep[2], seKeep[3]), hide = uvec4(seHide[0], seHide[1], seHide[2], seHide[3]);
         seMask[p]  = keep;
@@ -267,16 +292,18 @@ void main() {
         }
         return;
     }
-    uvec4 keep = past || seIndexed[at + 1u] == 0u ? uvec4(0u) : seMask[p];
+    uvec4 keep = seIndexed[at + 1u] == 0u ? uvec4(0u) : seMask[p];
     uint  n    = countOf(keep);
-    if (t == 0u && n > 0u) seKeep[0] = atomicAdd(seIndexed[at], 3u * n);
+    if (n == 0u) return;
+    if (t == 0u) seKeep[0] = atomicAdd(seIndexed[at], 3u * n);
     barrier();
     uint start = seIndexed[at + 2u] + seKeep[0];
     for (uint k = t; k < tris; k += 64u) {
         uint w = k >> 5u, bit = k & 31u;
         if ((keep[w] >> bit & 1u) == 0u) continue;
         uint before = uint(bitCount(keep[w] & ((1u << bit) - 1u)));
-        for (uint j = 0u; j < w; ++j) before += uint(bitCount(keep[j]));
+        ivec3 prior = bitCount(keep.xyz);
+        before += (w > 0u ? uint(prior.x) : 0u) + (w > 1u ? uint(prior.y) : 0u) + (w > 2u ? uint(prior.z) : 0u);
         for (uint e = 0u; e < 3u; ++e) {
             uint i = 3u * k + e, same = i;  // (after a cluster's vertices, 16 bits a corner: the first of its corners that is the same vertex)
             if (c.errors.x >= 0.0) same = seClusterIndices[c.firstIndex + 3u * tris + (i >> 1u)] >> (16u * (i & 1u)) & 0xFFFFu;

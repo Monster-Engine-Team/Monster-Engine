@@ -274,7 +274,7 @@ class ScreenProbeGather {
     bool              ready_ = false, historyValid_ = false;
     bool              split_ = false;  // what the textures were made for
     int               tile_ = 0;
-    uint32_t          truth_ = 0;      // Reference's sums
+    uint32_t          truth_ = 0, skyTruth_ = 0;  // Total and sky-only reference means
     glm::mat4         truthView_{0.0f};
     int               totalY_ = 0;  // the grid's rows and the adaptive probes' under them
     uint32_t          probeScreen_ = 0, tileHeader_ = 0, tileList_ = 0, placeMask_ = 0, adaptiveBuffer_ = 0;

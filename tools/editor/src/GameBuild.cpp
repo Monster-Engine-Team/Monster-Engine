@@ -1,6 +1,7 @@
 #include "GameBuild.h"
 
 #include <chrono>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <thread>
@@ -216,7 +217,48 @@ std::string GameBuild::Files() const {
     // The engine's assets, and over them the project's: the order in which a game finds them.
     for (const char* own : {"shaders", "fonts", "config"})
         if (!tree(EngineAssets() / own, fresh / "assets" / own)) return error;
-    if (!tree(project_ / "assets", fresh / "assets")) return error;
+    // An explicit dependency list also covers resources selected by game code (terrain layers,
+    // masks and character rigs). Projects without one keep the full copy.
+    const auto manifest = project_ / "cook.assets";
+    if (!fs::exists(manifest)) {
+        if (!tree(project_ / "assets", fresh / "assets")) return error;
+    } else {
+        std::ifstream list(manifest);
+        if (!list) return "cannot read " + ToUtf8(manifest);
+        const auto root = fs::canonical(project_ / "assets");
+        std::vector<std::string> scenes;
+        for (std::string line; std::getline(list, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+            const auto file = FromUtf8(line);
+            if (file.has_root_path() || file != file.lexically_normal() || *file.begin() != "assets" ||
+                !fs::is_regular_file(project_ / file) || !IsIn(fs::canonical(project_ / file), root))
+                return "invalid build dependency: " + line;
+            if (!copy(project_ / file, fresh / file)) return error;
+            if (file.extension() == ".mstscene") scenes.push_back(line);
+        }
+        if (list.bad() || scenes.empty()) return "missing scene in " + ToUtf8(manifest);
+        for (const auto& scene : scenes) {
+            Command player;
+            const std::vector<std::string> args{ToUtf8(fresh / (name_ + ".exe")), "--frames", "1",
+                                                "--save", ToUtf8(project_ / "saved" / "cook"),
+                                                "--scene", scene, "--cook-textures"};
+            if (!player.Start(args, fresh, &error)) return "cannot prepare textures: " + error;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(20);
+            std::string detail;
+            while (player.Running()) {
+                for (const auto& line : player.TakeLines())
+                    if (line.find("error") != std::string::npos) detail = line;
+                if (stop_ || std::chrono::steady_clock::now() > deadline) {
+                    player.Stop();
+                    return stop_ ? "stopped" : "texture preparation timed out";
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            if (player.ExitCode() != 0)
+                return "texture preparation failed for " + scene + " (" + std::to_string(player.ExitCode()) + ") " + detail;
+        }
+    }
 
     const std::string busy =
         "cannot replace " + ToUtf8(folder_) + ": close the game, and what else uses that folder";

@@ -34,6 +34,7 @@ class TestRun {
         return frames_ == 0 || realTime_;
     }
 
+    bool cookTextures = false;
     std::string           scene;  // empty: the project's first
     int                   width = 1280, height = 720;
     std::filesystem::path save;  // empty: a folder for tests
@@ -56,6 +57,8 @@ class TestRun {
     std::vector<Press>   presses_;
     std::vector<Picture> pictures_;
     bool                 wanted_ = false, realTime_ = false, window_ = false, failed_ = false;
+    int                  stageFrame_ = 0;
+    std::string          stageDir_;
     int                  frames_ = 0, frame_ = 0;
     double               from_ = 0, first_ = 0, last_ = 0, slowest_ = 0;
 };

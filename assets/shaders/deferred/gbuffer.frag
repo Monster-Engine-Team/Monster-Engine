@@ -85,6 +85,10 @@ void main() {
     float lamp = step(0.25, max(glow.r, max(glow.g, glow.b)));
     gAlbedo = vec4(v_Color * base, 1.0 - max(baked, lamp));
     gEmissive = vec4(glow, 1.0);
+#ifdef SE_CUTOUT
+    // StageDump coverage on valid surfaces: 2 for surviving alpha tests, 1 for solid.
+    if (uAlphaCutoff > 0.0) gEmissive.a = 2.0;
+#endif
     gMoved = vec4(v_Moved, rough);  // a: how rough it is (1 where not known)
 #ifdef SE_MATERIAL
     MaterialInputs m = initMaterialInputs();

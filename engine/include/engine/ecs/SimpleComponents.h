@@ -194,12 +194,38 @@ struct DirectionalLightComponent {
 };
 
 // ==================== Sky Component ====================
+/** Bounds indoor air in local space so the outdoor sky does not illuminate it through a roof. */
+struct SkyShelterComponent {
+    Vector3 HalfSize{1.f};
+    float   SkyShare = 0.05f;
+};
+
 // A clear day's sky over the scene, and its light on everything. The sun is the scene's
 // directional light: turn it and the hour changes.
 struct SkyComponent {
     bool    Enabled = true;
     float   Haze    = 0.05f;               // 0.02 very clear, 0.05 clear, 0.2 hazy
     Vector3 Ground{0.2f, 0.2f, 0.2f};      // the colour of the land under the horizon
+    float   LightReach = 0.0f;             // m from the eye that bounced light and far shade reach at least; 0: the default
+    float   MaxExposure = 8.0f;            // upper limit of the eye adaptation multiplier
+    bool    NeutralGrade = false;          // keep black at zero before eye adaptation
+    bool    Film = false;
+    float   ExposureKey = 0.22f;         // middle grey for eye adaptation
+    bool    SceneWeather = false;        // otherwise the game owns these settings
+    bool    CloudLayer = false;
+    float   CloudCoverage = 0.5f;
+    float   CloudBase = 900.f, CloudTop = 1900.f;
+    float   FogDensity = 0.f, FogFalloff = 0.1f, FogBase = 0.f, FogFar = 600.f;
+    float   ShadowStrength = 1.f, GiVoxel = 0.f;
+    // Distance range, minimum object radius (metres) and maximum error multiplier.
+    Vector4 CameraLod{0, 1, 0, 1}, ShadowLod{0, 1, 0, 1};
+};
+
+/** A local lamp at the entity's world position. Intensity is measured at one metre. */
+struct PointLightComponent {
+    Vector3 Color{1.f};
+    float Intensity = 1.f, Range = 6.f;
+    bool Enabled = true;
 };
 
 // ==================== Camera Component ====================

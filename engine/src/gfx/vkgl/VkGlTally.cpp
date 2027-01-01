@@ -19,7 +19,7 @@ using perf::FrameLog;
 
 namespace {
 
-constexpr uint32_t kPassQueries = 512;  // a frame
+constexpr uint32_t kPassQueries = 2048;  // a frame
 constexpr const char* kAfterMarks = "after the last mark";
 constexpr VkQueryPipelineStatisticFlags kStatistics =
     VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT | VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT |
@@ -48,11 +48,21 @@ bool MakePool() {
 }
 
 void Open() {
+    // Starting a command buffer calls TallyResume, which opens its own slot.
+    // Reserving here first would leave one query without a matching end.
+    if (!g->cmd) {
+        Cmd();
+        return;
+    }
+    if (g_pass.open) return;
     FrameRes& f = Frame();
-    if (f.passQueries.size() >= kPassQueries) return;
+    if (f.passQueries.size() >= kPassQueries) {
+        ++f.droppedStats;
+        return;
+    }
     const uint32_t slot = g->frameIndex * kPassQueries + static_cast<uint32_t>(f.passQueries.size());
     f.passQueries.push_back({nullptr, slot});
-    vkCmdBeginQuery(Cmd(), g->passPool, slot, 0);
+    vkCmdBeginQuery(g->cmd, g->passPool, slot, 0);
     g_pass.open = true;
 }
 
@@ -78,6 +88,8 @@ void LogTally(const char* pass, const PassTally& t) {
         {"target width", t.width},
         {"target height", t.height},
         {"uploads", t.copies},
+        {"texture uploads", t.textureCopies},
+        {"texture KB uploaded", static_cast<double>(t.textureBytes) / 1e3},
         {"KB uploaded", static_cast<double>(t.uploaded) / 1e3},
         {"barriers", t.barriers},
     };
@@ -111,6 +123,11 @@ void TallyTarget(uint32_t width, uint32_t height) {
 
 void TallyBegin(uint32_t frame) {
     if (g_pass.on) TallyFrameEnd();
+    // Streaming also uploads images before the first pass of a frame.
+    if (g_tally.textureCopies) {
+        FrameLog::Get().CountOf(frame, "before passes", "texture uploads", g_tally.textureCopies);
+        FrameLog::Get().CountOf(frame, "before passes", "texture KB uploaded", static_cast<double>(g_tally.textureBytes) / 1e3);
+    }
     Turn(kAfterMarks);
     g_pass.frame    = frame;
     g_pass.on       = true;
@@ -152,10 +169,16 @@ void TallyCollect(FrameRes& f) {
     if (f.passQueries.empty()) return;
     for (const FrameRes::PassQuery& q : f.passQueries) {
         uint64_t v[std::size(kStatisticNames)] = {};
-        if (vkGetQueryPoolResults(g->dev, g->passPool, q.slot, 1, sizeof v, v, sizeof v, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) continue;
+        if (vkGetQueryPoolResults(g->dev, g->passPool, q.slot, 1, sizeof v, v, sizeof v, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
+            ++f.droppedStats;
+            continue;
+        }
         for (size_t i = 0; i < std::size(v); ++i)
             if (v[i]) FrameLog::Get().CountOf(f.logged, q.pass ? q.pass : kAfterMarks, kStatisticNames[i], static_cast<double>(v[i]));
     }
+    FrameLog::Get().CountOf(f.logged, "", "Vulkan statistics slots", static_cast<double>(f.passQueries.size()));
+    if (f.droppedStats) FrameLog::Get().CountOf(f.logged, "", "Vulkan statistics dropped", f.droppedStats);
+    f.droppedStats = 0;
     vkResetQueryPool(g->dev, g->passPool, f.passQueries.front().slot, static_cast<uint32_t>(f.passQueries.size()));
     f.passQueries.clear();
 }

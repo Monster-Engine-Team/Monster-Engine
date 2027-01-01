@@ -652,6 +652,7 @@ void VoxelLighting::Light(int level, const glm::vec3& sunDir, const glm::vec3& s
     glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, lightJobBuf_);
     glDispatchComputeIndirect(0);
     glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
+    if (marks_) marks_->Mark("voxels: lit");
 }
 
 std::shared_ptr<ComputeShader> VoxelLighting::MakeShade() const {
@@ -992,6 +993,11 @@ int VoxelLighting::FurthestBehind(const glm::vec3& eye) const {
     return which;
 }
 
+void VoxelLightingConfig::ReachTo(float metres) {
+    const auto reach = [this] { return 0.5f * FinestVoxel * static_cast<float>(Resolution << (Levels - 1)); };
+    while (Levels < VoxelLighting::kMaxLevels && reach() < metres) ++Levels;
+}
+
 int VoxelLighting::Follow(ClusterRenderer& clusters, const glm::vec3& eye, int (&refilled)[kMaxLevels], glm::ivec3 (&carried)[kMaxLevels]) {
     // (SE_GI_CARRY=0: a level filled again is lit anew, all of it at once, for checks.)
     static const bool carry   = [] { const char* v = std::getenv("SE_GI_CARRY"); return !(v && v[0] == '0'); }();
@@ -1111,7 +1117,6 @@ void VoxelLighting::Update(ClusterRenderer& clusters, const glm::vec3& eye, cons
     for (int k = 0; k < config_.Levels; ++k)
         if ((relight_ >> k & 1) && !(lastLitLevels_ >> k & 1)) Light(k, toSun, sunLight, lamps, false), lastLitLevels_ |= 1 << k;
     relight_ = 0;
-    if (marks_) marks_->Mark("voxels: lit");
     perf::FrameLog::Get().Count("voxels: levels filled", refills);
     perf::FrameLog::Get().Count("voxels: levels lit", std::popcount(static_cast<unsigned>(lastLitLevels_)));
     perf::FrameLog::Get().Count("voxels: updates of four times the budget left", settling_);

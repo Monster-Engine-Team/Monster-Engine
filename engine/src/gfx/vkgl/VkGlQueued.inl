@@ -83,14 +83,20 @@ struct Synced<F> {
         SendSite<F>(a...);
         const auto t0 = std::chrono::steady_clock::now();
         g_queue.Drain();
-        const auto t1 = std::chrono::steady_clock::now();
-        g_syncMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
         auto& [name, times] = g_syncs[&Timed<F>::slot];
         ++times;
-        if (t1 - t0 > std::chrono::microseconds(20)) LogAnswerWait(name, t0, t1);
-        struct Same {  // (it may have changed the state, as a deleted texture's bindings)
-            ~Same() { g_made = g->st, g_facts.clear(); }
-        } same;
+        // A synchronous entry point may wait for the device after draining the worker.
+        struct Same {
+            const char* call;
+            std::chrono::steady_clock::time_point start;
+            ~Same() {
+                const auto end = std::chrono::steady_clock::now();
+                g_syncMs += std::chrono::duration<double, std::milli>(end - start).count();
+                if (end - start > std::chrono::microseconds(20)) LogAnswerWait(call, start, end);
+                g_made = g->st;
+                g_facts.clear();
+            }
+        } same{name, t0};
         return g_profileCalls ? Timed<F>::Call(a...) : F(a...);
     }
 };
@@ -193,9 +199,44 @@ void R_TexSubImage2D(const void* d, GLenum t, GLint l, GLint x, GLint y, GLsizei
 }
 void APIENTRY Q_glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* data) {
     if (!data || w <= 0 || h <= 0) return;
+    if (g_made.pixelUnpackBuffer) return Synced<&X_glTexSubImage2D>::Call(target, level, x, y, w, h, format, type, data);
     const size_t bytes = ClientImageBytes(g_made, format, type, w, static_cast<size_t>(h));
     if (!PushWith<&R_TexSubImage2D>(data, bytes, target, level, x, y, w, h, format, type))
         Synced<&X_glTexSubImage2D>::Call(target, level, x, y, w, h, format, type, data);
+}
+
+void R_CompressedSubImage(const void* data, GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLsizei size) {
+    RunTimed<&X_glCompressedTexSubImage2D>(target, level, x, y, w, h, format, size, data);
+}
+void APIENTRY Q_glCompressedTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLsizei size,
+                                         const void* data) {
+    if (w <= 0 || h <= 0 || size <= 0) return;
+    static const bool enabled = [] {
+        const char* setting = std::getenv("SE_VK_QUEUE_COMPRESSED");
+        return !setting || setting[0] != '0';
+    }();
+    if (perf::FrameLog::Detail()) perf::FrameLog::Get().Note("compressed mip bytes", size);
+    if (!enabled) return Synced<&X_glCompressedTexSubImage2D>::Call(target, level, x, y, w, h, format, size, data);
+    if (g_made.pixelUnpackBuffer)
+        return Queued<&X_glCompressedTexSubImage2D>::Call(target, level, x, y, w, h, format, size, data);
+    if (!data) return;
+
+    // The caller can release the mip immediately. Keep whole BC rows together in queue-owned storage.
+    constexpr size_t room = CommandQueue::MaxPayload() - 128;  // leave space for PushWith's arguments and padding
+    const size_t row = ((static_cast<size_t>(w) + 3) / 4) * FormatFor(format).block;
+    const size_t rows = (static_cast<size_t>(h) + 3) / 4;
+    if (!row || row > room || row * rows != static_cast<size_t>(size) || y < 0 || y > INT_MAX - h)
+        return Synced<&X_glCompressedTexSubImage2D>::Call(target, level, x, y, w, h, format, size, data);
+    const size_t perCall = room / row;
+    for (size_t first = 0; first < rows; first += perCall) {
+        const size_t count = std::min(perCall, rows - first);
+        const GLint top = static_cast<GLint>(first * 4);
+        const GLsizei height = static_cast<GLsizei>(std::min(count * 4, static_cast<size_t>(h - top)));
+        const GLsizei bytes = static_cast<GLsizei>(count * row);
+        const auto* src = static_cast<const uint8_t*>(data) + first * row;
+        if (!PushWith<&R_CompressedSubImage>(src, bytes, target, level, x, y + top, w, height, format, bytes))
+            Synced<&X_glCompressedTexSubImage2D>::Call(target, level, x, y + top, w, height, format, bytes, src);
+    }
 }
 
 GLuint BoundOf(const State& s, GLenum target) {
@@ -294,12 +335,28 @@ void APIENTRY Q_glEndQuery(GLenum target) {
     g_openQuery = 0;
     Queued<&X_glEndQuery>::Call(target);
 }
-void APIENTRY Q_glDeleteQueries(GLsizei n, const GLuint* names) {
-    Synced<&X_glDeleteQueries>::Call(n, names);
+// Only the caller hands out names. QueryObj creates the worker's record on first use.
+// Retire its answer on the worker too, after the last possible PublishQuery for that name.
+void APIENTRY Q_glGenQueries(GLsizei n, GLuint* names) {
+    if (!names) return;
+    for (GLsizei i = 0; i < n; ++i) names[i] = g->nextQuery++;
+}
+void R_DeleteQueries(const void* data, GLsizei n) {
+    const auto* names = static_cast<const GLuint*>(data);
+    RunTimed<&X_glDeleteQueries>(n, names);
     std::lock_guard lock(g_answersLock);
+    for (GLsizei i = 0; i < n; ++i) g_answers.erase(names[i]);
+}
+void APIENTRY Q_glDeleteQueries(GLsizei n, const GLuint* names) {
+    if (n <= 0 || !names) return;
+    if (!PushWith<&R_DeleteQueries>(names, sizeof(GLuint) * static_cast<size_t>(n), n)) {
+        Synced<&X_glDeleteQueries>::Call(n, names);
+        std::lock_guard lock(g_answersLock);
+        for (GLsizei i = 0; i < n; ++i) g_answers.erase(names[i]);
+    }
     for (GLsizei i = 0; i < n; ++i) {
         if (g_openQuery == names[i]) g_openQuery = 0;
-        g_answers.erase(names[i]), g_asked.erase(names[i]);
+        g_asked.erase(names[i]);
     }
 }
 template <auto F, class T>
@@ -323,6 +380,7 @@ void NoteBuffer(State& s, GLenum target, GLuint b) {
     if (target == GL_ARRAY_BUFFER) s.arrayBuffer = b;
     else if (target == GL_UNIFORM_BUFFER) s.genericUbo = b;
     else if (target == GL_SHADER_STORAGE_BUFFER) s.genericSsbo = b;
+    else if (target == GL_PIXEL_UNPACK_BUFFER) s.pixelUnpackBuffer = b;
 }
 void NoteTexture(State& s, GLenum target, GLuint t) {
     State::Unit& u = s.units[s.activeUnit];
@@ -354,7 +412,7 @@ void APIENTRY Q_glDeleteBuffers(GLsizei n, const GLuint* names) {
     if (n <= 0 || !names) return;
     if (!PushWith<&R_DeleteBuffers>(names, sizeof(GLuint) * static_cast<size_t>(n), n)) return Synced<&X_glDeleteBuffers>::Call(n, names);
     for (GLsizei i = 0; i < n; ++i)
-        for (GLuint* bound : {&g_made.arrayBuffer, &g_made.genericUbo, &g_made.genericSsbo})
+        for (GLuint* bound : {&g_made.arrayBuffer, &g_made.genericUbo, &g_made.genericSsbo, &g_made.pixelUnpackBuffer})
             if (*bound == names[i]) *bound = 0;
 }
 void R_DeleteVertexArrays(const void* d, GLsizei n) { RunTimed<&X_glDeleteVertexArrays>(n, static_cast<const GLuint*>(d)); }
@@ -425,11 +483,11 @@ const QueuedEntry kQueued[] = {
     SE_OWN(glGenBuffers, Q_glGenBuffers), SE_OWN(glDeleteBuffers, Q_glDeleteBuffers), SE_OWN(glGenVertexArrays, Q_glGenVertexArrays), SE_OWN(glDeleteVertexArrays, Q_glDeleteVertexArrays),
     SE_OWN(glBufferData, Q_glBufferData), SE_OWN(glBufferSubData, Q_glBufferSubData), SE_OWN(glDrawBuffers, Q_glDrawBuffers),
     SE_OWN(glClearBufferfv, Q_glClearBufferfv), SE_OWN(glTexImage2D, Q_glTexImage2D), SE_OWN(glTexImage3D, Q_glTexImage3D),
-    SE_OWN(glTexSubImage2D, Q_glTexSubImage2D),
+    SE_OWN(glTexSubImage2D, Q_glTexSubImage2D), SE_OWN(glCompressedTexSubImage2D, Q_glCompressedTexSubImage2D),
     SE_OWN(glGetIntegerv, Q_glGetIntegerv), SE_OWN(glGetFloatv, Q_glGetFloatv), SE_OWN(glGetBooleanv, Q_glGetBooleanv), SE_OWN(glIsEnabled, Q_glIsEnabled),
     SE_OWN(glGetError, X_glGetError), SE_OWN(glPushDebugGroup, X_glPushDebugGroup), SE_OWN(glPopDebugGroup, X_glPopDebugGroup),
     SE_OWN(glGetUniformLocation, Q_glGetUniformLocation), SE_OWN(glLinkProgram, Q_glLinkProgram), SE_OWN(glDeleteProgram, Q_glDeleteProgram),
-    SE_OWN(glQueryCounter, Q_glQueryCounter), SE_OWN(glBeginQuery, Q_glBeginQuery), SE_OWN(glEndQuery, Q_glEndQuery), SE_OWN(glDeleteQueries, Q_glDeleteQueries),
+    SE_OWN(glGenQueries, Q_glGenQueries), SE_OWN(glQueryCounter, Q_glQueryCounter), SE_OWN(glBeginQuery, Q_glBeginQuery), SE_OWN(glEndQuery, Q_glEndQuery), SE_OWN(glDeleteQueries, Q_glDeleteQueries),
     SE_OWN(glGetQueryObjectiv, QueuedAnswer<&X_glGetQueryObjectiv, GLint>::Call), SE_OWN(glGetQueryObjectuiv, QueuedAnswer<&X_glGetQueryObjectuiv, GLuint>::Call),
     SE_OWN(glGetQueryObjecti64v, QueuedAnswer<&X_glGetQueryObjecti64v, GLint64>::Call), SE_OWN(glGetQueryObjectui64v, QueuedAnswer<&X_glGetQueryObjectui64v, GLuint64>::Call),
 };

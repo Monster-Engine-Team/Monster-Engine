@@ -350,15 +350,40 @@ void AtmospherePass::BindSkyView(const Shader& shader, int unit) const {
     shader.setInt("uAtmSkyView", unit);
 }
 
+void AtmospherePass::BindShelters(const Shader& shader, const glm::vec3& eye) const {
+    // Near the eye, even a short segment of fully sunlit air can veil a dark
+    // interior. Keep the two nearest rooms for a doorway shared by both.
+    const glm::mat4* rooms[2]{};
+    float distances[2]{4.f, 4.f};
+    for (const auto& m : shelters_) {
+        const glm::vec3 d = glm::max(glm::abs(glm::vec3(m * glm::vec4(eye, 1.f))) - 1.f, glm::vec3(0.f));
+        const float r2 = glm::dot(d, d);
+        if (r2 >= distances[1]) continue;
+        const int i = r2 < distances[0] ? 0 : 1;
+        if (!i) rooms[1] = rooms[0], distances[1] = distances[0];
+        rooms[i] = &m;
+        distances[i] = r2;
+    }
+    shader.setInt("uShelters", rooms[1] ? 2 : rooms[0] ? 1 : 0);
+    if (rooms[0]) shader.setMat4("uRoomA", *rooms[0]);
+    if (rooms[1]) shader.setMat4("uRoomB", *rooms[1]);
+}
+
 void AtmospherePass::Execute(GLuint inputTexture, GLuint outputFBO) {
     if (!enabled_ || !applyShader_) return;
     glBindFramebuffer(GL_FRAMEBUFFER, outputFBO);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     applyShader_->bind();
+    BindShelters(*applyShader_, frame_.CameraPos);
     applyShader_->setInt("uInput", 0);
     applyShader_->setInt("uDepth", 1);
     applyShader_->setInt("uAerial", 2);
+    const bool local = frame_.FogVolume && frame_.FogRange.x > 0 && frame_.FogRange.y > frame_.FogRange.x && std::isfinite(frame_.FogRange.y);
+    applyShader_->setInt("uLocalAir", 3);
+    applyShader_->setVec2("uLocalRange", local ? glm::vec2(frame_.FogRange.y, 1.f / std::log(frame_.FogRange.y / frame_.FogRange.x)) : glm::vec2(0.f));
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_3D, local ? frame_.FogVolume : aerial_);
     applyShader_->setMat4("uInvViewProj", frame_.InvViewProj);
     applyShader_->setVec3("uCameraPos", frame_.CameraPos);
     applyShader_->setFloat("uAtmAerialKm", settings_.AerialKm);
@@ -370,6 +395,8 @@ void AtmospherePass::Execute(GLuint inputTexture, GLuint outputFBO) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, inputTexture);
     RenderQuad();
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_3D, 0);
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_3D, 0);
     glActiveTexture(GL_TEXTURE0);

@@ -252,7 +252,7 @@ struct Query {
 };
 
 struct State {
-    GLuint program = 0, vao = 0, arrayBuffer = 0, genericUbo = 0, genericSsbo = 0;
+    GLuint program = 0, vao = 0, arrayBuffer = 0, genericUbo = 0, genericSsbo = 0, pixelUnpackBuffer = 0;
     struct Indexed { GLuint buf = 0; GLintptr offset = 0; GLsizeiptr size = 0; };
     Indexed ubo[kMaxBufferSlots], ssbo[kMaxBufferSlots];
     GLuint  activeUnit = 0;
@@ -298,6 +298,8 @@ struct FrameRes {
     size_t                             descPoolCur = 0;
     std::unordered_map<uint64_t, VkDescriptorSet> sets;
     std::vector<std::function<void()>> deletes;
+    uint32_t                           droppedQueries[2] = {0, 0};
+    uint32_t                           droppedStats = 0;
     uint32_t                           querySlotsUsed[2] = {0, 0};  // timestamp, occlusion
     bool                               submitted = false;  // fence will signal
     uint32_t                           logged    = 0;      // perf::FrameLog's number of this frame
@@ -398,7 +400,7 @@ struct Ctx {
     VkBuffer        zeroBuf = VK_NULL_HANDLE;  // (0,0,0,1) for attributes a shader reads but no array feeds
     VmaAllocation   zeroAlloc = nullptr;
     VkQueryPool     queryPools[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};  // timestamps, occlusion
-    static constexpr uint32_t kQueriesPerFrame = 2048;
+    static constexpr uint32_t kQueriesPerFrame = 8192;
     VkQueryPool     passPool       = VK_NULL_HANDLE;  // pipeline statistics, made when first asked for
     bool            passStatistics = false;           // the device has them
     // last state sent to the command buffer (dynamic state is set again after each scope begin)
@@ -508,7 +510,7 @@ struct BlockRegion {
 };
 void        CompressedTexImage(Texture& t, GLenum target, GLint level, GLenum internalFormat, GLsizei w, GLsizei h,
                                GLsizei size, const void* data);
-void        CompressedTexSubImage(Texture& t, GLenum target, const BlockRegion& at, GLsizei size, const void* data);
+void        CompressedTexSubImage(Texture& t, GLenum target, const BlockRegion& at, GLsizei size, const void* data, Buffer* unpack = nullptr);
 void        DestroyTexture(GLuint name);
 VkImageView View(Texture& t, VkImageViewType type, uint32_t baseLevel, uint32_t levelCount, uint32_t baseLayer,
                  uint32_t layerCount, VkFormat format = VK_FORMAT_UNDEFINED, VkImageAspectFlags aspect = 0);
@@ -559,6 +561,8 @@ GLint       UniformLocation(Program& p, const char* name);
 // --- VkGlTally.cpp: what each pass asked for, and who holds the memory ----------------------------
 struct PassTally {
     uint32_t draws = 0, indirect = 0, dispatches = 0, targets = 0, copies = 0, barriers = 0;
+    uint32_t textureCopies = 0;
+    uint64_t textureBytes = 0;
     uint64_t triangles = 0, uploaded = 0;  // triangles: of the draws whose count the CPU knows; uploaded: bytes
     uint32_t width = 0, height = 0;        // the largest target drawn into
 };

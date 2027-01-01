@@ -19,6 +19,7 @@
 #include "engine/Layer.h"
 #include "engine/Log.h"
 #include "engine/core/DiskCache.h"
+#include "engine/renderer/BlockTextureCache.h"
 #include "engine/core/GameModule.h"
 #include "engine/core/Project.h"
 #include "engine/ecs/Scene.h"
@@ -143,6 +144,11 @@ int Run() {
         spec.FixedTimestep   = test.RealTime() ? 0.0f : 1.0f / 60.0f;
     }
     se::perf::PerfOverlay::SetVisible(false);
+    if (test.cookTextures) {
+        // Cooking needs the intermediate block files even when the caller is testing a cold start.
+        if (se::DiskCache::GetMode() == se::DiskCache::Mode::Off) se::DiskCache::SetMode(se::DiskCache::Mode::Refresh);
+        se::CookBlockTextures();
+    }
     se::Application app(spec);
     if (test.Wanted()) {
         se::Logger()->sinks().push_back(std::make_shared<spdlog::sinks::callback_sink_mt>(
@@ -157,6 +163,7 @@ int Run() {
     app.PushLayer<GameLayer>();
     if (!failure.empty()) SE_LOG_ERROR("{}", failure);
     if (!failure.empty() || app.Run() != 0) return 1;
+    if (test.cookTextures && !se::FinishBlockTextures()) return 3;
     return errors > 0 ? 2 : 0;
 }
 

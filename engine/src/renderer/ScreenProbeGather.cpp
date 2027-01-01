@@ -12,6 +12,7 @@
 #include "engine/gfx/VkGl.h"
 #include "engine/ShaderPreprocessor.h"
 #include "engine/renderer/ComputeShader.h"
+#include "engine/renderer/StageDump.h"
 #include "engine/renderer/gi/RadianceCache.h"
 #include "engine/renderer/gi/SplitCascades.h"
 #include "engine/renderer/gi/VoxelLighting.h"
@@ -96,7 +97,7 @@ bool ScreenProbeGather::Init() {
 void ScreenProbeGather::Destroy() {
     if (statsBuffer_) glDeleteBuffers(1, &statsBuffer_), statsBuffer_ = 0;
     if (adaptiveBuffer_) glDeleteBuffers(1, &adaptiveBuffer_), adaptiveBuffer_ = 0;
-    for (uint32_t* t : {&probePos_[0], &probePos_[1], &probeNormal_, &rayInfo_, &rays_[0], &rays_[1], &rays_[2], &rays_[3], &sh_, &now_, &history_[0], &history_[1], &geo_[0], &geo_[1], &near_[0], &near_[1], &aoNow_, &frames_[0], &frames_[1], &moving_, &probeMoving_, &specNow_, &spec_[0], &spec_[1], &probeScreen_, &tileHeader_, &tileList_, &placeMask_, &source_, &debug_, &view_, &viewOut_, &traced_, &truth_})
+    for (uint32_t* t : {&probePos_[0], &probePos_[1], &probeNormal_, &rayInfo_, &rays_[0], &rays_[1], &rays_[2], &rays_[3], &sh_, &now_, &history_[0], &history_[1], &geo_[0], &geo_[1], &near_[0], &near_[1], &aoNow_, &frames_[0], &frames_[1], &moving_, &probeMoving_, &specNow_, &spec_[0], &spec_[1], &probeScreen_, &tileHeader_, &tileList_, &placeMask_, &source_, &debug_, &view_, &viewOut_, &traced_, &truth_, &skyTruth_})
         if (*t) glDeleteTextures(1, t), *t = 0;
     width_ = height_ = 0;
     historyValid_ = probeHistory_ = false;
@@ -686,11 +687,25 @@ bool ScreenProbeGather::Execute(int width, int height, const Inputs& in, const g
     temporal_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     if (Marks) Marks->Mark("probes: temporal");
     glMemoryBarrier(wrote | GL_BUFFER_UPDATE_BARRIER_BIT);
-    if (config_.Reference && reference_ && voxels && voxels->Ready()) DrawReference(in, *voxels);
+    if (config_.Reference && reference_ && voxels && voxels->Ready()) {
+        DrawReference(in, *voxels);
+        if (Marks) Marks->Mark("probes: reference");
+        if (StageDump::Active()) {
+            // Both means must come from the same rays, before the temporal resolve.
+            glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
+            StageDump::Write("gi_reference", truth_, GL_TEXTURE_2D, 0, 4);
+            StageDump::Write("gi_sky", skyTruth_, GL_TEXTURE_2D, 0, 4);
+        }
+    }
     // The voxel views (2, 3, 6) and, with the counts on, how many surfaces have a voxel.
     const int  view       = config_.DebugView == kViewGrid ? 2 : config_.DebugView;
     const bool voxelView  = view == 2 || view == 3 || view == 6;
     const bool haveVoxels = surface_ && voxels && voxels->Ready();
+    if (haveVoxels && StageDump::Active()) {
+        DrawVoxels(in, *voxels, 6, false);
+        glMemoryBarrier(wrote | GL_TEXTURE_UPDATE_BARRIER_BIT);
+        StageDump::Write("voxel_coverage", view_, GL_TEXTURE_2D, 0, 3);
+    }
     if (haveVoxels && (voxelView || config_.Stats)) {
         DrawVoxels(in, *voxels, voxelView ? view : 0, config_.Stats);
         if (Marks) Marks->Mark("probes: surface view");
@@ -752,7 +767,11 @@ gi::SplitCascades& ScreenProbeGather::Cascades() {
 }
 
 void ScreenProbeGather::DrawReference(const Inputs& in, const gi::VoxelLighting& voxels) {
-    if (!truth_) truth_ = Make2D(GL_RGBA32F, width_, height_), truthView_ = glm::mat4(0.0f);
+    if (!truth_) {
+        truth_     = Make2D(GL_RGBA32F, width_, height_);
+        skyTruth_  = Make2D(GL_RGBA32F, width_, height_);
+        truthView_ = glm::mat4(0.0f);
+    }
     if (config_.World && worldKnown_) {  // (by the grid's own rays: what its probes should add up to)
         if (!referenceWorld_) {
             const std::string common = CommonGlsl();
@@ -767,6 +786,7 @@ void ScreenProbeGather::DrawReference(const Inputs& in, const gi::VoxelLighting&
     reference_->SetFloat("uMost", config_.World ? 4096.0f : 240.0f);
     voxels.Bind(*reference_, 6);
     voxels.BindNear(*reference_, 14);
+    glBindImageTexture(2, skyTruth_, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
     glBindImageTexture(0, truth_, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
     glBindImageTexture(1, history_[cur_], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
     Bind2D(0, in.Depth), Bind2D(1, in.Normal);

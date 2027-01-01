@@ -66,6 +66,7 @@ Read the skill (`SKILL.md` in the folder of that name) before the work it is abo
 - `vulkan-check`: whether a change draws right on Vulkan, the backend that counts.
 - `engine-feature`: what a new feature needs before it is done.
 - `research-first`: a new method, or a value from the real world.
+- `material-variation`: creating, importing or changing any material. Check for visible repetition, mapping, texture density and seams before delivery.
 
 ## Models
 

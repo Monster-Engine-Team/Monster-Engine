@@ -2,9 +2,9 @@
 // Light kept in voxels around the eye, for the GI's rays to find what the screen does not show
 // (Lumen's surface cache, kept in voxel clipmaps as Unreal 5.0 lit its voxels).
 //
-// Levels of 128^3 voxels around the eye, each twice as coarse as the one before (0.25 m to 8 m:
-// from 16 to 512 m each way: past the last the ground knew of no trees, and the light in their
-// shadow jumped by up to 40 % as the eye went off; Lumen's global distance field has 252 a side, 0.2 m to 25 m). With 64
+// Levels of 128^3 voxels around the eye, each twice as coarse as the one before (0.25 m to 2 m:
+// from 16 to 128 m each way. Past the last, ground knows of no trees: seen from further off, the light in
+// their shadow jumps by up to 40 %, so open country asks for 512 m, six levels; Lumen's global distance field has 252 a side, 0.2 m to 25 m). With 64
 // a side the voxels were 1 m wide from 16 m on, and the light there changed as the eye came near.
 // Each voxel keeps its six sides apart (a wall's two faces are not one surface): which sides it
 // has, each side's colour, normal and place in the voxel (from the clusters, simpler
@@ -38,8 +38,11 @@ class ComputeShader;
 namespace gi {
 
 struct VoxelLightingConfig {
+    // As many levels as it takes to reach this far from the eye (m), never fewer than there are.
+    void ReachTo(float metres);
+
     int   Resolution  = 128;   // voxels along a level's side
-    int   Levels      = 6;     // at most kMaxLevels
+    int   Levels      = 4;     // at most kMaxLevels
     int   NearLevels  = 4;     // the ones lit in turn; those past them have one turn in nine: far light is seen small
     float FinestVoxel = 0.25f; // m, the first level's voxel; each next level's is twice
     int   RefillMoved = 4;     // voxels the eye goes along an axis before a level goes after it

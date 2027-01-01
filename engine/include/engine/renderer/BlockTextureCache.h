@@ -38,6 +38,10 @@ bool BlockTexturesOn();
 // In place of the switch, for checks that need both in one run.
 void SetBlockTextures(bool on);
 
+// The build player records only the block pictures actually requested by its scenes.
+void CookBlockTextures();
+bool FinishBlockTextures();
+
 // Whether a picture of this size is worth it and fits: sides multiples of 4, neither under 64.
 bool BlockSized(int w, int h);
 

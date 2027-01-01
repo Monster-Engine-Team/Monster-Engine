@@ -75,6 +75,8 @@ struct MaterialData {
     float Metallic = 0.0f;
     float Roughness = 0.5f;
     float Transmission = 0.0f;  // of the light that meets it, what goes through: glass
+    float SpecularWeight = 1.0f;  // dielectric lobe weight, including grazing angles
+    float AlphaCutoff = 0.0f;
     bool  Leaf = false;         // thin and seen from both sides, with light coming through it: leaves, cloth
     
     std::string DiffuseTexturePath;

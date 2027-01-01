@@ -91,10 +91,14 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     // 5 (impostor): a flat card turned to the eye, its picture one of an atlas's views (Impostor.h);
     // ShadingParams[0]: the upright axis's x, z, the card's half width, its foot's y; [1]: its top's
     // y, the atlas's columns and rows, the views.
+    // A fixed pane's linear radiance in ShadingMap. Params: [0] outward axis and plane
+    // distance, [1,2] right/up divided by the respective half-FOV tangent, [3].x plane tolerance.
+    static constexpr int kShadingWindow = 6;
     static constexpr int kShadingTerrain = 1, kShadingWater = 2, kShadingFoliage = 3, kShadingLayered = 4, kShadingImpostor = 5;
 
     // Cut out where the colour map's alpha is under this (leaves, blades of grass, a wire fence):
     // not drawn there, in the picture, the G-buffer or the sun's shadow. 0: drawn whole.
+    float SpecularWeight = 1.0f;  // dielectric lobe weight, including grazing angles
     float AlphaCutoff = 0.0f;
     // Both faces drawn, each lit from its own side (a leaf, a sheet). false: the back face culled.
     bool TwoSided = false;

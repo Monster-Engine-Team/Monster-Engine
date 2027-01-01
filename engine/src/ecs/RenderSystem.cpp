@@ -17,6 +17,7 @@
 #include "engine/core/ServiceLocator.h"
 #include "engine/debug/FrameProfiler.h"
 #include "engine/ecs/AnimatorComponent.h"
+#include "engine/ecs/FoliageComponent.h"
 #include "engine/ecs/ModelComponent.h"
 #include "engine/ecs/Scene.h"
 #include "engine/ecs/SimpleComponents.h"
@@ -158,6 +159,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
     skipped_           = 0;
     SubmitMeshes(scene, renderer, view);
     SubmitModels(scene, renderer);
+    FoliageComponent::Submit(scene, renderer, modelMaterial_);
     SubmitSkinned(scene, renderer);
     SubmitBatches(renderer);
 

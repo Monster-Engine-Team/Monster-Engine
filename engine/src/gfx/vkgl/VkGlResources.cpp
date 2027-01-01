@@ -208,6 +208,7 @@ void Upload(Texture& t, uint32_t level, uint32_t layer, int32_t x, int32_t y, in
     Slice          s     = RingAlloc(bytes, 16);
     if (!s.ptr) return;
     g_tally.uploaded += bytes, ++g_tally.copies;
+    g_tally.textureBytes += bytes, ++g_tally.textureCopies;
     ConvertIn(static_cast<const uint8_t*>(data), format, type, g->st.unpackAlignment, w, h, d * layerCount, t.fmt, s.ptr);
     EndScope();
     g_waits.Write(t.track, Part{level, 1, layer, layerCount}, Use::Copy);
@@ -322,8 +323,8 @@ void TexSubImage(Texture& t, GLenum target, GLint level, GLint x, GLint y, GLint
 namespace {
 
 // The blocks of one level as they are, into the image (rows of blocks packed, as GL's).
-void UploadBlocks(Texture& t, const BlockRegion& at, size_t size, const void* data) {
-    if (!data || !t.image || at.w == 0 || at.h == 0 || at.layers == 0 || size == 0) return;
+void UploadBlocks(Texture& t, const BlockRegion& at, size_t size, const void* data, Buffer* unpack = nullptr) {
+    if ((!data && !unpack) || !t.image || at.w == 0 || at.h == 0 || at.layers == 0 || size == 0) return;
     if (at.level >= t.levels || at.layer >= t.layers || at.layers > t.layers - at.layer) {
         LogOnce("compressed upload outside its texture's levels or layers skipped");
         return;
@@ -333,11 +334,28 @@ void UploadBlocks(Texture& t, const BlockRegion& at, size_t size, const void* da
         LogOnce("compressed upload smaller than its blocks skipped");
         return;
     }
-    Slice s = RingAlloc(need, 16);
-    if (!s.ptr) return;
-    g_tally.uploaded += need, ++g_tally.copies;
-    std::memcpy(s.ptr, data, need);
+    Slice s;
+    if (unpack) {
+        // With an unpack buffer even a null pointer denotes a valid byte offset.
+        const VkDeviceSize offset = reinterpret_cast<uintptr_t>(data);
+        if (offset > unpack->size || need > unpack->size - offset || offset % t.fmt.block != 0) {
+            LogOnce("invalid compressed pixel unpack buffer range or block alignment");
+            return;
+        }
+        UseBuffer(*unpack);
+        s = unpack->cur;
+        if (!s.buf) return;
+        s.offset += offset;
+    } else {
+        s = RingAlloc(need, 16);
+        if (!s.ptr) return;
+        std::memcpy(s.ptr, data, need);
+        g_tally.uploaded += need;
+    }
+    ++g_tally.copies;
+    g_tally.textureBytes += need, ++g_tally.textureCopies;
     EndScope();
+    if (unpack && unpack->own) g_waits.Read(unpack->track, Use::Copy);
     g_waits.Write(t.track, Part{at.level, 1, at.layer, at.layers}, Use::Copy);
     BeforeCopy();
     VkBufferImageCopy bc{};
@@ -382,13 +400,13 @@ void CompressedTexImage(Texture& t, GLenum target, GLint level, GLenum internalF
     UploadBlocks(t, whole, static_cast<size_t>(size), data);
 }
 
-void CompressedTexSubImage(Texture& t, GLenum target, const BlockRegion& at, GLsizei size, const void* data) {
+void CompressedTexSubImage(Texture& t, GLenum target, const BlockRegion& at, GLsizei size, const void* data, Buffer* unpack) {
     if (target != GL_TEXTURE_2D && target != GL_TEXTURE_2D_ARRAY) {
         LogOnce("compressed texture target " + std::to_string(target) + " not supported");
         return;
     }
     if (!t.image || !t.fmt.block || size <= 0) return;
-    UploadBlocks(t, at, static_cast<size_t>(size), data);
+    UploadBlocks(t, at, static_cast<size_t>(size), data, unpack);
 }
 
 void GenerateMips(Texture& t) {

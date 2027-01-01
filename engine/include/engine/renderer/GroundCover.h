@@ -53,6 +53,7 @@ class GroundCover {
 
     // The share of the copies drawn at `distance` m (1 near, fewer past `full`, none past `reach`).
     float Kept(float distance) const;
+    static float Density(float distance, float full, float reach);
     size_t Copies() const { return copies_.size(); }
     size_t Cells() const { return cells_.size(); }
     const GroundCoverOptions& Options() const { return options_; }

@@ -8,6 +8,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 |----------|---------|--------|
 | `SE_GFX` | Vulkan if the GPU can | `gl` or `opengl`: OpenGL 4.3. [Backends](renderer/Backends.md) |
 | `SE_VK_VALIDATION` | off | `1`: Vulkan validation layers; with `VK_LAYER_VALIDATE_SYNC=1` too, commands that should have waited for each other |
+| `SE_VK_QUEUE_COMPRESSED` | on | `0`: wait for the Vulkan worker before each compressed 2D subimage upload instead of queueing block rows |
 | `SE_VK_PROFILE` | off | `1`: GPU time per draw section |
 | `SE_VK_TRACE` | off | `<frame>`: print that frame's commands. `read`: frame after the first screen read-back |
 | `SE_VK_MEMORY` | off | `<frame>`: print what holds the card's memory at that frame, the most first |
@@ -60,6 +61,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_SUN_VOXELS` | 3 near, 2 far | how many times as large a plant's voxels may be in the sun's maps |
 | `SE_WIND` | 4 | wind over plants made into voxels, in m/s; `0`: still |
 | `SE_WIND_TIME` | off | test: the wind held at that second |
+| `SE_CLUSTER_SKIP_FINE` | on | `0`: every cluster of a mesh in view is tested, those too fine for its distance too |
 | `SE_CLUSTER_VIEW` | off | `triangles`, `clusters`, `groups`, `levels`, `voxels` |
 | `SE_LEAF_LIGHT` | on | `0`: a glTF model's leaves are drawn as solid walls, one-sided and with no sun through them |
 | `SE_LEAF_CUBES` | off | `1`: a voxel of leaves is a cube, not one triangle turned to the camera |
@@ -79,7 +81,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_GI_CONE_LEVELS` | 4 | how many levels of light voxels a wide ray reads the mean light of |
 | `SE_GI_FOLLOW_FINEST` | off | `1`: the finest level of light voxels goes after the camera first, not the one furthest behind |
 | `SE_GI_FILL_WHOLE` | off | `1`: light voxels filled from the original triangles at every level, not from simpler ones further off |
-| `SE_GI_VOXEL_LEVELS` | 6 | levels of light voxels, 1 to 6, each twice as wide as the one before: 4 reach 128 m from the eye, 6 reach 512 m |
+| `SE_GI_VOXEL_LEVELS` | 4, or what the scene's reach takes (`SetSceneGiReach`, the Sky's `lightReach`) | levels of light voxels, 1 to 6, each twice as wide as the one before: 4 reach 128 m from the eye, 6 reach 512 m |
 | `SE_GI_VOXEL_RES` | 128 | voxels along a level's side, 16 to 256 |
 | `SE_GI_VOXEL_SURFACE` | on | `0`: light voxels at their centre, not at the surface |
 | `SE_GI_GATHER_LEAN` | on | `0`: the screen probes' textures for debug views, for the world's rays and for the unsplit probes are made at once, asked for or not |

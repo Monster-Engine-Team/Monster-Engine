@@ -116,6 +116,7 @@ void SceneRenderer::BindSurfaceMaps(const Shader& shader, const TextureMaterial&
     shader.setInt("uHasEmissive", hasEmissive);
     shader.setInt("uHasMetallicRoughness", hasMetallicRoughness);
 
+    shader.setFloat("uSpecularLoss", 1.0f - look.SpecularWeight);
     shader.setFloat("uMetallicFactor", look.MetallicFactor);
     shader.setFloat("uRoughnessFactor", look.RoughnessFactor);
     shader.setFloat("uAOFactor", 1.0f);
@@ -130,36 +131,42 @@ void SceneRenderer::DrawKeptSurfaces(const Frustum* view, bool clustersOnly) {
     }
     const Shader*   bound  = nullptr;
     const GLboolean culled = glIsEnabled(GL_CULL_FACE);
-    for (const Submission& s : sceneData_.Submissions) {
-        if ((clustersOnly && s.Cluster < 0) || !KeepsSurface(s) || (view && s.BoundsKnown && !view->IsSphereInside(s.Center, s.BoundingRadius + 0.25f))) continue;  // (OffScreen's test)
-        const TextureMaterial& look   = *s.textureMaterial;
-        Shader&                shader = ShaderFor(IsCutout(s) ? *cut : *whole, s);
-        if (!bound) gbuffer_->SetKeepSurface(true);
-        if (&shader != bound) {
-            bound = &shader;
-            shader.bind();
-            shader.setMat4("uView", sceneData_.ViewMatrix);
-            shader.setMat4("uProj", sceneData_.ProjectionMatrix);
-            OceanSurface::Off(shader);
-            shader.setInt("uMoved", 0);
-            shader.setVec3("uBaseColor", glm::vec3(1.0f));
-            shader.setVec3("uEmissiveColor", glm::vec3(0.0f));
-            shader.setFloat("uEmissiveFactor", 0.0f);
-            shader.setFloat("uBaked", 0.0f);
-            shader.setFloat("uAOStrength", sceneData_.AOStrength);
+    // Fill depth with opaque batches first. Cluster lists here are always cutouts.
+    for (bool cutout : {false, true}) {
+        if (!cutout && clustersOnly) continue;
+        for (const Submission& s : sceneData_.Submissions) {
+            if ((clustersOnly && s.Cluster < 0) || (!cutout && s.Batch < 0) || IsCutout(s) != cutout || !KeepsSurface(s)) continue;
+            if (view && s.BoundsKnown && !view->IsSphereInside(s.Center, s.BoundingRadius + 0.25f)) continue;
+            const TextureMaterial& look   = *s.textureMaterial;
+            Shader&                shader = ShaderFor(cutout ? *cut : *whole, s);
+            if (!bound) gbuffer_->SetKeepSurface(true);
+            if (&shader != bound) {
+                bound = &shader;
+                shader.bind();
+                shader.setMat4("uView", sceneData_.ViewMatrix);
+                shader.setMat4("uProj", sceneData_.ProjectionMatrix);
+                OceanSurface::Off(shader);
+                shader.setInt("uMoved", 0);
+                shader.setVec3("uBaseColor", glm::vec3(1.0f));
+                shader.setVec3("uEmissiveColor", glm::vec3(0.0f));
+                shader.setFloat("uEmissiveFactor", 0.0f);
+                shader.setFloat("uBaked", 0.0f);
+                shader.setFloat("uAOStrength", sceneData_.AOStrength);
+            }
+            BindSurfaceMaps(shader, look);
+            BindCutout(shader, s, true);
+            shader.setVec3("uTintCut", glm::vec3(1.0f) - look.Tint);
+            // (As the rest of the G-buffer has them: a map's own values are not known here.)
+            const float metallic  = look.HasMetallic() || look.Packed ? 0.0f : std::clamp(look.MetallicFactor, 0.0f, 1.0f);
+            const float roughness = look.HasRoughness() || look.Packed ? 1.0f : look.RoughnessFactor;
+            shader.setFloat("uMirror", metallic * (1.0f - glm::smoothstep(0.1f, 0.5f, roughness)));
+            shader.setFloat("uRoughness", roughness);
+            const bool bothFaces = look.TwoSided && culled;
+            if (bothFaces) glDisable(GL_CULL_FACE);
+            DrawGeometry(shader, s, &CameraBatches());
+            if (bothFaces) glEnable(GL_CULL_FACE);
         }
-        BindSurfaceMaps(shader, look);
-        BindCutout(shader, s, true);
-        shader.setVec3("uTintCut", glm::vec3(1.0f) - look.Tint);
-        // (As the rest of the G-buffer has them: a map's own values are not known here.)
-        const float metallic  = look.HasMetallic() || look.Packed ? 0.0f : std::clamp(look.MetallicFactor, 0.0f, 1.0f);
-        const float roughness = look.HasRoughness() || look.Packed ? 1.0f : look.RoughnessFactor;
-        shader.setFloat("uMirror", metallic * (1.0f - glm::smoothstep(0.1f, 0.5f, roughness)));
-        shader.setFloat("uRoughness", roughness);
-        const bool bothFaces = look.TwoSided && culled;
-        if (bothFaces) glDisable(GL_CULL_FACE);
-        DrawGeometry(shader, s, &CameraBatches());
-        if (bothFaces) glEnable(GL_CULL_FACE);
+        if (!cutout) giMarks_.Mark("gbuffer: kept solids");
     }
     glActiveTexture(GL_TEXTURE0);
     if (bound) gbuffer_->SetKeepSurface(false);

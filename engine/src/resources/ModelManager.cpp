@@ -161,6 +161,8 @@ std::shared_ptr<TextureMaterial> ModelManager::CreateTextureMaterial(const Mater
     auto texMat = std::make_shared<TextureMaterial>();
     
     texMat->BaseColor = matData.DiffuseColor;
+    texMat->AlphaCutoff = matData.AlphaCutoff;
+    texMat->SpecularWeight = matData.SpecularWeight;
     texMat->MetallicFactor = matData.Metallic;
     texMat->RoughnessFactor = matData.Roughness;
     texMat->Shininess = matData.Shininess;

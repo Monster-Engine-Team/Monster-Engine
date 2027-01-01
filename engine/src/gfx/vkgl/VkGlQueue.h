@@ -16,6 +16,7 @@ class CommandQueue {
 public:
     using Run = void (*)(void* args);
 
+    static constexpr size_t MaxPayload() { return kRing / 4 - kHead; }
     bool On() const { return on_; }
     void Start();
     void Stop();  // after everything written has run

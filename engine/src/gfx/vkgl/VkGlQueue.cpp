@@ -49,6 +49,7 @@ void CommandQueue::Drain() {
 void CommandQueue::WaitRoom(size_t size) {
     if (head_ + size - done_.load(std::memory_order_acquire) <= kRing) return;
     Kick();
+    SE_FRAME_SCOPE("vk: wait for room in the queue");
     for (Spin s; head_ + size - done_.load(std::memory_order_acquire) > kRing;) s.Once();
 }
 

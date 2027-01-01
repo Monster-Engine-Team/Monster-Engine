@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "engine/Log.h"
+#include "engine/perf/FrameLog.h"
 #include "engine/core/Jobs.h"
 #include "engine/gfx/VkGl.h"
 #include "engine/renderer/Texture.h"
@@ -86,7 +87,10 @@ void StreamedPicture::StartReading() {
 
 // What was read, once it is (waits for it), from level `first` on. Not the picture it was: it stays as it is from now on.
 void StreamedPicture::Send(int first) {
-    reading_->done.wait(false, std::memory_order_acquire);
+    if (!reading_->done.load(std::memory_order_acquire)) {
+        SE_FRAME_SCOPE("wait: streamed mip data");
+        reading_->done.wait(false, std::memory_order_acquire);
+    }
     const std::shared_ptr<Reading> read    = std::exchange(reading_, nullptr);
     const BlockPicture&            picture = read->picture;
     idle_ = 0;

@@ -210,11 +210,16 @@ CacheBlob DiskCache::Open(const char* kind, uint32_t version, uint64_t key) {
         ++s.misses;
         return blob;
     }
-    const fs::path  path = PathFor(kind, version, key);
+    return OpenFile(PathFor(kind, version, key), kind, version, key, false);
+}
+
+CacheBlob DiskCache::OpenFile(const fs::path& path, const char* kind, uint32_t version, uint64_t key, bool readOnly) {
+    CacheBlob blob;
+    State& s = S();
     std::error_code ec;
     const uintmax_t fileSize = fs::file_size(path, ec);
     if (ec || fileSize < sizeof(Header)) {
-        if (!ec) fs::remove(path, ec);  // (too short to be anything)
+        if (!readOnly && !ec) fs::remove(path, ec);  // (too short to be anything)
         ++s.misses;
         return blob;
     }
@@ -251,7 +256,7 @@ CacheBlob DiskCache::Open(const char* kind, uint32_t version, uint64_t key) {
     const size_t   size    = static_cast<size_t>(fileSize - sizeof(Header));
     if (!Matches(h, kind, version, key, fileSize) || Hash64(payload, size) != h.checksum) {
         blob.Release();
-        fs::remove(path, ec);  // a bad file is never read again
+        if (!readOnly) fs::remove(path, ec);  // a bad file is never read again
         ++s.rejected, ++s.misses;
         return blob;
     }

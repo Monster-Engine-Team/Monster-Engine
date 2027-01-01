@@ -75,7 +75,7 @@ float CalculateCascadedShadow(vec3 worldPos, float viewDepth, vec3 normal, vec3 
         vec3  p     = worldPos + normal * (texel * (0.6 + 1.4 * sinl));
         vec4  clip  = M * vec4(p, 1.0);
         vec3  uvz   = clip.xyz / clip.w * 0.5 + 0.5;
-        vec2  room  = 8.0 / size;  // for the widest filter
+        vec2  room  = 10.0 / size;  // for the widest filter
         if (uvz.z <= 0.0 || uvz.z >= 1.0 || any(lessThan(uvz.xy, room)) || any(greaterThan(uvz.xy, vec2(1.0) - room))) continue;
         float layer = float(c);
         // The surface's own depth a texel across and a texel up: what it is compared with there.
@@ -123,16 +123,20 @@ float CalculateCascadedShadow(vec3 worldPos, float viewDepth, vec3 normal, vec3 
 #endif
 
         // 1. What stands in the way within `reach` texels, and its mean depth.
-        float reach = clamp(0.06 / texel, 1.5, 6.0);
+        float reach = clamp(0.09 / texel, 1.5, 9.0);
         float count = 0.0, depthSum = 0.0;
-        for (int y = -1; y <= 1; ++y) {
-            for (int x = -1; x <= 1; ++x) {
-                vec2 o = vec2(x, y) * reach;
-                vec4 d = textureGather(uShadowCascades, vec3(uvz.xy + o / size, layer), 0);
-                vec4 s = step(d, vec4(z + dot(o, slope) - 0.7 * (abs(slope.x) + abs(slope.y))));
-                count    += dot(s, vec4(1.0));
-                depthSum += dot(s, d);
-            }
+        // A static disc avoids aligned sampling gaps on distant foliage shadows.
+        float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        vec2 axis = vec2(cos(turn), sin(turn));
+        const mat2 spin = mat2(-0.737369, 0.675490, -0.675490, -0.737369);
+        float lean = 0.7 * (abs(slope.x) + abs(slope.y));
+        for (int i = 0; i < 9; ++i) {
+            vec2 o = axis * (reach * sqrt(float(i) * 0.125));
+            vec4 d = textureGather(uShadowCascades, vec3(uvz.xy + o / size, layer), 0);
+            vec4 s = step(d, vec4(z + dot(o, slope) - lean));
+            count    += dot(s, vec4(1.0));
+            depthSum += dot(s, d);
+            axis = spin * axis;
         }
         if (count < 0.5) return 0.0;
         float shadow = 1.0;
@@ -142,11 +146,10 @@ float CalculateCascadedShadow(vec3 worldPos, float viewDepth, vec3 normal, vec3 
             float soft = uSunSoftness > 0.0 ? uSunSoftness : 0.012;
             float r    = clamp(gap * soft / texel, 1.0, reach);
             float sum  = 0.0;
-            for (int y = 0; y < 4; ++y) {
-                for (int x = 0; x < 4; ++x) {
-                    vec2 o = (vec2(x, y) - 1.5) * (r / 1.5);
-                    sum += sunTap(uvz.xy + o / size, layer, z + dot(o, slope) - 0.7 * (abs(slope.x) + abs(slope.y)), size);
-                }
+            for (int i = 0; i < 16; ++i) {
+                vec2 o = axis * (r * sqrt((float(i) + 0.5) / 16.0));
+                sum += sunTap(uvz.xy + o / size, layer, z + dot(o, slope) - lean, size);
+                axis = spin * axis;
             }
             shadow = sum / 16.0;
         }

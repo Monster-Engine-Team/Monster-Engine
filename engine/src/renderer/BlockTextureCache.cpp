@@ -6,6 +6,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <mutex>
+#include <unordered_set>
 
 #include "engine/core/LoadProfile.h"
 #include "engine/gfx/VkGl.h"
@@ -102,6 +105,44 @@ uint32_t GlBlockFormat(BlockFormat format) {
     return 0;
 }
 
+namespace {
+namespace fs = std::filesystem;
+constexpr const char* kCooked = "assets/cooked/texbc";
+struct CookedPictures {
+    std::mutex lock;
+    std::unordered_set<uint64_t> used;
+    bool active = false;
+};
+CookedPictures& Cook() {
+    static CookedPictures state;
+    return state;
+}
+void Requested(uint64_t key) {
+    auto& cook = Cook();
+    if (!cook.active) return;
+    std::lock_guard guard(cook.lock);
+    cook.used.insert(key);
+}
+}  // namespace
+
+void CookBlockTextures() {
+    Cook().active = true;
+}
+
+bool FinishBlockTextures() {
+    auto& cook = Cook();
+    std::lock_guard guard(cook.lock);
+    std::error_code ec;
+    fs::create_directories(kCooked, ec);
+    if (ec || cook.used.empty()) return false;
+    for (uint64_t key : cook.used) {
+        const auto from = DiskCache::PathFor(kKind, kVersion, key);
+        fs::copy_file(from, fs::path(kCooked) / from.filename(), fs::copy_options::overwrite_existing, ec);
+        if (ec) return false;
+    }
+    return true;
+}
+
 bool BlockPictureKey(std::initializer_list<std::string> files, const std::string& use, std::initializer_list<float> options, uint64_t& key) {
     SE_LOAD_SCOPE("texture: hash sources");
     Hasher h;
@@ -118,7 +159,13 @@ bool BlockPictureKey(std::initializer_list<std::string> files, const std::string
 
 bool ReadBlockPicture(uint64_t key, BlockPicture& out) {
     SE_LOAD_SCOPE("texture: read blocks");
-    CacheBlob blob = DiskCache::Open(kKind, kVersion, key);
+    CacheBlob blob;
+    static const bool packaged = [] { std::error_code ec; return fs::is_directory(kCooked, ec); }();
+    if (packaged && !Cook().active) {
+        const auto file = fs::path(kCooked) / DiskCache::PathFor(kKind, kVersion, key).filename();
+        blob = DiskCache::OpenFile(file, kKind, kVersion, key);
+    }
+    if (!blob) blob = DiskCache::Open(kKind, kVersion, key);
     if (!blob) return false;
     BlobReader  in(blob.Data(), blob.Size());
     EntryHeader e;
@@ -128,6 +175,7 @@ bool ReadBlockPicture(uint64_t key, BlockPicture& out) {
     if (!PlaceLevels(picture, e.levels, blob.Data() + sizeof e, blob.Size() - sizeof e)) return false;
     DiskCache::Tally(blob.Data(), blob.Size());
     picture.blob = std::move(blob);
+    Requested(key);
     out          = std::move(picture);
     return true;
 }
@@ -146,6 +194,7 @@ BlockPicture MakeBlockPicture(uint64_t key, const std::vector<std::vector<uint8_
     for (const std::vector<uint8_t>& level : exact ? levels : blocks) entry.Bytes(level.data(), level.size());
     DiskCache::Tally(entry.bytes.data(), entry.bytes.size());
     DiskCache::Write(kKind, kVersion, key, entry.bytes.data(), entry.bytes.size());
+    Requested(key);
     BlockPicture picture;
     picture.format = e.format, picture.w = w, picture.h = h, picture.channels = wish.channels, picture.note = wish.note;
     picture.made = std::move(entry.bytes);

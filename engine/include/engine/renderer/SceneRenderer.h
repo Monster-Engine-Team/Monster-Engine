@@ -335,6 +335,9 @@ class SceneRenderer {
     };
     // Clouds as volumes (CloudPass.h): a layer over the sky or a bank in a box. Off unless Enabled.
     void SetClouds(const CloudSettings& clouds) { clouds_ = clouds; }
+    const CloudSettings& GetClouds() const { return clouds_; }
+    Vector4 GetHeightFog() const { return {fogDensity_, fogFalloff_, fogBase_, fogFar_}; }
+    const std::vector<PointLightData>& GetGivenPointLights() const { return lampsGiven_; }
     // The planet's air worked out on the GPU (AtmospherePass.h): the sky, the sun's disc and the
     // air over the world and the clouds. Off unless Enabled; when on, the sky map is not drawn.
     void SetAtmosphere(const AtmosphereSettings& air) { atmosphere_ = air; }
@@ -670,6 +673,9 @@ class SceneRenderer {
     // doors it has to tell apart; 0.25 for open country, where it reaches twice as far.
     void  SetSceneGiVoxel(float finest) { giVoxelScene_ = finest; }
     float SceneGiVoxel() const { return giVoxelScene_; }
+    // How far from the eye the scene asks its voxels to reach (m, 0: four levels), under SE_GI_VOXEL_LEVELS: each level past the
+    // fourth takes 220 MB. For open country seen from above; levels of a city or rooms change their light with it.
+    void  SetSceneGiReach(float metres) { giReachScene_ = metres; }
     int   GiVoxelRes() const { return giVoxelRes_; }
     
     // Screen size management (needed for GBuffer and RC)
@@ -932,6 +938,7 @@ class SceneRenderer {
     uint32_t                            probeGiSpecTexture_ = 0; // ... and as their light along the mirrored way
     uint32_t                            lightProfiles_ = 0;      // SetLightProfile: a 2D array texture, one layer each
     float                               giVoxelSize_ = 0.0f;  // 0: the default
+    float                               giReachScene_ = 0.0f;  // (SetSceneGiReach)
     float                               giVoxelScene_ = 0.0f;  // the scene's own (SetSceneGiVoxel)
     int                                 giVoxelRes_  = 0;
     std::unique_ptr<class BouncePass> bouncePass_;

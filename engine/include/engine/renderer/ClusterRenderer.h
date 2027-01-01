@@ -259,6 +259,11 @@ class ClusterRenderer {
     std::pair<uint32_t, uint64_t> CpuSelect(const glm::mat4& view, const glm::mat4& projection, float viewportHeight) const;
     // How many pixels an error may cover (1: under one, as Unreal's r.Nanite.MaxPixelsPerEdge).
     static float& Pixels();
+    // Start and end distance from the closest point of the bounding sphere, minimum
+    // radius in metres and allowed error multiplier. A multiplier of one disables it.
+    void SetDistanceLod(glm::vec4 camera, glm::vec4 shadow);
+    glm::vec4 CameraLod() const { return cameraLod_; }
+    glm::vec4 ShadowLod() const { return shadowLod_; }
     // The levels stay as they are chosen now, wherever the eye goes (to look at them from near).
     static bool& Frozen();
     // The debug view, as Nanite's: each drawn triangle (1), cluster (2) or group (3) a flat colour
@@ -358,6 +363,9 @@ class ClusterRenderer {
     };
     void SelectClusters(List& list, bool shadow, const Chosen& from, const glm::vec4* planes, float leastDepth, Casters which = Casters::All);  // steps 0 and 1
 
+    // A mesh's clusters by what their group became, the coarsest first; round all the spheres their errors are judged from.
+    static glm::vec4 CoarseFirst(const ClusterMesh& mesh, std::vector<uint32_t>& order);
+
     std::vector<GpuVertex>  vertices_;
     std::vector<GpuExtra>   extras_;  // one a vertex
     std::vector<glm::mat4>  bones_;   // this frame's skinned copies', one after the other
@@ -432,6 +440,7 @@ class ClusterRenderer {
     bool                    shadowChosen_ = true;  // lists_[1] is this frame's
     void                    ChooseForShadows();  // ... made so: the sun's maps have lists of their own, so often nothing asks
     Chosen                  chosen_;
+    glm::vec4               cameraLod_{0, 1, 0, 1}, shadowLod_{0, 1, 0, 1};
     void                    TellSun(uint32_t from, size_t at, uint32_t& first, uint32_t* second);
     std::vector<uint32_t>   stillFlags_;  // a copy: a bit for each cascade whose cache keeps it
     std::vector<uint32_t>   stillSent_;   // ... as the GPU reads them: a cascade's (StillRow apart), 1 or 0 a copy

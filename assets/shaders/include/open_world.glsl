@@ -239,7 +239,9 @@ vec2 owWaveSlope(vec2 p, float t, float fp, out float lost) {
     float e   = 0.12;
     float n0  = owFbm(q, 3), nx = owFbm(q + vec2(e, 0.0), 3), nz = owFbm(q + vec2(0.0, e), 3);
     slope    += vec2(nx - n0, nz - n0) / e * (0.09 * w.x / 0.12) * vis;
-    lost     += (1.0 - vis) * 0.01;
+    // Unresolved ripple energy follows the square of the visible slope amplitude.
+    float amplitude = w.x / 0.12;
+    lost     += (1.0 - vis) * 0.01 * amplitude * amplitude;
     return slope;
 }
 
@@ -639,6 +641,39 @@ vec4 owShadeWater() {
     r       = normalize(r);
     vec3 mirrored = uHasIBLCubemaps == 1 ? textureLod(uPrefilteredMap, r, sqrt(rough) * uMaxPrefilteredLod).rgb * uIBLIntensity : uSkyColor * uIBLIntensity;
     mirrored      = mirrored * skySeen + roundAbout * (1.0 - skySeen);
+#ifndef SE_FEW_TEXTURES
+    // Beyond the short contact ray the opposite bank can still be on screen.
+    // Project to its depth twice, rejecting the shore hidden behind the observer
+    // or by a foreground object. Use an angular footprint for the distant image.
+    float reach = uShadingParams[4].w;
+    if (!pool && reach > kSsrFurthest && uSsrOn != 0 && r.y < 0.65) {
+        // An off-screen bank obscures the horizon. Approximate its diffuse
+        // return from the incident light when the depth buffer has a nearer object.
+        vec4 bank = uShadingParams[5];
+        if (bank.w > 0.0) {
+            float horizon = smoothstep(bank.w * 0.48, bank.w * 1.28, r.y);
+            mirrored = mix(lit * bank.rgb, mirrored, horizon);
+        }
+        vec4 origin = uSsrViewProj * vec4(p, 1.0);
+        vec4 stepClip = uSsrViewProj * vec4(r, 0.0);
+        float t = reach * 0.5;
+        float trust = 1.0;
+        for (int i = 0; i < 2; ++i) {
+            vec4 point = origin + stepClip * t;
+            vec2 at = point.xy / max(point.w, 0.01) * 0.5 + 0.5;
+            float ahead = ssrSceneAhead(clamp(at, vec2(0.0), vec2(1.0)));
+            float nextT = (ahead - origin.w) / max(stepClip.w, 0.01);
+            if (nextT > 0.0 && ahead > kSsrFurthest && nextT < reach) t = nextT;
+            else trust = 0.0;
+        }
+        vec3 across;
+        float edge;
+        if (trust > 0.0 && ssrHistory(p + r * t, t * max(rough * rough, 0.008), across, edge)) {
+            float weight = edge * (1.0 - smoothstep(reach * 0.8, reach, t)) * smoothstep(0.0, 4.0, t);
+            mirrored = mix(mirrored, across, weight);
+        }
+    }
+#endif
     vec4 seen     = screenReflection(p, n, r, min(rough, 0.3));
     if (seen.a > 0.0 && !any(isnan(seen.rgb))) mirrored = mix(mirrored, seen.rgb, seen.a);
     float F = pool ? owWaterFresnel(NoV, clamp(dot(-transmitted, n), 0.0, 1.0), 1.0 / kOwWaterIor)

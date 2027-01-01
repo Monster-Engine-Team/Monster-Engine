@@ -82,7 +82,8 @@ float sunVisible(vec3 p) {
     vec4 sc = uCascadeMatrices[cascade] * vec4(p, 1.0);
     vec3 pc = sc.xyz / sc.w * 0.5 + 0.5;
     if (pc.x < 0.0 || pc.x > 1.0 || pc.y < 0.0 || pc.y > 1.0 || pc.z < 0.0 || pc.z > 1.0) return 1.0;
-    return pc.z - 0.0015 > texture(uShadowCascades, vec3(pc.xy, float(cascade))).r ? 0.0 : 1.0;
+    // Air samples need only depth precision slack. Surface bias lets sunlight through roofs.
+    return pc.z - 0.000005 > texture(uShadowCascades, vec3(pc.xy, float(cascade))).r ? 0.0 : 1.0;
 }
 
 float lampVisible(int i, vec3 p) {

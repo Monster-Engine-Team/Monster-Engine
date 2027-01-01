@@ -1,8 +1,10 @@
 #include "engine/renderer/ClusterRenderer.h"
+#include "engine/perf/FrameLog.h"
 #include "engine/renderer/LeafVoxels.h"
 #include "engine/renderer/SunReach.h"
 
 #include <algorithm>
+#include <numeric>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -148,6 +150,15 @@ float& ClusterRenderer::Pixels() {
     return pixels;
 }
 
+void ClusterRenderer::SetDistanceLod(glm::vec4 camera, glm::vec4 shadow) {
+    const auto valid = [](glm::vec4 v) {
+        return v.x >= 0.f && v.x < v.y && v.y <= 1.e6f && v.z >= 0.f && v.z <= 1.e6f && v.w >= 1.f && v.w <= 4.f
+                   ? v : glm::vec4(0, 1, 0, 1);
+    };
+    cameraLod_ = valid(camera);
+    shadowLod_ = valid(shadow);
+}
+
 bool& ClusterRenderer::Frozen() {
     static bool frozen = false;
     return frozen;
@@ -267,12 +278,15 @@ int ClusterRenderer::Add(const ModelVertex* vertices, size_t vertexCount, const 
     }
     MakeRoom(indices_, mesh.Indices.size() * 3 / 2);
     glm::vec3 lo(1e30f), hi(-1e30f);
-    for (const ClusterMeshCluster& c : mesh.Clusters) {
-        const ClusterMeshGroup& g = mesh.Groups[c.Group];
-        GpuCluster              gc;
+    std::vector<uint32_t> order;
+    const glm::vec4       judged = CoarseFirst(mesh, order);
+    for (const uint32_t k : order) {
+        const ClusterMeshCluster& c = mesh.Clusters[k];
+        const ClusterMeshGroup&   g = mesh.Groups[c.Group];
+        GpuCluster                gc;
         gc.bounds         = c.Bounds;
         gc.lodBounds      = c.LodBounds;
-        gc.groupLodBounds = g.LodBounds;
+        gc.groupLodBounds = g.ParentError >= ClusterMesh::kRootError ? judged : g.LodBounds;
         gc.errors         = {c.Voxels ? -c.LodError : c.LodError, g.ParentVoxels ? -g.ParentError : g.ParentError};  // (negative: voxels)
         info.voxels       = info.voxels || c.Voxels != 0;
         info.simplified   = info.simplified || (c.Voxels == 0 && c.LodError > 0.0f);
@@ -307,6 +321,21 @@ int ClusterRenderer::Add(const ModelVertex* vertices, size_t vertexCount, const 
     Group();
     dirty_ = true;
     return static_cast<int>(meshes_.size() - 1);
+}
+
+glm::vec4 ClusterRenderer::CoarseFirst(const ClusterMesh& mesh, std::vector<uint32_t>& order) {
+    constexpr float kVoxelError = 4.0f;  // a voxel is let cover as many pixels as this error of a triangle, for the order alone (seWorthLooking)
+    const auto became = [&](uint32_t k) {
+        const ClusterMeshGroup& g = mesh.Groups[mesh.Clusters[k].Group];
+        return g.ParentVoxels ? g.ParentError / kVoxelError : g.ParentError;
+    };
+    order.resize(mesh.Clusters.size());
+    std::iota(order.begin(), order.end(), 0u);
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return became(a) > became(b); });
+    glm::vec4 all = mesh.Groups[mesh.Clusters[order[0]].Group].LodBounds;
+    for (const ClusterMeshGroup& g : mesh.Groups) all.w = std::max(all.w, glm::length(glm::vec3(g.LodBounds) - glm::vec3(all)) + g.LodBounds.w);
+    for (const ClusterMeshCluster& c : mesh.Clusters) all.w = std::max(all.w, glm::length(glm::vec3(c.LodBounds) - glm::vec3(all)) + c.LodBounds.w);
+    return all;
 }
 
 void ClusterRenderer::Clear() {
@@ -767,8 +796,8 @@ ClusterRenderer::Room ClusterRenderer::RoomOf(size_t from, size_t to, const glm:
         const float     least = std::min(s.x, std::min(s.y, s.z)), radius = m.most.Sphere().w * std::max(s.x, std::max(s.y, s.z));
         const glm::vec3 centre   = glm::vec3(view * (c.world * glm::vec4(glm::vec3(m.most.Sphere()), 1.0f)));
         const float     furthest = std::max(glm::length(centre) + radius, nearPlane), error = LeastError(m.voxels, m.simplified);
-        if (seen) room.camera += m.most.Most(ClusterMesh::EdgeDepth(centre, radius, nearPlane) * error, furthest * error, cameraScale * least);
-        if (casts) room.shadows += m.most.Most(ClusterMesh::EyeDistance(centre, radius, nearPlane) * error, furthest * std::max(CutoutShadowError(), error), shadowScale * least);
+        if (seen) room.camera += m.most.Most(ClusterMesh::EdgeDepth(centre, radius, nearPlane) * error, furthest * error * cameraLod_.w, cameraScale * least);
+        if (casts) room.shadows += m.most.Most(ClusterMesh::EyeDistance(centre, radius, nearPlane) * error, furthest * std::max(CutoutShadowError(), error) * shadowLod_.w, shadowScale * least);
     }
     return room;
 }
@@ -855,6 +884,23 @@ size_t ClusterRenderer::FillMoved(size_t from, size_t to) {
 }
 
 void ClusterRenderer::Select(const glm::mat4& view, const glm::mat4& projection, float viewportHeight, float shadowReach) {
+    if (std::getenv("TEMP_COUNT") && lists_[0].visible) {
+        static int seen = 0;
+        if (const char* to = std::getenv("TEMP_DUMP"); to && ++seen == std::atoi(std::getenv("TEMP_AT"))) {
+            uint32_t head[4];
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, lists_[0].visible);
+            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof head, head);
+            std::vector<glm::uvec2> pairs(std::min<size_t>(head[0], lists_[0].capacity));
+            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 16, static_cast<GLsizeiptr>(pairs.size() * 8), pairs.data());
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            const auto put = [&](const char* n, const void* d, size_t b) { if (FILE* f = std::fopen((std::string(to) + n).c_str(), "wb")) std::fwrite(d, 1, b, f), std::fclose(f); };
+            put(".pairs", pairs.data(), pairs.size() * 8), put(".clusters", clusters_.data(), clusters_.size() * sizeof(GpuCluster)), put(".copies", copies_.data(), copies_.size() * sizeof(GpuCopy));
+            const glm::vec4 by(chosen_.scale, chosen_.nearPlane, VoxelError(), CutoutShadowError());
+            put(".view", &chosen_.view, 64), put(".by", &by, 16);
+        }
+        const Stats s = ReadStats();
+        for (const auto& [n, v] : {std::pair<const char*, double>{"T copies", s.Copies}, {"T tested", double(s.Tested)}, {"T clusters", s.Clusters}, {"T triangles", s.Triangles}, {"T shadow clusters", s.ShadowClusters}, {"T shadow triangles", s.ShadowTriangles}}) perf::FrameLog::Get().Note(n, v);
+    }
     CloseFront();
     if (copies_.empty() || !Enabled()) return;
     if (!select_) {
@@ -975,6 +1021,7 @@ void ClusterRenderer::SelectClusters(List& list, bool shadow, const Chosen& from
     cs.SetInt("uCapacity", static_cast<int>(list.capacity));
     cs.SetMat4("uView", from.view);
     cs.SetFloat("uLodScale", from.scale);
+    cs.SetVec4("uDistanceLod", shadow ? shadowLod_ : cameraLod_);
     cs.SetFloat("uNear", from.nearPlane);
     cs.SetFloat("uLeastDepth", leastDepth);
     cs.SetInt("uCull", planes ? 1 : 0);
@@ -983,6 +1030,9 @@ void ClusterRenderer::SelectClusters(List& list, bool shadow, const Chosen& from
     cs.SetFloat("uReach", from.reach);
     cs.SetInt("uShadow", shadow ? 1 : 0);
 
+    // (SE_CLUSTER_SKIP_FINE=0: every cluster of every copy in view, for checks.)
+    static const bool skipFine = [] { const char* v = std::getenv("SE_CLUSTER_SKIP_FINE"); return !(v && v[0] == '0'); }();
+    cs.SetInt("uSkipFine", skipFine ? 1 : 0);
     cs.SetInt("uStep", 0);
     cs.Dispatch((static_cast<uint32_t>(buckets) + kGroupSize - 1) / kGroupSize, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -1604,7 +1654,12 @@ std::pair<uint32_t, uint64_t> ClusterRenderer::CpuSelect(const glm::mat4& view, 
         if (!inView(glm::vec3(copy.sphere), copy.sphere.w)) continue;
         const glm::mat4 mv = from.view * copy.world;
         const glm::vec3 s(glm::length(glm::vec3(copy.world[0])), glm::length(glm::vec3(copy.world[1])), glm::length(glm::vec3(copy.world[2])));
-        const float     maxS = std::max(s.x, std::max(s.y, s.z)), pixel = lodScale * std::min(s.x, std::min(s.y, s.z));
+        const float maxS = std::max(s.x, std::max(s.y, s.z));
+        float pixel = lodScale * std::min(s.x, std::min(s.y, s.z));
+        if (cameraLod_.w > 1.f && copy.sphere.w > cameraLod_.z && !Loose(copy.mesh.z)) {
+            const float distance = glm::length(glm::vec3(from.view * glm::vec4(glm::vec3(copy.sphere), 1.f))) - copy.sphere.w;
+            pixel /= glm::mix(1.f, cameraLod_.w, glm::smoothstep(cameraLod_.x, cameraLod_.y, distance));
+        }
         for (uint32_t k = 0; k < copy.mesh.y; ++k) {
             const GpuCluster& c  = clusters_[copy.mesh.x + k];
             const glm::vec3   gc = glm::vec3(mv * glm::vec4(glm::vec3(c.groupLodBounds), 1.0f));

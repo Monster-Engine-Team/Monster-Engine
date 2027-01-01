@@ -23,7 +23,8 @@ PixelParams getPixelParams(MaterialInputs material, ShadingData shading) {
     pixel.roughness = clampRoughness(perceptualRoughnessToRoughness(pixel.perceptualRoughness));
     pixel.diffuseColor = computeDiffuseColor(material.baseColor.rgb, material.metallic);
     pixel.f0 = computeF0(material.baseColor.rgb, material.metallic, material.reflectance);
-    pixel.f90 = 1.0;
+    pixel.f0 -= vec3(computeDielectricF0(material.reflectance) * (1.0 - material.metallic) * (1.0 - material.specularWeight));
+    pixel.f90 = mix(material.specularWeight, 1.0, material.metallic);
     
     // Energy compensation - Kulla and Conty 2017
     // Uses analytical DFG approximation

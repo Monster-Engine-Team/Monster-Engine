@@ -38,7 +38,7 @@ public:
     bool              On = false;
 
 private:
-    static constexpr int kMax = 192, kLate = 4;  // (a mark a lamp's shadow map: 96 were not enough)
+    static constexpr int kMax = 512, kLate = 4;  // (a mark a lamp's shadow map: 96 were not enough)
     uint32_t             queries_[kLate][kMax + 1] = {};
     const char*          names_[kLate][kMax]       = {};
     int                  join_[kLate] = {};

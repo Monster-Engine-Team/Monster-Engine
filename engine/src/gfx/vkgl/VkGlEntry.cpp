@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -40,7 +41,6 @@ namespace {
 std::unordered_set<GLuint> g_deletedShaders;  // deleted while attached: freed on detach
 std::string                g_version, g_renderer;
 const char* const          kExtensions[] = {"GL_ARB_texture_filter_anisotropic", "GL_EXT_texture_filter_anisotropic"};
-GLuint                     g_pixelUnpackBuffer = 0;
 std::unordered_map<GLenum, GLuint> g_otherBuffers;  // copy, indirect and other binding points
 
 // The program in use, kept from the last lookup (every glUniform asks for it); forgotten when a
@@ -65,7 +65,7 @@ GLuint* BufferBinding(GLenum target) {
         }
         case GL_UNIFORM_BUFFER: return &g->st.genericUbo;
         case GL_SHADER_STORAGE_BUFFER: return &g->st.genericSsbo;
-        case GL_PIXEL_UNPACK_BUFFER: return &g_pixelUnpackBuffer;
+        case GL_PIXEL_UNPACK_BUFFER: return &g->st.pixelUnpackBuffer;
         default: return &g_otherBuffers[target];
     }
 }
@@ -212,7 +212,7 @@ bool GetInts(const State& s, GLenum pname, GLint* v) {
         case GL_ELEMENT_ARRAY_BUFFER_BINDING: { VertexArray* va = Vao(s.vao); v[0] = va ? static_cast<GLint>(va->elementBuffer) : 0; return true; }
         case GL_UNIFORM_BUFFER_BINDING: v[0] = static_cast<GLint>(s.genericUbo); return true;
         case GL_SHADER_STORAGE_BUFFER_BINDING: v[0] = static_cast<GLint>(s.genericSsbo); return true;
-        case GL_PIXEL_UNPACK_BUFFER_BINDING: v[0] = static_cast<GLint>(g_pixelUnpackBuffer); return true;
+        case GL_PIXEL_UNPACK_BUFFER_BINDING: v[0] = static_cast<GLint>(s.pixelUnpackBuffer); return true;
         case GL_PIXEL_PACK_BUFFER_BINDING: v[0] = 0; return true;
         case GL_VERTEX_ARRAY_BINDING: v[0] = static_cast<GLint>(s.vao); return true;
         case GL_CURRENT_PROGRAM: v[0] = static_cast<GLint>(s.program); return true;
@@ -490,9 +490,11 @@ void APIENTRY X_glBindSampler(GLuint unit, GLuint sampler) {
     if (sampler) LogOnce("sampler objects");
 }
 void APIENTRY X_glTexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint, GLenum format, GLenum type, const void* data) {
+    if (g->st.pixelUnpackBuffer) return LogOnce("pixel unpack buffer not supported for this texture upload");
     if (Texture* t = BoundTexture(target)) TexImage(*t, target, level, static_cast<GLenum>(ifmt), w, h, 1, format, type, data);
 }
 void APIENTRY X_glTexImage3D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLsizei d, GLint, GLenum format, GLenum type, const void* data) {
+    if (g->st.pixelUnpackBuffer) return LogOnce("pixel unpack buffer not supported for this texture upload");
     if (Texture* t = BoundTexture(target)) TexImage(*t, target, level, static_cast<GLenum>(ifmt), w, h, d, format, type, data);
 }
 void APIENTRY X_glTexStorage2D(GLenum target, GLsizei levels, GLenum ifmt, GLsizei w, GLsizei h) {
@@ -502,29 +504,33 @@ void APIENTRY X_glTexStorage3D(GLenum target, GLsizei levels, GLenum ifmt, GLsiz
     if (Texture* t = BoundTexture(target)) TexStorage(*t, target, levels, ifmt, w, h, d);
 }
 void APIENTRY X_glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* data) {
-    if (g_pixelUnpackBuffer) LogOnce("upload from a pixel unpack buffer");
+    if (g->st.pixelUnpackBuffer) return LogOnce("uncompressed upload from a pixel unpack buffer not supported");
     if (Texture* t = BoundTexture(target)) TexSubImage(*t, target, level, x, y, 0, w, h, 1, format, type, data);
 }
 void APIENTRY X_glTexSubImage3D(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d,
                                 GLenum format, GLenum type, const void* data) {
+    if (g->st.pixelUnpackBuffer) return LogOnce("pixel unpack buffer not supported for this texture upload");
     if (Texture* t = BoundTexture(target)) TexSubImage(*t, target, level, x, y, z, w, h, d, format, type, data);
 }
 void APIENTRY X_glCompressedTexImage2D(GLenum target, GLint level, GLenum ifmt, GLsizei w, GLsizei h, GLint, GLsizei size,
                                        const void* data) {
+    if (g->st.pixelUnpackBuffer) return LogOnce("pixel unpack buffer not supported for this texture upload");
     if (Texture* t = BoundTexture(target)) CompressedTexImage(*t, target, level, ifmt, w, h, size, data);
 }
 void APIENTRY X_glCompressedTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum,
                                           GLsizei size, const void* data) {
-    if (g_pixelUnpackBuffer) LogOnce("compressed upload from a pixel unpack buffer");
+    Buffer* unpack = BoundBuffer(GL_PIXEL_UNPACK_BUFFER);
+    if (g->st.pixelUnpackBuffer && !unpack) return;
     const BlockRegion at{static_cast<uint32_t>(level), 0, 1, x, y, static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
-    if (Texture* t = BoundTexture(target)) CompressedTexSubImage(*t, target, at, size, data);
+    if (Texture* t = BoundTexture(target)) CompressedTexSubImage(*t, target, at, size, data, unpack);
 }
 void APIENTRY X_glCompressedTexSubImage3D(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d,
                                           GLenum, GLsizei size, const void* data) {
-    if (g_pixelUnpackBuffer) LogOnce("compressed upload from a pixel unpack buffer");
+    Buffer* unpack = BoundBuffer(GL_PIXEL_UNPACK_BUFFER);
+    if (g->st.pixelUnpackBuffer && !unpack) return;
     const BlockRegion at{static_cast<uint32_t>(level), static_cast<uint32_t>(z), static_cast<uint32_t>(d), x, y,
                          static_cast<uint32_t>(w),     static_cast<uint32_t>(h)};
-    if (Texture* t = BoundTexture(target)) CompressedTexSubImage(*t, target, at, size, data);
+    if (Texture* t = BoundTexture(target)) CompressedTexSubImage(*t, target, at, size, data, unpack);
 }
 void APIENTRY X_glTexParameteri(GLenum target, GLenum pname, GLint v) { TexParam(target, pname, nullptr, &v); }
 void APIENTRY X_glTexParameterf(GLenum target, GLenum pname, GLfloat v) { TexParam(target, pname, &v, nullptr); }
@@ -588,7 +594,7 @@ void APIENTRY X_glDeleteBuffers(GLsizei n, const GLuint* names) {
         const GLuint b = names[i];
         if (!b) continue;
         State& s = g->st;
-        for (GLuint* p : {&s.arrayBuffer, &s.genericUbo, &s.genericSsbo, &g_pixelUnpackBuffer})
+        for (GLuint* p : {&s.arrayBuffer, &s.genericUbo, &s.genericSsbo, &s.pixelUnpackBuffer})
             if (*p == b) *p = 0;
         for (auto& ix : s.ubo) if (ix.buf == b) ix = {};
         for (auto& ix : s.ssbo) if (ix.buf == b) ix = {};

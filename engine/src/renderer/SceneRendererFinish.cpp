@@ -166,9 +166,15 @@ void SceneRenderer::SetUpAir() {
     air->SetEnabled(on);
     // Under the planet's air the sky already holds the haze out to space: this pass lays
     // only its near air over it, and the same over the clouds (which come after it).
-    const AtmospherePass* planet = postProcessPipeline_->GetPass<AtmospherePass>();
+    AtmospherePass*       planet = postProcessPipeline_->GetPass<AtmospherePass>();
     const bool            atm    = planet && atmosphere_.Enabled && planet->Ready();
     air->SkyNear()               = atm;
+    if (planet) {
+        auto& frame = planet->FrameData();
+        frame.FogVolume = on && fogGiReady_ && fogGi_ && screenProbeGi_ && !fogGi_->Config().RadianceCache
+                              ? fogGi_->GetAmbientTexture() : 0;
+        if (frame.FogVolume) frame.FogRange = fogGi_->Range();
+    }
     if (auto* clouds = postProcessPipeline_->GetPass<CloudPass>()) clouds->FrameData().LocalAir = on && atm ? air : nullptr;
     if (!on) return;
     air->Resize(screenWidth_, screenHeight_);  // (as the clouds)

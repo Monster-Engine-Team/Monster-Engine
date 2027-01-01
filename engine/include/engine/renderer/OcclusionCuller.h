@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <glm.hpp>
 #include <memory>
 #include <unordered_map>
@@ -57,11 +58,12 @@ class OcclusionCuller {
     // End current query
     void EndQuery();
 
-    // Collect query results at end of frame
+    // Poll completed queries without waiting for the GPU.
     void CollectResults();
 
     // Reset for new frame
     void BeginFrame();
+    void BeginFrame(const Matrix4& unjittered, int width, int height, bool depthChanged);
 
     // Get current view-projection matrix
     const Matrix4& GetViewProjection() const {
@@ -98,12 +100,22 @@ class OcclusionCuller {
     std::shared_ptr<VertexArray> boundingBoxVA_;
     std::shared_ptr<Shader>      occlusionShader_;
 
-    // Previous frame visibility results
-    std::unordered_map<uint32_t, bool> previousFrameVisibility_;
-
-    // Current frame active queries
-    std::unordered_map<uint32_t, std::shared_ptr<IOcclusionQuery>> activeQueries_;
-    uint32_t                                                       currentQueryObjectId_ = 0;
+    // GPU frames in flight plus a queued frame. Two completed tests must agree before hiding.
+    static constexpr uint32_t kHistory = 4;
+    struct BoxTest {
+        std::array<std::shared_ptr<IOcclusionQuery>, kHistory> queries{};
+        Vector3 center{}, halfExtents{};
+        uint32_t samples = 0;
+        bool hidden = false;
+        bool ambiguous = false;
+        bool submitted = false;
+    };
+    std::unordered_map<uint32_t, BoxTest> activeQueries_;
+    BoxTest* current_ = nullptr;
+    uint32_t slot_ = 0;
+    Matrix4 previousView_{1.0f};
+    int previousWidth_ = 0, previousHeight_ = 0;
+    bool stableView_ = false;
 
     // Statistics
     uint32_t queriesIssued_ = 0;
