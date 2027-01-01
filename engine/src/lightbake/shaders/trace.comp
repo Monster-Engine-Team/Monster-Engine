@@ -13,7 +13,7 @@ layout(push_constant, scalar) uniform Push {
 #include "scene.glsl"
 
 // Each surface of a path uses its numbers for these.
-const uint kPlace = 0, kTurn = 1, kBulb = 2, kBulbAt = 3, kSunAt = 4, kGlower = 5, kGlowerAt = 6, kSkyAt = 7, kStop = 8, kBright = 9, kBrightAt = 10, kUses = 16;
+const uint kPlace = 0, kTurn = 1, kBulb = 2, kBulbAt = 3, kSunAt = 4, kGlower = 5, kGlowerAt = 6, kSkyAt = 7, kStop = 8, kBright = 9, kBrightAt = 10, kFaint = 11, kUses = 16;
 
 vec3  light;
 vec3  radiance[9];
@@ -150,6 +150,14 @@ bool FromBright(Point p, bool first, float choice, vec2 u, out vec3 direction, o
     return true;
 }
 
+// The chance that a ray to something that glows is worth sending: all of those that would bring `kFaintShare` of
+// what a path brings on average, fewer the less they would bring. What is sent is divided by it, so the mean stays.
+const float kFaintShare = 0.25;
+float WorthSending(float bringing, uint pathsDone) {
+    const float enough = kFaintShare * Luminance(light) / float(max(pathsDone, 1));
+    return bringing < enough ? bringing / enough : 1.0;
+}
+
 // One lamp, picked by about how much of its light would get here.
 bool PickBulb(Point p, bool first, float u, out uint picked, out float chance) {
     float all = 0.0;
@@ -199,7 +207,7 @@ void main() {
     bool  sound;
     uint  depth = 0;
     run.path    = push.firstPath + batch * push.apart;
-    const uint end = run.path + push.paths;
+    const uint begin = run.path, end = begin + push.paths, before = push.sums.at[at].paths;
 
     // One surface of one path a turn, so that lanes whose paths are short take up new ones.
     while (run.path < end) {
@@ -244,6 +252,12 @@ void main() {
             const float cosine = dot(p.normal, beam.direction);
             if (!first && cosine <= 0.0) continue;
             if (source < 2 && !last) weight = PowerWeight(beam.density, TurnDensity(p, first, beam.direction));
+            if (source == 1) {
+                const float bringing = Luminance(first ? beam.light : through * beam.light * (cosine / (kPi * startDensity))) * weight / kPi;
+                const float chance   = WorthSending(bringing, before + run.path - begin);
+                if (Number(run, use + kFaint) >= chance) continue;
+                weight /= chance;
+            }
             if (!Clear(p.at, beam.direction, beam.reach, beam.pastGlow)) continue;
             if (first)
                 Arrive(p.normal, beam.direction, beam.light * weight);
@@ -282,7 +296,7 @@ void main() {
                 const vec3 from = p.at;
                 p     = PointOf(direction, met);
                 sound = sound && Finite(p.normal) && Finite(p.at);
-                if (first && met.back) inside += 0.5 / (kPi * density);
+                if (first && FromInside(met.triangle, direction)) inside += 0.5 / (kPi * density);
                 const Surface surface = scene.world.surfaces.at[scene.world.triangles.at[met.triangle].material];
                 vec3       back;
                 const bool sent = surface.glow != vec3(0.0) && SentBack(met.triangle, met.weights, met.back, back);

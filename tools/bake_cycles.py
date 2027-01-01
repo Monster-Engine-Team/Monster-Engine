@@ -1,4 +1,4 @@
-"""Render light_bake_sample --rooms, --cabins or --probes exports and compare linear RGB.
+"""Render light_bake_sample --rooms, --cabins, --costs or --probes exports and compare linear RGB.
 
 blender -b --factory-startup --python-exit-code 1 -P tools/bake_cycles.py -- build/rooms
 """
@@ -33,6 +33,7 @@ def setup(path, samples, device):
         cycles.device = "GPU"
     cycles.samples = samples
     cycles.max_bounces = cycles.diffuse_bounces = 32
+    cycles.transparent_max_bounces = 128
     cycles.use_adaptive_sampling = cycles.use_denoising = False
     cycles.sample_clamp_direct = cycles.sample_clamp_indirect = 0
     cycles.light_sampling_threshold = 0
@@ -70,7 +71,8 @@ def setup(path, samples, device):
             attach(lamp).location = data[1:4]
             continue
         smooth, count = map(int, data[:2])
-        data = data[2:]
+        through = data[2]
+        data = data[3:]
         end = 6 + 3 * count
         positions = np.array(data[6:end], np.float32).reshape(-1, 3)
         if smooth:
@@ -99,6 +101,11 @@ def setup(path, samples, device):
             tint.inputs[2].default_value = (1, 1, 1, 1)
             tree.links.new(tree.nodes.new("ShaderNodeLightPath").outputs["Is Camera Ray"], tint.inputs[0])
             tree.links.new(tint.outputs[0], node.inputs["Color"])
+        if through:
+            solid, node = node, tree.nodes.new("ShaderNodeMixShader")
+            node.inputs[0].default_value = through
+            tree.links.new(solid.outputs[0], node.inputs[1])
+            tree.links.new(tree.nodes.new("ShaderNodeBsdfTransparent").outputs[0], node.inputs[2])
         tree.links.new(node.outputs[0], tree.nodes.new("ShaderNodeOutputMaterial").inputs["Surface"])
         mesh.materials.append(mat)
     return scene, ("Combined" if straight else "Diffuse Indirect")

@@ -30,9 +30,7 @@ void main() {
         inverse += hit ? 1.0 / max(met.distance, 1e-4) : 0.0;
         open += hit ? min(met.distance, 1.0) : 1.0;
         if (!hit) continue;
-        const uvec3 c = scene.world.triangles.at[met.triangle].corner;
-        const vec3  a = scene.world.positions.at[c.x];
-        inside += dot(cross(scene.world.positions.at[c.y] - a, scene.world.positions.at[c.z] - a), to) > 0.0 ? 1.0 : 0.0;
+        inside += FromInside(met.triangle, to) ? 1.0 : 0.0;
     }
     push.nears.at[slot] = vec3(inverse, open, inside) / float(push.rays);
 }

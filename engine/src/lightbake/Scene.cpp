@@ -1,7 +1,10 @@
 #include "engine/lightbake/Scene.h"
 
+#include <array>
+#include <bit>
 #include <cmath>
 #include <numbers>
+#include <unordered_map>
 
 namespace se::bake {
 
@@ -27,6 +30,32 @@ int Scene::Add(Material m) {
 int Scene::Add(Texture t) {
     textures.push_back(std::move(t));
     return static_cast<int>(textures.size()) - 1;
+}
+
+void JoinVertices(Mesh& mesh) {
+    using Key = std::array<float, 8>;
+    struct Hash {
+        size_t operator()(const Key& key) const {
+            uint64_t h = 1469598103934665603ULL;
+            for (float f : key) h = (h ^ std::bit_cast<uint32_t>(f + 0.0f)) * 1099511628211ULL;  // (+ 0: -0 is the same place)
+            return static_cast<size_t>(h ^ (h >> 32));
+        }
+    };
+    std::unordered_map<Key, uint32_t, Hash> numbers;
+    numbers.reserve(mesh.position.size());
+    std::vector<uint32_t> to(mesh.position.size());
+    uint32_t              kept = 0;
+    for (size_t v = 0; v < to.size(); ++v) {
+        const vec3 p = mesh.position[v], n = mesh.normal[v];
+        const vec2 uv          = mesh.uv[v];
+        const auto [at, fresh] = numbers.try_emplace(Key{p.x, p.y, p.z, n.x, n.y, n.z, uv.x, uv.y}, kept);
+        to[v]                  = at->second;
+        if (!fresh) continue;
+        mesh.position[kept] = p, mesh.normal[kept] = n, mesh.uv[kept] = uv;
+        ++kept;
+    }
+    mesh.position.resize(kept), mesh.normal.resize(kept), mesh.uv.resize(kept);
+    for (uint32_t& i : mesh.index) i = to[i];
 }
 
 // Blender's mapping, with its axes (x, -z, y).

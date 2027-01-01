@@ -37,6 +37,7 @@ struct Box {
 struct Triangle {
     vec3     corner[3];
     uint32_t mesh, number;
+    bool     sheet;  // Material::sheet: it has no back
 };
 
 // Four children side by side. planes[axis] and planes[axis + 3] are the low and the high sides.
@@ -109,7 +110,7 @@ struct Bvh::Data {
             const Mesh& mesh = s.meshes[m];
             if (!crossed && s.materials[mesh.material].through > 0.0f) continue;
             for (uint32_t i = 0; i + 2 < mesh.index.size(); i += 3) {
-                Triangle t{.mesh = m, .number = i / 3};
+                Triangle t{.mesh = m, .number = i / 3, .sheet = s.materials[mesh.material].sheet};
                 Box      box;
                 for (int k = 0; k < 3; ++k) {
                     t.corner[k] = mesh.position[mesh.index[i + k]];
@@ -263,12 +264,12 @@ struct Bvh::Data {
                     if (!ray.Meets(triangles[i], nearest, farthest, distance, v, w, back) || Empty(triangles[i], v, w)) continue;
                     if constexpr (any) return true;
                     if (depth) {
-                        *depth += back ? 1 : -1;
+                        if (!triangles[i].sheet) *depth += back ? 1 : -1;
                         continue;
                     }
                     farthest = distance;
                     found    = true;
-                    if (hit) *hit = {distance, triangles[i].mesh, triangles[i].number, static_cast<float>(v), static_cast<float>(w), back};
+                    if (hit) *hit = {distance, triangles[i].mesh, triangles[i].number, static_cast<float>(v), static_cast<float>(w), back && !triangles[i].sheet};
                 }
                 continue;
             }

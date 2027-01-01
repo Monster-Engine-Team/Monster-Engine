@@ -1,7 +1,7 @@
 // light_bake_sample <file.bake>                        flies through a baked place
 //   --shot <file.bake> <out.f32> [--light-only]        what its own camera sees, 640 x 360, three floats a pixel, rows from the top
 //   --check                                            the baked light against what it must show
-//   --rooms, --cabins or --window <dir> [quality]      scenes for tools/bake_cycles.py
+//   --rooms, --cabins, --window or --costs <dir> [quality]      scenes for tools/bake_cycles.py
 //   --probes <dir>                                    the same rooms lit by baked world probes
 #include <GLFW/glfw3.h>
 
@@ -43,13 +43,13 @@ int main(int argc, char** argv) {
     const std::string              what  = args.empty() ? "" : args[0];
     const bool                     check = what == "--check" && args.size() == 1;
     const bool                     probes = (what == "--probes" && args.size() == 2) || (what == "--hybrid" && args.size() == 3);
-    const bool rooms = (what == "--rooms" || what == "--cabins" || what == "--window") &&
+    const bool rooms = (what == "--rooms" || what == "--cabins" || what == "--window" || what == "--costs") &&
                        (args.size() == 2 || (args.size() == 3 && (args[2] == "--full-paths" || args[2] == "--draft" || args[2] == "--fine")));
     const bool                     shot  = what == "--shot" && (args.size() == 3 || (args.size() == 4 && args[3] == "--light-only"));
     const bool                     fly   = args.size() == 1 && what.rfind("--", 0) != 0;
     if (!check && !shot && !fly && !rooms && !probes) {
         std::printf("usage: %s <file.bake>\n       %s --shot <file.bake> <out.f32> [--light-only]\n       %s --check\n", argv[0], argv[0], argv[0]);
-        std::printf("       %s --rooms|--cabins|--window <directory> [--full-paths|--draft|--fine]\n", argv[0]);
+        std::printf("       %s --rooms|--cabins|--window|--costs <directory> [--full-paths|--draft|--fine]\n", argv[0]);
         std::printf("       %s --probes <directory> | --hybrid <directory> <surface-directory>\n", argv[0]);
         return 1;
     }

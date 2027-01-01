@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <random>
 
 #include "Checks.h"
 #include "OffScreen.h"
@@ -67,6 +68,73 @@ Scene Room(const std::string& name) {
             scene.camera.at += move;
             scene.lamps.front().at += move;
         }
+    }
+    return scene;
+}
+
+// A surface finer than the map's texels, each triangle with corners of its own as many models have them.
+Scene Stones() {
+    Scene scene;
+    scene.camera = {{0, 0, 1.5f}, {0, 0, 0}, 40, 640, 360};
+    scene.SkyOf([](const vec3&) { return vec3(1); });
+    Mesh& mesh    = scene.meshes.emplace_back();
+    mesh.name     = "receiver";
+    mesh.smooth   = true;
+    mesh.material = scene.Add(Material{.name = mesh.name, .albedo = vec3(.5f)});
+    constexpr int   kColumns = 112, kRows = 62;
+    constexpr float kStep = .02f, kHeight = .03f, kTurns = 14.0f;
+    const auto corner = [&](int x, int y) {
+        const float u = (float(x) - kColumns * .5f) * kStep, v = (float(y) - kRows * .5f) * kStep;
+        mesh.index.push_back(static_cast<uint32_t>(mesh.position.size()));
+        mesh.position.push_back({u, v, kHeight * std::sin(kTurns * u) * std::sin(kTurns * v)});
+        mesh.normal.push_back(glm::normalize(vec3(-kHeight * kTurns * std::cos(kTurns * u) * std::sin(kTurns * v), -kHeight * kTurns * std::sin(kTurns * u) * std::cos(kTurns * v), 1)));
+        mesh.uv.push_back({float(x) / kColumns, float(y) / kRows});
+    };
+    for (int y = 0; y < kRows; ++y)
+        for (int x = 0; x < kColumns; ++x)
+            for (const auto& [dx, dy] : {std::pair{0, 0}, {1, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 1}}) corner(x + dx, y + dy);
+    Quad(scene, {-.3f, -2, .5f}, {0, 4, 0}, {2, 0, 0}, vec3(.4f));
+    return scene;
+}
+
+// Leaves over the receiver, each a sheet that lets half the light through.
+Scene Leaves() {
+    constexpr int   kLeaves = 6000;
+    constexpr float kSize = .07f;
+    Scene scene;
+    scene.camera = {{0, 0, 1.5f}, {0, 0, 0}, 40, 640, 360};
+    scene.SkyOf([](const vec3&) { return vec3(1); });
+    Quad(scene, {-1.125f, -0.625f, 0}, {2.25f, 0, 0}, {0, 1.25f, 0}, vec3(1));
+    Mesh mesh{.name = "leaves", .mapped = false};
+    mesh.material = scene.Add(Material{.name = mesh.name, .albedo = {.2f, .35f, .1f}, .through = .5f, .sheet = true});
+    std::mt19937 random(7);
+    const auto number = [&] { return static_cast<float>(random()) * 0x1p-32f; };
+    for (int i = 0; i < kLeaves; ++i) {
+        const vec3  at(5 * number() - 2.5f, 5 * number() - 2.5f, .15f + .85f * number());
+        const float height = 2 * number() - 1, turn = 2 * glm::pi<float>() * number(), flat = std::sqrt(1 - height * height);
+        const vec3  up(flat * std::cos(turn), flat * std::sin(turn), height);
+        const vec3  x = glm::normalize(glm::cross(std::abs(height) < .9f ? vec3(0, 0, 1) : vec3(1, 0, 0), up)), y = glm::cross(up, x);
+        const vec3  a = at + kSize * x, b = at + kSize * (-.5f * x + .866f * y), c = at + kSize * (-.5f * x - .866f * y);
+        for (const vec3& p : {a, b, c}) {
+            mesh.index.push_back(static_cast<uint32_t>(mesh.position.size()));
+            mesh.position.push_back(p), mesh.normal.push_back(up), mesh.uv.push_back({0, 0});
+        }
+    }
+    scene.meshes.push_back(std::move(mesh));
+    return scene;
+}
+
+// A little light near by, and far off what has nearly all the glowing power and adds next to nothing.
+Scene Embers() {
+    Scene scene;
+    scene.camera = {{0, 0, 1.5f}, {0, 0, 0}, 40, 640, 360};
+    scene.SkyOf([](const vec3&) { return vec3(.5f); });
+    Quad(scene, {-1.125f, -0.625f, 0}, {2.25f, 0, 0}, {0, 1.25f, 0}, vec3(1));
+    Quad(scene, {-.75f, -.25f, .5f}, {0, .5f, 0}, {.5f, 0, 0}, vec3(0), {6, 3, 1});
+    Quad(scene, {.45f, -1, .01f}, {0, 2, 0}, {0, 0, .4f}, vec3(.5f));
+    for (int i = 0; i < 12; ++i) {
+        const float turn = glm::radians(30.0f * float(i));
+        Quad(scene, {20 * std::cos(turn), 20 * std::sin(turn), 2}, {-.5f * std::sin(turn), .5f * std::cos(turn), 0}, {0, 0, .5f}, vec3(0), {6, 3, 1});
     }
     return scene;
 }
@@ -195,7 +263,7 @@ bool Export(const Scene& scene, const std::string& path, bool straight) {
         out << '\n';
     }
     for (const Mesh& m : scene.meshes) {
-        out << (m.mapped ? "receiver" : "screen") << ' ' << m.smooth << ' ' << m.position.size();
+        out << (m.mapped ? "receiver" : "screen") << ' ' << m.smooth << ' ' << m.position.size() << ' ' << scene.materials[m.material].through;
         write(scene.materials[m.material].albedo);
         write(scene.materials[m.material].glow);
         for (vec3 p : m.position) write(p);
@@ -218,9 +286,11 @@ int BakeRooms(const std::string& directory, const std::string& group, const std:
                                              "reverse", "solid",  "diagonal",   "short",  "slit",
                                              "covered", "remote", "translated", "distant"};
     const std::vector<std::string> houses = {"sealed", "crack", "window", "lantern"};
-    for (const auto& name : group == "--rooms" ? rooms : houses) {
+    const std::vector<std::string> costs  = {"stones", "stones_soup", "leaves", "embers"};
+    for (const auto& name : group == "--rooms" ? rooms : group == "--costs" ? costs : houses) {
         if (group == "--window" && name != "window") continue;
-        const Scene       scene = group == "--rooms" ? Room(name) : Cabin(name);
+        Scene scene = name.starts_with("stones") ? Stones() : name.starts_with("leaves") ? Leaves() : name == "embers" ? Embers() : group == "--rooms" ? Room(name) : Cabin(name);
+        if (name == "stones") JoinVertices(scene.meshes.front());
         const std::string path  = directory + "/" + name;
         BakeSettings      settings;
         settings.straight = scene.name != "bounce";

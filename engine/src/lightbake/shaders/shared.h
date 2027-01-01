@@ -34,7 +34,7 @@ struct Surface {
     uint texel;          // its texture's first one in `texels`
     uint width, height;  // 0: no texture
     float through;       // the share of the rays that cross it
-    uint  mirror;
+    uint  mirror, sheet;
 };
 
 struct Bulb {

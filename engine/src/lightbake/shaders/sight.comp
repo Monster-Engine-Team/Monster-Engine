@@ -31,10 +31,8 @@ void main() {
         // Skip glass in the query itself: stepping past it can also skip a wall touching it.
         Met met;
         if (Nearest(from, to, met, true)) {
-            const uvec3 c = scene.world.triangles.at[met.triangle].corner;
-            far           = min(met.distance, push.farthest);
-            const vec3 a  = scene.world.positions.at[c.x];
-            sum.z += dot(cross(scene.world.positions.at[c.y] - a, scene.world.positions.at[c.z] - a), to) > 0.0 ? 1.0 : 0.0;
+            far = min(met.distance, push.farthest);
+            sum.z += FromInside(met.triangle, to) ? 1.0 : 0.0;
         }
         sum.xy += vec2(far, far * far);
         if (push.things != 0) sum.w += Depth(from, to) > 0 ? 1.0 : 0.0;

@@ -62,6 +62,7 @@ Lists Flatten(const Scene& scene, gpu::World& world) {
         s.glow          = m.glow;
         s.through       = m.through;
         s.mirror        = m.mirror;
+        s.sheet         = m.sheet;
         if (m.texture < 0) continue;
         for (int i = 0; i < m.texture; ++i) s.texel += static_cast<uint32_t>(scene.textures[i].texels.size());
         s.width  = static_cast<uint32_t>(scene.textures[m.texture].width);

@@ -28,6 +28,7 @@ struct Material {
     int         texture = -1;     // multiplies the albedo
     bool        cutout  = false;  // nothing is there where the texture's alpha is under a half
     float       through = 0.0f;   // the share of the rays that cross it as if it were not there, each time one meets it
+    bool        sheet   = false;  // it has no inside: whoever sees its back is not within something
     bool        mirror  = false;  // smooth metal: a picture of the surroundings (Surroundings.h) shows what it
                                   // mirrors, times its albedo. To the light it is matt as the rest
 };
@@ -95,6 +96,9 @@ struct Scene {
     void SkyOf(vec3 (*radiance)(const vec3& direction), int width = 128);
     bool HasSun() const { return sun.irradiance.x + sun.irradiance.y + sun.irradiance.z > 0.0f; }
 };
+
+// Makes one vertex of those with the same place, normal and uv. A mesh lit at its vertices pays for each one.
+void JoinVertices(Mesh& mesh);
 
 // Where a direction falls on the sky's map, and back.
 vec2 SkyUv(const vec3& direction);
