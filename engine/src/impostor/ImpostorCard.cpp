@@ -1,47 +1,21 @@
-#include "ImpostorCard.h"
+#include "engine/impostor/ImpostorCard.h"
 
 #include <glad/glad.h>
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "engine/renderer/Buffer.h"
 #include "engine/renderer/Texture.h"
 
-namespace lab {
+namespace se::impostor {
 
 namespace {
 
 constexpr int   kSmallestPicture = 8;     // pixels a side: smaller levels would mix one view with the next
-constexpr int   kSpread          = 8;     // texels the normals and depths go past the outline, for the filters that read across it
 constexpr float kBarkRoughness   = 0.8f;  // where the tree's own is in a map
 constexpr float kShadowPush      = 1.5f;  // texels a shadow starts behind the leaf that casts it
-
-// Each empty texel the mean of its covered neighbours, kSpread times over.
-void SpreadOut(AtlasPixels& atlas) {
-    const int         n = atlas.size;
-    std::vector<char> known(static_cast<size_t>(n) * n);
-    for (size_t i = 0; i < known.size(); ++i) known[i] = atlas.colour[i * 4 + 3] > 0;
-    std::vector<size_t> added;
-    for (int pass = 0; pass < kSpread; ++pass) {
-        added.clear();
-        for (int y = 1; y + 1 < n; ++y)
-            for (int x = 1; x + 1 < n; ++x) {
-                const size_t at = static_cast<size_t>(y) * n + x;
-                if (known[at]) continue;
-                int sum[4] = {}, count = 0;
-                for (const size_t from : {at - 1, at + 1, at - n, at + n}) {
-                    if (!known[from]) continue;
-                    for (int c = 0; c < 4; ++c) sum[c] += atlas.normalDepth[from * 4 + c];
-                    ++count;
-                }
-                if (count == 0) continue;
-                for (int c = 0; c < 4; ++c) atlas.normalDepth[at * 4 + c] = static_cast<uint8_t>(sum[c] / count);
-                added.push_back(at);
-            }
-        for (const size_t at : added) known[at] = 1;
-    }
-}
 
 int LastLevel(int frame) { return std::max(0, static_cast<int>(std::log2(static_cast<float>(frame) / kSmallestPicture))); }
 
@@ -84,10 +58,10 @@ ImpostorCard::~ImpostorCard() {
     if (strips_) glDeleteTextures(1, &strips_);
 }
 
-void ImpostorCard::Make(const TreeModel& tree, const AtlasBaker& baker, const StripOptions& o) {
-    grid_ = baker.Grid(), center_ = tree.center, radius_ = tree.radius;
-    pixels_ = {baker.Read(AtlasBaker::kColour), baker.Read(AtlasBaker::kNormalDepth), baker.Pixels(), baker.FramePixels()};
-    SpreadOut(pixels_);
+void ImpostorCard::Make(const Plant& tree, const ViewGrid& grid, PlantBake bake, const StripOptions& o) {
+    grid_ = grid, center_ = tree.center, radius_ = tree.radius;
+    const float half = bake.halfWidth, texel = bake.TexelSize();
+    pixels_          = std::move(bake.pixels);
     auto look             = std::make_shared<se::TextureMaterial>();
     look->Shading         = se::TextureMaterial::kShadingOctahedral;
     look->Albedo          = se::Texture::CreateCutoutFromPixels(pixels_.colour, pixels_.size, pixels_.size, o.cutoff, "octahedral colour", false);
@@ -95,18 +69,20 @@ void ImpostorCard::Make(const TreeModel& tree, const AtlasBaker& baker, const St
     look->AlphaCutoff     = o.cutoff;
     look->RoughnessFactor = kBarkRoughness;
     look->MetallicFactor  = 0.0f;
-    for (const TreePart& part : tree.parts) look->Translucency = std::max(look->Translucency, part.look->Translucency);
+    for (const PlantPart& part : tree.parts) look->Translucency = std::max(look->Translucency, part.look->Translucency);
     StopAtLevel(*look->Albedo, LastLevel(pixels_.frame));
     StopAtLevel(*look->Normal, LastLevel(pixels_.frame));
-    look->ShadingParams[0] = glm::vec4(center_, baker.HalfWidth());
-    look->ShadingParams[2] = glm::vec4(0.0f, 0.0f, kShadowPush * baker.TexelSize(), radius_);
+    look->ShadingParams[0] = glm::vec4(center_, half);
+    look->ShadingParams[2] = glm::vec4(0.0f, 0.0f, kShadowPush * texel, radius_);
     look_                  = look;
-    Cut(o);
+    Use(bake.strips, o);
 }
 
 void ImpostorCard::Cut(const StripOptions& o) {
-    if (!look_) return;
-    const StripTable table = MeasureStrips(pixels_, grid_, o);
+    if (look_ && pixels_.size > 0) Use(MeasureStrips(pixels_, grid_, o), o);
+}
+
+void ImpostorCard::Use(const StripTable& table, const StripOptions& o) {
     if (strips_) glDeleteTextures(1, &strips_);
     strips_ = TableTexture(table);
     area_   = table.area;
@@ -141,4 +117,4 @@ void ImpostorCard::MakeMesh(int strips) {
     triangles_ = strips * 2;
 }
 
-}  // namespace lab
+}  // namespace se::impostor

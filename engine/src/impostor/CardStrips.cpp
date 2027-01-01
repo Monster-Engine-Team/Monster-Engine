@@ -1,10 +1,10 @@
-#include "CardStrips.h"
+#include "engine/impostor/CardStrips.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 
-namespace lab {
+namespace se::impostor {
 
 namespace {
 
@@ -160,4 +160,4 @@ StripTable MeasureStrips(const AtlasPixels& atlas, const ViewGrid& grid, const S
     return table;
 }
 
-}  // namespace lab
+}  // namespace se::impostor

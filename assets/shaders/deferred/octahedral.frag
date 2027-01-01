@@ -11,6 +11,7 @@ flat in vec3 v_Shares;
 flat in vec3 v_Cells;
 flat in vec3 v_Right[3];
 flat in vec3 v_Up[3];
+flat in float v_Share;
 flat in mat3 v_Turn;
 
 uniform sampler2D uAlbedoMap;  // colour, and how much of the texel is covered
@@ -215,17 +216,25 @@ float pattern() {
 // How much each picture counts here. Picked: one alone, as often as its share is large, so that no leaf of one is ever mixed
 // with what another has in its place.
 vec3 sharesHere() {
+#ifdef SE_SHADOW
+    // (A shadow from so far off: the nearest picture is enough, and a third of the work.)
+    if (uOctaHow.x > 3.5) return vec3(equal(ivec3(0, 1, 2), ivec3(v_Shares.x >= max(v_Shares.y, v_Shares.z) ? 0 : v_Shares.y >= v_Shares.z ? 1 : 2)));
+#endif
     if (uOctaHow.x > 2.5 || uOctaHow.x < 1.5) return v_Shares;
     float at = pattern();
     return at < v_Shares.x ? vec3(1.0, 0.0, 0.0) : at < v_Shares.x + v_Shares.y ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
 }
 
 void main() {
+    if (v_Share > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= v_Share) discard;
     vec3 ray = v_At - v_Eye;
     Seen sum = Seen(vec3(0.0), vec3(0.0), 0.0, 0.0);
+#ifndef SE_SHADOW
     if (uOctaHow.x > 3.5) {
         addTraced(ray, sum);
-    } else {
+    } else
+#endif
+    {
         vec3 shares = sharesHere();
         for (int i = 0; i < 3; ++i) addView(i, shares[i], ray, sum);
     }

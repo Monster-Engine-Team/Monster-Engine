@@ -10,9 +10,9 @@
 #include <glm.hpp>
 #include <vector>
 
-#include "ViewGrid.h"
+#include "engine/impostor/ViewGrid.h"
 
-namespace lab {
+namespace se::impostor {
 
 // The atlas in memory: RGBA8, rows from the bottom up, as AtlasBaker::Read gives them.
 struct AtlasPixels {
@@ -22,7 +22,7 @@ struct AtlasPixels {
 
 struct StripOptions {
     int   strips  = 8;     // 0: the whole square, uncut; 1: one box round the outline
-    int   blended = 3;     // the shader's (uOctaHow.x): 1 the nearest picture, 2 one picked by each pixel, 3 all blended, 4 all traced
+    int   blended = 4;     // the shader's (uOctaHow.x): 1 the nearest picture, 2 one picked by each pixel, 3 all blended, 4 all traced
     float relief  = 1.0f;  // the shader's (uOctaHow.y)
     float cutoff  = 0.5f;
     bool  field   = true;  // the alpha is the distance to the outline (Alpha::Distance)
@@ -31,7 +31,7 @@ struct StripOptions {
     int   steps   = 1;
     float miss    = 5.0f;  // m: more than the tree's depth, nothing is refused
     float sharp   = 4.0f;
-    float fill    = 0.6f;  // m (uOctaFill)
+    float fill    = 1.2f;  // m (uOctaFill)
     float finer   = 1.5f;  // levels (uOctaFiner)
 };
 
@@ -45,4 +45,4 @@ struct StripTable {
 
 StripTable MeasureStrips(const AtlasPixels& atlas, const ViewGrid& grid, const StripOptions& o);
 
-}  // namespace lab
+}  // namespace se::impostor

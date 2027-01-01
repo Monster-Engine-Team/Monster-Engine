@@ -1,19 +1,14 @@
-#include "AtlasBaker.h"
+#include "engine/impostor/AtlasBaker.h"
 
 #include <glad/glad.h>
 
 #include <algorithm>
-#include <filesystem>
 #include <vector>
 
 #include "engine/renderer/RenderCommand.h"
 #include "engine/renderer/Texture.h"
 
-#define STB_IMAGE_WRITE_STATIC
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include <stb_image_write.h>
-
-namespace lab {
+namespace se::impostor {
 
 namespace {
 
@@ -262,7 +257,7 @@ AtlasBaker::~AtlasBaker() {
     glDeleteVertexArrays(1, &noVertices_);
 }
 
-void AtlasBaker::Start(const TreeModel& tree, const ViewGrid& grid, int atlasPixels, Alpha alpha) {
+void AtlasBaker::Start(const Plant& tree, const ViewGrid& grid, int atlasPixels, Alpha alpha) {
     const KeepState keep;
     const int       pixelsBefore = pixels_, photoBefore = frame_ * samples_;
     grid_       = grid;
@@ -283,7 +278,7 @@ void AtlasBaker::Start(const TreeModel& tree, const ViewGrid& grid, int atlasPix
     glClearBufferfv(GL_COLOR, 1, middle);
 }
 
-bool AtlasBaker::Step(const TreeModel& tree) {
+bool AtlasBaker::Step(const Plant& tree) {
     if (Done()) return false;
     const KeepState keep;
     const int       batch = std::max(1, static_cast<int>(kTrianglesAFrame / std::max<size_t>(tree.triangles, 1)));
@@ -295,7 +290,7 @@ bool AtlasBaker::Step(const TreeModel& tree) {
     return Done();
 }
 
-void AtlasBaker::Photograph(const TreeModel& tree, const ViewFrame& view) {
+void AtlasBaker::Photograph(const Plant& tree, const ViewFrame& view) {
     const float nothing[4] = {0.0f, 0.0f, 0.0f, 0.0f}, farthest = 1.0f;
     glBindFramebuffer(GL_FRAMEBUFFER, large_.framebuffer);
     glViewport(0, 0, frame_ * samples_, frame_ * samples_);
@@ -310,7 +305,7 @@ void AtlasBaker::Photograph(const TreeModel& tree, const ViewFrame& view) {
     photograph_->setInt("uNormals", 1);
     photograph_->setMat4("uProject", Parallel(view, center_, half_));
     photograph_->setVec3("uToEye", view.toEye);
-    for (const TreePart& part : tree.parts) {
+    for (const PlantPart& part : tree.parts) {
         const se::TextureMaterial& look = *part.look;
         if (look.HasAlbedo()) look.Albedo->Bind(0);
         if (look.HasNormal()) look.Normal->Bind(1);
@@ -375,19 +370,6 @@ std::vector<uint8_t> AtlasBaker::Read(int texture) const {
     return rgba;
 }
 
-bool AtlasBaker::Save(const std::string& folder) const {
-    std::error_code ignored;
-    std::filesystem::create_directories(folder, ignored);
-    const char* const names[2] = {"atlas_colour.png", "atlas_normal_depth.png"};
-    stbi_flip_vertically_on_write(1);
-    bool written = true;
-    for (int i = 0; i < 2; ++i) {
-        const std::string file = (std::filesystem::path(folder) / names[i]).string();
-        written                = stbi_write_png(file.c_str(), pixels_, pixels_, 4, Read(i).data(), pixels_ * 4) != 0 && written;
-    }
-    return written;
-}
-
 AtlasCheck AtlasBaker::Check() const {
     const std::vector<uint8_t> rgba = Read(0);
     const int                  covered = alpha_ == Alpha::Distance ? 127 : 0;
@@ -407,4 +389,4 @@ AtlasCheck AtlasBaker::Check() const {
     return check;
 }
 
-}  // namespace lab
+}  // namespace se::impostor

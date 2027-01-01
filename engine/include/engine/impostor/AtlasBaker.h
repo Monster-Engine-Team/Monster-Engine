@@ -13,11 +13,11 @@
 #include <string>
 #include <vector>
 
-#include "TreeModel.h"
-#include "ViewGrid.h"
+#include "engine/impostor/Plant.h"
+#include "engine/impostor/ViewGrid.h"
 #include "engine/Shader.h"
 
-namespace lab {
+namespace se::impostor {
 
 enum class AtlasView { Colour, Normal, Depth, Coverage };
 
@@ -41,9 +41,9 @@ class AtlasBaker {
     AtlasBaker& operator=(const AtlasBaker&) = delete;
 
     // `atlasPixels`: the most the atlas may measure on a side; it is what whole pictures fill of it.
-    void Start(const TreeModel& tree, const ViewGrid& grid, int atlasPixels, Alpha alpha);
+    void Start(const Plant& tree, const ViewGrid& grid, int atlasPixels, Alpha alpha);
     // Takes the next pictures. True once, when the last one is in.
-    bool Step(const TreeModel& tree);
+    bool Step(const Plant& tree);
     bool Done() const { return next_ >= grid_.Count(); }
     int  Taken() const { return next_; }
 
@@ -56,8 +56,6 @@ class AtlasBaker {
     float           HalfWidth() const { return half_; }  // metres from a picture's middle to its border
     float           TexelSize() const { return 2.0f * half_ / static_cast<float>(frame_); }
 
-    // atlas_colour.png and atlas_normal_depth.png into `folder`. Waits for the GPU. False: one could not be written.
-    bool       Save(const std::string& folder) const;
     AtlasCheck Check() const;
     // One of the two textures, RGBA8. Waits for the GPU.
     static constexpr int kColour = 0, kNormalDepth = 1;
@@ -70,7 +68,7 @@ class AtlasBaker {
         void     Free();
     };
 
-    void Photograph(const TreeModel& tree, const ViewFrame& view);
+    void Photograph(const Plant& tree, const ViewFrame& view);
     void Shrink(int column, int row);
 
     ViewGrid   grid_{2, Dome::Upper};
@@ -85,4 +83,4 @@ class AtlasBaker {
     std::unique_ptr<se::Shader> photograph_, shrink_, measure_, show_;
 };
 
-}  // namespace lab
+}  // namespace se::impostor

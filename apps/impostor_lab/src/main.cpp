@@ -14,22 +14,26 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <gtc/matrix_transform.hpp>
 #include <string>
 #include <vector>
 
-#include "AtlasBaker.h"
-#include "ImpostorCard.h"
 #include "SampleBase.h"
 #include "TreeModel.h"
-#include "ViewGrid.h"
 #include "engine/Application.h"
 #include "engine/Log.h"
+#include "engine/impostor/AtlasBaker.h"
+#include "engine/impostor/ImpostorCard.h"
 #include "engine/renderer/AutoClusters.h"
 #include "engine/renderer/FXAAPass.h"
 #include "engine/renderer/GpuMarks.h"
 #include "engine/renderer/PostProcessPipeline.h"
 #include "engine/resources/MeshManager.h"
+
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
 
 namespace {
 
@@ -59,6 +63,17 @@ std::shared_ptr<se::TextureMaterial> Flat(const glm::vec3& colour) {
     look->BaseColor       = glm::vec4(colour, 1.0f);
     look->RoughnessFactor = 0.6f;
     return look;
+}
+
+// atlas_colour.png and atlas_normal_depth.png into `folder`. Waits for the GPU. False: one could not be written.
+bool SaveAtlas(const lab::AtlasBaker& baker, const std::string& folder) {
+    std::error_code ignored;
+    std::filesystem::create_directories(folder, ignored);
+    const int n = baker.Pixels();
+    stbi_flip_vertically_on_write(1);
+    const auto write = [&](const char* name, int picture) { return stbi_write_png((folder + "/" + name).c_str(), n, n, 4, baker.Read(picture).data(), n * 4) != 0; };
+    const bool colour = write("atlas_colour.png", lab::AtlasBaker::kColour);
+    return write("atlas_normal_depth.png", lab::AtlasBaker::kNormalDepth) && colour;
 }
 
 class ImpostorLab : public samples::SampleLayer {
@@ -112,7 +127,7 @@ class ImpostorLab : public samples::SampleLayer {
         if (auto* post = r.GetPostProcessPipeline())
             if (auto* fxaa = post->GetPass<se::FXAAPass>()) fxaa->SetEnabled(options.fxaa);
         if (!baker_->Step(tree_)) return;
-        card_->Make(tree_, *baker_, cut_);
+        card_->Make(tree_, baker_->Grid(), lab::Develop(*baker_, cut_), cut_);
         TellCard();
         const lab::AtlasCheck check = baker_->Check();
         std::printf("## atlas: %d cameras (%d distinct), %d px, %d px a picture, %.2f cm a texel, gap %.1f mean %.1f most degrees, empty %d, clipped %d\n",
@@ -146,7 +161,7 @@ class ImpostorLab : public samples::SampleLayer {
     }
 
     void Save(const std::string& folder) {
-        saved_ = baker_->Save(folder) ? "Saved in " + folder : "Could not write in " + folder;
+        saved_ = SaveAtlas(*baker_, folder) ? "Saved in " + folder : "Could not write in " + folder;
         std::printf("## %s\n", saved_.c_str());
     }
 
@@ -199,7 +214,7 @@ class ImpostorLab : public samples::SampleLayer {
         if (!loaded_) return;
         const Show show = static_cast<Show>(show_);
         if (show == Show::Both || show == Show::Tree)
-            for (const lab::TreePart& part : tree_.parts) r.Submit(part.mesh, material_, glm::mat4(1.0f), true, true, tree_.radius, part.look);
+            for (const lab::PlantPart& part : tree_.parts) r.Submit(part.mesh, material_, glm::mat4(1.0f), true, true, tree_.radius, part.look);
         if (card_->Ready() && show == Show::Forest) r.SubmitBatch(card_->Mesh(), material_, card_->Look(), forest_.data(), nullptr, forest_.size());
         else if (card_->Ready() && (show == Show::Both || show == Show::Card)) {
             const float beside = show == Show::Both ? kBeside * tree_.radius : 0.0f;

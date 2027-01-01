@@ -5,7 +5,7 @@
  */
 #include <glm.hpp>
 
-namespace lab {
+namespace se::impostor {
 
 enum class Dome { Upper, Whole };
 
@@ -43,4 +43,4 @@ class ViewGrid {
     Dome dome_;
 };
 
-}  // namespace lab
+}  // namespace se::impostor

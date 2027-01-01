@@ -1,11 +1,11 @@
-#include "ViewGrid.h"
+#include "engine/impostor/ViewGrid.h"
 
 #include <algorithm>
 #include <cmath>
 #include <gtc/constants.hpp>
 #include <vector>
 
-namespace lab {
+namespace se::impostor {
 
 namespace {
 
@@ -70,4 +70,4 @@ GridMeasure ViewGrid::Measure() const {
     return m;
 }
 
-}  // namespace lab
+}  // namespace se::impostor

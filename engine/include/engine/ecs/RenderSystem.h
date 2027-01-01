@@ -14,6 +14,7 @@
 #include <glm.hpp>
 
 #include "engine/Camera.h"
+#include "engine/ecs/FarPlants.h"
 #include "engine/ecs/StillModels.h"
 #include "engine/renderer/InstancedMesh.h"
 
@@ -58,6 +59,9 @@ class RenderSystem {
     static void Shutdown();
     static void Render(Scene& scene, const Camera& camera, float aspectRatio);
 
+    // The models drawn as impostors far away.
+    static FarPlants& Far() { return far_; }
+
     static uint32_t GetLastBatchCount() { return lastBatchCount_; }
     static uint32_t GetLastInstancedObjects() { return lastInstancedObjects_; }
 
@@ -78,7 +82,7 @@ class RenderSystem {
 
     static void SetSun(Scene& scene, SceneRenderer& renderer);
     static void SubmitMeshes(Scene& scene, SceneRenderer& renderer, const LodView& view);
-    static void SubmitModels(Scene& scene, SceneRenderer& renderer);
+    static void SubmitModels(Scene& scene, SceneRenderer& renderer, const LodView& view);
     static void SubmitModel(SceneRenderer& renderer, const StillModels::Seen& seen, const AnimatorComponent* animator, StillModels::LastLooks& lastLook);
     static void SubmitBatches(SceneRenderer& renderer);
     static void SubmitSkinned(Scene& scene, SceneRenderer& renderer);
@@ -100,6 +104,7 @@ class RenderSystem {
     static std::unordered_map<InstanceBatchKey, Batch, InstanceBatchKeyHash> batches_;
     static std::unordered_map<uint32_t, std::shared_ptr<TextureMaterial>>    debugLooks_;
     static StillModels                                                       still_;
+    static FarPlants                                                         far_;
 };
 
 }  // namespace se

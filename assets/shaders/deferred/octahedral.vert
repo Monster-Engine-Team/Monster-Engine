@@ -24,6 +24,7 @@ flat out vec3 v_Shares;     // of the three pictures
 flat out vec3 v_Cells;      // their numbers in the atlas
 flat out vec3 v_Right[3];
 flat out vec3 v_Up[3];
+flat out float v_Share;     // of the pixels this copy draws (SceneRenderer::SubmitBatch); 0: all
 flat out mat3 v_Turn;       // the model's normals to the world's
 
 const float kSunAway = 1000.0;  // the sun taken as an eye so many of the model's radii off: its rays part by 0.06 degrees
@@ -66,8 +67,10 @@ vec2 cornerOf(vec3 d, out vec3 right, out vec3 up) {
 
 void main() {
     mat4 model = uModel;
+    v_Share    = 0.0;
     if (uInstanced == 1) {
         model       = a_Instance;
+        v_Share     = model[0][3];
         model[0][3] = 0.0, model[1][3] = 0.0, model[2][3] = 0.0;
     }
     vec3  center = (model * vec4(uOctaPlace.xyz, 1.0)).xyz;

@@ -5,13 +5,11 @@
  */
 #include <memory>
 
-#include "AtlasBaker.h"
-#include "CardStrips.h"
-#include "TreeModel.h"
+#include "engine/impostor/PlantBake.h"
 #include "engine/renderer/TextureMaterial.h"
 #include "engine/renderer/VertexArray.h"
 
-namespace lab {
+namespace se::impostor {
 
 class ImpostorCard {
    public:
@@ -20,9 +18,12 @@ class ImpostorCard {
     ImpostorCard(const ImpostorCard&)            = delete;
     ImpostorCard& operator=(const ImpostorCard&) = delete;
 
-    void Make(const TreeModel& tree, const AtlasBaker& baker, const StripOptions& o);
+    void Make(const Plant& tree, const ViewGrid& grid, PlantBake bake, const StripOptions& o);
     // The same pictures on another card.
     void Cut(const StripOptions& o);
+
+    // The pictures' copy in memory, which Cut reads, given back.
+    void DropPixels() { pixels_ = {}; }
 
     bool                                        Ready() const { return look_ != nullptr; }
     const std::shared_ptr<se::VertexArray>&     Mesh() const { return mesh_; }
@@ -31,6 +32,7 @@ class ImpostorCard {
     int                                         Triangles() const { return triangles_; }
 
    private:
+    void Use(const StripTable& table, const StripOptions& o);
     void MakeMesh(int strips);
 
     std::shared_ptr<se::VertexArray>     mesh_;
@@ -43,4 +45,4 @@ class ImpostorCard {
     uint32_t                             strips_ = 0;  // the table's texture
 };
 
-}  // namespace lab
+}  // namespace se::impostor
