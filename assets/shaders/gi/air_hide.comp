@@ -10,7 +10,7 @@ bool allClear(vec3 p, float spacing) {
     int k = voxLevelAt(p);
     if (k < 0 || uMoverCount > 0) return false;
     ivec3 own = ivec3(floor((p - uVoxLevel[k].xyz) / voxSize(k)));
-    return (float(texelFetch(uVoxDist, voxTexel(k, own), 0).r) - 1.0) * voxSize(k) >= 1.5 * spacing;
+    return (float(voxDistance(voxTexel(k, own))) - 1.0) * voxSize(k) >= 1.5 * spacing;
 }
 
 void main() {

@@ -376,6 +376,7 @@ class VoxelLighting {
     int                 lastRefilled_ = 0, lastLit_ = -1, relight_ = 0, lastLitLevels_ = 0, steadyFor_ = 0;
     uint32_t            mask_ = 0, albedo_ = 0, normal_ = 0, light_ = 0, direct_ = 0, glow_ = 0;  // 3D textures
     uint32_t            dist_ = 0, distWork_[2] = {0, 0};
+    uint32_t            bounds_ = 0;
     uint32_t            workBuf_ = 0, matBuf_ = 0, lampBuf_ = 0;
     size_t              workCapacity_ = 0, matCount_ = 0, lampCapacity_ = 0;
     glm::ivec3          centre_[kMaxLevels]{};  // the voxel each level was filled around

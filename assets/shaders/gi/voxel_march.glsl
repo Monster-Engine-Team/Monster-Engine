@@ -8,6 +8,11 @@ uniform int  uVoxRes;
 uniform int  uVoxLevels;
 uniform vec4 uVoxLevel[6];  // xyz: the level's lowest corner (m), w: its voxel's size (m)
 uniform usampler3D uVoxMask;
+#ifdef VOX_BUILD_BOUNDS
+layout(std430, binding = 15) buffer VoxBounds { ivec4 voxBounds[12]; };
+#else
+layout(std430, binding = 15) readonly buffer VoxBounds { ivec4 voxBounds[12]; };
+#endif
 // A level's texels go round: a voxel's is its place in the world modulo the level's width, and what stays in the
 // level as it goes after the eye stays where it is (Follow). uVoxTurn: the texel of the level's lowest voxel.
 uniform ivec3 uVoxTurn[6];
@@ -19,6 +24,8 @@ ivec3 voxSideTexel(int k, ivec3 c, int side) { return voxTexel(k, c) + ivec3(sid
 // kDistanceCap; 0 for one that is not empty): every voxel less than that far from it on each axis is
 // empty (VoxelLighting::BuildDistance). uVoxSkip 0: the march goes voxel by voxel.
 uniform usampler3D uVoxDist;
+int voxDistance(ivec3 at) { return int(texelFetch(uVoxDist, at, 0).r & 15u); }
+int voxOtherDistance(ivec3 at) { return int(texelFetch(uVoxDist, at, 0).r >> 4u); }
 uniform int        uVoxSkip;
 // What moves and is as big as a door (VoxelLighting::SetMovers): boxes, met by the rays where they
 // are now. Each three rows of the world to its frame, where it goes from -1 to 1, then its colour and what it glows.
@@ -91,6 +98,7 @@ vec3 voxPlanes(vec3 o, vec3 d, vec3 p) {
 int voxMet = -1;
 bool voxMarch(vec3 o, vec3 d, float tMin, float tMax, out int level, out ivec3 cell, out float tHit) {
     voxMet = -1;
+    bool skip = uVoxSkip == 1;
     float tAsked = tMax;
     tMax  = voxMover(o, d, tMin, tMax);
     level = -1;
@@ -105,6 +113,16 @@ bool voxMarch(vec3 o, vec3 d, float tMin, float tMax, out int level, out ivec3 c
         if (any(lessThan(g, vec3(0.0))) || any(greaterThanEqual(g, vec3(float(uVoxRes))))) continue;
         vec3  tb     = voxPlanes(o, d, lo + up * (float(uVoxRes) * s));
         float tBox   = min(min(tb.x, tb.y), tb.z);  // where the ray leaves the level
+        // Partial fills only expand the world-space cell bounds. Keep a full cell
+        // of slack for rounding at clipmap boundaries and the marcher bias.
+        vec3 outer = mix(vec3(voxBounds[2 * k].xyz) - 1.0, vec3(voxBounds[2 * k + 1].xyz) + 2.0, up) * s;
+        vec3 beyond = voxPlanes(o, d, outer);
+        float last = skip ? min(min(beyond.x, beyond.y), beyond.z) : tBox;
+        if (t > last) {
+            t = tBox;
+            if (t > tMax) return tMax < tAsked;
+            continue;
+        }
         ivec3 c      = clamp(ivec3(floor(g)), ivec3(0), ivec3(uVoxRes - 1));
         ivec3 stepI  = ivec3(sign(d));
         vec3  bound  = lo + (vec3(c) + vec3(greaterThan(d, vec3(0.0)))) * s;
@@ -116,7 +134,7 @@ bool voxMarch(vec3 o, vec3 d, float tMin, float tMax, out int level, out ivec3 c
         for (int i = 0; i < 3 * uVoxRes; ++i) {
             // (The mask only where the distance is 0: four bytes a voxel, and most voxels are empty.)
             ivec3 at = voxRound(c + turn) + slab;
-            int   e  = uVoxSkip == 1 ? int(texelFetch(uVoxDist, at, 0).r) : 0;
+            int   e  = skip ? voxDistance(at) : 0;
             if (e == 0 && texelFetch(uVoxMask, at, 0).r != 0u) {
                 level = k, cell = c, tHit = t;
                 return true;
@@ -124,7 +142,7 @@ bool voxMarch(vec3 o, vec3 d, float tMin, float tMax, out int level, out ivec3 c
             if (e > 1) {
                 vec3  te   = voxPlanes(o, d, lo + (vec3(c) + mix(vec3(float(1 - e)), vec3(float(e)), up)) * s);
                 float tOut = min(min(te.x, te.y), te.z);
-                if (tOut >= tBox) {  // (out of the level: the next one goes on from there)
+                if (tOut >= min(last, tBox)) {  // (out of the level: the next one goes on from there)
                     t = tBox;
                     if (t > tMax) return tMax < tAsked;
                     break;

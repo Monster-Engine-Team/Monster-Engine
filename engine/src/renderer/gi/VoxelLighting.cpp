@@ -6,7 +6,9 @@
 #include <bit>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 #include "engine/perf/FrameLog.h"
@@ -23,6 +25,8 @@ namespace se::gi {
 
 namespace {
 
+constexpr uint32_t kBoundsBinding = 15;  // VoxBounds in voxel_march.glsl
+
 // A shader of assets/shaders/gi, or a part of one, read once.
 const std::string& Glsl(const std::string& name) {
     static std::unordered_map<std::string, std::string> read;
@@ -38,11 +42,13 @@ const std::string& TraceSource() {
 }
 
 // voxMarch under another name, stopped where `stops` says.
-std::string MarchThat(const char* as, const char* stops) {
+std::string MarchThat(const char* as, const char* stops, const char* distance = "voxDistance") {
     std::string       march = MarchSource();
     const std::string name = "bool voxMarch(vec3 o, vec3 d, float tMin,", hit = ", 0).r != 0u) {", skip = "uVoxSkip == 1";
     march = march.substr(march.find(name));
     march.replace(0, name.size(), as);
+    constexpr std::string_view lookup = "voxDistance";
+    march.replace(march.find(lookup), lookup.size(), distance);
     march.replace(march.find(hit), hit.size(), stops);
     march.replace(march.find(skip), skip.size(), "uVoxSkipNear == 1");
     return march;
@@ -66,7 +72,9 @@ const std::string& TreeSource() {
 }
 
 const std::string& ShapesSource() {
-    static const std::string s = TreeSource() + Glsl("voxel_known_shapes.glsl") + MarchThat("bool voxMarchElse(vec3 o, vec3 d, float tMin,", ", 0).r >= 1u << 30u && voxFront(k, c, o, d)) {") +
+    static const std::string s = TreeSource() + Glsl("voxel_known_shapes.glsl") +
+                                 MarchThat("bool voxMarchElse(vec3 o, vec3 d, float tMin,",
+                                           ", 0).r >= 1u << 30u && voxFront(k, c, o, d)) {", "voxOtherDistance") +
                                  Glsl("voxel_held.glsl");
     return s;
 }
@@ -147,7 +155,7 @@ bool VoxelLighting::Init(const VoxelLightingConfig& config) {
     bounce_   = Make(TraceSource() + NearSource() + ShapesSource() + Glsl("voxel_anchor.glsl") + Glsl("voxel_bounce_jobs.glsl") + Glsl("voxel_bounce_trace.comp"), "bounced light");
     down_     = Make(MarchSource() + Glsl("voxel_down.comp"), "light mips");
     mean_     = Make(Glsl("voxel_material.comp"), "material");
-    distance_ = Make(MarchSource() + Glsl("voxel_distance.comp"), "empty distance");
+    distance_ = Make("#define VOX_BUILD_BOUNDS\n" + MarchSource() + Glsl("voxel_distance.comp"), "empty distance");
     mixed_    = Make(MarchSource() + Glsl("voxel_mixed.comp"), "mixed voxels");
     if (!mixed_ || !clear_ || !voxelize_ || !shade_ || !lightSelect_ || !down_ || !mean_ || !select_ || !bounce_ || !distance_) return false;
     const int r = config_.Resolution, l = config_.Levels;
@@ -162,6 +170,18 @@ bool VoxelLighting::Init(const VoxelLightingConfig& config) {
     dist_       = Make3D(GL_R8UI, r, r, r * l);
     distWork_[0] = Make3D(GL_R8UI, r, r, r);
     distWork_[1] = Make3D(GL_R8UI, r, r, r);
+    size_t capacity = 0;
+    // Leave unfilled levels unbounded until their first full distance transform.
+    glm::ivec4 initial[2 * kMaxLevels];
+    for (int k = 0; k < kMaxLevels; ++k) {
+        initial[2 * k]     = glm::ivec4(std::numeric_limits<int>::lowest());
+        initial[2 * k + 1] = glm::ivec4(std::numeric_limits<int>::max());
+    }
+    Store(bounds_, capacity, initial, sizeof(initial));
+    if (!bounds_) {
+        Shutdown();
+        return false;
+    }
     for (bool& f : filled_) f = false;
     for (bool& f : bounceKnown_) f = false;
     for (bool& a : again_) a = false;
@@ -176,7 +196,7 @@ bool VoxelLighting::Init(const VoxelLightingConfig& config) {
 void VoxelLighting::Shutdown() {
     for (uint32_t* t : {&mask_, &glow_, &albedo_, &normal_, &light_, &direct_, &bounceTex_, &dist_, &distWork_[0], &distWork_[1]})
         if (*t) glDeleteTextures(1, t), *t = 0;
-    for (uint32_t* b : {&workBuf_, &matBuf_, &lampBuf_, &meanBuf_, &jobBuf_, &lightJobBuf_, &hurryBuf_, &tallyBuf_})
+    for (uint32_t* b : {&workBuf_, &matBuf_, &lampBuf_, &meanBuf_, &jobBuf_, &lightJobBuf_, &hurryBuf_, &tallyBuf_, &bounds_})
         if (*b) glDeleteBuffers(1, b), *b = 0;
     workCapacity_ = lampCapacity_ = matCount_ = 0;
     clear_.reset(), voxelize_.reset(), voxelizePlain_.reset(), shade_.reset(), lightSelect_.reset(), down_.reset(), mean_.reset(), select_.reset(), bounce_.reset(), distance_.reset(), mixed_.reset();
@@ -375,6 +395,11 @@ void VoxelLighting::BuildDistance(int level, const glm::ivec3& from0, const glm:
     distance_->Bind();
     BindTexels(*distance_);
     distance_->SetInt("uLevel", level);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kBoundsBinding, bounds_);
+    const glm::ivec3 origin = centre_[level] - whole / 2;
+    glUniform3i(glGetUniformLocation(distance_->GetID(), "uOrigin"), origin.x, origin.y, origin.z);
+    distance_->SetInt("uResetBounds", from0 == glm::ivec3(0) && to0 == whole ? 1 : 0);
+    static_assert(kDistanceCap <= 15, "Two voxel distances share one R8UI texel");
     distance_->SetInt("uCap", kDistanceCap);
     // x from the mask into a work texture, y into the other, z into the level's slab.
     const uint32_t from[3] = {mask_, distWork_[0], distWork_[1]}, to[3] = {distWork_[0], distWork_[1], dist_};
@@ -393,7 +418,7 @@ void VoxelLighting::BuildDistance(int level, const glm::ivec3& from0, const glm:
         glUniform3i(glGetUniformLocation(distance_->GetID(), "uPast"), past.x, past.y, past.z);
         const glm::ivec3 groups = (past - first + 3) / 4;
         distance_->Dispatch(groups.x, groups.y, groups.z);
-        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
     }
     glBindTexture(GL_TEXTURE_3D, 0);
 }
@@ -1149,6 +1174,7 @@ void VoxelLighting::BindMarch(ComputeShader& shader, int unit) const {
     shader.SetFloat("uMoverPre", GlowScale());
     BindTexels(shader);
     shader.SetInt("uVoxLevels", config_.Levels);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kBoundsBinding, bounds_);
     // (SE_GI_CONE_LEVELS: how many levels cones read their light from.)
     static const int cone = std::max(NumberAsked("SE_GI_CONE_LEVELS", config_.NearLevels), 1);
     shader.SetInt("uVoxWidest", std::min(cone, config_.Levels) - 1);

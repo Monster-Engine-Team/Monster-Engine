@@ -6,19 +6,50 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 uniform usampler3D uFrom;
 layout(r8ui, binding = 0) uniform writeonly uimage3D uTo;
 uniform int   uLevel, uAxis, uCap, uFromMask, uToLevel;
+uniform ivec3 uOrigin;
+uniform int uResetBounds;
 uniform ivec3 uFirst, uPast;  // the voxels it is worked out for
+// Adjacent cells share the same halo. Keep each 4x4 slice contiguous in shared memory.
+shared ivec2 samples[16 * (4 + 2 * 15)];
+
+ivec2 distances(ivec3 p) {
+    if (any(lessThan(p, ivec3(0))) || any(greaterThanEqual(p, ivec3(uVoxRes)))) return ivec2(uCap);
+    uint raw = texelFetch(uFrom, uFromMask == 1 ? voxTexel(uLevel, p) : p, 0).r;
+    // The high nibble only sees geometry not already tested by the shape tree.
+    return uFromMask == 1 ? ivec2(raw == 0u ? uCap : 0, raw < (1u << 30u) ? uCap : 0)
+                          : ivec2(raw & 15u, raw >> 4u);
+}
+
 void main() {
     ivec3 c = uFirst + ivec3(gl_GlobalInvocationID);
+    ivec3 local = ivec3(gl_LocalInvocationID);
+    ivec3 order = uAxis == 0 ? local.yzx : uAxis == 1 ? local.xzy : local;
+    ivec3 axis = ivec3(equal(ivec3(uAxis), ivec3(0, 1, 2)));
+    int slot = order.x + 4 * order.y + 16 * order.z;
+    for (int offset = -uCap; offset < uCap + 4 - order.z; offset += 4)
+        samples[slot + (uCap + offset) * 16] = distances(c + offset * axis);
+    barrier();
     if (any(greaterThanEqual(c, uPast))) return;
-    ivec3 ax   = ivec3(uAxis == 0 ? 1 : 0, uAxis == 1 ? 1 : 0, uAxis == 2 ? 1 : 0);
-    int   best = uCap;
-    for (int a = 0; a <= uCap && a < best; ++a) {
-        for (int side = -1; side <= 1; side += 2) {
-            ivec3 p = c + ax * (a * side);
-            if (any(lessThan(p, ivec3(0))) || any(greaterThanEqual(p, ivec3(uVoxRes)))) continue;
-            int v = uFromMask == 1 ? (texelFetch(uFrom, voxTexel(uLevel, p), 0).r != 0u ? 0 : uCap) : int(texelFetch(uFrom, p, 0).r);
-            best  = min(best, max(v, a));
-        }
+    int center = slot + 16 * uCap;
+    ivec2 best = samples[center];
+    // The second distance is always at least as large as the first.
+    for (int a = 1; a < best.y; ++a) {
+        ivec2 nearest = min(samples[center - 16 * a], samples[center + 16 * a]);
+        best = min(best, max(nearest, ivec2(a)));
     }
-    imageStore(uTo, uToLevel == 1 ? voxTexel(uLevel, c) : c, uvec4(uint(best)));
+    int idx = 2 * uLevel;
+    if (uFromMask == 1 && uResetBounds == 1 && c == ivec3(0)) {
+        voxBounds[idx] = ivec4(2147483647);
+        voxBounds[idx + 1] = ivec4(-2147483647);
+    }
+    if (uToLevel == 1 && best.x == 0) {
+        ivec3 at = uOrigin + c;
+        atomicMin(voxBounds[idx].x, at.x);
+        atomicMin(voxBounds[idx].y, at.y);
+        atomicMin(voxBounds[idx].z, at.z);
+        atomicMax(voxBounds[idx + 1].x, at.x);
+        atomicMax(voxBounds[idx + 1].y, at.y);
+        atomicMax(voxBounds[idx + 1].z, at.z);
+    }
+    imageStore(uTo, uToLevel == 1 ? voxTexel(uLevel, c) : c, uvec4(uint(best.x | (best.y << 4))));
 }
