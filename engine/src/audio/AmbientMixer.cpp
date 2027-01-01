@@ -11,7 +11,7 @@ namespace {
 
 constexpr float kFadeSeconds = 0.24f;
 constexpr float kPathSeconds = 0.18f;
-constexpr float kSilence = 0.0001f;
+constexpr float kHandoffSeconds = 0.8f;
 
 bool Finite(const glm::vec3& v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
@@ -85,9 +85,14 @@ void AmbientMixer::Mix(AudioSystem& audio, Voice& v, const Frame& frame, float d
         }
     }
     const float blend = 1.0f - std::exp(-dt / kFadeSeconds);
-    v.gain = !v.id && !loop ? target : glm::mix(v.gain, target, blend);
-    const float volume = v.gain * frame.gain * frame.buses[s.bus];
-    if ((!target && v.gain < kSilence) || !(volume > 0.0f && std::isfinite(volume))) {
+    // Smooth distance and gusts separately from membership. Complementary power ramps
+    // keep the background level steady when two independent recordings trade places.
+    if (target > 0.0f || !loop) v.gain = v.id ? glm::mix(v.gain, target, blend) : target;
+    const float step = dt / kHandoffSeconds;
+    v.presence = loop ? std::clamp(v.presence + (target > 0.0f ? step : -step), 0.0f, 1.0f) : 1.0f;
+    const float fade = loop ? std::sqrt(glm::smoothstep(0.0f, 1.0f, v.presence)) : 1.0f;
+    const float volume = v.gain * frame.gain * frame.buses[s.bus] * fade;
+    if (!(volume > 0.0f && std::isfinite(volume))) {
         if (v.id) audio.Stop(v.id);
         v = {};
         return;

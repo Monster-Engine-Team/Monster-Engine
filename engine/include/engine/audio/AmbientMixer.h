@@ -61,6 +61,7 @@ class AmbientMixer {
         SoundId id = 0;
         bool submitted = false;
         float gain = 0.0f;
+        float presence = 0.0f;
         float pitch = 0.0f;
         float refresh = 0.0f;
         glm::vec3 position{0.0f};
