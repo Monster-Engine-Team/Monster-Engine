@@ -33,6 +33,10 @@ bool Install(GLFWwindow*) { return false; }
 bool Active() { return false; }
 void BeginOverlap() {}
 void EndOverlap() {}
+void BeginIfAny(unsigned, std::size_t) {}
+void EndIfAny() {}
+EvenIfNone::EvenIfNone() {}
+EvenIfNone::~EvenIfNone() {}
 void SetSurfaceLodBias(float) {}
 void Present() {}
 void PresentTexture(GLFWwindow*, unsigned) {}
@@ -252,6 +256,8 @@ void Submit(VkFence fence, VkSemaphore wait, VkSemaphore signal) {
     VkSubmitInfo2             sub{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     if (g->cmd) {
         TallyPause();
+        g->ifAny = {};
+        CloseIfAny();
         vkEndCommandBuffer(g->cmd);
         cbi.commandBuffer          = g->cmd;
         sub.commandBufferInfoCount = 1;

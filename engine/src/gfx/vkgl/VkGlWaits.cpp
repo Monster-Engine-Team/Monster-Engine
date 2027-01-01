@@ -42,6 +42,8 @@ void Emit(const GpuWaits::Wait& wait) {
         if (wait.from >> use & 1u) mb.srcStageMask |= s.stages, mb.srcAccessMask |= s.writes;
         if (wait.to >> use & 1u) mb.dstStageMask |= s.stages, mb.dstAccessMask |= s.reads | s.writes;
     }
+    if (g->conditional && (wait.to & 1u << static_cast<int>(Use::Args)))  // (BeginIfAny's number is read as a command's sizes are)
+        mb.dstStageMask |= VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT, mb.dstAccessMask |= VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT;
     RecordBarrier(mb);
 }
 
@@ -87,6 +89,38 @@ void BeforeCopy() {
 void AfterCopy() {
     if (!WaitsTracked()) MarkWritten();
 }
+
+namespace {
+void OpenIfAny() {
+    if (!g->conditional || !g->ifAny.buffer || g->ifAnyOpen) return;
+    Buffer* b = Buf(g->ifAny.buffer);
+    if (!b || !b->own) return;
+    EndScope();  // (begun outside a scope, it holds whole ones)
+    UseBuffer(*b);
+    if (WaitsTracked()) g_waits.Read(b->track, Use::Args), NextCommand({Use::Args});
+    else Barrier();
+    VkConditionalRenderingBeginInfoEXT bi{VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT};
+    bi.buffer = b->cur.buf;
+    bi.offset = b->cur.offset + g->ifAny.at;
+    g->CmdBeginConditionalRenderingEXT(Cmd(), &bi);
+    g->ifAnyOpen = true;
+}
+}  // namespace
+
+void CloseIfAny() {
+    if (!g->ifAnyOpen) return;
+    EndScope();
+    g->CmdEndConditionalRenderingEXT(g->cmd);
+    g->ifAnyOpen = false;
+}
+
+void SetIfAny(IfAny asked) {
+    CloseIfAny();
+    g->ifAny = asked;
+    OpenIfAny();
+}
+
+void PauseIfAny(bool paused) { paused ? CloseIfAny() : OpenIfAny(); }
 
 }  // namespace se::vkgl
 #endif

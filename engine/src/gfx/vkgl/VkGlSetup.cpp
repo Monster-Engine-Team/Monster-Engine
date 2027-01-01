@@ -219,6 +219,7 @@ struct DeviceFeatures {
     VkPhysicalDeviceDepthClipControlFeaturesEXT             clip{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT};
     VkPhysicalDeviceCustomBorderColorFeaturesEXT            border{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
     VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT      interlock{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
+    VkPhysicalDeviceConditionalRenderingFeaturesEXT         conditional{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT};
     VkPhysicalDeviceMemoryPriorityFeaturesEXT               priority{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT};
     VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT    pageable{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT};
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR statistics{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
@@ -314,6 +315,13 @@ void AskOptional(const std::vector<VkExtensionProperties>& there, const DeviceFe
     }
     if (HasExt(there, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     AskMemoryPriority(there, on, extensions);
+    const char* skip = std::getenv("SE_VK_CONDITIONAL");
+    if (!(skip && skip[0] == '0') && HasExt(there, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME)) {
+        extensions.push_back(VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
+        on.conditional.conditionalRendering = VK_TRUE;  // (the extension's one required feature)
+        on.Chain(on.conditional);
+        g->conditional = true;
+    }
     // SE_VK_SHADER_STATS=1: each program's registers and instructions, as the driver reports them.
     const char* stats = std::getenv("SE_VK_SHADER_STATS");
     if (stats && stats[0] == '1' && HasExt(there, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) {
@@ -336,6 +344,10 @@ bool LoadFunctions() {
     if (g->shaderStats) {
         SE_VKGL_LOAD(GetPipelineExecutablePropertiesKHR);
         SE_VKGL_LOAD(GetPipelineExecutableStatisticsKHR);
+    }
+    if (g->conditional) {
+        SE_VKGL_LOAD(CmdBeginConditionalRenderingEXT);
+        SE_VKGL_LOAD(CmdEndConditionalRenderingEXT);
     }
     SE_VKGL_LOAD(DestroyShaderEXT);
     SE_VKGL_LOAD(CmdBindShadersEXT);

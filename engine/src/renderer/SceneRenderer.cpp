@@ -60,6 +60,7 @@
 #include "engine/renderer/PictureMeter.h"
 #include "engine/renderer/ScreenBlurPass.h"
 #include "engine/renderer/ColorGradingPass.h"
+#include "engine/gfx/VkGl.h"
 
 namespace {
 constexpr const char* kShadowVertexSource = R"(#version 430 core
@@ -4339,6 +4340,17 @@ bool SceneRenderer::SunWorthCounting() const {
     return SunReachKnown() || (trees && clusters_ && (clusters_->SwaysIn(0) || clusters_->SwaysIn(1)));
 }
 
+constexpr size_t kSunTileRows = 4 * 32;  // (sun_census.comp's; past them, a number a cascade: 0 where none of its tiles is read)
+
+// Until EndIfAny, the GPU leaves out what goes into a cascade no point of this frame reads.
+void SceneRenderer::BeginIfSunRead(int cascade) const {
+    static const bool on = [] {
+        const char* v = std::getenv("SE_SUN_SKIP_UNREAD");  // 0: what a cascade holds is chosen and drawn, read or not
+        return !(v && v[0] == '0');
+    }();
+    if (on && sunTilesTold_ && cascade < NEAR_CASCADES) vkgl::BeginIfAny(sunTiles_, (kSunTileRows + static_cast<size_t>(cascade)) * sizeof(uint32_t));
+}
+
 bool SceneRenderer::CountSun() {
     static const bool on = [] {
         const char* v = std::getenv("SE_SUN_CENSUS");  // 0: all of each cascade is drawn
@@ -4352,7 +4364,7 @@ bool SceneRenderer::CountSun() {
         if (!sunCensus_->IsValid()) SE_LOG_ERROR("[SceneRenderer] sun_census.comp did not build: the sun's cascades are drawn whole");
         glGenBuffers(1, &sunTiles_);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, sunTiles_);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, 4 * 32 * sizeof(uint32_t), nullptr, GL_DYNAMIC_COPY);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, (kSunTileRows + 4) * sizeof(uint32_t), nullptr, GL_DYNAMIC_COPY);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
     if (!sunCensus_->IsValid()) return false;
@@ -4362,7 +4374,7 @@ bool SceneRenderer::CountSun() {
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, sunTiles_);
     sunCensus_->SetInt("uDepth", 0);
     sunCensus_->SetInt("uEmpty", 1);
-    sunCensus_->Dispatch(2, 1, 1);
+    sunCensus_->Dispatch(3, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     sunCensus_->SetInt("uEmpty", 0);
     sunCensus_->SetMat4("uFromClip", glm::inverse(sceneData_.ProjectionMatrix * sceneData_.ViewMatrix));
@@ -4666,10 +4678,12 @@ bool SceneRenderer::RenderCSMPass() {
         }
         if (!sunCache || !slot.worth || !sunStill || (stillClusters > 0 && !clusters_->RoomForStill(stillClusters))) {
             csm_->BeginCascade(cascade);
+            BeginIfSunRead(cascade);
             // The batches' copies this cascade holds, each by its own sphere.
             cullBatches(casts);
             drawSubmissions(SunCasters::All, casts, lightSpaceMatrix);
             drawMoving();
+            vkgl::EndIfAny();
             slot.valid = false, slot.triangles = stays, slot.worth = sunCache && sunStill && stays >= keepFrom;
             if (sunCache) ++sunCacheCounts_[4];
         } else {
@@ -4828,8 +4842,10 @@ bool SceneRenderer::RenderCSMPass() {
             }
             // And what moves, over it: the cluster lists, the meshes with transforms of their own,
             // the instanced meshes, the characters.
+            BeginIfSunRead(cascade);
             drawSubmissions(SunCasters::Moving, casts, lightSpaceMatrix);
             drawMoving();
+            vkgl::EndIfAny();
         }
         sunCacheTriangles_[cascade] += slot.triangles;
         static constexpr const char* kCascadeMarks[CASCADE_COUNT] = {"sun: cascade 0", "sun: cascade 1", "sun: cascade 2", "sun: cascade 3", "sun: far cascade 4", "sun: far cascade 5"};

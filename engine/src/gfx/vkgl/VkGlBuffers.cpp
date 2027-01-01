@@ -36,7 +36,7 @@ bool MakeOwn(Buffer& b, VkDeviceSize size) {
     SE_FRAME_PART("vk: make buffer");
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size  = std::max<VkDeviceSize>(size, 16);
-    bi.usage = kBufUsage;
+    bi.usage = kBufUsage | (g->conditional ? VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT : 0u);
     VmaAllocationCreateInfo ac{};
     ac.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     // The culling passes read these at random: in the system's memory they take many times as long. (Only an allocation of its

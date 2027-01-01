@@ -1215,6 +1215,10 @@ void AskOverlap(bool on) {
 }  // namespace
 void BeginOverlap() { AskOverlap(true); }
 void EndOverlap() { AskOverlap(false); }
+void BeginIfAny(unsigned buffer, std::size_t at) { if (g) RunQueued<SetIfAny>(IfAny{buffer, at}); }
+void EndIfAny() { if (g) RunQueued<SetIfAny>(IfAny{}); }
+EvenIfNone::EvenIfNone() { if (g) RunQueued<PauseIfAny>(true); }
+EvenIfNone::~EvenIfNone() { if (g) RunQueued<PauseIfAny>(false); }
 
 // (The queue keeps plain bytes only: the shared pointer goes by its address, and whoever runs this frees it.)
 struct LateRead {

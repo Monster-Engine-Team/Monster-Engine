@@ -129,6 +129,11 @@ struct Buffer {
     Track                track;  // of the storage it has now
 };
 
+struct IfAny {  // vkgl::BeginIfAny's; no buffer: everything runs
+    GLuint      buffer = 0;
+    std::size_t at     = 0;
+};
+
 struct Attachment {
     GLuint tex     = 0;  // texture name (renderbuffers map to internal texture names)
     int    level   = 0;
@@ -334,6 +339,7 @@ struct Ctx {
     VkPhysicalDeviceProperties props{};
     float            maxAniso = 1.0f;
     bool             customBorder = false;
+    bool             conditional  = false;  // VK_EXT_conditional_rendering
     bool             interlock     = false;  // fragment shader interlock and quad operations: what counting overdraw needs
     bool             memoryPriority = false;  // the driver is told what to keep on the card when it is full
     bool             blockTextures = false;  // the device reads BC1 to BC7 (textureCompressionBC)
@@ -366,6 +372,8 @@ struct Ctx {
     VkCommandBuffer  cmd = VK_NULL_HANDLE;  // being recorded
     VkFence          flushFence = VK_NULL_HANDLE;
     bool             pendingBarrier = false;
+    IfAny            ifAny;               // what BeginIfAny asked for
+    bool             ifAnyOpen = false;   // ... recorded in `cmd`
     bool             overlap = false, overlapWritten = false;  // between BeginOverlap and EndOverlap; a dispatch in there has written
     Scope            scope;
     // GL objects
@@ -434,6 +442,8 @@ struct Ctx {
     PFN_vkCmdSetColorWriteMaskEXT           CmdSetColorWriteMaskEXT = nullptr;
     PFN_vkCmdSetDepthClampEnableEXT         CmdSetDepthClampEnableEXT = nullptr;
     PFN_vkCmdSetDepthClipNegativeOneToOneEXT CmdSetDepthClipNegativeOneToOneEXT = nullptr;
+    PFN_vkCmdBeginConditionalRenderingEXT    CmdBeginConditionalRenderingEXT    = nullptr;
+    PFN_vkCmdEndConditionalRenderingEXT      CmdEndConditionalRenderingEXT      = nullptr;
     PFN_vkSetDebugUtilsObjectNameEXT        SetDebugUtilsObjectNameEXT = nullptr;
     PFN_vkCmdBeginDebugUtilsLabelEXT        CmdBeginDebugUtilsLabelEXT = nullptr;
     PFN_vkCmdEndDebugUtilsLabelEXT          CmdEndDebugUtilsLabelEXT = nullptr;
@@ -583,6 +593,9 @@ bool        BindDescriptors(Program& p, VkPipelineBindPoint point);  // false: i
 
 // --- VkGlDraw.cpp -----------------------------------------------------------------------------
 void        EndScope();
+void        SetIfAny(IfAny asked);
+void        PauseIfAny(bool paused);
+void        CloseIfAny();
 bool        EnsureScope();
 void        Draw(GLenum mode, GLint first, GLsizei count, GLenum indexType, const void* indices,
                  GLsizei instances, GLint baseVertex, bool indexed);

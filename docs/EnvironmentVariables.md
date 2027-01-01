@@ -13,6 +13,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_VK_MEMORY` | off | `<frame>`: print what holds the card's memory at that frame, the most first |
 | `SE_VK_SKIP` | none | `<program id>`: skip draws with that shader |
 | `SE_VK_NO_D24` | off | `1`: draw as on a GPU without 24-bit depth (AMD) |
+| `SE_VK_CONDITIONAL` | on | `0`: the GPU leaves nothing out between `vkgl::BeginIfAny` and `EndIfAny` |
 | `SE_VK_OVERLAP` | on | `0`: compute passes that may run at the same time (`vkgl::Overlap`) wait for each other |
 | `SE_VK_HAZARDS` | on | `0`: each GPU command waits for all those before it, not only for those whose pictures and buffers it touches |
 | `SE_VK_MEMORY_PRIORITY` | on | `0`: the driver is not told which memory to keep on the card when it is full |
@@ -57,6 +58,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_CLUSTER_SHADOWS_ASKED` | on | `0`: the clusters for the shadow maps other than the sun's are chosen every frame, not only when one is drawn |
 | `SE_SUN_CENSUS_TREES` | on | `0`: where trees sway, the four near sun maps are drawn whole, not only the tiles the picture can read |
 | `SE_SUN_FAR` | 1600 | how far the sun's shadows go, in metres; `0`: no further than the near cascades |
+| `SE_SUN_SKIP_UNREAD` | on | `0`: what a near sun map holds is chosen and drawn also where no point of the picture reads that map (Vulkan) |
 | `SE_SUN_VOXELS` | 3 near, 2 far | how many times as large a plant's voxels may be in the sun's maps |
 | `SE_WIND` | 4 | wind over plants made into voxels, in m/s; `0`: still |
 | `SE_WIND_TIME` | off | test: the wind held at that second |

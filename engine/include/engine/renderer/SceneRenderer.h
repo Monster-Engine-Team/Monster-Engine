@@ -941,6 +941,7 @@ class SceneRenderer {
     // The tiles of the cascades the picture reads (sun_census.comp), worked out from this frame's
     // depth: the cascades are then drawn after the G-buffer. False: not told, all of each is drawn.
     bool CountSun();
+    void BeginIfSunRead(int cascade) const;
     // Whether telling them can pay: the sun's reach is known, or trees sway in the cascades drawn every frame.
     bool SunWorthCounting() const;
     bool SunReachKnown() const;

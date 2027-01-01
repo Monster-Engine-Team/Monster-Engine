@@ -26,6 +26,7 @@
 #include "engine/renderer/VertexArray.h"
 #include "engine/renderer/VoxelRecord.h"
 #include "engine/resources/ModelData.h"
+#include "engine/gfx/VkGl.h"
 
 namespace se {
 
@@ -944,6 +945,7 @@ bool ClusterRenderer::TakeReport(Stats& out) {
 void ClusterRenderer::ChooseForShadows() {
     if (shadowChosen_ || !lists_[1].visible) return;
     shadowChosen_ = true;
+    const vkgl::EvenIfNone lamps;  // (they read it too, not the sun's cascade alone)
     Run(lists_[1], true, chosen_.view, chosen_.scale, chosen_.nearPlane, nullptr, chosen_.eye, chosen_.reach);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 }
@@ -1304,6 +1306,7 @@ void ClusterRenderer::MakeViews(size_t room) {
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kBuckets, mergedBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kClusters, clusterBuf_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kCopies, copyBuf_.Id());
+    const vkgl::EvenIfNone all;  // (every view's commands, not only those of the cascade being drawn)
     cullView_->SetInt("uStep", 0);
     cullView_->SetInt("uViews", viewCount_);
     cullView_->SetInt("uRoom", static_cast<int>(viewRoom_));

@@ -5,6 +5,7 @@
 // logged once by name and does nothing. docs/renderer/vulkan_port.md has the mapping.
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -43,6 +44,19 @@ struct Overlap {
     ~Overlap() { EndOverlap(); }
     Overlap(const Overlap&)            = delete;
     Overlap& operator=(const Overlap&) = delete;
+};
+
+// What is drawn, dispatched and cleared between the two is left out by the GPU where the 32-bit number `at` bytes into the
+// buffer is 0 as the first is reached; copies and uploads are not. Not one inside another. Without the extension, on OpenGL
+// and after a flush in between, all of it runs. SE_VK_CONDITIONAL=0: it always does.
+void BeginIfAny(unsigned buffer, std::size_t at);
+void EndIfAny();
+// Runs whatever that number is: what is made in between and read after EndIfAny too.
+struct EvenIfNone {
+    EvenIfNone();
+    ~EvenIfNone();
+    EvenIfNone(const EvenIfNone&)            = delete;
+    EvenIfNone& operator=(const EvenIfNone&) = delete;
 };
 
 // For the frame log, on Vulkan: what was recorded since the last of these two is the pass `name`'s. Its draws, triangles,

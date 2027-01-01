@@ -8,7 +8,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 #include "../include/sun_reach.glsl"
 
-layout(std430, binding = 7) buffer SunTiles { uint tiles[]; };  // [cascade * 32 + row]: a bit a tile
+layout(std430, binding = 7) buffer SunTiles { uint tiles[]; };  // [cascade * 32 + row]: a bit a tile; [128 + cascade]: any of them
 
 uniform sampler2D uDepth;
 uniform int   uEmpty;  // 1: the tiles emptied, nothing read
@@ -24,6 +24,7 @@ const int kTurns = 2;  // the first cascade that is drawn every other frame, and
 void markTiles(int c, vec2 at, float reach) {
     ivec2 a = clamp(ivec2((at - reach) * 32.0), ivec2(0), ivec2(31)), b = clamp(ivec2((at + reach) * 32.0), ivec2(0), ivec2(31));
     uint bits = (0xFFFFFFFFu >> uint(31 - b.x)) & (0xFFFFFFFFu << uint(a.x));
+    if (tiles[128 + c] == 0u) atomicOr(tiles[128 + c], 1u);
     for (int y = a.y; y <= b.y; ++y)
         if ((tiles[c * 32 + y] & bits) != bits) atomicOr(tiles[c * 32 + y], bits);
 }
@@ -56,7 +57,7 @@ vec3 placeOf(vec2 uv, float depth) {
 void main() {
     if (uEmpty == 1) {
         uint i = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
-        if (i < 128u) tiles[i] = 0u;
+        if (i < 132u) tiles[i] = 0u;
         return;
     }
     ivec2 size = textureSize(uDepth, 0), at = ivec2(gl_GlobalInvocationID.xy);
