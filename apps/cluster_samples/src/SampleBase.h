@@ -72,7 +72,7 @@ class SampleLayer : public se::Layer {
 
     std::shared_ptr<se::TextureMaterial> floor_;
     se::ClusterRenderer::Stats           stats_;
-    bool                                 counting_ = false;
+    bool                                 counting_ = false, turning_ = false;
     float                                yaw_ = -90.0f, pitch_ = 0.0f, time_ = 0.0f, sinceCount_ = 1.0f;
     float                                ms_ = 0.0f;
 };

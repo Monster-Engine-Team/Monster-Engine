@@ -31,9 +31,14 @@ class ViewGrid {
     Dome      Shape() const { return dome_; }
     glm::vec3 ToEye(int column, int row) const;
     ViewFrame Frame(int column, int row) const;
+    // The same anywhere on the grid's square, [-1, 1] on both axes.
+    glm::vec3 ToEyeAt(const glm::vec2& place) const;
+    ViewFrame FrameAt(const glm::vec2& place) const;
     GridMeasure Measure() const;
 
    private:
+    glm::vec2 PlaceOf(int column, int row) const;
+
     int  side_;
     Dome dome_;
 };

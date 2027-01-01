@@ -94,6 +94,10 @@ struct [[deprecated("Use MaterialInstance instead")]] TextureMaterial {
     // A fixed pane's linear radiance in ShadingMap. Params: [0] outward axis and plane
     // distance, [1,2] right/up divided by the respective half-FOV tangent, [3].x plane tolerance.
     static constexpr int kShadingWindow = 6;
+    // 7 (octahedral impostor): a card that shows a model from any side, blended from the three nearest of the views it was
+    // photographed from, at the model's own depth (octahedral.vert). Albedo: the atlas, its alpha what is covered; Normal: the
+    // model's normals, its alpha how near the camera; ShadingMap: the card's strips. Params: see octahedral.glsl.
+    static constexpr int kShadingOctahedral = 7;
     static constexpr int kShadingTerrain = 1, kShadingWater = 2, kShadingFoliage = 3, kShadingLayered = 4, kShadingImpostor = 5;
 
     // Cut out where the colour map's alpha is under this (leaves, blades of grass, a wire fence):

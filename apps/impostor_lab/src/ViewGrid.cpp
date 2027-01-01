@@ -31,14 +31,17 @@ float DegreesBetween(const glm::vec3& a, const glm::vec3& b) {
 
 }  // namespace
 
-glm::vec3 ViewGrid::ToEye(int column, int row) const {
-    const glm::vec2 p = glm::vec2(column, row) / static_cast<float>(side_ - 1) * 2.0f - 1.0f;
-    return dome_ == Dome::Upper ? UpperHalf(p) : WholeSphere(p);
-}
+glm::vec2 ViewGrid::PlaceOf(int column, int row) const { return glm::vec2(column, row) / static_cast<float>(side_ - 1) * 2.0f - 1.0f; }
 
-ViewFrame ViewGrid::Frame(int column, int row) const {
+glm::vec3 ViewGrid::ToEye(int column, int row) const { return ToEyeAt(PlaceOf(column, row)); }
+
+ViewFrame ViewGrid::Frame(int column, int row) const { return FrameAt(PlaceOf(column, row)); }
+
+glm::vec3 ViewGrid::ToEyeAt(const glm::vec2& place) const { return dome_ == Dome::Upper ? UpperHalf(place) : WholeSphere(place); }
+
+ViewFrame ViewGrid::FrameAt(const glm::vec2& place) const {
     constexpr float kUpright = 0.9999f;  // above it the world's up gives no sideways
-    const glm::vec3 eye      = ToEye(column, row);
+    const glm::vec3 eye      = ToEyeAt(place);
     const glm::vec3 above    = std::abs(eye.y) > kUpright ? glm::vec3(0.0f, 0.0f, -SignOf(eye.y)) : glm::vec3(0.0f, 1.0f, 0.0f);
     const glm::vec3 right    = glm::normalize(glm::cross(above, eye));
     return {eye, right, glm::cross(eye, right)};

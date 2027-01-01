@@ -138,13 +138,17 @@ void SampleLayer::Look(const glm::vec3& from, float yaw, float pitch) {
 
 void SampleLayer::Fly(float dt) {
     auto& input = se::InputManager::Get();
-    if (input.IsMouseButtonDown(1)) {
+    // Held, the mouse is kept in place: it turns the camera past the window's border. (The frame it is caught in has no turn.)
+    const bool turns = input.IsMouseButtonDown(1) && (turning_ || !ImGui::GetIO().WantCaptureMouse);
+    if (turns != turning_) input.SetCursorMode(turns ? se::CursorMode::Locked : se::CursorMode::Normal);
+    if (turns && turning_) {
         const se::Vector2 d = input.GetMouseDelta();
         yaw_ += d.x * 0.15f;
         pitch_ = std::clamp(pitch_ - d.y * 0.15f, -89.0f, 89.0f);
         camera_.SetYaw(yaw_);
         camera_.SetPitch(pitch_);
     }
+    turning_ = turns;
     glm::vec3 way(0.0f);
     if (input.IsKeyDown(se::Key::W)) way += camera_.GetFront();
     if (input.IsKeyDown(se::Key::S)) way -= camera_.GetFront();

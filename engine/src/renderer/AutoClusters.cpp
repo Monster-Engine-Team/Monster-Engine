@@ -140,7 +140,7 @@ bool AutoClusters::LookFits(const ClusterRenderer::Look& look) {
     if (!look.Shading) return false;
     if (const TextureMaterial* t = look.Texture.get()) {
         if (t->Glass > 0.0f) return false;
-        if (t->Shading == TextureMaterial::kShadingWater || t->Shading == TextureMaterial::kShadingImpostor || t->Shading == TextureMaterial::kShadingFoliage) return false;
+        if (t->Shading == TextureMaterial::kShadingWater || t->Shading == TextureMaterial::kShadingImpostor || t->Shading == TextureMaterial::kShadingOctahedral || t->Shading == TextureMaterial::kShadingFoliage) return false;
     }
     const std::shared_ptr<Shader> shader = look.Shading->GetShader();
     if (!shader) return false;

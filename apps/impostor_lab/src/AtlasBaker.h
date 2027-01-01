@@ -54,6 +54,9 @@ class AtlasBaker {
     // atlas_colour.png and atlas_normal_depth.png into `folder`. Waits for the GPU. False: one could not be written.
     bool       Save(const std::string& folder) const;
     AtlasCheck Check() const;
+    // One of the two textures, RGBA8. Waits for the GPU.
+    static constexpr int kColour = 0, kNormalDepth = 1;
+    std::vector<uint8_t> Read(int texture) const;
 
    private:
     struct Target {
@@ -64,7 +67,6 @@ class AtlasBaker {
 
     void Photograph(const TreeModel& tree, const ViewFrame& view);
     void Shrink(int column, int row);
-    std::vector<uint8_t> Read(int texture) const;
 
     ViewGrid   grid_{2, Dome::Upper};
     int        next_ = 4, pixels_ = 0, frame_ = 0, samples_ = kSamples;

@@ -1839,6 +1839,7 @@ void SceneRenderer::Submit(const std::shared_ptr<VertexArray>& vertexArray,
                            bool castsShadows, bool receiveShadows, float boundingRadius,
                            const std::shared_ptr<TextureMaterial>& textureMaterial,
                            const Vector3& emissiveColor, float emissiveFactor) {
+    if (IsOctahedral(textureMaterial.get()) && !CanDrawOctahedral()) return;
     if (vertexArray) textureWants_.Ask(*vertexArray, textureMaterial.get(), &transform, 1);
     // A static mesh made cluster geometry is placed there instead (AutoClusters.h).
     if (vertexArray && material && AutoClusters::Enabled()) {
@@ -1961,6 +1962,7 @@ void SceneRenderer::SubmitBatch(const std::shared_ptr<VertexArray>& vertexArray,
                                 const std::shared_ptr<TextureMaterial>& textureMaterial, const Matrix4* transforms, const float* fades,
                                 size_t count, bool castsShadows, bool seen) {
     if (!vertexArray || !transforms || count == 0 || (!seen && !castsShadows)) return;
+    if (IsOctahedral(textureMaterial.get()) && !CanDrawOctahedral()) return;
     textureWants_.Ask(*vertexArray, textureMaterial.get(), transforms, count);
     const bool      bounded = vertexArray->HasLocalBounds();
     const glm::vec3 lo = bounded ? vertexArray->LocalBoundsMin() : glm::vec3(0.0f), hi = bounded ? vertexArray->LocalBoundsMax() : glm::vec3(0.0f);
@@ -3078,6 +3080,7 @@ std::shared_ptr<Shader> SceneRenderer::ClusterVariant(const Shader& shader) cons
 }
 
 Shader& SceneRenderer::ShaderFor(Shader& shader, const Submission& s) const {
+    if (IsOctahedral(s.textureMaterial.get()) && octahedral_) return &shader == sceneData_.CutoutShadowShader.get() ? *octahedral_->Variant("SE_SHADOW") : *octahedral_;
     if (s.Cluster < 0) return shader;
     const std::shared_ptr<Shader> clusters = ClusterVariant(shader);
     return clusters ? *clusters : shader;
@@ -3522,7 +3525,7 @@ void SceneRenderer::RenderGBufferPass() {
 bool SceneRenderer::IsGlass(const Submission& s) { return s.textureMaterial && (s.textureMaterial->Glass > 0.0f || s.textureMaterial->Shading == TextureMaterial::kShadingWater); }
 bool SceneRenderer::IsWater(const Submission& s) { return s.textureMaterial && s.textureMaterial->Shading == TextureMaterial::kShadingWater; }
 bool SceneRenderer::IsCutout(const Submission& s) { return s.LodFade != 0.0f || (s.textureMaterial && s.textureMaterial->Cutout()); }
-bool SceneRenderer::IsImpostor(const Submission& s) { return s.textureMaterial && s.textureMaterial->Shading == TextureMaterial::kShadingImpostor; }
+bool SceneRenderer::IsImpostor(const Submission& s) { return s.textureMaterial && (s.textureMaterial->Shading == TextureMaterial::kShadingImpostor || IsOctahedral(s.textureMaterial.get())); }
 bool SceneRenderer::Prepassed(const Submission& s) {
     return s.vertex_array && s.material && s.Seen && !IsGlass(s) && IsCutout(s) && !(s.textureMaterial && s.textureMaterial->Shading == TextureMaterial::kShadingFoliage);
 }
@@ -3532,7 +3535,8 @@ void SceneRenderer::BindCutout(Shader& shader, const Submission& s, bool colourM
     const float            cutoff = m && m->HasAlbedo() ? m->AlphaCutoff : 0.0f;
     // (The shadows' and the G-buffer's shaders place an impostor's card themselves.)
     if (colourMap) {
-        const bool impostor = IsImpostor(s);
+        const bool impostor = m && m->Shading == TextureMaterial::kShadingImpostor;
+        if (IsOctahedral(m)) BindOctahedral(shader, *m);
         shader.setInt("uShading", impostor ? TextureMaterial::kShadingImpostor : 0);
         if (impostor) shader.setVec4("uShadingParams[0]", m->ShadingParams[0]), shader.setVec4("uShadingParams[1]", m->ShadingParams[1]);
     }
