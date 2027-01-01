@@ -22,13 +22,14 @@ bool FarPlants::Add(const std::shared_ptr<Model>& model, const Options& o) {
     const auto            start = std::chrono::steady_clock::now();
     const impostor::Plant plant = impostor::Plant::Of(*model);
     if (plant.parts.empty()) return false;
+    for (const impostor::PlantPart& part : plant.parts) part.mesh->KeepLeaves();
     impostor::PlantBake bake  = impostor::BakePlant(plant, o.bake);
     const float         texel = bake.TexelSize();
     const char*         from  = bake.fromDisk ? "read" : "photographed";
     auto                kind  = std::make_unique<Kind>();
     kind->card.Make(plant, impostor::ViewGrid(o.bake.side, impostor::Dome::Upper), std::move(bake), o.bake.card);
     kind->card.DropPixels();
-    kind->model = model, kind->center = plant.center, kind->radius = plant.radius, kind->texel = texel, kind->pixels = o.pixels;
+    kind->model = model, kind->center = plant.center, kind->radius = plant.radius, kind->texel = texel, kind->pixels = o.pixels, kind->traced = o.traced;
     plants_.emplace(model.get(), std::move(kind));
     const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
     SE_LOG_INFO("Far plants: '{}', {} triangles, {} views, {:.1f} cm a texel, {} in {} ms", model->GetName(), plant.triangles, o.bake.side * o.bake.side, 100.0f * texel, from,
@@ -44,6 +45,7 @@ void FarPlants::Begin(SceneRenderer& renderer, const LodView& view, size_t block
     const float pixelsAway = 0.5f * view.Height / std::tan(0.5f * view.Fov);  // that a metre covers, a metre away
     for (auto& [model, kind] : plants_) {
         kind->from = std::max(kind->texel * pixelsAway / std::max(kind->pixels, 0.01f), kLeast * kind->radius);
+        kind->card.Look()->ShadingParams[4].z = kind->traced * kind->from;
         kind->places.clear(), kind->shares.clear();
     }
 }

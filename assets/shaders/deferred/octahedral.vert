@@ -25,6 +25,7 @@ flat out vec3 v_Cells;      // their numbers in the atlas
 flat out vec3 v_Right[3];
 flat out vec3 v_Up[3];
 flat out float v_Share;     // of the pixels this copy draws (SceneRenderer::SubmitBatch); 0: all
+flat out float v_Simple;    // of the pixels that blend the pictures where the others trace them
 flat out mat3 v_Turn;       // the model's normals to the world's
 
 const float kSunAway = 1000.0;  // the sun taken as an eye so many of the model's radii off: its rays part by 0.06 degrees
@@ -65,6 +66,8 @@ vec2 cornerOf(vec3 d, out vec3 right, out vec3 up) {
     return vec2(a_Position.x < 0.5 ? strip.x : strip.y, y);
 }
 
+const float kSimpleComesIn = 0.25;  // of uOctaFar: over how much farther the pixels change over
+
 void main() {
     mat4 model = uModel;
     v_Share    = 0.0;
@@ -86,6 +89,7 @@ void main() {
     if (uOctaGrid.y < 0.5) d.y = max(d.y, 0.0);  // (no view from under the horizon: the one at it)
     d = normalize(d);
     chooseViews(d);
+    v_Simple = uOctaFar > 0.0 ? clamp((length(v_Eye) / uOctaFar - 1.0) / kSimpleComesIn, 0.0, 1.0) : 0.0;
 
     vec3  right, up;
     vec2  corner = cornerOf(d, right, up) * uOctaPlace.w;

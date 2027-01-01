@@ -8,6 +8,7 @@ uniform vec4 uOctaHow;    // 1: the nearest picture, 2: one of three, picked by 
 uniform vec4 uOctaFine;   // how far the cut-off strays from uAlphaCutoff by a pattern that changes each frame (0 none, 1 wholly), steps
                           // into the relief, m a step may miss the relief by and still count, the power the three shares are raised to
 uniform float uOctaFill;   // traced: metres of the ray hidden from a picture before the inside of the crown is taken to be there
+uniform float uOctaFar;    // traced: m from the eye, for a copy of the model's own size, where the three pictures are blended instead; 0: nowhere
 uniform float uOctaFiner;  // how many levels finer than a pixel the pictures are read: cut out after a blur, leaves grow together
 
 float seOctaSign(float v) { return v < 0.0 ? -1.0 : 1.0; }

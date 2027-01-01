@@ -78,6 +78,10 @@ class VertexArray {
     void                                 SetParts(std::shared_ptr<ClusterParts> parts) { parts_ = std::move(parts); }
     const std::shared_ptr<ClusterParts>& Parts() const { return parts_; }
 
+    // Of a model that is never drawn from far away: a crown in it keeps all its leaves as cluster geometry (ClusterMeshInput::Whole).
+    void KeepLeaves() { keepsLeaves_ = true; }
+    bool KeepsLeaves() const { return keepsLeaves_; }
+
     ClusterSlot&       Cluster() { return cluster_; }
     const ClusterSlot& Cluster() const { return cluster_; }
 
@@ -114,6 +118,7 @@ class VertexArray {
     std::vector<std::shared_ptr<VertexArray>>  lods_;
     std::vector<float>                         lodErrors_;
     ClusterSlot                                cluster_;
+    bool                                       keepsLeaves_ = false;
     std::shared_ptr<ClusterParts>              parts_;
 };
 

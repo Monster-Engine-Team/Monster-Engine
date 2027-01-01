@@ -610,7 +610,7 @@ struct Builder {
                 stats.MaxError = std::max(stats.MaxError, out.Clusters[c].LodError);
             }
             out.Levels.push_back(stats);
-            if (level.size() < 2 || depth + 1 >= kMaxLevels) break;
+            if (level.size() < 2 || depth + 1 >= kMaxLevels || mesh.in.Whole) break;
 
             const size_t clustersBefore = out.Clusters.size(), indicesBefore = out.Indices.size(), groupsBefore = out.Groups.size();
             std::vector<std::pair<uint64_t, uint32_t>> edges = LevelEdges(level);
@@ -708,6 +708,7 @@ ClusterMesh ClusterMesh::Build(const ClusterMeshInput& input) {
     AddStrided(key, input.UVs, input.VertexCount, input.UVStride, 2 * sizeof(float));
     if (input.LightUVs) AddStrided(key.Pod(true), input.LightUVs, input.VertexCount, input.LightUVStride, 2 * sizeof(float));
     if (input.Materials) key.Add(input.Materials, input.IndexCount / 3 * sizeof(uint32_t));
+    if (input.Whole) key.Str("whole");
     if (CacheBlob blob = DiskCache::Open("clustermesh", kCacheVersion, key.Value())) {
         BlobReader  in(blob.Data(), blob.Size());
         ClusterMesh m;

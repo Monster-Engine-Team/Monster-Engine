@@ -22,6 +22,7 @@ class FarPlants {
    public:
     struct Options {
         float                      pixels = 1.7f;  // of the screen that a texel may cover where the impostor takes over
+        float                      traced = 0.5f;  // times that distance: from there on the pictures are blended, not traced (under 0.8: all of them); 0: always traced
         impostor::PlantBakeOptions bake;
     };
 
@@ -39,7 +40,7 @@ class FarPlants {
         std::shared_ptr<Model>  model;  // held: no other comes to have its address
         impostor::ImpostorCard  card;
         glm::vec3               center{0.0f};
-        float                   radius = 0.0f, texel = 0.0f, pixels = 1.0f;
+        float                   radius = 0.0f, texel = 0.0f, pixels = 1.0f, traced = 0.0f;
         float                   from = 0.0f;  // m from the eye, for a copy of the model's own size
         std::vector<glm::mat4>  places;
         std::vector<float>      shares;

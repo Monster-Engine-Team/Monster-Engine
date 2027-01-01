@@ -12,6 +12,7 @@ flat in vec3 v_Cells;
 flat in vec3 v_Right[3];
 flat in vec3 v_Up[3];
 flat in float v_Share;
+flat in float v_Simple;
 flat in mat3 v_Turn;
 
 uniform sampler2D uAlbedoMap;  // colour, and how much of the texel is covered
@@ -67,12 +68,11 @@ int levelOf(vec2 dx, vec2 dy) {
     return int(min(level, max(log2(pixels / uOctaGrid.x / kSmallestPicture), 0.0)));
 }
 
-void addView(int i, float share, vec3 ray, inout Seen sum) {
+// `dx`, `dy`: the flat picture's, as the relief's own jump at every leaf.
+void addView(int i, float share, vec3 ray, vec2 dx, vec2 dy, inout Seen sum) {
     float side = uOctaGrid.x, along;
     vec2  cell = vec2(mod(v_Cells[i], side), floor(v_Cells[i] / side + 1e-3));
     vec2  uv   = onPicture(i, ray, 0.0, along);
-    float finer = exp2(-uOctaFiner) / side;
-    vec2  dx   = dFdx(uv) * finer, dy = dFdy(uv) * finer;  // (the flat picture's: the relief's jump at every leaf)
     if (share <= 0.0) return;
     float scale = 2.0 * uOctaPlace.w * uOctaHow.y, height = 0.0, missed = 0.0;
     int   level = levelOf(dx, dy);
@@ -174,14 +174,9 @@ void addInside(Trace t[3], vec2 dx[3], vec2 dy[3], inout Seen sum) {
 // The nearest thing on the ray that the pictures agree on. At each place one of them met something the others vote by their share:
 // for it if they met it too, against it if they saw past it, not at all if something hid it from them. Only what agrees is
 // blended, so no leaf is mixed with another or with the sky behind it.
-void addTraced(vec3 ray, inout Seen sum) {
+void addTraced(vec3 ray, vec2 dx[3], vec2 dy[3], inout Seen sum) {
     Trace t[3];
-    vec2  dx[3], dy[3];
-    float side = uOctaGrid.x, along, tolerance = 3.0 * uOctaHow.z / length(ray);  // (two texels are 4/3 of the shadow's push)
-    for (int i = 0; i < 3; ++i) {
-        vec2 uv = onPicture(i, ray, 0.0, along);
-        dx[i]   = dFdx(uv) * exp2(-uOctaFiner) / side, dy[i] = dFdy(uv) * exp2(-uOctaFiner) / side;
-    }
+    float tolerance = 3.0 * uOctaHow.z / length(ray);  // (two texels are 4/3 of the shadow's push)
     for (int i = 0; i < 3; ++i) t[i] = v_Shares[i] > 0.01 ? traceView(i, ray, levelOf(dx[i], dy[i])) : Trace(kNever, 0.0, vec2(0.0), kNever, vec2(0.0));
     float after = -kNever;
     for (int turn = 0; turn < 3; ++turn) {
@@ -227,17 +222,24 @@ vec3 sharesHere() {
 }
 
 void main() {
-    if (v_Share > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= v_Share) discard;
     vec3 ray = v_At - v_Eye;
+    vec2 dx[3], dy[3];  // (taken before anything a pixel decides for itself: its neighbours must do the same)
+    for (int i = 0; i < 3; ++i) {
+        float along;
+        vec2  uv = onPicture(i, ray, 0.0, along) * exp2(-uOctaFiner) / uOctaGrid.x;
+        dx[i] = dFdx(uv), dy[i] = dFdy(uv);
+    }
+    float place = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    if (v_Share > 0.0 && place >= v_Share) discard;
     Seen sum = Seen(vec3(0.0), vec3(0.0), 0.0, 0.0);
 #ifndef SE_SHADOW
-    if (uOctaHow.x > 3.5) {
-        addTraced(ray, sum);
+    if (uOctaHow.x > 3.5 && place >= v_Simple) {
+        addTraced(ray, dx, dy, sum);
     } else
 #endif
     {
         vec3 shares = sharesHere();
-        for (int i = 0; i < 3; ++i) addView(i, shares[i], ray, sum);
+        for (int i = 0; i < 3; ++i) addView(i, shares[i], ray, dx[i], dy[i], sum);
     }
     if (sum.covered < max(uOctaFine.x > 0.0 ? mix(uAlphaCutoff, pattern(), uOctaFine.x) : uAlphaCutoff, 0.02)) discard;
     vec3 way   = v_World - v_EyeWorld;
