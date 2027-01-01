@@ -503,6 +503,7 @@ void main() {
     // The last centimetres of the sun's shadow, where things touch (contact_shadow.glsl).
     if (visibility > 0.0 && light.NoL > 0.0) visibility *= mix(1.0, contactLit(v_FragPos, normal, light.l, 1e6, 10), sunShadowStrength() * smoothstep(0.08, 0.35, light.NoL));
 
+    float mapAO = material.ambientOcclusion;
     // Screen-space ambient occlusion, where the renderer made it (the corners of a room, under
     // furniture): the darker of it and the material's own.
     if (uHasSSAO == 1 && uScreenSize.x > 0.0 && uGlass <= 0.0) {  // (glass: the screen's occlusion there is that of what is behind it)
@@ -511,7 +512,7 @@ void main() {
     }
 
     // Apply micro-shadowing from AO
-    visibility *= computeMicroShadowing(light.NoL, material.ambientOcclusion);
+    visibility *= computeMicroShadowing(light.NoL, uHasGI == 1 && uGIFull == 1 ? mapAO : material.ambientOcclusion);
     
     // Debug visualization modes
     if (uDebugMode == 1) {
@@ -565,24 +566,17 @@ void main() {
     // 8. Evaluate IBL (indirect lighting): what the sky gives, diffuse and specular apart
     vec3 skyDiffuse = vec3(0.0), skySpecular = vec3(0.0);
 
+    bool probeLighting = uHasGI == 1 && uGIFull == 1 && uGlass <= 0.0;
+    vec3 reflectedShare = (pixel.f0 * pixel.dfg.x + vec3(pixel.f90 * pixel.dfg.y)) * pixel.energyCompensation;
     if (uHasIBLCubemaps == 1) {
-        // HDR cubemap-based IBL (highest quality)
-        evaluateIBL_CubemapSplit(
-            uIrradianceMap,
-            uPrefilteredMap,
-            uDfgLut,
-            uMaxPrefilteredLod,
-            pixel.diffuseColor,
-            pixel.f0,
-            pixel.f90,
-            pixel.perceptualRoughness,
-            normal,
-            shading.reflected,
-            shading.NoV,
-            uIBLIntensity,
-            skyDiffuse,
-            skySpecular
-        );
+        // The probes replace diffuse sky and fully cover rough reflections. Use the same integrated
+        // Fresnel response for the sky, screen hits and probe radiance, including multiple scattering.
+        reflectedShare = iblMirrored(uDfgLut, pixel.f0, pixel.f90, shading.NoV, pixel.perceptualRoughness);
+        if (!probeLighting || uDebugMode == 8)
+            skyDiffuse = texture(uIrradianceMap, normal).rgb * pixel.diffuseColor * uIBLIntensity * (1.0 - reflectedShare);
+        if (!probeLighting || pixel.perceptualRoughness < 0.4 || uDebugMode == 7)
+            skySpecular = samplePrefilteredEnvMap(uPrefilteredMap, shading.reflected, pixel.perceptualRoughness, uMaxPrefilteredLod)
+                          * reflectedShare * uIBLIntensity;
     } else if (length(uSH[0]) > 0.001) {
         // Diffuse IBL via Spherical Harmonics (fallback)
         vec3 irradiance = irradianceSH(normal, uSH);
@@ -631,25 +625,26 @@ void main() {
     // Rough surfaces mirror the screen probes' light (Lumen: above MaxRoughnessToTraceReflections,
     // 0.4, over RoughnessFadeLength, 0.1, the reflection is the probes' light along the mirrored
     // way, times the surface's own share of what it mirrors).
-    if (uHasGI == 1 && uGIFull == 1 && uGlass <= 0.0) {
+    bool resolvedMirror = false;
+    if (probeLighting) {
         vec2  giUv   = clamp(gl_FragCoord.xy / vec2(textureSize(uGISpecMap, 0)), vec2(0.001), vec2(0.999));
-        vec2  giDfg  = prefilteredDFG_Karis(shading.NoV, pixel.perceptualRoughness);
         vec4  told   = texture(uGISpecMap, giUv);  // a: 1 where a ray went along the mirrored way
-        float traced = saturate((0.4 - pixel.perceptualRoughness) / 0.1) * (1.0 - told.a);
-        skySpecular  = mix(told.rgb * uGIIntensity * (pixel.f0 * giDfg.x + vec3(pixel.f90 * giDfg.y)), skySpecular, traced);
+        resolvedMirror = told.a > 1.5;
+        float traced = saturate((0.4 - pixel.perceptualRoughness) / 0.1) * max(1.0 - told.a, 0.0);
+        skySpecular  = mix(told.rgb * uGIIntensity * reflectedShare, skySpecular, traced);
     }
-    float skyOpen;
+    float skyOpen = 1.0;
     vec3  roomMirror    = mix(pixel.f0, vec3(pixel.f90), pow(1.0 - saturate(shading.NoV), 5.0)) * (1.0 - pixel.roughness);
     // (A room's own reflection, where there is one: by the share of its surroundings the surface mirrors.)
-    vec3  mirrored      = ((uReflCount > 0 || uSsrOn == 1) && uHasIBLCubemaps == 1) ? iblMirrored(uDfgLut, pixel.f0, pixel.f90, shading.NoV, pixel.perceptualRoughness) : roomMirror;
+    vec3  mirrored      = uHasIBLCubemaps == 1 ? reflectedShare : roomMirror;
 #ifdef SE_BAKED
     if (held.a > 0.5 && uBakedReflections == 0) skySpecular = roomMirror = mirrored = vec3(0.0);
     bakedHere = held.a > 0.5;
     vec4  baked         = vec4(held.rgb * 3.14159265, held.a);
-    vec3  indirectLight = indirectWithProbes(uHasGI == 1 && uGIFull == 1 ? vec3(0.0) : skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, SE_LIT.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, uHasGI == 1 && uGIFull == 1 ? vec4(0.0) : baked, skyOpen);
+    vec3  indirectLight = resolvedMirror ? skySpecular : indirectWithProbes(uHasGI == 1 && uGIFull == 1 ? vec3(0.0) : skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, SE_LIT.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, uHasGI == 1 && uGIFull == 1 ? vec4(0.0) : baked, skyOpen);
 #else
     const vec4 baked    = vec4(0.0);
-    vec3  indirectLight = indirectWithProbes(uHasGI == 1 && uGIFull == 1 ? vec3(0.0) : skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, pixel.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, baked, skyOpen);
+    vec3  indirectLight = resolvedMirror ? skySpecular : indirectWithProbes(uHasGI == 1 && uGIFull == 1 ? vec3(0.0) : skyDiffuse, skySpecular, v_FragPos, normal, shading.reflected, pixel.diffuseColor, roomMirror, mirrored, pixel.perceptualRoughness, baked, skyOpen);
 #endif
     // A clear coat (car paint, lacquer) mirrors its surroundings too, not only the lamps: the sky
     // where it is open, the room's picture, what is on the screen. That is most of what makes
@@ -698,7 +693,8 @@ void main() {
     vec3 aoColor = multiBounceAO(material.ambientOcclusion, pixel.diffuseColor);
     float specAO = specularAO(shading.NoV, material.ambientOcclusion, pixel.roughness);
     // (Baked light already holds the dark of a corner: the screen's own estimate of it counts for half there.)
-    indirectLight *= baked.a > 0.5 ? sqrt(aoColor) : aoColor;
+    // Exact rays already include visibility right up to the receiver.
+    if (!resolvedMirror) indirectLight *= probeLighting ? vec3(specAO) : (baked.a > 0.5 ? sqrt(aoColor) : aoColor);
 
 #ifdef SE_BAKED
     const float fillsLeft = 1.0 - held.a;  // (they stand for light that the map holds)
@@ -735,7 +731,12 @@ void main() {
         
         // (The screen probes' alpha: their short range AO, its bounces as Lumen takes them, from
         // a colour no lighter than 0.5: r.Lumen.ScreenProbeGather.ShortRangeAO.MaxMultibounceAlbedo.)
-        if (uGIFull == 1) indirectLight += giContribution * uGIIntensity * pixel.diffuseColor * aoColor * multiBounceAO(giSample.a, min(pixel.diffuseColor, vec3(0.5)));
+        if (uGIFull == 1) {
+            // Both screen estimates see the same contacts. The probes already include large-scale occlusion.
+            float contact = min(mapAO, sqrt(min(sqrt(material.ambientOcclusion), giSample.a)));
+            vec3 bounced = multiBounceAO(contact, min(pixel.diffuseColor, vec3(0.5)));
+            indirectLight += giContribution * uGIIntensity * pixel.diffuseColor * bounced;
+        }
         else indirectLight += giContribution * uGIIntensity * mix(pixel.diffuseColor, vec3(0.04), material.metallic);
     }
     

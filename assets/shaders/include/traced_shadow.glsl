@@ -20,7 +20,7 @@ struct OccluderShape {
     vec4 size;        // a box's half size; a ball's radius in x; a cylinder's radius in x, half its height in y; w: 1 if it glows
     vec4 rotation;    // a quaternion, xyz w
     vec4 color;       // rgb: the share of each colour it sends back (linear; 0: it sends nothing); a: 1 where that is what is drawn of it
-    vec4 glow;        // rgb: the light it sends of its own (before the exposure)
+    vec4 glow;        // rgb: emission before exposure. w: conductor roughness, negative for non-mirrors.
 };
 layout(std430, binding = 4) readonly buffer OccluderNodes { OccluderNode uOccNodes[]; };
 layout(std430, binding = 5) readonly buffer OccluderShapes { OccluderShape uOccShapes[]; };

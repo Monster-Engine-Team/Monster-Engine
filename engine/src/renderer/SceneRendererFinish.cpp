@@ -66,6 +66,7 @@ void SceneRenderer::FinishFrame() {
         SetUpAir();
 
         ResolvePicture();
+        if (StageDump::Active()) StageDump::Write("resolved_hdr", picture_, GL_TEXTURE_2D, 0, 3);
         giMarks_.Mark("after: taa");
 
         KeepPicture();
@@ -247,7 +248,9 @@ glm::ivec2 SceneRenderer::DrawnSize(int width, int height) {
     static const char* asked = std::getenv("SE_RENDER_SCALE");
     if (asked && asked[0]) SetRenderScale(static_cast<float>(std::atof(asked)));
     const bool smaller = Upscales() && width > 0 && height > 0;
-    vkgl::SetSurfaceLodBias(smaller ? std::log2(renderScale_) : 0.0f);
+    // The eight native TAA positions sample subpixel detail. A twofold footprint reduction leaves headroom for motion.
+    const bool temporal = taaOn_ && postProcessEnabled_ && postProcessPipeline_ && Lit();
+    vkgl::SetSurfaceLodBias(smaller ? std::log2(renderScale_) : temporal ? -1.0f : 0.0f);
     if (!smaller) return {width, height};
     return {std::max(1, static_cast<int>(std::lround(width * renderScale_))), std::max(1, static_cast<int>(std::lround(height * renderScale_)))};
 }

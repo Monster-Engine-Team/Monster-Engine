@@ -77,12 +77,19 @@ bool ScreenProbeGather::Init() {
     filter_    = Make(common + Glsl("probe_filter.comp"), "filter");
     movingShare_ = Make(common + Glsl("probe_moving.comp"), "moving share");
     project_   = Make(common + Glsl("probe_project.comp"), "harmonics");
-    integrate_ = Make(common + Glsl("probe_integrate.comp"), "integrate");
+    const std::string integrate = common + Glsl("probe_integrate.comp");
+    integrate_ = Make(integrate, "integrate");
+    const std::string volume = "#define SE_VOXELS\n" + std::string(gi::VoxelLighting::TraceGlsl()) + gi::VoxelLighting::NearGlsl();
+    integrateVoxels_ = Make(volume + integrate, "integrate with reflections");
+    const std::string mirrors = "#define SE_MIRRORS\n" + volume + gi::VoxelLighting::ShapesGlsl() + Glsl("voxel_reflection.glsl");
+    integrateShapes_ = Make(mirrors + integrate, "integrate with mirror shapes");
+    traceMirrors_ = Make("#define SE_GATHER_RAY\n" + mirrors + gi::RadianceCache::SampleGlsl() + common + Glsl("probe_trace.comp"), "mirror trace");
     temporal_  = Make(common + gi::VoxelLighting::ChangedGlsl() + Glsl("probe_temporal.comp"), "temporal");
     shortAo_   = Make(common + Glsl("probe_short_ao.comp"), "short range AO");
     {
         const std::string rays = common + gi::SplitCascades::RaysGlsl() + Glsl("probe_trace.comp"), voxels = std::string(gi::VoxelLighting::TraceGlsl()) + gi::VoxelLighting::NearGlsl();
         traceSplit_       = Make("#define SE_VOXELS\n#define SE_SPLIT\n" + voxels + rays, "split trace");
+        traceSplitMirrors_ = Make("#define SE_GATHER_RAY\n#define SE_SPLIT\n" + mirrors + rays, "split mirror trace");
         traceSplitScreen_ = Make("#define SE_SPLIT\n" + rays, "split screen trace");
         reference_        = Make(voxels + common + Glsl("probe_reference.comp"), "reference");
         if (!Cascades().Init(common) || !traceSplit_ || !traceSplitScreen_) return false;
@@ -105,7 +112,9 @@ void ScreenProbeGather::Destroy() {
 
 void ScreenProbeGather::Shutdown() {
     Destroy();
-    traceSplit_.reset(), traceSplitScreen_.reset(), reference_.reset(), mark_.reset(), spawn_.reset(), movingShare_.reset(), place_.reset(), generate_.reset(), trace_.reset(), traceScreen_.reset(), composite_.reset(), filter_.reset(), project_.reset(), integrate_.reset(), temporal_.reset(), shortAo_.reset(), surface_.reset(), cacheView_.reset(), gatherView_.reset();
+    traceMirrors_.reset();
+    traceSplitMirrors_.reset();
+    traceSplit_.reset(), traceSplitScreen_.reset(), reference_.reset(), mark_.reset(), spawn_.reset(), movingShare_.reset(), place_.reset(), generate_.reset(), trace_.reset(), traceScreen_.reset(), composite_.reset(), filter_.reset(), project_.reset(), integrate_.reset(), integrateVoxels_.reset(), integrateShapes_.reset(), temporal_.reset(), shortAo_.reset(), surface_.reset(), cacheView_.reset(), gatherView_.reset();
     cache_.reset(), cascades_.reset(), world_.reset(), worldRays_.reset(), worldPixels_.reset(), worldNear_.reset(), worldOn_.reset(), worldKnown_ = false;
     ready_ = false;
 }
@@ -411,7 +420,10 @@ void ScreenProbeGather::GatherProbes(const Inputs& in, const gi::VoxelLighting* 
     }
 
     const bool     through = config_.Voxels && voxels && voxels->Ready();
-    ComputeShader& trace   = split ? (through ? *traceSplit_ : *traceSplitScreen_) : (through ? *trace_ : *traceScreen_);
+    ComputeShader& normalTrace = split ? (through ? *traceSplit_ : *traceSplitScreen_) : (through ? *trace_ : *traceScreen_);
+    auto& mirrorTrace = split ? traceSplitMirrors_ : traceMirrors_;
+    const bool reflect = through && in.Sky && voxels->HasMirrors() && mirrorTrace;
+    ComputeShader& trace = reflect ? *mirrorTrace : normalTrace;
     const bool     cacheOn = through && !split && config_.RadianceCache;
     if (cacheOn) {
         if (!cache_) cache_ = std::make_unique<gi::RadianceCache>();
@@ -454,6 +466,11 @@ void ScreenProbeGather::GatherProbes(const Inputs& in, const gi::VoxelLighting* 
     if (through) {
         voxels->Bind(trace, 6);
         voxels->BindNear(trace, 14);
+        if (reflect) {
+            voxels->BindShapes(trace);
+            trace.SetVec3("uMirrorSunDir", voxels->SunDir());
+            trace.SetVec3("uMirrorSunLight", voxels->SunLight());
+        }
         trace.SetInt("uNear", config_.NearPlanes ? 1 : 0);
         static const float clumpAsked = [] { const char* v = std::getenv("SE_GI_CLUMP"); return v && v[0] ? static_cast<float>(std::atof(v)) : -1.0f; }();
         trace.SetFloat("uVoxClump", clumpAsked >= 0.0f ? clumpAsked : config_.ClumpFrom);
@@ -576,24 +593,48 @@ void ScreenProbeGather::GatherProbes(const Inputs& in, const gi::VoxelLighting* 
         glMemoryBarrier(wrote);
     }
 
-    integrate_->Bind();
+    const bool traceMirrors = through && integrateVoxels_ && in.Sky;
+    const bool exact = traceMirrors && integrateShapes_ && voxels->HasMirrors();
+    ComputeShader& integrate = exact ? *integrateShapes_ : traceMirrors ? *integrateVoxels_ : *integrate_;
+    integrate.Bind();
+    if (traceMirrors) {
+        voxels->Bind(integrate, 8);
+        voxels->BindNear(integrate, 14);
+        if (exact) {
+            voxels->BindShapes(integrate);
+            integrate.SetVec3("uMirrorSunDir", voxels->SunDir());
+            integrate.SetVec3("uMirrorSunLight", voxels->SunLight());
+        }
+        glActiveTexture(GL_TEXTURE10);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, in.Sky);
+        glActiveTexture(GL_TEXTURE11);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, in.Environment ? in.Environment : in.Sky);
+        glActiveTexture(GL_TEXTURE0);
+        integrate.SetInt("uEnvironment", 11);
+        integrate.SetInt("uSky", 10);
+        integrate.SetFloat("uSkyMips", in.SkyMips);
+        integrate.SetFloat("uSkyScale", in.SkyScale);
+        integrate.SetFloat("uMaxDistance", config_.MaxDistance);
+    }
     glBindImageTexture(0, now_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
     glBindImageTexture(1, specNow_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-    integrate_->SetVec3("uEye", glm::vec3(glm::inverse(in.View)[3]));
+    integrate.SetVec3("uEye", glm::vec3(glm::inverse(in.View)[3]));
     Bind2D(0, in.Depth), Bind2D(1, in.Normal), Bind2D(2, sh_), Bind2D(3, probePos);
-    integrate_->SetInt("uDepth", 0), integrate_->SetInt("uNormal", 1), integrate_->SetInt("uSH", 2), integrate_->SetInt("uProbePos", 3);
-    integrate_->SetMat4("uInvViewProj", inv);
-    integrate_->SetVec2("uProj", proj);
-    integrate_->SetInt("uTile", tile);
-    integrate_->SetInt("uStatsOn", config_.Stats ? 1 : 0);
-    integrate_->SetInt("uStochastic", config_.StochasticInterpolation ? 1 : 0);
-    integrate_->SetInt("uAdaptive", config_.AdaptiveProbes ? 1 : 0);
+    integrate.SetInt("uDepth", 0), integrate.SetInt("uNormal", 1), integrate.SetInt("uSH", 2), integrate.SetInt("uProbePos", 3);
+    integrate.SetMat4("uInvViewProj", inv);
+    integrate.SetVec2("uProj", proj);
+    Bind2D(7, in.Moved);
+    integrate.SetInt("uMoved", 7);
+    integrate.SetInt("uTile", tile);
+    integrate.SetInt("uStatsOn", config_.Stats ? 1 : 0);
+    integrate.SetInt("uStochastic", config_.StochasticInterpolation ? 1 : 0);
+    integrate.SetInt("uAdaptive", config_.AdaptiveProbes ? 1 : 0);
     Bind2D(4, probeScreen_), Bind2D(5, tileHeader_), Bind2D(6, tileList_);
-    integrate_->SetInt("uProbeScreen", 4), integrate_->SetInt("uTileHeader", 5), integrate_->SetInt("uTileList", 6);
-    glUniform1ui(glGetUniformLocation(integrate_->GetID(), "uFrame"), jitterFrame);
-    glUniform2i(glGetUniformLocation(integrate_->GetID(), "uScreen"), width, height);
-    glUniform2i(glGetUniformLocation(integrate_->GetID(), "uProbes"), probesX_, probesY_);
-    integrate_->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    integrate.SetInt("uProbeScreen", 4), integrate.SetInt("uTileHeader", 5), integrate.SetInt("uTileList", 6);
+    glUniform1ui(glGetUniformLocation(integrate.GetID(), "uFrame"), jitterFrame);
+    glUniform2i(glGetUniformLocation(integrate.GetID(), "uScreen"), width, height);
+    glUniform2i(glGetUniformLocation(integrate.GetID(), "uProbes"), probesX_, probesY_);
+    integrate.Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     if (Marks) Marks->Mark("probes: integrate");
     glMemoryBarrier(wrote);
 }

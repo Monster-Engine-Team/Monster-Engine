@@ -7,7 +7,8 @@ const float kMostWidened = 0.18;
 
 float specularAntiAliasing(float perceptualRoughness, vec3 worldNormal) {
     vec3  du = dFdx(worldNormal), dv = dFdy(worldNormal);
-    float variance = 0.25 * (dot(du, du) + dot(dv, dv));
+    // Second moment of a uniform pixel footprint, integrated from -0.5 to 0.5.
+    float variance = (1.0 / 12.0) * (dot(du, du) + dot(dv, dv));
     float a  = perceptualRoughness * perceptualRoughness;
     float a2 = clamp(a * a + min(2.0 * variance, kMostWidened), 0.0, 1.0);
     return sqrt(sqrt(a2));

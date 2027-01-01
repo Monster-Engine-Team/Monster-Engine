@@ -60,6 +60,9 @@ void main() {
     vec4  nowM  = texelFetch(uNow, px, 0);
     vec3  now   = nowM.rgb;
     vec4  nowSM = texelFetch(uNowSpec, px, 0);
+    bool reflected = uStill == 0 && nowSM.a < 0.0;
+    bool exactMirror = reflected && nowSM.a < -2.5;
+    if (reflected) nowSM.a = (exactMirror ? -3.0 : -1.0) - nowSM.a;
     vec3  had   = vec3(0.0), hadS = vec3(0.0), nowS = nowSM.rgb;
     float frames = 0.0, ws = 0.0, aoHad = 0.0, fastHad = 0.0;
     // Where the light is changing the history is cut short (Lumen's fast update mode): by the share of
@@ -188,7 +191,17 @@ void main() {
         float part = uStill == 1 ? (nowM.a < 0.0 ? 0.0 : 1.0) : 1.0 / (1.0 + kept);
         result = mix(had * uHistoryScale, now, part);
         changed = abs(spLum(result) - spLum(had * uHistoryScale)) / max(spLum(had * uHistoryScale), 0.02);
-        nowS   = mix(hadS / ws * uHistoryScale, nowS, part);
+        // A sharp reflection moves independently of its receiver. Avoid repeatedly filtering
+        // its history through the receiver's bilinear reprojection before the final TAA resolve.
+        float specPart = part;
+        if (reflected) {
+            float rough = texelFetch(uMoved, px, 0).a;
+            float footprint = length(texelFetch(uNormal, min(px + ivec2(1, 0), uScreen - 1), 0).xyz - n);
+            float sharp = smoothstep(rough * rough * 0.45, rough * rough * 1.3 + 1e-5, footprint);
+            specPart = mix(1.0, part, smoothstep(0.045, 0.085, rough)) + (1.0 - part) * sharp * (1.0 - smoothstep(0.1, 0.18, rough));
+            specPart = min(1.0, specPart);
+        }
+        nowS = mix(hadS / ws * uHistoryScale, nowS, specPart);
         // (the AO's history held within one deviation of the new AO round the pixel, as Lumen's
         // ShortRangeAO.Temporal.NeighborhoodClampScale 1)
         float m1 = 0.0, m2 = 0.0;
@@ -219,7 +232,7 @@ void main() {
     }
     if (uKeepDebug == 1) imageStore(uOutDebug, px, vec4(changed, kept / float(uMaxFrames), fast, lost ? (borrowed ? 0.75 : 1.0) : 0.0));
     imageStore(uOut, px, vec4(result, ao));
-    imageStore(uOutSpec, px, vec4(nowS, uStill == 1 ? nowSM.a : 0.0));  // (a: 1 where a ray told it, probe_world_mirror.comp)
+    imageStore(uOutSpec, px, vec4(nowS, uStill == 1 ? nowSM.a : float(reflected) + float(exactMirror)));
     imageStore(uOutGeo, px, vec4(n, ahead));
     imageStore(uOutFrames, px, vec4(floor(min(kept + 1.0, float(uMaxFrames)) + 0.5) + 32.0 * ceil(fastNow * 15.0)));
 }

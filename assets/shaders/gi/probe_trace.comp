@@ -71,9 +71,12 @@ bool lampMoved(vec3 p) {
     return moved;
 }
 uniform usampler2D  uRayInfo;
+#ifndef SE_MIRRORS
 uniform samplerCube uSky;
+uniform float uSkyLod, uSkyScale, uMaxDistance;
+#endif
 uniform int   uHasSky, uSteps, uCone, uRcOn, uNear;
-uniform float uSkyLod, uSkyScale, uHistoryScale, uFraction, uThickness, uMaxDistance, uMaxRay, uPixelScale;
+uniform float uHistoryScale, uFraction, uThickness, uMaxRay, uPixelScale;
 uniform mat4  uViewProj, uPrevViewProj;
 uniform vec2  uProj;
 uniform ivec2 uScreen;
@@ -117,7 +120,23 @@ void main() {
     vec3  light = vec3(0.0);
     float dist  = 60000.0;
     bool  done  = false;
+    int   src   = 0;
 
+#ifdef SE_MIRRORS
+    // A mirror seen from this probe sends different light than it sends to the eye.
+    int candidate;
+    float nearHit = closestStaticShape(o, d, min(longest, 2.0), candidate);
+    if (candidate >= 0 && nearHit > 0.0 && uOccShapes[candidate].glow.w >= 0.0) {
+        float firstHit;
+        vec3 bounced = reflectedShapes(pp.xyz, n, d, 0.0, firstHit);
+        if (firstHit > 0.0 && firstHit <= longest) {
+            src = 2;
+            light = bounced;
+            dist = firstHit;
+            done = true;
+        }
+    }
+#endif
     float len = longest;
     vec4  c0 = uViewProj * vec4(o, 1.0), c1 = uViewProj * vec4(o + d * len, 1.0);
     if (c1.w < 0.05) {  // ends behind the eye: as far as just before it
@@ -134,7 +153,7 @@ void main() {
     float dw = c1.w - c0.w;
     #define DIST_AT(u) (abs(dw) > 1e-4 ? len * (1.0 / mix(w0, w1, (u)) - c0.w) / dw : len * (u))
     float seen = 0.0;  // how far the screen saw the ray in front of everything
-    for (int i = 0; i < uSteps; ++i) {
+    for (int i = 0; !done && i < uSteps; ++i) {
         float u = mix(first, reach, (float(i) + grain) / float(uSteps));
         vec2  s = mix(s0, s1, u);
         if (any(lessThan(s, vec2(0.0))) || any(greaterThan(s, vec2(1.0)))) break;
@@ -176,7 +195,7 @@ void main() {
         }
         break;
     }
-    int src = done ? 1 : 0;
+    if (done && src == 0) src = 1;
 #ifdef SE_VOXELS
     if (!done) {
         int   k  = voxLevelAt(pp.xyz);

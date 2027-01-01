@@ -373,6 +373,7 @@ class SceneRenderer {
         Vector3   Color{0.0f};                    // the share of each colour it sends back (linear; for LocalGiPass's feedback; 0: none)
         Vector3   Glow{0.0f};                     // the light it sends of its own (linear): it is there for the indirect light alone, no lamp's shadow
         bool      ColorDrawn = false;             // Color is what is drawn of it all over (no picture on it): the indirect light goes by it
+        float     MirrorRoughness = -1.0f;        // [0, 0.4): trace this conductor, Color is its linear F0
     };
     void SetStaticOccluders(const std::vector<Occluder>& shapes);
     // The bounce of light that moves (LocalGiPass.h): what such light falls on this frame, as
@@ -981,6 +982,7 @@ class SceneRenderer {
     bool     localGiOn_ = true, localGiSet_ = false;
     Vector4  localGiLightPos_{0.0f}, localGiLightDir_{0.0f};
     bool     leanGBuffer_ = true;
+    bool     hasMirrorShapes_ = false;
     int      occluderCount_ = 0;
     void     RenderSpotShadowPass();
     void     RenderOmniShadowPass();

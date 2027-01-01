@@ -180,7 +180,9 @@ class VoxelLighting {
         uint32_t Nodes = 0, Items = 0;
         int      Count = 0;
         uint32_t Stamp = 0;
+        bool Mirrors = false;
     };
+    bool HasMirrors() const { return shapes_.Mirrors; }
     void SetShapes(const Shapes& shapes);
     // GLSL, after NearGlsl(): traced_shadow.glsl, and voxMarchElse, voxMarchNear for what the shapes do not have. Its
     // buffers are 11 and 12.

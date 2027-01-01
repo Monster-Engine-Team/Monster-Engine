@@ -76,39 +76,23 @@ vec3 Neutral(vec3 x) {
     return ((x * (a * x + c * b) + d * e) / (x * (a * x + b) + d * f)) - e / f;
 }
 
-// AgX: the stops from -12.47 to +4.03 round 1 laid over 0..1, then its contrast; the display's 2.2 taken
-// off again at the end, for the encoding below. (Without the stops a linear colour went through a curve
-// made for their logarithm: the shade all black.)
-vec3 AgXDefaultContrastApprox(vec3 x) {
-    vec3 x2 = x * x;
-    vec3 x4 = x2 * x2;
-    return + 15.5     * x4 * x2
-           - 40.14    * x4 * x
-           + 31.96    * x4
-           - 6.868    * x2 * x
-           + 0.4298   * x2
-           + 0.1191   * x
-           - 0.00232;
-}
-
+// AgX base sRGB fit to a linear colour ramp and RGB samples over fourteen stops.
+// Centre the log exposure for the polynomial. The denominator stays above 0.70 on [-0.5, 0.5].
 vec3 AgX(vec3 color) {
-    const mat3 agxInsetMat = mat3(
-        0.842479, 0.0423516, 0.0423516,
-        0.0784336, 0.878469, 0.0784336,
-        0.0792237, 0.0791789, 0.879142
+    const mat3 inset = mat3(
+        0.73765205, 0.07818824, 0.05835762,
+        0.21040610, 0.80785823, 0.11553649,
+        0.05194185, 0.11395353, 0.82610588
     );
-    
-    const mat3 agxOutsetMat = mat3(
-        1.19687, -0.0528016, -0.0528016,
-        -0.0980208, 1.15190, -0.0980208,
-        -0.0990297, -0.0989611, 1.15107
+    const mat3 outset = mat3(
+         1.33496359, -0.09408309, -0.09584759,
+        -0.25973214,  1.12913296, -0.15634915,
+        -0.07523145, -0.03504987,  1.25219674
     );
-    
-    vec3 col = agxInsetMat * color;
-    col = clamp((log2(max(col, vec3(1e-10))) + 12.47393) / 16.5, 0.0, 1.0);
-    col = AgXDefaultContrastApprox(col);
-    col = agxOutsetMat * col;
-    return pow(clamp(col, 0.0, 1.0), vec3(2.2));
+    vec3 x = clamp((log2(max(inset * color, vec3(1e-10))) + 4.22393) / 16.5, -0.5, 0.5);
+    vec3 num = ((((-28.78222939 * x - 11.69914732) * x + 6.79217974) * x + 3.21241288) * x + 0.81412195) * x + 0.27587025;
+    vec3 den = (((-33.37533827 * x + 2.65969635) * x + 11.53719208) * x - 2.85135598) * x + 1.0;
+    return pow(clamp(outset * max(num / den, vec3(0.0)), 0.0, 1.0), vec3(2.4));
 }
 
 // Uchimura 2017 ("HDR theory and practice", the Gran Turismo Sport curve): a toe (power c below

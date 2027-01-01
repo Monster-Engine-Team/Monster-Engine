@@ -5,42 +5,85 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
 layout(rgba16f, binding = 1) uniform writeonly image2D uOutSpec;
-uniform sampler2D uDepth, uNormal, uSH, uProbePos, uProbeScreen;
+uniform sampler2D uDepth, uNormal, uSH, uProbePos, uProbeScreen, uMoved;
 uniform usampler2D uTileHeader, uTileList;
 uniform mat4  uInvViewProj;
 uniform vec2  uProj;
 uniform vec3  uEye;
 uniform ivec2 uScreen, uProbes;
 uniform int   uTile, uStochastic, uAdaptive;
-vec3 irradiance(ivec2 probe, vec3 n) {
-    float y[9];
-    shBasis(n, y);
-    vec3 e = vec3(0.0);
-    for (int i = 0; i < 9; ++i) {
-        float band = i == 0 ? kPi : (i < 4 ? 2.0 * kPi / 3.0 : kPi / 4.0);
-        e += texelFetch(uSH, probe * 3 + ivec2(i % 3, i / 3), 0).rgb * (band * y[i]);
-    }
-    return max(e, vec3(0.0));
+// First two normalized Legendre moments of NoL * D_GGX(sqrt((1 + NoL) / 2)), fitted over perceptual
+// roughness. The constant band stays at one, and at unit roughness the lobe is cosine weighted.
+vec2 reflectedBands(float r) {
+    vec2 fit = vec2(-2.03643, -4.22253) + r * vec2(1.37655, 3.27812);
+    fit = vec2(0.23226, -0.14262) + r * fit;
+    fit = vec2(0.36029, 0.87816) + r * fit;
+    return min(vec2(1.0), 1.0 - r * vec2(1.0 / 3.0, 0.75) + (r * (1.0 - r)) * fit);
 }
+#ifdef SE_VOXELS
+uniform samplerCube uSky, uEnvironment;
+uniform float uSkyMips, uSkyScale;
+#ifndef SE_MIRRORS
+uniform float uMaxDistance;
+vec3 reflectedSky(vec3 d, float rough);
+#endif
+
+vec3 reflectedScene(vec3 p, vec3 n, vec3 d, float rough) {
+#ifdef SE_MIRRORS
+    float firstHit;
+    return reflectedShapes(p, n, d, rough, firstHit);
+#else
+    int level = voxLevelAt(p);
+    float cellSize = voxSize(level < 0 ? uVoxLevels - 1 : level);
+    vec3 origin = p + n * max(0.005, 0.05 * cellSize);
+    ivec3 cell;
+    float dist;
+    if (voxMarchNear(origin, d, uMaxDistance, 0.0, uMaxDistance, level, cell, dist)) {
+        vec3 inside = origin + d * (dist + 0.05 * voxSize(level));
+        return voxRadianceCone(level, cell, inside, d, rough * rough * dist);
+    }
+    return reflectedSky(d, rough);
+#endif
+}
+
+vec3 reflectedSky(vec3 d, float rough) {
+    float mip = rough * uSkyMips;
+    // Use the original sky for narrow cones. The first prefiltered level has already lost fine markings.
+    if (mip < 0.5) {
+        float footprint = float(textureSize(uEnvironment, 0).x) * rough * rough * 1.65;
+        return textureLod(uEnvironment, d, max(log2(max(footprint, 1.0)), 0.0)).rgb * uSkyScale;
+    }
+    return textureLod(uSky, d, mip * min(mip, 1.0)).rgb * uSkyScale;
+}
+#endif
+
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(px, uScreen))) return;
     vec2  uv    = (vec2(px) + 0.5) / vec2(uScreen);
     float depth = textureLod(uDepth, uv, 0.0).r;
-    vec3  n     = textureLod(uNormal, uv, 0.0).xyz;
+    vec4 surface = texelFetch(uNormal, px, 0);
+    vec3 n = surface.xyz;
     if (depth >= 0.99999 || dot(n, n) < 1e-4 || any(isnan(n))) { imageStore(uOut, px, vec4(0.0)); imageStore(uOutSpec, px, vec4(0.0)); return; }
     n = normalize(n);
     vec4  w     = uInvViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
     vec3  p     = w.xyz / w.w;
     // (the way the surface mirrors the eye: Lumen's rough specular is the probes' light along it)
     vec3  mirrorWay = reflect(normalize(p - uEye), n);
-    vec3  sumS = vec3(0.0), looseS = vec3(0.0);
+    float diffuseBasis[9], specularBasis[9];
+    shBasis(n, diffuseBasis);
+    shBasis(mirrorWay, specularBasis);
+    float rough = clamp(texelFetch(uMoved, px, 0).a, 0.0, 1.0);
+    vec2 bands = reflectedBands(rough);
+    for (int i = 1; i < 9; ++i) {
+        diffuseBasis[i] *= i < 4 ? 2.0 / 3.0 : 0.25;
+        specularBasis[i] *= i < 4 ? bands.x : bands.y;
+    }
     float ahead = uProj.y / (depth * 2.0 - 1.0 + uProj.x);
     ivec2 c     = max(px - tileJitter(uTile), ivec2(0));
     ivec2 p0    = min(c / uTile, max(uProbes - 2, ivec2(0)));
     vec2  f     = clamp(vec2(c - p0 * uTile + 1) / float(uTile + 2), 0.0, 1.0);
-    vec3  sum = vec3(0.0), loose = vec3(0.0);
-    float ws = 0.0, wl = 0.0, mv = 0.0, ml = 0.0, sw = 0.0, sl = 0.0;
+    float ws = 0.0, wl = 0.0;
     // One probe of the four, picked by its weight (Lumen's r.Lumen.ScreenProbeGather.StochasticInterpolation):
     // the weights first, then one draw. What is left is noise a pixel wide, for the history here and
     // the picture's own temporal resolve to average, where four probes mixed left it a tile wide.
@@ -80,45 +123,71 @@ void main() {
     }
     float wd = 0.0;
     for (int c = 0; c < 4; ++c) ws += kw[c], wd += dw[c], wl += bw[c];
-    int only = -1;
+    // Select the fallback once. A depth match is preferable to mixing in a distant background.
+    bool plane = ws > 0.01, closeDepth = !plane && wd > 1e-4;
+    float total = plane ? ws : (closeDepth ? wd : wl);
+    vec4 weights;
+    for (int c = 0; c < 4; ++c)
+        weights[c] = plane ? kw[c] : (closeDepth ? dw[c] : bw[c]);
+    int chosen = 0;
     if (uStochastic == 1) {
-        bool  plane = ws > 0.01, near = !plane && wd > 1e-4;
-        float u = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))) + float(uFrame % 64u) * 0.618034) * (plane ? ws : (near ? wd : wl));
+        float u = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))) + float(uFrame % 64u) * 0.618034) * total;
         for (int c = 0; c < 4; ++c) {
-            float w = plane ? kw[c] : (near ? dw[c] : bw[c]);
-            if (w <= 0.0) continue;
-            only = c;
-            if (u < w) break;
-            u -= w;
+            if (weights[c] <= 0.0) continue;
+            chosen = c;
+            if (u < weights[c]) break;
+            u -= weights[c];
         }
     }
-    vec3  nearSum = vec3(0.0), nearS = vec3(0.0);
-    float mn = 0.0, sn = 0.0;
-    for (int c = 0; c < 4; ++c) {
-        if (bw[c] <= 0.0 || (only >= 0 && c != only)) continue;
+    // All lanes fetch the selected probe together instead of diverging over four corners.
+    vec4 diffuse = vec4(0.0), specular = vec4(0.0);
+    int count = uStochastic == 1 ? 1 : 4;
+    for (int j = 0; j < count; ++j) {
+        int c = uStochastic == 1 ? chosen : j;
+        float weight = uStochastic == 1 ? float(total > 0.0) : weights[c];
+        if (weight <= 0.0) continue;
         ivec2 q = qc[c];
-        float m = texelFetch(uSH, q * 3, 0).a, s = texelFetch(uSH, q * 3 + ivec2(1, 0), 0).a;
-        vec3  e = irradiance(q, n);
-        // (the one probe drawn stands for them all: by the whole weight)
-        float k = only >= 0 ? ws : kw[c], d = only >= 0 ? wd : dw[c], b = only >= 0 ? wl : bw[c];
-        vec3  es = irradiance(q, mirrorWay);
-        sum += e * k, mv += m * k, sw += s * k, sumS += es * k;
-        nearSum += e * d, mn += m * d, sn += s * d, nearS += es * d;
-        loose += e * b, ml += m * b, sl += s * b, looseS += es * b;
+        vec3 e = vec3(0.0), es = vec3(0.0);
+        float m = 0.0, s = 0.0;
+        for (int i = 0; i < 9; ++i) {
+            vec4 sh = texelFetch(uSH, q * 3 + ivec2(i % 3, i / 3), 0);
+            if (i == 0) m = sh.a;
+            if (i == 1) s = sh.a;
+            e += sh.rgb * diffuseBasis[i];
+            es += sh.rgb * specularBasis[i];
+        }
+        diffuse  += vec4(max(e, vec3(0.0)), m) * weight;
+        specular += vec4(max(es, vec3(0.0)), s) * weight;
     }
-    // (None on its plane: prefer probes near the pixel's depth before falling back to all four, so
-    // curved bodies and silhouettes do not pull light from a background wall metres behind them.)
-    bool  usePlane = ws > 0.01, useNear = !usePlane && wd > 1e-4;
-    vec3  e     = usePlane ? sum / ws : (useNear ? nearSum / wd : (wl > 0.0 ? loose / wl : vec3(0.0)));
-    vec3  es    = usePlane ? sumS / ws : (useNear ? nearS / wd : (wl > 0.0 ? looseS / wl : vec3(0.0)));
-    float mvOut = usePlane ? mv / ws : (useNear ? mn / wd : (wl > 0.0 ? ml / wl : 0.0));
-    float swOut = usePlane ? sw / ws : (useNear ? sn / wd : (wl > 0.0 ? sl / wl : 0.0));
+    if (uStochastic != 1 && total > 0.0) {
+        diffuse /= total;
+        specular /= total;
+    }
     if (uStatsOn == 1) {
         atomicAdd(uStats[7], 1u);
         if (ws <= 0.01) atomicAdd(uStats[6], 1u);
     }
     // (alpha: how much of the pixel's light is changing, from its probes)
-    imageStore(uOut, px, vec4(e / kPi, mvOut));
-    // (the reflection's alpha: how much is from a lamp switched on or off)
-    imageStore(uOutSpec, px, vec4(es / kPi, swOut));
+    imageStore(uOut, px, diffuse);
+#ifdef SE_VOXELS
+    float limit = mix(0.26, 0.50, smoothstep(1.0, 1.025, surface.a));
+    if (rough < limit) {
+        // Integrate the footprint across frames, including silhouettes where the hit changes.
+        float noise = fract(52.9829189 * fract(dot(vec2(px), vec2(0.06711056, 0.00583715))));
+        vec2 xi = fract(vec2(noise, noise * 17.0) + float(uFrame % 64u) * vec2(0.75487766, 0.56984029));
+        vec3 axis = abs(mirrorWay.z) < 0.999 ? vec3(0, 0, 1) : vec3(1, 0, 0);
+        vec3 t = normalize(cross(axis, mirrorWay));
+        float phi = 6.2831853 * xi.x;
+        float radius = 2.0 * rough * rough * sqrt(xi.y / (1.05 - xi.y)) * smoothstep(0.045, 0.084, rough);
+        vec3 dir = normalize(mirrorWay + radius * (cos(phi) * t + sin(phi) * cross(mirrorWay, t)));
+        vec3 local = reflectedScene(p, n, dot(dir, n) > 0.0 ? dir : mirrorWay, rough * 0.60);
+        specular.rgb = mix(local, specular.rgb, smoothstep(limit - 0.1, limit, rough));
+    }
+    // Preserve the switched-lamp fraction and mark where the local scene replaces the panorama.
+    if (rough < max(limit, 0.4)) specular.a = -1.0 - specular.a;
+#ifdef SE_MIRRORS
+    if (rough < limit && surface.a > 1.05) specular.a -= 2.0;
+#endif
+#endif
+    imageStore(uOutSpec, px, specular);
 }

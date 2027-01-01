@@ -51,7 +51,7 @@ void surfaceFromMaps(inout MaterialInputs m) {
     // Base Color
     if (uHasAlbedo == 1) {
         m.baseColor = seMap(uAlbedoMap);
-        m.baseColor.rgb = pow(m.baseColor.rgb, vec3(2.2)) * v_Tint; // sRGB to linear
+        m.baseColor.rgb = sRGBToLinear(m.baseColor.rgb) * v_Tint;
     } else {
         m.baseColor = SE_BASE_COLOR;
 #ifndef SE_BAKED  // (a baked place says what is black in it)
@@ -62,8 +62,10 @@ void surfaceFromMaps(inout MaterialInputs m) {
     }
     
     // Metallic and Roughness
+    float packedAO = 1.0;
     if (uHasMetallicRoughness == 1) {
         vec4 mr = texture(uMetallicRoughnessMap, v_TexCoord);
+        if (uHasAO == 2) packedAO = mr.r;
         m.metallic = mr.b * uMetallicFactor;
         m.roughness = mr.g * uRoughnessFactor;
     } else {
@@ -80,7 +82,7 @@ void surfaceFromMaps(inout MaterialInputs m) {
     m.roughness = saturate(m.roughness);
 
     // Ambient Occlusion
-    m.ambientOcclusion = uHasAO == 1 ? texture(uAOMap, v_TexCoord).r : 1.0;
+    m.ambientOcclusion = uHasAO == 1 ? texture(uAOMap, v_TexCoord).r : packedAO;
     m.ambientOcclusion = mix(1.0, m.ambientOcclusion, uAOFactor * uAOStrength);
 }
 

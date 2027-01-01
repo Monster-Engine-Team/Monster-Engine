@@ -12,7 +12,7 @@
 // Constants
 // -----------------------------------------------------------------------------
 const float PI = 3.14159265359;
-const float MIN_ROUGHNESS = 0.045;  // Clamp to avoid precision issues
+const float MIN_ROUGHNESS = 0.045 * 0.045;  // GGX alpha, after squaring perceptual roughness.
 const float MIN_N_DOT_V = 1e-4;     // Avoid division by zero
 
 // 1: light as it is (SceneRenderer::SetPhysicalShading). The sun's glint in chrome, wet asphalt or
@@ -92,7 +92,8 @@ vec3 linearToSRGB(vec3 linearColor) {
 
 // sRGB to Linear (for texture sampling)
 vec3 sRGBToLinear(vec3 srgbColor) {
-    return pow(srgbColor, vec3(2.2));
+    vec3 high = pow((srgbColor + 0.055) * (1.0 / 1.055), vec3(2.4));
+    return mix(high, srgbColor * (1.0 / 12.92), lessThanEqual(srgbColor, vec3(0.04045)));
 }
 
 // More accurate sRGB conversion

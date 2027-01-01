@@ -169,6 +169,9 @@ void main() {
     if (uStanding < uLampCount) direct += albedo * (1.0 / 3.14159265) * lampsLight(uStanding, uLampCount, centre + n * s, surf, n, s);
     // (No surface sends back more than 0.95 of what comes round again: in a closed white room the
     // light would grow without end.)
-    imageStore(uOut, at, uvec4(voxPack(direct + min(albedo, vec3(0.95)) * arriving(c, centre, surf, n, side) +
+    // Indirect light also leaves a dark surface through its broad specular lobe.
+    // The cache has a single colour per side, so use a rough dielectric's hemispherical average.
+    vec3 returned = mix(albedo, vec3(1.0), 0.02);
+    imageStore(uOut, at, uvec4(voxPack(direct + min(returned, vec3(0.95)) * arriving(c, centre, surf, n, side) +
                                      ((m & (64u << uint(side))) != 0u ? glow : vec3(0.0)))));
 }

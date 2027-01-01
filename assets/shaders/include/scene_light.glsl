@@ -362,13 +362,21 @@ vec4 screenReflection(vec3 worldPos, vec3 n, vec3 r, float perceptualRoughness) 
     float hit, gap, trust;
     vec2  uv;
     vec3  seen;
+    if (uShadeTurn > 0.5 && uSsrSharp < 0.5) {
+        float phi = 6.2831853 * fract(grain + uShadeTurn * 0.618034);
+        vec3 axis = abs(r.z) < 0.999 ? vec3(0, 0, 1) : vec3(1, 0, 0);
+        vec3 t = normalize(cross(axis, r));
+        float radius = 1.5 * perceptualRoughness * perceptualRoughness;
+        r = normalize(r + radius * (cos(phi) * t + sin(phi) * cross(r, t)));
+        if (dot(r, n) <= 0.0) return vec4(0.0);
+    }
     if (!ssrMarch(from, r, grain, hit, gap, uv)) return vec4(0.0);
     // A rough surface mirrors a blur: each point of it, a cone of directions round r, wider the
     // rougher (about its roughness squared, in radians) and so wider the further off what it
     // mirrors is: a chair's leg is sharp where it meets a waxed floor and soft higher up.
     float alpha = perceptualRoughness * perceptualRoughness;
     if (!ssrHistory(from + r * hit, uSsrSharp > 0.5 ? 0.0 : hit * alpha * 1.4, seen, trust)) return vec4(0.0);
-    trust *= (1.0 - smoothstep(0.25, 0.45, perceptualRoughness)) * (1.0 - smoothstep(8.0, kSsrFurthest, hit)) * (1.0 - smoothstep(0.15, 0.45, gap));
+    trust *= (1.0 - smoothstep(0.1, 0.40, perceptualRoughness)) * (1.0 - smoothstep(8.0, kSsrFurthest, hit)) * (1.0 - smoothstep(0.15, 0.45, gap));
     // A mirror's colour on the screen is what it shows the eye, not what it shows this ray:
     // chrome on a polished floor mirrored the floor mirroring the chrome, frame after frame, the
     // light of neither ever coming in, down to black. There the ray is followed one bounce
@@ -392,7 +400,7 @@ vec4 screenReflection(vec3 worldPos, vec3 n, vec3 r, float perceptualRoughness) 
         // The metal's colour, whiter towards grazing (Schlick).
         vec3 f0 = textureLod(uSsrAlbedo, uv, 0.0).rgb;
         float c = clamp(dot(-r, m), 0.0, 1.0), c5 = pow(1.0 - c, 5.0);
-        seen = mix(seen, (f0 + (1.0 - f0) * c5) * there, mirror);
+        seen = mix(seen, (f0 + (1.0 - f0) * c5) * there, mirror * (1.0 - smoothstep(0.08, 0.28, perceptualRoughness)));
     }
     return vec4(min(seen, vec3(16.0)), trust);
 }

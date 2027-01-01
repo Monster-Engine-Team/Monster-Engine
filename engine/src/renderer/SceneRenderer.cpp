@@ -982,7 +982,7 @@ void SceneRenderer::RenderLightPasses() {
                     // not its exact shapes.
                     static const bool exact = [] { const char* v = std::getenv("SE_GI_SHAPES"); return !v || std::atof(v) > 0.0; }();
                     const bool given = exact && occluderCount_ > 0;
-                    const gi::VoxelLighting::Shapes shapes{occluderNodes_, occluderShapes_, occluderCount_, occluderStamp_};
+                    const gi::VoxelLighting::Shapes shapes{occluderNodes_, occluderShapes_, occluderCount_, occluderStamp_, hasMirrorShapes_};
                     voxelLighting_->SetTrueShapes(shapes);
                     voxelLighting_->SetShapes(given ? shapes : gi::VoxelLighting::Shapes{});
                 }
@@ -996,6 +996,7 @@ void SceneRenderer::RenderLightPasses() {
             in.Moved        = gbuffer_->GetMovedTexture();
             in.History      = hadProbeGi && history_.Valid() && screenProbeIntensity_ <= 1.0f ? history_.Texture() : 0;
             in.HistoryScale = preExposure_ / std::max(history_.PreExposure(), 1e-12f);
+            in.Environment  = iblData_.EnvironmentCubemap;
             in.Sky          = iblData_.PrefilteredCubemap;
             in.SkyMips      = static_cast<float>(std::max(iblData_.PrefilteredMipLevels - 1, 0));
             in.SkyLod       = 0.0f;  // (as the voxels' bounce has it, above)
@@ -2647,6 +2648,9 @@ void SceneRenderer::SetLocalGi(const std::vector<LocalGiPatch>& patches, const V
 // leaf (count > 0) holds the shapes from `next` on.
 void SceneRenderer::SetStaticOccluders(const std::vector<Occluder>& shapes) {
     ++occluderStamp_;
+    hasMirrorShapes_ = std::any_of(shapes.begin(), shapes.end(), [](const Occluder& s) {
+        return s.MirrorRoughness >= 0.0f && s.MirrorRoughness < 0.4f;
+    });
     occluderGlows_.clear();
     for (const Occluder& s : shapes)
         if (glm::dot(s.Glow, s.Glow) > 0.0f) occluderGlows_.push_back({glm::translate(glm::mat4(1.0f), s.Center) * glm::mat4_cast(s.Rotation) * glm::scale(glm::mat4(1.0f), glm::max(s.Kind == 0 ? s.Half : s.Kind == 1 ? Vector3(s.Half.x) : Vector3(s.Half.x, s.Half.y, s.Half.x), Vector3(1e-3f))), s.Glow});
@@ -2762,7 +2766,7 @@ void SceneRenderer::SetStaticOccluders(const std::vector<Occluder>& shapes) {
             for (int k = first; k < last; ++k) {
                 const Occluder& s = shapes[static_cast<size_t>(items[static_cast<size_t>(k)].shape)];
                 out.push_back({{s.Center.x, s.Center.y, s.Center.z, static_cast<float>(s.Kind)}, {s.Half.x, s.Half.y, s.Half.z, glm::length(s.Glow) > 0.0f ? 1.0f : 0.0f},
-                               {s.Rotation.x, s.Rotation.y, s.Rotation.z, s.Rotation.w}, {s.Color.x, s.Color.y, s.Color.z, s.ColorDrawn ? 1.0f : 0.0f}, {s.Glow.x, s.Glow.y, s.Glow.z, 0.0f}});
+                               {s.Rotation.x, s.Rotation.y, s.Rotation.z, s.Rotation.w}, {s.Color.x, s.Color.y, s.Color.z, s.ColorDrawn ? 1.0f : 0.0f}, {s.Glow.x, s.Glow.y, s.Glow.z, s.MirrorRoughness}});
             }
             return;
         }

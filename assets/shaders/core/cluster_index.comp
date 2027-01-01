@@ -22,7 +22,7 @@ layout(local_size_x = 64) in;
 
 layout(std430, binding = 0) buffer SeClusterIndexed { uint seIndexed[]; };  // the groups of steps 1 and 3 (3), the clusters; then each list's command, 5 each
 layout(std430, binding = 2) buffer SeClusterCommands { uint seCommand[]; };          // step 4: the lists' counts, two each (cluster_occlude.comp)
-layout(std430, binding = 3) readonly buffer SeClusterTints { vec4 seTints[]; };  // w: 1 where a material list's far sides are never seen (else 0, or -1)
+layout(std430, binding = 3) readonly buffer SeClusterTints { vec4 seTints[]; };  // w: 1 merged solid, 2 mapped solid, 0 two-sided, -1 cutout
 layout(std430, binding = 4) writeonly buffer SeClusterIndexOut { uint seIndex[]; };
 layout(std430, binding = 5) buffer SeClusterMasks { uvec4 seMask[]; };  // a cluster's kept triangles, a bit each
 layout(std430, binding = 6) buffer SeClusterLate { uint seLate[]; };    // step 4's groups (3), its clusters; then (copy, cluster, 4 words) each: the triangles hidden, after step 4 those of them that show
@@ -196,7 +196,7 @@ void placeLists() {
     for (uint lot = 0u; lot < uint(uLists); lot += 64u) {
         uint b = lot + t, at = 4u + 5u * b;
         bool here = b < uint(uLists);
-        if (here) seLot[t] = seIndexed[at] | (uMerged == 1 && seTints[b].w > 0.5 ? kInMerged : 0u);
+        if (here) seLot[t] = seIndexed[at] | (uMerged == 1 && seTints[b].w == 1.0 ? kInMerged : 0u);
         barrier();
         for (uint k = 0u; t == 0u && k < min(64u, uint(uLists) - lot); ++k) {
             uint n = seLot[k] & ~kInMerged;
@@ -276,7 +276,7 @@ void main() {
     SeCluster     c    = seClusters[cluster];
     uint          tris = c.bits >> 24u, list = copy.mesh.w + (c.bits & 0xFFFFFu);
     uint          b    = uLists == 0 ? 0u : seGroup[list], from = uLists == 0 ? 0u : (sePairs[b] - uint(uBase)) / 2u;
-    if (uMerged == 1 && seTints[list].w > 0.5) b = uint(uLists), from = 0u;
+    if (uMerged == 1 && seTints[list].w == 1.0) b = uint(uLists), from = 0u;
     uint          at   = 4u + 5u * b;
     if (uStep == 1) {
         if (!late) look(t, copy, c, tris, uBackCull == 1 && seTints[list].w > 0.5, uvec4(0xFFFFFFFFu));

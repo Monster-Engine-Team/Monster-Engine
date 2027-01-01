@@ -47,10 +47,11 @@ bool SceneRenderer::CanKeepSurfaces() const {
 }
 
 bool SceneRenderer::KeepsSurface(const Submission& s) const {
-    // (Of the cluster lists what is cut out: a tree's leaves. The others are drawn many lists at once, without their maps.)
-    const bool clusters = s.Cluster >= 0 && IsCutout(s) && ClusterRenderer::View() == 0;
-    if (!keepSurfaces_ || (s.Batch < 0 && !clusters) || !s.vertex_array || !s.material || !s.Seen || !s.ReceiveShadows || s.UseCustomPBR) return false;
-    if (!s.textureMaterial || !Plain(*s.textureMaterial) || !(clusters || WithoutTangents(*s.vertex_array))) return false;
+    if (!keepSurfaces_ || !s.vertex_array || !s.material || !s.Seen || !s.ReceiveShadows || s.UseCustomPBR || !s.textureMaterial) return false;
+    const TextureMaterial& m = *s.textureMaterial;
+    if (s.Batch < 0 && !m.Packed && !(s.Cluster >= 0 && IsCutout(s))) return false;
+    if (!Plain(m) || m.Reflectance != 0.5f || m.SheenColor != glm::vec3(0.0f) || m.SubsurfaceColor != glm::vec3(0.0f)) return false;
+    if (s.Cluster >= 0 ? ClusterRenderer::View() != 0 : !WithoutTangents(*s.vertex_array)) return false;
     const std::shared_ptr<Shader> shader = s.material->GetShader();
     return shader && shader->Variant("SE_RESOLVE");  // (without it there is nothing to light them with)
 }
@@ -92,7 +93,7 @@ void SceneRenderer::BindSurfaceMaps(const Shader& shader, const TextureMaterial&
     if (look.Packed) {
         look.Packed->Bind(6);
         hasMetallicRoughness = 1, hasRoughness = 0, hasMetallic = 0;
-        if (!hasAO) look.Packed->Bind(4), hasAO = 1;
+        if (!hasAO) hasAO = 2;  // Red is already available from the metallic-roughness fetch.
     }
     shader.setInt("uMetallicRoughnessMap", 6);
 
@@ -131,11 +132,10 @@ void SceneRenderer::DrawKeptSurfaces(const Frustum* view, bool clustersOnly) {
     }
     const Shader*   bound  = nullptr;
     const GLboolean culled = glIsEnabled(GL_CULL_FACE);
-    // Fill depth with opaque batches first. Cluster lists here are always cutouts.
+    // Fill depth with opaque surfaces first.
     for (bool cutout : {false, true}) {
-        if (!cutout && clustersOnly) continue;
         for (const Submission& s : sceneData_.Submissions) {
-            if ((clustersOnly && s.Cluster < 0) || (!cutout && s.Batch < 0) || IsCutout(s) != cutout || !KeepsSurface(s)) continue;
+            if ((clustersOnly && s.Cluster < 0) || IsCutout(s) != cutout || !KeepsSurface(s)) continue;
             if (view && s.BoundsKnown && !view->IsSphereInside(s.Center, s.BoundingRadius + 0.25f)) continue;
             const TextureMaterial& look   = *s.textureMaterial;
             Shader&                shader = ShaderFor(cutout ? *cut : *whole, s);
@@ -146,7 +146,6 @@ void SceneRenderer::DrawKeptSurfaces(const Frustum* view, bool clustersOnly) {
                 shader.setMat4("uView", sceneData_.ViewMatrix);
                 shader.setMat4("uProj", sceneData_.ProjectionMatrix);
                 OceanSurface::Off(shader);
-                shader.setInt("uMoved", 0);
                 shader.setVec3("uBaseColor", glm::vec3(1.0f));
                 shader.setVec3("uEmissiveColor", glm::vec3(0.0f));
                 shader.setFloat("uEmissiveFactor", 0.0f);
@@ -156,11 +155,10 @@ void SceneRenderer::DrawKeptSurfaces(const Frustum* view, bool clustersOnly) {
             BindSurfaceMaps(shader, look);
             BindCutout(shader, s, true);
             shader.setVec3("uTintCut", glm::vec3(1.0f) - look.Tint);
-            // (As the rest of the G-buffer has them: a map's own values are not known here.)
-            const float metallic  = look.HasMetallic() || look.Packed ? 0.0f : std::clamp(look.MetallicFactor, 0.0f, 1.0f);
-            const float roughness = look.HasRoughness() || look.Packed ? 1.0f : look.RoughnessFactor;
-            shader.setFloat("uMirror", metallic * (1.0f - glm::smoothstep(0.1f, 0.5f, roughness)));
-            shader.setFloat("uRoughness", roughness);
+            const size_t index = static_cast<size_t>(&s - sceneData_.Submissions.data());
+            const bool   moved = submissionMotion_.Moved(index);
+            shader.setInt("uMoved", moved ? 1 : 0);
+            if (moved) shader.setMat4("uWasModel", submissionMotion_.LastWorld(submissionMotion_.Was(index)));
             const bool bothFaces = look.TwoSided && culled;
             if (bothFaces) glDisable(GL_CULL_FACE);
             DrawGeometry(shader, s, &CameraBatches());

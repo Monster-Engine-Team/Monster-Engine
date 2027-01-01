@@ -387,12 +387,13 @@ void ClusterRenderer::Group() {
         const TextureMaterial* look = k.Look.get();
         uint32_t               list = static_cast<uint32_t>(b);
         if (grouping_ && k.Mesh >= 0 && !(look && (look->Cutout() || look->Glass > 0.0f || look->Shading == TextureMaterial::kShadingImpostor || look->Shading == TextureMaterial::kShadingWater)))
-            list = groups_.try_emplace(GroupKey{k.Shading.get(), look && look->TintOf ? look->TintOf.get() : look, look ? look->Baked.get() : nullptr, k.Emissive.x, k.Emissive.y, k.Emissive.z, k.EmissiveFactor, k.ReceiveShadows}, list).first->second;
+            list = groups_.try_emplace(GroupKey{k.Shading.get(), look && look->TintOf && !look->Packed ? look->TintOf.get() : look, look ? look->Baked.get() : nullptr, k.Emissive.x, k.Emissive.y, k.Emissive.z, k.EmissiveFactor, k.ReceiveShadows}, list).first->second;
         groupOf_.push_back(list);
-        // (w: 1 where no pass draws its far sides, -1 where it is cut out.)
+        // Positive values cull back faces. A packed surface needs its own maps in the G-buffer.
         const bool oneSided = !look || !(look->Cutout() || look->TwoSided || look->Glass > 0.0f || look->Shading == TextureMaterial::kShadingImpostor || look->Shading == TextureMaterial::kShadingWater ||
                                      look->Shading == TextureMaterial::kShadingFoliage);
-        tints_.emplace_back(look ? look->Tint : glm::vec3(1.0f), oneSided ? 1.0f : look->Cutout() ? -1.0f : 0.0f);
+        const float solid = look && look->Packed && !look->Baked && look->Shading == 0 ? 2.0f : 1.0f;
+        tints_.emplace_back(look ? look->Tint : glm::vec3(1.0f), oneSided ? solid : look->Cutout() ? -1.0f : 0.0f);
     }
 }
 

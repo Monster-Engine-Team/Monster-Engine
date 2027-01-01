@@ -101,6 +101,10 @@ void main() {
     through = uTranslucency;
 #endif
     m.roughness = specularAntiAliasing(m.roughness, bent, v_Share2);
+    // Use the same sampled surface for screen lighting and the final resolve. Keep the geometric normal for ray offsets.
+    gAlbedo.rgb = m.baseColor.rgb;
+    gMoved.a    = m.roughness;
+    gNormal.a   = 1.0 + m.metallic * (1.0 - smoothstep(0.1, 0.5, m.roughness));
     gSurface    = packSurface(m, bent, through, gl_FragCoord.z);
 #endif
 }

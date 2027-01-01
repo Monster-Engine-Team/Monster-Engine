@@ -220,7 +220,7 @@ class ClusterRenderer {
     // DrawMerged, each surface's colour and glow (uBaseColor, uMirror, uBaked, the glow) read from a
     // table in place of the shader's uniforms. Surfaces: the table brought up to date, once a frame.
     void Surfaces();
-    bool Merges(int list) const { return indexed_[0].merged && indexed_[0].of == camera_ && tints_[static_cast<size_t>(list)].w > 0.5f; }
+    bool Merges(int list) const { return indexed_[0].merged && indexed_[0].of == camera_ && tints_[static_cast<size_t>(list)].w == 1.0f; }
     void DrawMerged(Shader& shader);
     // `count` glDrawElementsIndirect commands, each with a box in the world (centre, half size: two
     // vec4) in `boxes`: no instances for those behind the depth OccludeSecond was given.

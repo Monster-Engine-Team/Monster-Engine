@@ -189,6 +189,7 @@ class ScreenProbeGather {
         uint32_t  Moved = 0;              // how far each pixel's surface went since the last frame (m, world space)
         uint32_t  History = 0;            // the last frame's picture, before the lens
         float     HistoryScale = 1.0f;    // this frame's pre-exposure over the history's
+        uint32_t  Environment = 0;        // sharp sky for low-roughness reflections
         uint32_t  Sky = 0;                // a cube of the sky's light (0: none)
         float     SkyLod = 0.0f, SkyScale = 1.0f, SkyMips = 0.0f;  // SkyMips: the lod of the roughest surface's sky
         glm::mat4 View{1.0f}, Projection{1.0f}, PrevViewProj{1.0f};
@@ -299,7 +300,7 @@ class ScreenProbeGather {
     std::shared_ptr<ComputeShader>     worldRays_, worldStarts_, worldPixels_, worldNear_, worldOn_, worldMirror_;
     bool                               worldKnown_ = false;  // the grid holds a frame's light
     int  nearCur_ = 0;
-    std::shared_ptr<ComputeShader> place_, generate_, trace_, traceScreen_, traceSplit_, traceSplitScreen_, reference_, composite_, filter_, project_, shortAo_, integrate_, temporal_, surface_, cacheView_, gatherView_, movingShare_, mark_, spawn_;
+    std::shared_ptr<ComputeShader> place_, generate_, trace_, traceMirrors_, traceSplitMirrors_, traceScreen_, traceSplit_, traceSplitScreen_, reference_, composite_, filter_, project_, shortAo_, integrate_, integrateVoxels_, integrateShapes_, temporal_, surface_, cacheView_, gatherView_, movingShare_, mark_, spawn_;
 };
 
 }  // namespace se
