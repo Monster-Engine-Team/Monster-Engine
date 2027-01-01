@@ -299,11 +299,12 @@ SettleReport Settle(const Placement& placement, std::span<const Arriving> answer
                     const SettleAsk& ask) {
     // Dark against lit is no matter of where the texels fall: something stands there after all, and
     // pulling would carry light into the dark.
+    constexpr float kDarkSide = 0.02f;
     SettleReport report;
     report.dark = std::erase_if(seams, [&](const SeamPoint& s) {
         const vec3  a = ReadLight(map, s.a, filter), b = ReadLight(map, s.b, filter);
         const float one = a.x + a.y + a.z, other = b.x + b.y + b.z;
-        return std::min(one, other) < 0.02f * std::max(one, other);
+        return std::min(one, other) < kDarkSide * std::max(one, other);
     });
     report.seams = seams.size();
     // One row an equation: what the filter reads somewhere should be this much.
@@ -387,7 +388,13 @@ SettleReport Settle(const Placement& placement, std::span<const Arriving> answer
         for (size_t i = fits; i < rows.size(); ++i) {
             vec3 least(1e30f), most(0.0f);
             for (const Term& t : rows[i].terms) least = glm::min(least, map.texels[t.texel].light), most = glm::max(most, map.texels[t.texel].light);
-            for (const Term& t : rows[i].terms) low[t.texel] = glm::min(low[t.texel], least), high[t.texel] = glm::max(high[t.texel], most);
+            // The cubic footprint can straddle an occluder even when both seam samples are lit.
+            // Apply the same dark-side test to the local support before relaxing its bounds.
+            for (const Term& t : rows[i].terms) {
+                if (Luminance(high[t.texel]) < kDarkSide * Luminance(most)) continue;
+                low[t.texel] = glm::min(low[t.texel], least);
+                high[t.texel] = glm::max(high[t.texel], most);
+            }
         }
     }
 

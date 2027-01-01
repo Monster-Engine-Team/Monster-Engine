@@ -20,6 +20,7 @@ struct PlacementAsk {
     bool quick      = true;
     // Only the texels that have something standing on their surface, or on what they read: for who looks for walls.
     bool nearOnly   = false;
+    size_t maxPoints = 0;  // optional budget over occupied texels
 };
 
 // A point of the scene's surface.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/renderer/GpuMarks.h"
+#include "engine/lightbake/ProbeBrick.h"
 #include "engine/renderer/LightCells.h"
 #include "engine/renderer/MotionTracker.h"
 #include "engine/renderer/AtmospherePass.h"
@@ -449,7 +450,8 @@ class SceneRenderer {
         std::vector<float> Sky;
         Vector4            SkyOpen{0.0f};
     };
-    void SetLightProbes(const LightProbeVolume& volume);
+    void SetLightProbes(const LightProbeVolume& volume, const std::vector<ProbeBrick>& bricks = {});
+    void SetProbeBlend(size_t index, float value);
     void ClearLightProbes();
     bool HasLightProbes() const { return probeOn_; }
     // Reflections of what is on the screen (scene_light.glsl, screenReflection): a smooth surface
@@ -868,6 +870,8 @@ class SceneRenderer {
     bool     probeOn_ = false;
     uint32_t probeTexture_ = 0;
     int      probeSlabs_ = 3;
+    int      brickCount_ = 0;
+    Vector4  brickCenter_[ProbeBrick::MaxBricks]{}, brickHalf_[ProbeBrick::MaxBricks]{}, brickSize_[ProbeBrick::MaxBricks]{};
     Vector4  probeSkyOpen_{0.0f};
     Vector3  probeMin_{0.0f}, probeInvSpan_{0.0f}, probeCount_{1.0f};
     float    probeNormalOffset_ = 0.3f, probeSkyRef_ = 0.0f;

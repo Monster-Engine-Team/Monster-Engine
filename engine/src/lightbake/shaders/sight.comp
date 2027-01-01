@@ -28,21 +28,13 @@ void main() {
     for (uint i = 0; i < 4; ++i) {
         const vec3 to = Octahedral((vec2(texel % push.tile, texel / push.tile) + (vec2(i % 2, i / 2) + 0.5) * 0.5) / float(push.tile));
         float      far = push.farthest;
-        // Past what rays may cross, to what stands there for good.
-        vec3 at = from;
-        for (float gone = 0.0; gone < push.farthest;) {
-            Met met;
-            if (!Nearest(at, to, met)) break;
+        // Skip glass in the query itself: stepping past it can also skip a wall touching it.
+        Met met;
+        if (Nearest(from, to, met, true)) {
             const uvec3 c = scene.world.triangles.at[met.triangle].corner;
-            if (scene.world.surfaces.at[scene.world.triangles.at[met.triangle].material].through > 0.0) {
-                gone += met.distance + 2.0 * Clearance(at);
-                at = from + to * gone;
-                continue;
-            }
-            far           = min(gone + met.distance, push.farthest);
+            far           = min(met.distance, push.farthest);
             const vec3 a  = scene.world.positions.at[c.x];
             sum.z += dot(cross(scene.world.positions.at[c.y] - a, scene.world.positions.at[c.z] - a), to) > 0.0 ? 1.0 : 0.0;
-            break;
         }
         sum.xy += vec2(far, far * far);
         if (push.things != 0) sum.w += Depth(from, to) > 0 ? 1.0 : 0.0;

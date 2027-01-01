@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "engine/lightbake/Aside.h"
 #include "spv/solve.h"
 #include "Gpu.h"
 #include "shaders/solve.h"
@@ -35,7 +36,9 @@ SolveReport Solve(LeastSquares& s, int passes, float enough, int rounds) {
     gpu::Squares         at{};
     at.rowStart = card.Make(s.start).address, at.rowTerms = card.Make(s.terms).address;
     at.useStart = card.Make(useStart).address, at.useTerms = card.Make(useTerms).address;
-    at.right = card.Make(s.right).address, at.y = card.Make(uint64_t{rows} * sizeof(gpu::Numbers)).address;
+    // Only kKnown reads the right-hand side. Each later round overwrites all rows of y before use.
+    at.right = card.Make(s.right).address;
+    at.y = at.right;
     at.keep = card.Make(s.keep).address, at.inverse = card.Make(uint64_t{unknowns} * 4).address, at.held = heldAt.address;
     at.low = card.Make(s.low).address, at.high = card.Make(s.high).address;
     at.x = x.address, at.sums = sums.address, at.scale = scale.address;
@@ -70,6 +73,7 @@ SolveReport Solve(LeastSquares& s, int passes, float enough, int rounds) {
     // The later half of the rounds lets none go: a few would come and go for ever, and what came last
     // would leave the rest unsettled.
     for (; report.rounds < rounds; ++report.rounds) {
+        Aside::Work(report.rounds, rounds);
         run(gpu::kRemember), run(gpu::kRowsOfX), run(report.rounds < rounds / 2 ? gpu::kLetGo : gpu::kLeft), run(gpu::kStart);
         Sums rr = sum(gpu::kSumRR);
         if (!report.rounds) start = rr;

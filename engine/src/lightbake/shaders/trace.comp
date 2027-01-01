@@ -66,6 +66,7 @@ bool Recalled(vec3 from, vec3 direction, Met met, float steepness, out vec3 what
     const vec3  most  = max(abs(from + direction * met.distance), abs(from));
     const float slack = max(max(most.x, most.y), most.z) * (8.0 / 16777216.0) / max(abs(steepness), 0.05);  // what the corners' places round away
     const uint  mesh  = scene.world.triangles.at[met.triangle].mesh;
+    if (uint64_t(known.receivers) != 0 && known.receivers.at[mesh] == 0) return false;
     ++rays;
     rayQueryEXT q;
     rayQueryInitializeEXT(q, accelerationStructureEXT(known.tree), gl_RayFlagsNoneEXT, 0xff, from, max(met.distance - slack, 0.0), direction, met.distance + slack);
@@ -209,7 +210,7 @@ void main() {
             const Spot spot  = push.spots.at[span.first + which];
             p.normal         = spot.normal;
             p.face           = spot.face;
-            p.at             = spot.at + spot.face * Clearance(spot.at);
+            p.at             = spot.at + spot.face * Clearance(spot.at, spot.face);
             startNormal      = p.normal;
             startDensity     = 0.0;
             sound            = true;

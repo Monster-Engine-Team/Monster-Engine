@@ -4,6 +4,8 @@
 #include <chrono>
 #include <gtc/packing.hpp>
 #include <stdexcept>
+#include <optional>
+#include <string_view>
 
 #include "engine/lightbake/Bake.h"
 #include "engine/lightbake/Parallel.h"
@@ -61,7 +63,8 @@ uint32_t PartsFor(size_t ranges, uint32_t paths) {
 }
 
 Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<BakeStep>& steps) {
-    Tracer  tracer(scene);
+    std::optional<Tracer> tracing(std::in_place, scene);
+    Tracer& tracer = *tracing;
     bool    known = false;  // there is a first light: paths end on it
     BakeAsk ask;
     ask.texelsPerMetre = settings.texelsPerMetre;
@@ -70,7 +73,12 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
     ask.settle.passes  = settings.settlePasses;
     ask.settle.rounds  = settings.settleRounds;
     ask.keepPlaces     = false;
-    ask.told           = [&](const char* done, double seconds, const Baked&) { steps.push_back({done, seconds}); };
+    ask.placement.maxPoints = settings.maxPlacementPoints;
+    ask.told = [&](const char* done, double seconds, const Baked&) {
+        steps.push_back({done, seconds});
+        // The single run has finished tracing. Release its GPU scene before allocating the seam solver.
+        if (ask.runs == 1 && std::string_view(done) == "trace") tracing.reset();
+    };
     ask.near           = [&](std::span<const Place> places) { return tracer.Near(places); };
     ask.glimpse        = [&](std::span<const Place> places) {
         std::vector<float> light;
@@ -85,7 +93,7 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
             known = true;
         };
     // `times` 0 is the first look. It holds all the light, or what paths end on would lack the sun.
-    const AskArriving arriving = [&](std::span<const Place> places, std::span<const Range> ranges, uint32_t run, uint32_t times) {
+    const AskMeasured arriving = [&](std::span<const Place> places, std::span<const Range> ranges, uint32_t run, uint32_t times, std::span<float> variance) {
         const bool     evens = times && settings.noise > 0.0f;
         const uint32_t paths = std::min(times ? settings.paths * times : settings.firstPaths, settings.mostPaths);
         TraceAsk       how{.paths    = paths,
@@ -98,6 +106,10 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
         std::vector<Arriving> out(got.size());
         std::ranges::transform(got, out.begin(), &Traced::arriving);
         if (!evens) return out;
+        for (size_t i = 0; i < variance.size(); ++i) {
+            const float error = Luminance(got[i].error);
+            variance[i] = error * error;
+        }
         const std::vector<uint32_t> needed = TimesNeeded(got, settings.noise);
         how.batches                        = 1;
         for (uint32_t all = 2; all <= 16; all *= 2) {
@@ -114,6 +126,12 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
             for (size_t i = 0; i < members.size(); ++i) {
                 Arriving&       to  = out[members[i]];
                 const Arriving& one = more[i].arriving;
+                if (!variance.empty()) {
+                    // Independent extra paths reduce variance. Also use the disagreement between
+                    // the runs when the first one happened to miss a small light entirely.
+                    const float delta = Luminance(to.light - one.light);
+                    variance[members[i]] = (1.0f - share) * (0.75f * variance[members[i]] + 0.25f * share * delta * delta);
+                }
                 to.light            = glm::mix(to.light, one.light, share);
                 for (size_t k = 0; k < to.radiance.size(); ++k) to.radiance[k] = glm::mix(to.radiance[k], one.radiance[k], share);
                 to.inside = glm::mix(to.inside, one.inside, share);
@@ -121,7 +139,7 @@ Baked LightOf(const Scene& scene, const BakeSettings& settings, std::vector<Bake
         }
         return out;
     };
-    return BakeMap(scene, arriving, ask);
+    return BakeMeasuredMap(scene, arriving, ask);
 }
 
 constexpr float kMostHalf = 65504.0f;

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "engine/lightbake/LightBake.h"
+#include "engine/lightbake/ProbeBrick.h"
 
 namespace se::bake {
 
@@ -48,6 +49,9 @@ struct BakedProbes {
 
 // False, with the reason in `report` and `probes` as they were: as Bake.
 bool BakeProbes(const Scene& scene, const ProbeSettings& settings, BakedProbes& probes, BakeReport& report);
+
+// Trace the same local lattice for either state. The scene supplies the corresponding geometry.
+bool BakeProbeBricks(const Scene& scene, std::span<ProbeBrick> bricks, bool alternate, uint32_t paths, BakeReport& report);
 
 struct PictureSettings {
     int      width = 128, height = 64;

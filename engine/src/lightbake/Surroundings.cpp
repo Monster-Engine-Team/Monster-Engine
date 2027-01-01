@@ -6,6 +6,7 @@
 #include <numbers>
 #include <stdexcept>
 
+#include "engine/lightbake/Aside.h"
 #include "engine/lightbake/Clean.h"
 #include "engine/lightbake/Scatter.h"
 #include "engine/lightbake/Tracer.h"
@@ -95,7 +96,7 @@ void FillBuried(const glm::ivec3& count, std::vector<uint8_t> known, std::initia
     }
 }
 
-BakedProbes ProbesOf(const Scene& scene, const ProbeSettings& s, BakeReport& report) {
+BakedProbes ProbesOf(const Scene& scene, const ProbeSettings& s, BakeReport& report, Tracer& tracer, const glm::mat3* axes = nullptr) {
     if (s.count.x < 1 || s.count.y < 1 || s.count.z < 1 || s.tile < 1) throw std::runtime_error("Probes need a count and a tile of at least 1");
     const size_t total = static_cast<size_t>(s.count.x) * static_cast<size_t>(s.count.y) * static_cast<size_t>(s.count.z);
     if (total > kMostProbes) throw std::runtime_error(std::to_string(total) + " probes are more than the " + std::to_string(kMostProbes) + " that fit");
@@ -107,19 +108,18 @@ BakedProbes ProbesOf(const Scene& scene, const ProbeSettings& s, BakeReport& rep
     std::vector<vec3> points(total);
     for (size_t i = 0; i < total; ++i) {
         const int n = static_cast<int>(i);
-        points[i]   = s.first + s.spacing * vec3(n % s.count.x, n / s.count.x % s.count.y, n / (s.count.x * s.count.y));
+        const vec3 offset = s.spacing * vec3(n % s.count.x, n / s.count.x % s.count.y, n / (s.count.x * s.count.y));
+        points[i] = s.first + (axes ? *axes * offset : offset);
     }
-    Tracer tracer(scene);
-    clock.Done("tree");
-
     // Whether a probe is inside something is asked with rays that go as far as the light does. In a step of
     // some stairs, or in a floor on a block, what many of them meet first is the front of the next thing: there
     // nine in ten that leave more things than they enter tell it (as LookAround in Placement.cpp).
-    const Sight          far = tracer.See(points, 8, 1e30f, true), near = tracer.See(points, s.tile, out.farthest);
+    Aside::Task(axes ? "Checking room probes" : "Checking probe visibility");
+    const Sight          far = tracer.See(points, 8, 1e30f, true), near = axes ? Sight{} : tracer.See(points, s.tile, out.farthest);
     std::vector<uint8_t> open(total);
     std::vector<vec3>    lit;
     std::vector<size_t>  which;
-    const size_t         texels = static_cast<size_t>(s.tile) * static_cast<size_t>(s.tile);
+    const size_t         texels = axes ? 0 : static_cast<size_t>(s.tile) * static_cast<size_t>(s.tile);
     out.reach.resize(total * texels * 2);
     for (size_t i = 0; i < total; ++i) {
         open[i] = points[i].y >= s.ground && far.inside[i] <= s.buried && far.leaves[i] < 0.9f;
@@ -130,11 +130,37 @@ BakedProbes ProbesOf(const Scene& scene, const ProbeSettings& s, BakeReport& rep
             out.reach[(i * texels + k) * 2 + 1] = to.y;
         }
     }
+    // A local brick is sampled with hardware interpolation. Move only within the cell, so a
+    // candidate cannot leave the room. Reach tiles are not used by this representation.
+    if (axes && lit.size() < total) {
+        std::vector<vec3> candidates;
+        for (size_t i = 0; i < total; ++i) {
+            if (open[i]) continue;
+            for (int axis = 0; axis < 3; ++axis)
+                for (float sign : {-0.375f, 0.375f}) candidates.push_back(points[i] + (*axes)[axis] * (s.spacing[axis] * sign));
+        }
+        const Sight test = tracer.See(candidates, 8, 1e30f, true);
+        size_t j = 0;
+        for (size_t i = 0; i < total; ++i) {
+            if (open[i]) continue;
+            size_t best = candidates.size();
+            for (int k = 0; k < 6; ++k, ++j) {
+                if (candidates[j].y < s.ground || test.inside[j] > s.buried || test.leaves[j] >= 0.9f) continue;
+                if (best == candidates.size() || test.inside[j] < test.inside[best]) best = j;
+            }
+            if (best != candidates.size()) {
+                open[i] = 1;
+                lit.push_back(candidates[best]);
+                which.push_back(i);
+            }
+        }
+    }
     out.buried = static_cast<int>(total - lit.size());
     clock.Done("reach");
 
     TraceAsk ask{.paths = s.paths, .seed = 1000, .batches = 1, .straight = false, .sky = !s.open, .bounces = std::max(s.bounces, 1u)};
     for (auto* list : {&out.red, &out.green, &out.blue}) list->assign(total * 4, 0.0f);
+    Aside::Task(axes ? "Tracing room light" : "Tracing bounced light");
     const auto light = LightRound(tracer, lit, ask);
     for (size_t i = 0; i < lit.size(); ++i) {
         const auto four = MeanAndLean(light[i]);
@@ -144,6 +170,7 @@ BakedProbes ProbesOf(const Scene& scene, const ProbeSettings& s, BakeReport& rep
     if (s.open) {
         out.sky.assign(total * 4, 0.0f);
         ask.sky = true, ask.surfaces = false, ask.seed = 2000;
+        Aside::Task("Tracing sky visibility");
         const auto seen = LightRound(tracer, lit, ask);
         for (size_t i = 0; i < lit.size(); ++i) {
             const auto four = MeanAndLean(seen[i]);
@@ -151,6 +178,7 @@ BakedProbes ProbesOf(const Scene& scene, const ProbeSettings& s, BakeReport& rep
         }
         clock.Done("sky");
     }
+    Aside::Task("Filling probe gaps");
     FillBuried(s.count, open, {&out.red, &out.green, &out.blue, &out.sky});
     return out;
 }
@@ -167,10 +195,50 @@ bool Try(const Scene& scene, BakeReport& report, F work) {
     return report.failed.empty();
 }
 
+std::vector<float> BrickData(const Scene& scene, const ProbeBrick& brick, uint32_t paths, BakeReport& report, Tracer& tracer) {
+    const glm::ivec3 count = brick.count;
+    const float c = std::cos(brick.yaw), s = std::sin(brick.yaw);
+    ProbeSettings ask;
+    const glm::mat3 axes(c, 0, -s, 0, 1, 0, s, 0, c);
+    ask.spacing = 2.0f * brick.halfSize / vec3(count);
+    ask.first = brick.center + axes * (0.5f * ask.spacing - brick.halfSize);
+    ask.count = count;
+    ask.paths = paths;
+    const BakedProbes got = ProbesOf(scene, ask, report, tracer, &axes);
+    if (got.buried == count.x * count.y * count.z) throw std::runtime_error("No usable probe inside the local grid");
+    std::vector<float> data;
+    data.reserve(3 * got.red.size());
+    for (const auto* channel : {&got.red, &got.green, &got.blue}) data.insert(data.end(), channel->begin(), channel->end());
+    return data;
+}
+
 }  // namespace
 
+bool BakeProbeBricks(const Scene& scene, std::span<ProbeBrick> bricks, bool alternate, uint32_t paths, BakeReport& report) {
+    return Try(scene, report, [&] {
+        if (bricks.empty() || bricks.size() > ProbeBrick::MaxBricks || !paths) throw std::runtime_error("Invalid probe brick request");
+        for (const auto& brick : bricks)
+            if (!brick.ValidBounds() || (alternate && !brick.Valid())) throw std::runtime_error("Invalid local probe grid");
+        Clock clock{report};
+        Tracer tracer(scene);
+        clock.Done("tree");
+        // Share the acceleration structure across the grids in one pose. Publish only a complete set.
+        std::vector<std::vector<float>> data;
+        for (const auto& brick : bricks) data.push_back(BrickData(scene, brick, paths, report, tracer));
+        for (size_t i = 0; i < bricks.size(); ++i) {
+            if (!alternate) bricks[i].alternate.clear();
+            (alternate ? bricks[i].alternate : bricks[i].base) = std::move(data[i]);
+        }
+    });
+}
+
 bool BakeProbes(const Scene& scene, const ProbeSettings& settings, BakedProbes& probes, BakeReport& report) {
-    return Try(scene, report, [&] { probes = ProbesOf(scene, settings, report); });
+    return Try(scene, report, [&] {
+        Clock clock{report};
+        Tracer tracer(scene);
+        clock.Done("tree");
+        probes = ProbesOf(scene, settings, report, tracer);
+    });
 }
 
 bool BakePictures(const Scene& scene, std::span<const glm::vec3> points, const PictureSettings& s, std::vector<std::vector<glm::vec3>>& pictures, BakeReport& report) {

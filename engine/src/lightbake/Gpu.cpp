@@ -80,8 +80,32 @@ struct Gpu::Data {
         VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &flags};
         allocate.allocationSize  = needs.size;
         allocate.memoryTypeIndex = type;
-        Must(vkAllocateMemory(device, &allocate, nullptr, &b.memory), "vkAllocateMemory");
-        Must(vkBindBufferMemory(device, b.buffer, b.memory, 0), "vkBindBufferMemory");
+        VkResult result = vkAllocateMemory(device, &allocate, nullptr, &b.memory);
+        // Offline scratch can spill into a compatible system heap without changing the solve.
+        // A discrete card may have several types backed by the same exhausted local heap.
+        if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && wanted == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+            for (uint32_t i = 0; i < memory.memoryTypeCount && result == VK_ERROR_OUT_OF_DEVICE_MEMORY; ++i) {
+                const auto& candidate = memory.memoryTypes[i];
+                if (!(needs.memoryTypeBits & (1u << i)) ||
+                    (memory.memoryHeaps[candidate.heapIndex].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) ||
+                    !(candidate.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) continue;
+                allocate.memoryTypeIndex = i;
+                result = vkAllocateMemory(device, &allocate, nullptr, &b.memory);
+                if (result == VK_SUCCESS) std::printf("## bake: %.1f MiB of GPU scratch in shared memory\n", double(needs.size) / 1048576.0);
+            }
+        }
+        if (result != VK_SUCCESS) {
+            vkDestroyBuffer(device, b.buffer, nullptr);
+            b = {};
+            Must(result, "vkAllocateMemory");
+        }
+        result = vkBindBufferMemory(device, b.buffer, b.memory, 0);
+        if (result != VK_SUCCESS) {
+            vkDestroyBuffer(device, b.buffer, nullptr);
+            vkFreeMemory(device, b.memory, nullptr);
+            b = {};
+            Must(result, "vkBindBufferMemory");
+        }
         VkBufferDeviceAddressInfo at{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
         at.buffer = b.buffer;
         b.address = vkGetBufferDeviceAddress(device, &at);

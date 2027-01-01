@@ -2476,7 +2476,15 @@ void SceneRenderer::BindLightingExtras(const Shader& shader, bool uniforms) cons
         glActiveTexture(GL_TEXTURE15);
         glBindTexture(GL_TEXTURE_3D, probeTexture_);
         glActiveTexture(GL_TEXTURE0);
-        if (uniforms) shader.setInt("uProbeSlabs", probeSlabs_);
+        if (uniforms) {
+            shader.setInt("uProbeSlabs", probeSlabs_);
+            shader.setInt("uBrickCount", brickCount_);
+            if (brickCount_) {
+                shader.setVec4Array("uBrickCenter", brickCenter_, brickCount_);
+                shader.setVec4Array("uBrickHalf", brickHalf_, brickCount_);
+                shader.setVec4Array("uBrickSize", brickSize_, brickCount_);
+            }
+        }
         if (uniforms) shader.setVec4("uProbeSkyOpen", probeSkyOpen_);
         if (uniforms) shader.setVec3("uProbeMin", probeMin_);
         if (uniforms) shader.setVec3("uProbeInvSpan", probeInvSpan_);
@@ -2984,7 +2992,13 @@ void SceneRenderer::RenderGlassShadows() {
     glassShadowSpan_.End();
 }
 
-void SceneRenderer::SetLightProbes(const LightProbeVolume& v) {
+void SceneRenderer::SetProbeBlend(size_t index, float value) {
+    if (index < static_cast<size_t>(brickCount_) && brickSize_[index].w > 0.0f)
+        brickCenter_[index].w = std::clamp(value, 0.0f, 1.0f);
+}
+
+void SceneRenderer::SetLightProbes(const LightProbeVolume& v, const std::vector<ProbeBrick>& bricks) {
+    brickCount_ = 0;
     const size_t probes = static_cast<size_t>(std::max(v.CountX, 0)) * static_cast<size_t>(std::max(v.CountY, 0)) * static_cast<size_t>(std::max(v.CountZ, 0));
     if (probes == 0 || v.Red.size() != probes * 4 || v.Green.size() != probes * 4 || v.Blue.size() != probes * 4) {
         SE_LOG_WARN("[LightProbes] volume of {}x{}x{} probes with the wrong amount of data: not set", v.CountX, v.CountY, v.CountZ);
@@ -2998,13 +3012,41 @@ void SceneRenderer::SetLightProbes(const LightProbeVolume& v) {
     const std::vector<float>* channels[4] = {&v.Red, &v.Green, &v.Blue, &v.Sky};
     probeSlabs_                        = world ? 4 : 3;
     std::vector<float> all;
-    all.reserve(probes * 4 * static_cast<size_t>(probeSlabs_));
-    for (int i = 0; i < probeSlabs_; ++i) all.insert(all.end(), channels[i]->begin(), channels[i]->end());
+    int width = v.CountX, height = v.CountY, depth = v.CountZ * probeSlabs_;
+    for (const auto& b : bricks) {
+        if (brickCount_ == ProbeBrick::MaxBricks || !b.Valid()) break;
+        const int layers = 3 * b.count.z;
+        const int next = depth + layers * (b.alternate.empty() ? 1 : 2);
+        if (next > 2048) break;
+        width = std::max(width, b.count.x);
+        height = std::max(height, b.count.y);
+        brickCenter_[brickCount_] = Vector4(b.center, 0.0f);
+        brickHalf_[brickCount_] = Vector4(b.halfSize, b.yaw);
+        brickSize_[brickCount_] = Vector4(Vector3(b.count), static_cast<float>(b.alternate.empty() ? -depth : depth));
+        depth = next;
+        ++brickCount_;
+    }
+    if (static_cast<size_t>(brickCount_) != bricks.size()) SE_LOG_WARN("[LightProbes] accepted {} of {} local grids", brickCount_, bricks.size());
+    // Append local grids in the same texture. Global fetches use integer coordinates.
+    all.resize(static_cast<size_t>(width) * height * depth * 4);
+    size_t layer = 0;
+    const auto append = [&](const std::vector<float>& source, int x, int y, int z) {
+        const size_t row = static_cast<size_t>(x) * 4;
+        for (int k = 0; k < z; ++k, ++layer)
+            for (int j = 0; j < y; ++j)
+                std::copy_n(source.data() + (static_cast<size_t>(k) * y + j) * row, row, all.data() + (layer * height + j) * width * 4);
+    };
+    for (int i = 0; i < probeSlabs_; ++i) append(*channels[i], v.CountX, v.CountY, v.CountZ);
+    for (int i = 0; i < brickCount_; ++i) {
+        const auto& b = bricks[static_cast<size_t>(i)];
+        append(b.base, b.count.x, b.count.y, b.count.z * 3);
+        if (!b.alternate.empty()) append(b.alternate, b.count.x, b.count.y, b.count.z * 3);
+    }
     if (probeTexture_ == 0) glGenTextures(1, &probeTexture_);
     glBindTexture(GL_TEXTURE_3D, probeTexture_);
-    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F, v.CountX, v.CountY, v.CountZ * probeSlabs_, 0, GL_RGBA, GL_FLOAT, all.data());
-    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F, width, height, depth, 0, GL_RGBA, GL_FLOAT, all.data());
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);

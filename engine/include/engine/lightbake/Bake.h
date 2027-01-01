@@ -13,6 +13,8 @@ namespace se::bake {
 // independent answers, `times` says how many times the usual paths these ranges are to get; 0: a first
 // look, with a few.
 using AskArriving = std::function<std::vector<Arriving>(std::span<const Place>, std::span<const Range>, uint32_t run, uint32_t times)>;
+// The final texel pass can also return luminance variance. Other passes supply an empty span.
+using AskMeasured = std::function<std::vector<Arriving>(std::span<const Place>, std::span<const Range>, uint32_t, uint32_t, std::span<float>)>;
 
 struct Baked;
 struct BakeAsk {
@@ -51,6 +53,7 @@ struct Baked {
 };
 
 Baked BakeMap(const Scene& scene, const AskArriving& light, const BakeAsk& ask = {});
+Baked BakeMeasuredMap(const Scene& scene, const AskMeasured& light, const BakeAsk& ask);
 
 // The map as the tracer wants it: what was traced and is not dark for the sake of others.
 KnownLight KnownOf(const Scene& drawn, const Unwrap& unwrap, const Lightmap& map, const std::vector<uint8_t>& locked);

@@ -19,6 +19,8 @@ namespace {
 // Raise when what BuildUncached makes changes for the same input. The meshoptimizer version is in
 // the key on its own.
 constexpr uint32_t kCacheVersion = 3;
+constexpr uint32_t kLightUvVersion = 2;
+constexpr float kSameLightUv = 1.0f / 65536.0f;
 constexpr int      kMeshopt      = MESHOPTIMIZER_VERSION;
 
 constexpr uint32_t kClusterMin = 124, kClusterMax = ClusterMesh::kMaxTriangles;
@@ -74,7 +76,7 @@ struct Mesh {
         std::vector<uint32_t> byPlace(in.VertexCount);
         std::iota(byPlace.begin(), byPlace.end(), 0u);
         std::sort(byPlace.begin(), byPlace.end(), [&](uint32_t a, uint32_t b) { return place[a] != place[b] ? place[a] < place[b] : a < b; });
-        constexpr float kSameUv = 1.0f / 1024.0f, kSameLightUv = 1.0f / 65536.0f, kSameNormal = 0.99985f;  // cos 1 degree
+        constexpr float kSameUv = 1.0f / 1024.0f, kSameNormal = 0.99985f;  // cos 1 degree
         for (size_t i = 0; i < byPlace.size();) {
             size_t j = i;
             while (j < byPlace.size() && place[byPlace[j]] == place[byPlace[i]]) ++j;
@@ -469,6 +471,48 @@ struct Builder {
         return groups;
     }
 
+    // A coplanar collapse can have zero position error yet put an interior point several
+    // lightmap texels outside its chart. Keep vertices where the incident triangles do
+    // not agree on a single affine map. Uniformly mapped faces can still simplify.
+    void KeepLightMapping(const std::vector<uint32_t>& global, const std::vector<uint32_t>& local,
+                          const std::vector<glm::vec3>& positions, std::vector<uint8_t>& lock) const {
+        const auto uv = [&](uint32_t i) {
+            const float* p = mesh.LightUV(global[i]);
+            return glm::dvec2(p[0], p[1]);
+        };
+        std::vector<uint32_t> first(global.size(), UINT32_MAX);
+        for (uint32_t t = 0; t < local.size(); t += 3) {
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t i = local[t + k];
+                if (lock[i]) continue;
+                if (first[i] == UINT32_MAX) {
+                    first[i] = t;
+                    continue;
+                }
+                const auto f = first[i];
+                const uint32_t a = local[f], b = local[f + 1], c = local[f + 2];
+                const glm::dvec3 p = positions[a], x = glm::dvec3(positions[b]) - p, y = glm::dvec3(positions[c]) - p;
+                const glm::dvec3 n = glm::cross(x, y);
+                const double area2 = glm::dot(n, n);
+                if (!(area2 > 0.0)) {
+                    lock[i] = 1;
+                    continue;
+                }
+                for (int j = 0; j < 3; ++j) {
+                    const uint32_t v = local[t + j];
+                    if (v == a || v == b || v == c) continue;
+                    const glm::dvec3 d = glm::dvec3(positions[v]) - p;
+                    const double u = glm::dot(glm::cross(d, y), n) / area2, w = glm::dot(glm::cross(x, d), n) / area2;
+                    const glm::dvec2 error = uv(a) + u * (uv(b) - uv(a)) + w * (uv(c) - uv(a)) - uv(v);
+                    if (std::max(std::abs(error.x), std::abs(error.y)) > kSameLightUv) {
+                        lock[i] = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     // Simplifies group `gi` (its clusters `children`, numbers into the level) to about half its
     // triangles, the places in `locked` held still, and cuts the result into the new level's clusters.
     void Reduce(uint32_t gi, const std::vector<uint32_t>& children, const std::vector<uint32_t>& locked, uint32_t level, std::vector<uint32_t>& next) {
@@ -496,6 +540,7 @@ struct Builder {
             lo = glm::min(lo, positions[i]), hi = glm::max(hi, positions[i]);
             lock[i] = std::binary_search(locked.begin(), locked.end(), mesh.place[global[i]]) ? 1 : 0;
         }
+        if (mesh.in.LightUVs) KeepLightMapping(global, local, positions, lock);
         // What else a vertex carries, weighed as Unreal's builder weighs it against positions
         // scaled to a mean triangle of 0.25: normals 1, texture coordinates 1 / (128 x the mean
         // triangle's size in them). meshoptimizer scales positions to a box of 1 instead, so the
@@ -706,7 +751,7 @@ ClusterMesh ClusterMesh::Build(const ClusterMeshInput& input) {
     key.Pod(input.Normals != nullptr).Pod(input.UVs != nullptr).Pod(input.Materials != nullptr);
     AddStrided(key, input.Normals, input.VertexCount, input.NormalStride, 3 * sizeof(float));
     AddStrided(key, input.UVs, input.VertexCount, input.UVStride, 2 * sizeof(float));
-    if (input.LightUVs) AddStrided(key.Pod(true), input.LightUVs, input.VertexCount, input.LightUVStride, 2 * sizeof(float));
+    if (input.LightUVs) AddStrided(key.Pod(true).Pod(kLightUvVersion), input.LightUVs, input.VertexCount, input.LightUVStride, 2 * sizeof(float));
     if (input.Materials) key.Add(input.Materials, input.IndexCount / 3 * sizeof(uint32_t));
     if (CacheBlob blob = DiskCache::Open("clustermesh", kCacheVersion, key.Value())) {
         BlobReader  in(blob.Data(), blob.Size());

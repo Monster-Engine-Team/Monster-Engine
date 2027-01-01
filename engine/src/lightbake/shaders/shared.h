@@ -126,7 +126,6 @@ struct World {
     vec3  sunTo;
     float sunHeight;    // 1 - cos of its radius
     vec3  sunRadiance;  // 0: no sun
-    float longest;      // edge of all the triangles
 };
 
 #ifndef __cplusplus
@@ -148,6 +147,7 @@ struct Known {
     uint  brightCount;
     uint  width, height;
     float nearest;  // metres: what is met closer than this is followed on
+    SE_BAKE_POINTER(Uints, receivers);  // indexed by original mesh, null if all meshes receive light
 };
 #ifndef __cplusplus
 layout(buffer_reference, scalar, buffer_reference_align = 8) buffer KnownAt {

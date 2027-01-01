@@ -464,6 +464,13 @@ void main() {
     if (uTwoSided == 1 && !gl_FrontFacing) own = -own;
 #endif
     vec4 held = bakedLight(v_LightUV, v_BakedLight, v_BakedLean0, v_BakedLean1, v_BakedLean2, own, normal);
+    // The atlas already includes the base state. Add only the difference in indirect irradiance.
+    if (held.a > 0.5 && uProbeOn != 0 && uBrickCount > 0) {
+        vec4 dr, dg, db;
+        float local = localGrid(v_FragPos + uProbeNormalOffset * own, own, true, dr, dg, db);
+        vec3 delta = vec3(dr.x, dg.x, db.x);
+        held.rgb = max(held.rgb + delta * (local * uBakedScaleUp / 3.14159265), vec3(0.0));
+    }
     vec3 heldColor = pixel.diffuseColor * held.rgb * (uBakedScale.w > 0.5 ? uBakedScale.xyz : vec3(1.0));
     if (held.a > 0.5 && uDebugMode == 13) {
         FragColor = vec4(held.rgb, 1.0);

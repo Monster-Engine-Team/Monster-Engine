@@ -109,7 +109,6 @@ Lists Flatten(const Scene& scene, gpu::World& world) {
         }
         const glm::dvec3 a = list.positions[t.corner.x], ab = glm::dvec3(list.positions[t.corner.y]) - a,
                          ac = glm::dvec3(list.positions[t.corner.z]) - a;
-        world.longest       = std::max(world.longest, static_cast<float>(std::max({glm::length(ab), glm::length(ac), glm::length(ac - ab)})));
         const double mine   = 0.5 * glm::length(glm::cross(ab, ac)) * Luminance(list.surfaces[t.material].glow);
         if (!(mine > 0.0)) continue;
         list.glowers.push_back({i, static_cast<float>(power)});
@@ -164,7 +163,7 @@ SkyTables SkyChances(const Texture& sky) {
 
 struct Tracer::Data {
     gpu::Gpu          gpu;
-    gpu::Gpu::Buffer  world, known, knownMeshes, knownCorners, knownTexels, knownBrights, knownGlowing;
+    gpu::Gpu::Buffer  world, known, knownMeshes, knownCorners, knownTexels, knownBrights, knownGlowing, knownReceivers;
     size_t            meshes = 0;
     std::vector<uint32_t> order;  // Lists'
     gpu::Gpu::Program trace, shares, look, near, sight;
@@ -178,9 +177,9 @@ struct Tracer::Data {
 Tracer::Tracer(const Scene& scene, bool checked) : data_(std::make_unique<Data>(checked)) {
     Data&       d = *data_;
     gpu::World  world{};
-    const Lists list = Flatten(scene, world);
+    Lists list = Flatten(scene, world);
     d.meshes         = scene.meshes.size();
-    d.order          = list.order;
+    d.order          = std::move(list.order);
 
     const auto positions = d.gpu.Make(list.positions);
     world.positions      = positions.address;
@@ -192,6 +191,7 @@ Tracer::Tracer(const Scene& scene, bool checked) : data_(std::make_unique<Data>(
     world.glowers        = d.gpu.Make(list.glowers).address;
 
     std::vector<glm::uvec3> corners;
+    corners.reserve(list.triangles.size());
     for (const gpu::Triangle& t : list.triangles) corners.push_back(t.corner);
     auto indices = d.gpu.Make(corners);
     world.tree   = d.gpu.Tree({.positions = positions.address,
@@ -258,7 +258,8 @@ std::span<const gpu::Spot> SpotsOf(std::span<const Place> places, std::span<cons
     const size_t      count     = spans.empty() ? 0 : spans.back().first + size_t{spans.back().count};
     std::atomic<bool> broken = false, asTheyAre = true;
     Parallel(ranges.size(), [&](size_t i) {
-        if (ranges[i].first != ranges[0].first + spans[i].first) asTheyAre = false;
+        if (ranges[i].first != ranges[0].first + spans[i].first && asTheyAre.load(std::memory_order_relaxed))
+            asTheyAre.store(false, std::memory_order_relaxed);
         for (const Place& p : places.subspan(ranges[i].first, ranges[i].count)) {
             if (!Finite(p.at) || !Usable(p.face)) broken = true;
             if (!Usable(p.normal)) asTheyAre = false;
@@ -386,19 +387,27 @@ void Tracer::Recall(const Scene& drawn, const KnownLight& light) {
     std::vector<vec3>       positions;
     std::vector<glm::uvec3> triangles;
     std::vector<uint32_t>   meshes;
+    std::vector<uint32_t>   receivers(d.meshes);
+    triangles.reserve(light.corners.size() / 3);
+    meshes.reserve(light.corners.size() / 3);
     for (const Mesh& m : drawn.meshes) {
+        if (light.mappedOnly && !m.mapped) continue;
         if (m.source < 0 || static_cast<size_t>(m.source) >= d.meshes) throw std::invalid_argument("a piece of no mesh of the scene");
+        receivers[static_cast<size_t>(m.source)] = 1;
         const uint32_t first = static_cast<uint32_t>(positions.size());
         positions.insert(positions.end(), m.position.begin(), m.position.end());
         for (size_t i = 0; i + 2 < m.index.size(); i += 3) triangles.push_back(first + glm::uvec3(m.index[i], m.index[i + 1], m.index[i + 2])), meshes.push_back(static_cast<uint32_t>(m.source));
     }
-    if (light.corners.size() != 3 * triangles.size() || (!light.glowing.empty() && light.glowing.size() != d.order.size())) throw std::invalid_argument("known light for another scene");
-    for (auto* b : {&d.known, &d.knownMeshes, &d.knownCorners, &d.knownTexels, &d.knownBrights, &d.knownGlowing}) d.gpu.Free(*b);
+    if (triangles.empty() || light.corners.size() != 3 * triangles.size() || (!light.glowing.empty() && light.glowing.size() != d.order.size())) throw std::invalid_argument("known light for another scene");
+    for (auto* b : {&d.known, &d.knownMeshes, &d.knownCorners, &d.knownTexels, &d.knownBrights, &d.knownGlowing, &d.knownReceivers}) d.gpu.Free(*b);
     std::vector<vec4>              texels  = light.texels.empty() ? std::vector<vec4>(1, vec4(0.0f)) : light.texels;
     const std::vector<gpu::Bright> brights = BrightTexels(light, positions, triangles, texels);
     auto           at = d.gpu.Make(positions), corners = d.gpu.Make(triangles);
     const uint64_t tree = d.gpu.Tree({.positions = at.address, .indices = corners.address, .vertices = static_cast<uint32_t>(positions.size()), .holed = static_cast<uint32_t>(triangles.size())});
     d.gpu.Free(at), d.gpu.Free(corners);
+    // The full scene still blocks rays. Only the second query, for lightmap coordinates,
+    // can be skipped on a mesh that has no receiver in the compact tree.
+    if (std::ranges::find(receivers, 0u) != receivers.end()) d.knownReceivers = d.gpu.Make(receivers);
     d.knownMeshes  = d.gpu.Make(meshes);
     d.knownCorners = d.gpu.Make(light.corners);
     d.knownTexels  = d.gpu.Make(texels);
@@ -407,7 +416,7 @@ void Tracer::Recall(const Scene& drawn, const KnownLight& light) {
         for (const uint32_t of : d.order) glowing.push_back(light.glowing[of]);
     d.knownGlowing = glowing.empty() ? gpu::Gpu::Buffer{} : d.gpu.Make(glowing);
     d.knownBrights = d.gpu.Make(brights.empty() ? std::vector<gpu::Bright>(1) : brights);
-    d.known        = d.gpu.Make(std::vector{gpu::Known{tree, d.knownMeshes.address, d.knownCorners.address, d.knownTexels.address, d.knownBrights.address, d.knownGlowing.address, static_cast<uint32_t>(brights.size()), static_cast<uint32_t>(std::max(light.width, 1)), static_cast<uint32_t>(std::max(light.height, 1)), light.nearest}});
+    d.known        = d.gpu.Make(std::vector{gpu::Known{tree, d.knownMeshes.address, d.knownCorners.address, d.knownTexels.address, d.knownBrights.address, d.knownGlowing.address, static_cast<uint32_t>(brights.size()), static_cast<uint32_t>(std::max(light.width, 1)), static_cast<uint32_t>(std::max(light.height, 1)), light.nearest, d.knownReceivers.address}});
 }
 
 std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const Range> ranges, const TraceAsk& ask) {
@@ -419,6 +428,9 @@ std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const
     if (parted && (stops || ask.batches > 1 || ask.paths % ask.parts)) throw std::invalid_argument("only a whole run of its own can be traced in parts");
     const uint32_t      batches = parted ? ask.parts : std::max((ask.batches + stops) / (1u + stops) * (1u + stops), stops ? 4u : 1u);
     const uint32_t      paths = std::max((ask.paths + batches - 1) / batches, 1u), rounds = stops ? std::min(kRounds, paths) : 1;
+    const uint64_t work = uint64_t(ranges.size()) * batches * paths;
+    uint64_t completed = 0;
+    if (!stops && work) Aside::Work(0, work);
     InPieces(places, ranges, batches, [&](const Piece& piece) {
         const uint32_t        count = static_cast<uint32_t>(piece.spans.size());
         std::vector<uint32_t> working(count);
@@ -454,6 +466,7 @@ std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const
             return std::span<const gpu::Sum>(sums).subspan(size_t(range) * batches + first, many);
         };
 
+        uint64_t allPaths = 0, allRays = 0;
         for (uint32_t round = 0; round < rounds && !working.empty(); ++round) {
             const uint32_t from = static_cast<uint32_t>(uint64_t(paths) * round / rounds),
                            to   = static_cast<uint32_t>(uint64_t(paths) * (round + 1) / rounds);
@@ -464,6 +477,8 @@ std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const
                              step.firstPath       = firstPath;
                              step.paths           = many;
                              const double seconds = d.gpu.Run(d.trace, &step, sizeof step, Groups(slots));
+                             completed += uint64_t(slots) * many;
+                             if (!stops) Aside::Work(completed, work);
                              d.spent.seconds += seconds;
                              return seconds;
                          });
@@ -473,6 +488,10 @@ std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const
                 for (const gpu::Sum& run : Runs(range, 0, batches)) {
                     if (run.paths != to) throw std::runtime_error("the card did not trace every path once");
                     broken += run.broken;
+                    if (!stops) {
+                        allPaths += run.paths;
+                        allRays += run.rays;
+                    }
                 }
             if (broken) throw std::runtime_error(std::to_string(broken) + " paths brought something that is not a number");
             if (!stops) break;
@@ -492,12 +511,16 @@ std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const
         }
         for (auto* b : {&spots, &spans, &list, &total}) d.gpu.Free(*b);
 
-        std::atomic<uint64_t> allPaths = 0, allRays = 0;
+        if (stops) {
+            for (const auto& sum : sums) {
+                allPaths += sum.paths;
+                allRays += sum.rays;
+            }
+        }
         Parallel(count, [&](size_t at) {
             const uint32_t i = static_cast<uint32_t>(at);
             Traced&        t = answer[piece.first + i];
             Half           h;
-            uint64_t       rays = 0;
             if (stops) {
                 const Half *a = &kept[2 * static_cast<size_t>(i)], *b = a + 1;
                 h.light    = 0.5 * (a->light + b->light);
@@ -512,11 +535,7 @@ std::vector<Traced> Tracer::Trace(std::span<const Place> places, std::span<const
             for (int k = 0; k < 9; ++k) t.arriving.radiance[k] = vec3(h.radiance[k]);
             t.arriving.inside = static_cast<float>(h.inside);
             t.error           = vec3(glm::sqrt(h.variance));
-            for (const gpu::Sum& s : Runs(i, 0, batches)) {
-                t.paths += s.paths;
-                rays += s.rays;
-            }
-            allPaths += t.paths, allRays += rays;
+            for (const gpu::Sum& s : Runs(i, 0, batches)) t.paths += s.paths;
         }, 1024);
         d.spent.paths += allPaths, d.spent.rays += allRays;
     });

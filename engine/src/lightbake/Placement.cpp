@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numbers>
 #include <optional>
+#include <stdexcept>
 
 #include "engine/lightbake/Parallel.h"
 
@@ -32,6 +33,11 @@ Corners CornersOf(const Scene& scene, uint32_t mesh, uint32_t triangle) {
     return c;
 }
 
+// A large translation parallel to a surface does not require a larger normal offset.
+double SurfaceLift(const vec3& at, const dvec3& face) {
+    return 2e-5 + 2.4e-7 * glm::dot(glm::abs(dvec3(at)), glm::abs(face));
+}
+
 Place RawPlaceOn(const Corners& c, const SurfacePoint& point) {
     const double u = point.u, v = point.v, w = 1.0 - u - v;
     return {vec3(w * c.p[0] + u * c.p[1] + v * c.p[2]), vec3(glm::normalize(w * c.n[0] + u * c.n[1] + v * c.n[2])), vec3(c.face)};
@@ -44,7 +50,8 @@ void Frame(const dvec3& n, dvec3& x, dvec3& y) {
 
 // NoBack: four rays, low and all round, meet nothing from behind, and one more leaves nothing it was in.
 // Buried, inside something: more than half of what more rays meet is met from behind, and that is a quarter
-// of the view or more. Rays that meet nothing do not vote: below a ground of one sheet half of them do. Or
+// of the view or more. With a way out, check the depth along the face normal too: a single upright sheet
+// beside the point can account for every hit from behind, without covering it. Or
 // nine rays in ten leave more things than they enter: in a floor that lies on a block, or in a panel with
 // something let into it, what the first of them meet are fronts.
 enum class Around { NoBack, Open, Buried };
@@ -67,7 +74,7 @@ Around LookAround(const Bvh& bvh, const dvec3& from, const dvec3& face) {
     const bool    in = leaves(kMore - 1);
     if (!back && !in) return Around::NoBack;
     for (int i = 0; i < kMore; ++i) look(i * kTurn * 0.61803398875, (i + 0.5) / kMore);
-    if (back > front && back * 4 >= kMore + 4) return Around::Buried;
+    if (back > front && back * 4 >= kMore + 4 && (back + front == kMore + 4 || bvh.Depth(from, face) > 0)) return Around::Buried;
     int missed = in ? 0 : 1;
     for (int i = 0; i < kMore - 1 && missed * 10 <= kMore; ++i) missed += !leaves(i);
     return missed * 10 <= kMore ? Around::Buried : Around::Open;
@@ -108,9 +115,11 @@ dvec3 Clear(const Scene& scene, const Bvh& bvh, dvec3 from, const dvec3& face, d
             if (!bvh.Closest(from - 1.2 * clear * d, d, 0.0, 2.4 * clear, hit)) continue;
             const Corners c     = CornersOf(scene, hit.mesh, hit.triangle);
             const dvec3   side  = c.face - glm::dot(c.face, face) * face;
-            const double  slope = glm::length(side), off = glm::dot(from - c.p[0], c.face);
-            if (slope < 0.1 || off >= clear * 0.99 || off <= -clear) continue;
-            from += side / slope * ((clear - off) / slope);
+            const double  slope2 = glm::dot(side, side), off = glm::dot(from - c.p[0], c.face);
+            // A sheet can be lit on either side. Moving every point to its front takes samples
+            // across the wall, even when the charts were correctly split at the contact.
+            if (slope2 < 0.01 || std::abs(off) >= clear * 0.99) continue;
+            from += side * ((std::copysign(clear, off) - off) / slope2);
             moved = true;
         }
         if (!moved) break;
@@ -303,7 +312,8 @@ struct Raster {
 // each other, and what one of them is inside of they all are, so three are asked: no points when inside.
 // Nothing: ask about each by itself.
 std::optional<std::vector<Place>> PlaceAlike(const Scene& scene, const Bvh& bvh, const std::vector<Shape>& shapes, const std::vector<SurfacePoint>& points, float texelsPerMetre) {
-    if (points.empty()) return {};
+    // Smooth meshes need the per-point curvature and clearance checks in PlaceAt.
+    if (points.empty() || scene.meshes[points.front().mesh].smooth) return {};
     std::vector<Place> places;
     const Corners      own = CornersOf(scene, points[0].mesh, points[0].triangle);
     const auto         cornersOf = [&](const SurfacePoint& p) { return p.mesh == points[0].mesh && p.triangle == points[0].triangle ? own : CornersOf(scene, p.mesh, p.triangle); };
@@ -323,7 +333,7 @@ std::optional<std::vector<Place>> PlaceAlike(const Scene& scene, const Bvh& bvh,
     for (size_t i = 0; i < points.size(); ++i) {
         const Corners c    = cornersOf(points[i]);
         const double  u = points[i].u, v = points[i].v;
-        places[i].at = vec3((1.0 - u - v) * c.p[0] + u * c.p[1] + v * c.p[2] + OffsetsAt(places[i].at).lift * c.face);
+        places[i].at = vec3((1.0 - u - v) * c.p[0] + u * c.p[1] + v * c.p[2] + SurfaceLift(places[i].at, c.face) * c.face);
     }
     const Around first = LookAround(bvh, dvec3(places[0].at), own.face);
     if (first == Around::NoBack) return places;
@@ -347,10 +357,10 @@ Place RawPlace(const Scene& scene, const SurfacePoint& point) {
 bool PlaceAt(const Scene& scene, const Bvh& bvh, const SurfacePoint& point, const PlacementAsk& ask, Place& place) {
     const Corners c = CornersOf(scene, point.mesh, point.triangle);
     const double  w[3] = {1.0 - point.u - point.v, point.u, point.v};
-    place              = RawPlace(scene, point);
+    place              = RawPlaceOn(c, point);
     const Offsets off  = OffsetsAt(place.at);
     dvec3         on   = w[0] * c.p[0] + w[1] * c.p[1] + w[2] * c.p[2];
-    dvec3         from = on + off.lift * c.face;
+    dvec3         from = on + SurfaceLift(place.at, c.face) * c.face;
     if (ask.clear) from = Clear(scene, bvh, from, c.face, off.clear);
     if (ask.dropBuried && LookAround(bvh, from, c.face) == Around::Buried) return false;
     if (ask.rounded && scene.meshes[point.mesh].smooth) {
@@ -395,6 +405,15 @@ Placement PlaceTexels(const Scene& scene, const Unwrap& unwrap, const Bvh& bvh, 
     first.push_back(entries.size());
     out.touched = first.size() - 1;
 
+    // The occupied area is known only after rasterization. Bound both arrays before reserving
+    // them, retaining the same low-discrepancy sequence and the full ray budget per texel.
+    int samples = ask.points;
+    if (ask.maxPoints && out.touched) {
+        const size_t perTexel = ask.maxPoints / out.touched;
+        if (perTexel < 4) throw std::runtime_error("Placement budget too small for four subtexel samples per occupied texel");
+        if (perTexel < static_cast<size_t>(samples)) samples = static_cast<int>(perTexel);
+    }
+
     struct Piece {
         std::vector<Place> places;
         std::vector<vec2>  uv;
@@ -409,7 +428,7 @@ Placement PlaceTexels(const Scene& scene, const Unwrap& unwrap, const Bvh& bvh, 
         std::vector<Shape> shapes;
         for (size_t e = first[i]; e < first[i + 1]; ++e) shapes.push_back(ShapeOf(unwrap, entries[e].mesh, entries[e].triangle));
         const int x = static_cast<int>(entries[first[i]].texel) % unwrap.width, y = static_cast<int>(entries[first[i]].texel) / unwrap.width;
-        const std::vector<SurfacePoint>   points = Spread(shapes, x, y, ask.points);
+        const std::vector<SurfacePoint>   points = Spread(shapes, x, y, samples);
         std::optional<std::vector<Place>> alike;
         if (ask.quick && ask.dropBuried && ask.clear && ask.split) alike = PlaceAlike(scene, bvh, shapes, points, unwrap.Density(entries[first[i]].mesh));
         if (alike && alike->empty()) return;
@@ -443,7 +462,8 @@ Placement PlaceTexels(const Scene& scene, const Unwrap& unwrap, const Bvh& bvh, 
     out.texels.width  = unwrap.width;
     out.texels.height = unwrap.height;
     // There are gigabytes of points: never here twice, nor moved to make room.
-    out.texels.places.reserve(out.touched * ask.points), out.uv.reserve(out.touched * ask.points);
+    out.texels.places.reserve(out.touched * samples), out.uv.reserve(out.touched * samples);
+    Aside::Work(0, out.touched);
     for (size_t from = 0; from < out.touched; from += kTogether) {
         const size_t many = std::min(kTogether, out.touched - from);
         Parallel(many, [&](size_t k) { together[k].clear(), place(from + k, together[k]); });
@@ -462,6 +482,7 @@ Placement PlaceTexels(const Scene& scene, const Unwrap& unwrap, const Bvh& bvh, 
                 out.chart.push_back(charts[e.mesh][e.triangle]);
             }
         }
+        Aside::Work(from + many, out.touched);
     }
     out.points = out.texels.places.size();
     return out;

@@ -23,10 +23,15 @@ float Luminance(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
-// How far from a surface a ray has to start so as not to meet it: a few steps of the largest number
-// that takes part in working out where they are.
-float Clearance(vec3 at) {
-    return (max(max(abs(at.x), abs(at.y)), abs(at.z)) + scene.world.longest) * (LIFT / 16777216.0);
+// Only rounding along the geometric normal can push the origin into the surface.
+float Clearance(vec3 at, vec3 face) {
+    return max(1.0, dot(abs(at), abs(face))) * (LIFT / 16777216.0);
+}
+
+// Barycentric reconstruction depends on the edges of this hit, not distant geometry.
+float EdgeError(vec3 ab, vec3 ac) {
+    const vec3 extent = max(abs(ab), abs(ac));
+    return max(max(extent.x, extent.y), extent.z) * (LIFT / 16777216.0);
 }
 
 void Frame(vec3 n, out vec3 x, out vec3 y) {  // Duff et al. 2017
@@ -92,19 +97,24 @@ uint RayTriangle(int geometry, int primitive) {
 
 uint rays = 0;  // traced by this invocation
 
-bool Nearest(vec3 from, vec3 direction, out Met met) {
+bool Nearest(vec3 from, vec3 direction, out Met met, bool solidOnly) {
     ++rays;
     rayQueryEXT q;
     rayQueryInitializeEXT(q, accelerationStructureEXT(scene.world.tree), gl_RayFlagsNoneEXT, 0xff, from, 0.0, direction, 1e30);
     while (rayQueryProceedEXT(q)) {
         const uint triangle = RayTriangle(rayQueryGetIntersectionGeometryIndexEXT(q, false), rayQueryGetIntersectionPrimitiveIndexEXT(q, false));
-        if (!Hole(triangle, rayQueryGetIntersectionBarycentricsEXT(q, false)) && !Crosses(triangle, from, direction)) rayQueryConfirmIntersectionEXT(q);
+        if (solidOnly ? scene.world.surfaces.at[scene.world.triangles.at[triangle].material].through > 0.0 : Crosses(triangle, from, direction)) continue;
+        if (!Hole(triangle, rayQueryGetIntersectionBarycentricsEXT(q, false))) rayQueryConfirmIntersectionEXT(q);
     }
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
     met.triangle = RayTriangle(rayQueryGetIntersectionGeometryIndexEXT(q, true), rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
     met.weights  = rayQueryGetIntersectionBarycentricsEXT(q, true);
     met.distance = rayQueryGetIntersectionTEXT(q, true);
     return true;
+}
+
+bool Nearest(vec3 from, vec3 direction, out Met met) {
+    return Nearest(from, direction, met, false);
 }
 
 // How many shut things a point is in, as a ray from it tells: the faces it leaves through less those it enters
@@ -149,8 +159,9 @@ Point PointOf(vec3 direction, inout Met met) {
     p.face   = across / area;
     met.back = dot(p.face, direction) > 0.0;
 
-    const vec3 middle = a + ab * met.weights.x + ac * met.weights.y;
-    const vec3 inset  = min(vec3(length(ac - ab), length(ac), length(ab)) * (8.0 * Clearance(middle) / area), vec3(0.3));
+    const vec3 middle = a + (ab * met.weights.x + ac * met.weights.y);
+    const float lift  = Clearance(middle, p.face) + EdgeError(ab, ac);
+    const vec3 inset  = min(vec3(length(ac - ab), length(ac), length(ab)) * (8.0 * lift / area), vec3(0.3));
     vec3       w      = max(vec3(1.0 - met.weights.x - met.weights.y, met.weights), inset);
     w /= w.x + w.y + w.z;
     p.normal = scene.world.normals.at[t.corner.x] * w.x + scene.world.normals.at[t.corner.y] * w.y + scene.world.normals.at[t.corner.z] * w.z;
@@ -161,7 +172,7 @@ Point PointOf(vec3 direction, inout Met met) {
         p.normal = -p.normal;
     }
     p.at = a + (ab * w.y + ac * w.z);
-    p.at += p.face * Clearance(p.at);
+    p.at += p.face * lift;
     return p;
 }
 
@@ -251,7 +262,7 @@ bool FromGlower(vec3 at, float choice, vec2 u, out Beam beam) {
     beam.triangle = triangle;
     beam.weights  = weights;
     beam.back     = dot(face, at - to) < 0.0;
-    to += face * (beam.back ? -Clearance(to) : Clearance(to));
+    to += face * ((beam.back ? -1.0 : 1.0) * (Clearance(to, face) + EdgeError(ab, ac)));
     to -= at;
     const float d2 = dot(to, to);
     if (d2 == 0.0) return false;

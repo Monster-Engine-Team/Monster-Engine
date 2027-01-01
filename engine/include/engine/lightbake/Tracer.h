@@ -65,6 +65,7 @@ struct KnownLight {
     float                  nearest = 0.05f;  // metres: what is met closer than this is followed on, a map is too coarse for it
     float                  bright  = 3.0f;   // rays are sent to the texels with over this many times the mean light: a small
                                              // one that paths only meet by luck makes spots. 0: to none. Changes no mean
+    bool mappedOnly = false;  // corners omit entire unmapped meshes, which never terminate a path on this map
 };
 
 // What a ray meets, for a picture: a surface shows its glow plus its albedo times the light at `place`.

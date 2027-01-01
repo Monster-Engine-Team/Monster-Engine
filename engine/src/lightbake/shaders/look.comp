@@ -40,7 +40,7 @@ void main() {
             if (dot(direction, p.face) > 0.0) continue;
         }
         push.seen.at[pixel].hit         = 1;
-        push.seen.at[pixel].spot.at     = p.at - p.face * Clearance(p.at);
+        push.seen.at[pixel].spot.at     = p.at - p.face * Clearance(p.at, p.face);
         push.seen.at[pixel].spot.normal = p.normal;
         push.seen.at[pixel].spot.face   = p.face;
         push.seen.at[pixel].albedo      = tint * albedo;

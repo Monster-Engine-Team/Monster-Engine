@@ -30,6 +30,7 @@ struct BakeSettings {
     // False: the map holds everything but what comes straight from the sun and the lamps, for a program that
     // draws those itself with their shadows. What they light and what bounces off it is in the map either way.
     bool      straight       = true;
+    size_t    maxPlacementPoints = 0;  // total subtexel positions in the final pass, 0 leaves the sampling pattern unchanged
 };
 
 struct BakeStep {

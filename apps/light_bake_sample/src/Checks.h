@@ -1,4 +1,6 @@
 #pragma once
+#include <string>
+
 #include "engine/renderer/SceneRenderer.h"
 
 namespace sample {
@@ -8,5 +10,8 @@ namespace sample {
 // the vertices, in every variant of the shader; and that nothing which stands still lights it a second time.
 // Returns the number of failures.
 int CheckBakedLight(se::SceneRenderer& renderer);
+
+int BakeRooms(const std::string& directory, const std::string& group, const std::string& mode);
+int ProbeRooms(se::SceneRenderer& renderer, const std::string& directory, const std::string& surfaces);
 
 }  // namespace sample

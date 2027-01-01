@@ -16,7 +16,7 @@ void main() {
     if (gl_GlobalInvocationID.x >= push.slots) return;
     const uint slot = push.firstSlot + gl_GlobalInvocationID.x;
     const Spot spot = push.spots.at[slot];
-    const vec3 at   = spot.at + spot.face * Clearance(spot.at);
+    const vec3 at   = spot.at + spot.face * Clearance(spot.at, spot.face);
     Run        run;
     run.key      = Mix(push.seed, push.firstPlace + slot);
     float inverse = 0.0, open = 0.0, inside = 0.0;

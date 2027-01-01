@@ -24,7 +24,7 @@ void main() {
         run.path         = push.firstPath + i;
         const uint which = min(uint(Number(run, 0) * float(span.count)), span.count - 1);
         const Spot spot  = push.spots.at[span.first + which];
-        const vec3 at    = spot.at + spot.face * Clearance(spot.at);
+        const vec3 at    = spot.at + spot.face * Clearance(spot.at, spot.face);
         Beam       beam;
         const bool there = push.light < 0 ? FromSun(Numbers(run, 1), beam) : FromBulb(scene.world.bulbs.at[push.light], at, Numbers(run, 1), beam);
         if (!there) continue;
