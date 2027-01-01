@@ -158,10 +158,11 @@ void addSeen(int i, vec2 uv, float along, float weight, vec2 dx, vec2 dy, inout 
 }
 
 // Where no picture met anything: the inside of the crown, which none of them could see, if the ray was hidden long enough from
-// more of them, by their share, than saw all the way past.
+// more of them, by their share, than not. One that saw the whole ray free settles it: behind a trunk there is nothing.
 void addInside(Trace t[3], vec2 dx[3], vec2 dy[3], inout Seen sum) {
     float with = 0.0, against = 0.0;
     for (int i = 0; i < 3; ++i) {
+        if (t[i].hit >= kNever && t[i].hidden >= kNever) return;
         if (t[i].within < kNever) with += v_Shares[i];
         else against += v_Shares[i];
     }
