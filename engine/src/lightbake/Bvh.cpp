@@ -45,6 +45,12 @@ struct alignas(64) Node {
     float    planes[6][kWide];
     uint32_t child[kWide];  // a node, or the first triangle of a leaf
     uint32_t count[kWide];  // triangles in the leaf; 0: a node
+    uint32_t four[kWide];   // a leaf's corners, in `fours`
+};
+
+// The corners of the (up to four) triangles from a leaf's first on, side by side: corner[k][axis].
+struct alignas(64) Four {
+    float corner[3][3][kLeaf] = {};
 };
 
 // The ray as Woop, Benthin and Wald (2013) turn it: along z, where the triangle test is done in 2D.
@@ -64,6 +70,26 @@ struct Ray {
         sy = d[y] / d[z];
         sz = 1.0 / d[z];
         for (int i = 0; i < 3; ++i) inverse[i] = 1.0 / d[i];
+    }
+
+    // Which of four triangles Meets may say yes to, by its own sums, which round the same here: all but those
+    // whose edges it finds the ray outside of.
+    int Near(const Four& f) const {
+        const __m256d shearX = _mm256_set1_pd(sx), shearY = _mm256_set1_pd(sy), none = _mm256_setzero_pd();
+        __m256d       px[3], py[3];
+        for (int i = 0; i < 3; ++i) {
+            const auto    along = [&](int axis) { return _mm256_sub_pd(_mm256_cvtps_pd(_mm_load_ps(f.corner[i][axis])), _mm256_set1_pd(from[axis])); };
+            const __m256d pz    = along(z);
+            px[i]               = _mm256_sub_pd(along(x), _mm256_mul_pd(shearX, pz));
+            py[i]               = _mm256_sub_pd(along(y), _mm256_mul_pd(shearY, pz));
+        }
+        __m256d under = none, over = none;
+        for (const auto& [i, k] : {std::pair(2, 1), std::pair(0, 2), std::pair(1, 0)}) {
+            const __m256d edge = _mm256_sub_pd(_mm256_mul_pd(px[i], py[k]), _mm256_mul_pd(py[i], px[k]));
+            under              = _mm256_or_pd(under, _mm256_cmp_pd(edge, none, _CMP_LT_OQ));
+            over               = _mm256_or_pd(over, _mm256_cmp_pd(edge, none, _CMP_GT_OQ));
+        }
+        return ~_mm256_movemask_pd(_mm256_and_pd(under, over)) & 15;
     }
 
     // Edges count as inside for both triangles that share them.
@@ -96,6 +122,7 @@ struct Bvh::Data {
     const Scene&          scene;
     std::vector<Node>     nodes;
     std::vector<Triangle> triangles;
+    std::vector<Four>     fours;  // by leaf
 
     // While building.
     std::vector<Box>      boxes;
@@ -129,6 +156,15 @@ struct Bvh::Data {
             Build(0, static_cast<uint32_t>(all.size()), 0);
             triangles.reserve(all.size());
             for (uint32_t i : order) triangles.push_back(all[i]);
+            for (Node& node : nodes)
+                for (int i = 0; i < kWide; ++i) {
+                    if (!node.count[i]) continue;
+                    Four& four = fours.emplace_back();
+                    for (uint32_t t = 0; t < node.count[i]; ++t)
+                        for (int k = 0; k < 3; ++k)
+                            for (int axis = 0; axis < 3; ++axis) four.corner[k][axis][t] = triangles[node.child[i] + t].corner[k][axis];
+                    node.four[i] = static_cast<uint32_t>(fours.size()) - 1;
+                }
         }
         boxes   = {};
         middles = {};
@@ -247,18 +283,20 @@ struct Bvh::Data {
             leave[a] = std::signbit(ray.inverse[a]) ? a : a + 3;
         }
         struct Entry {
-            uint32_t child, count;
+            uint32_t child, count, four;
             double   distance;
         };
         std::array<Entry, kStack> stack;
         int                       top = 0;
-        stack[top++]                  = {0, 0, nearest};
+        stack[top++]                  = {0, 0, 0, nearest};
         bool found                    = false;
         while (top) {
             const Entry entry = stack[--top];
             if (entry.distance > farthest) continue;
             if (entry.count) {
+                const int near = ray.Near(fours[entry.four]);
                 for (uint32_t i = entry.child; i < entry.child + entry.count; ++i) {
+                    if (!(near >> (i - entry.child) & 1)) continue;
                     double distance, v, w;
                     bool   back;
                     if (!ray.Meets(triangles[i], nearest, farthest, distance, v, w, back) || Empty(triangles[i], v, w)) continue;
@@ -288,7 +326,7 @@ struct Bvh::Data {
                 if (!(met >> i & 1)) continue;
                 int at = top++;
                 for (; at > bottom && stack[at - 1].distance < distance[i]; --at) stack[at] = stack[at - 1];
-                stack[at] = {node.child[i], node.count[i], distance[i]};
+                stack[at] = {node.child[i], node.count[i], node.four[i], distance[i]};
             }
         }
         return found;

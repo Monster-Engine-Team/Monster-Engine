@@ -242,13 +242,15 @@ std::vector<SeamPoint> FindSeams(const Scene& scene, const Unwrap& unwrap, const
     // things as the place: under a floor the texels hold what was copied from above it.
     std::vector<int> first(static_cast<size_t>(unwrap.width) * unwrap.height, -1);
     for (int i = static_cast<int>(placement.chart.size()) - 1; i >= 0; --i) first[static_cast<size_t>(placement.texels.y[i]) * unwrap.width + placement.texels.x[i]] = i;
-    const auto own = [&](const vec2& uv, const dvec3& from) {
-        const int  x = static_cast<int>(uv.x * unwrap.width), y = static_cast<int>(uv.y * unwrap.height);
+    const auto mostlyTraced = [&](const vec2& uv) {
         const Taps taps   = TapsAt(uv, unwrap.width, unwrap.height, filter);
         float      traced = 0.0f;
         for (int k = 0; k < taps.count; ++k)
             if (first[static_cast<size_t>(taps.y[k]) * unwrap.width + taps.x[k]] >= 0) traced += taps.weight[k];
-        if (traced < 0.6f) return false;
+        return traced >= 0.6f;
+    };
+    const auto own = [&](const vec2& uv, const dvec3& from) {
+        const int x = static_cast<int>(uv.x * unwrap.width), y = static_cast<int>(uv.y * unwrap.height);
         for (int i = first[static_cast<size_t>(y) * unwrap.width + x]; i >= 0 && i < static_cast<int>(placement.chart.size()) && placement.texels.x[i] == x && placement.texels.y[i] == y; ++i)
             if (!Apart(bvh, from, placement.raised[i])) return true;
         return false;
@@ -266,6 +268,14 @@ std::vector<SeamPoint> FindSeams(const Scene& scene, const Unwrap& unwrap, const
             const double close = 4.0 * OffsetsAt(vec3(at)).clear;
             const auto   found = grid.find(cellOf(at));
             if (found == grid.end()) continue;
+            const vec2 uv = glm::mix(e.uv[0], e.uv[1], static_cast<float>(t));
+            if (!mostlyTraced(uv)) continue;
+            const auto inner = [&](const Edge& edge) {
+                return Raised(bvh, Place{vec3(at + edge.inwards * (0.25 / unwrap.Density(edge.mesh)) + edge.face * OffsetsAt(vec3(at)).lift), vec3(edge.face), vec3(edge.face)}, unwrap.Density(edge.mesh));
+            };
+            // What is the same whoever is across: asked once, when someone is.
+            bool  asked = false, open = false;
+            dvec3 inMine(0.0);
             for (int j : found->second) {
                 const Edge& o = edges[j];
                 // Each pair once, at the steps of its smaller texels.
@@ -275,18 +285,21 @@ std::vector<SeamPoint> FindSeams(const Scene& scene, const Unwrap& unwrap, const
                 const double where = glm::dot(at - o.p[0], along) / glm::dot(along, along);
                 if (where < -1e-6 || where > 1.0 + 1e-6 || glm::distance(o.p[0] + where * along, at) > close) continue;
                 if (glm::dot(glm::normalize(glm::mix(o.n[0], o.n[1], where)), n) < 0.999) continue;
-                // Nothing may stand on the seam, nor the seam be inside something.
-                const double inside = 1e-3 * small / far;
-                SurfacePoint on{e.mesh, e.triangle};
-                const double w[3] = {(1.0 - t) * (1.0 - inside), t * (1.0 - inside), inside};
-                on.u = static_cast<float>(w[(4 - e.corner) % 3]), on.v = static_cast<float>(w[(5 - e.corner) % 3]);
-                const auto inner = [&](const Edge& edge) {
-                    return Raised(bvh, Place{vec3(at + edge.inwards * (0.25 / unwrap.Density(edge.mesh)) + edge.face * OffsetsAt(vec3(at)).lift), vec3(edge.face), vec3(edge.face)}, unwrap.Density(edge.mesh));
-                };
-                Place place;
-                if (glm::dot(e.inwards, o.inwards) > 0.5 || !PlaceAt(scene, bvh, on, {.rounded = false}, place) || Apart(bvh, inner(e), inner(o))) continue;
-                const SeamPoint seam{glm::mix(e.uv[0], e.uv[1], static_cast<float>(t)), glm::mix(o.uv[0], o.uv[1], static_cast<float>(std::clamp(where, 0.0, 1.0))), vec3(at)};
-                if (own(seam.a, inner(e)) && own(seam.b, inner(o))) of[i].push_back(seam);
+                const SeamPoint seam{uv, glm::mix(o.uv[0], o.uv[1], static_cast<float>(std::clamp(where, 0.0, 1.0))), vec3(at)};
+                if (glm::dot(e.inwards, o.inwards) > 0.5 || !mostlyTraced(seam.b)) continue;
+                if (!asked) {
+                    // Nothing may stand on the seam, nor the seam be inside something.
+                    const double inside = 1e-3 * small / far;
+                    SurfacePoint on{e.mesh, e.triangle};
+                    const double w[3] = {(1.0 - t) * (1.0 - inside), t * (1.0 - inside), inside};
+                    on.u = static_cast<float>(w[(4 - e.corner) % 3]), on.v = static_cast<float>(w[(5 - e.corner) % 3]);
+                    Place place;
+                    asked = true, open = PlaceAt(scene, bvh, on, {.rounded = false}, place);
+                    if (open) inMine = inner(e), open = own(uv, inMine);
+                }
+                if (!open) break;
+                const dvec3 inIts = inner(o);
+                if (!Apart(bvh, inMine, inIts) && own(seam.b, inIts)) of[i].push_back(seam);
             }
         }
     }, 16);

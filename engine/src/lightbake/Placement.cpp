@@ -73,8 +73,14 @@ Around LookAround(const Bvh& bvh, const dvec3& from, const dvec3& face) {
     const auto    leaves = [&](int i) { return bvh.Depth(from, way(i * kTurn * 0.61803398875, (i + 0.5) / kMore)) > 0; };
     const bool    in = leaves(kMore - 1);
     if (!back && !in) return Around::NoBack;
-    for (int i = 0; i < kMore; ++i) look(i * kTurn * 0.61803398875, (i + 0.5) / kMore);
-    if (back > front && back * 4 >= kMore + 4 && (back + front == kMore + 4 || bvh.Depth(from, face) > 0)) return Around::Buried;
+    std::optional<bool> deep;  // asked as soon as the rays left cannot change what the count says
+    for (int i = 0; i < kMore; ++i) {
+        look(i * kTurn * 0.61803398875, (i + 0.5) / kMore);
+        if (deep || back * 2 <= kMore + 4) continue;
+        deep = bvh.Depth(from, face) > 0;
+        if (*deep) return Around::Buried;
+    }
+    if (back > front && back * 4 >= kMore + 4 && (back + front == kMore + 4 || (deep ? *deep : bvh.Depth(from, face) > 0))) return Around::Buried;
     int missed = in ? 0 : 1;
     for (int i = 0; i < kMore - 1 && missed * 10 <= kMore; ++i) missed += !leaves(i);
     return missed * 10 <= kMore ? Around::Buried : Around::Open;
@@ -101,7 +107,10 @@ dvec3 Clear(const Scene& scene, const Bvh& bvh, dvec3 from, const dvec3& face, d
     const double height = glm::dot(from, face), slack = 0.25 * (OffsetsAt(vec3(from)).lift);
     const auto   there  = [&](const vec3* c) {
         const double a = glm::dot(dvec3(c[0]), face) - height, b = glm::dot(dvec3(c[1]), face) - height, d = glm::dot(dvec3(c[2]), face) - height;
-        return std::max({a, b, d}) >= -slack && std::min({a, b, d}) <= slack;
+        if (std::max({a, b, d}) < -slack || std::min({a, b, d}) > slack) return false;
+        // A slanting triangle's box is far larger than it is: its plane has to cross the box round the point.
+        const dvec3 n = glm::cross(dvec3(c[1]) - dvec3(c[0]), dvec3(c[2]) - dvec3(c[0])), size = glm::abs(n);
+        return std::abs(glm::dot(n, from - dvec3(c[0]))) <= 1.5 * clear * (size.x + size.y + size.z);
     };
     if (!bvh.Any(from - 1.5 * clear, from + 1.5 * clear, there)) return from;
     dvec3 x, y;

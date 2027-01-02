@@ -26,69 +26,123 @@ dvec3 FaceOf(const Scene& scene, const Hit& hit) {
     return glm::normalize(glm::cross(dvec3(m.position[m.index[hit.triangle * 3 + 1]]) - a, dvec3(m.position[m.index[hit.triangle * 3 + 2]]) - a));
 }
 
-// A mesh while it is cut. `part` says which chart a triangle was of and on which sides it ended up.
-struct Cutting {
-    Mesh                      mesh;
-    std::vector<int>          chart;
-    std::vector<std::string>  part;
+// A mesh while it is cut. What became of each of its triangles stays together, in the triangles' order, so a
+// cut only has to go through the chart it is for and what shares an edge with it.
+class Cutting {
+   public:
+    struct Triangle {
+        uint32_t    corner[3];
+        int         chart;
+        std::string part;  // on which sides of the walls of its chart it ended up
+    };
+
+    Cutting(Mesh from, const std::vector<int>& charts) : mesh(std::move(from)), made_(charts.size()), touching_(mesh.position.size()) {
+        for (uint32_t t = 0; t < charts.size(); ++t) {
+            const uint32_t* v = &mesh.index[t * size_t{3}];
+            made_[t].push_back({{v[0], v[1], v[2]}, charts[t], {}});
+            ofChart_[charts[t]].push_back(t);
+            for (int k = 0; k < 3; ++k) touching_[v[k]].push_back(t);
+        }
+    }
+
+    bool Has(int chart) const { return ofChart_.contains(chart); }
+
+    void Cut(int which, const Middle& wall, double close) {
+        const std::vector<uint32_t>& own      = ofChart_.at(which);
+        const uint32_t               firstNew = static_cast<uint32_t>(mesh.position.size());  // those on the wall itself
+        Crossings                    on;
+        for (uint32_t t : own)
+            for (Triangle& piece : made_[t]) {
+                if (cut_) NewestFirst(piece);
+                for (int k = 0; k < 3; ++k) {
+                    const auto [a, b] = std::minmax(piece.corner[k], piece.corner[(k + 1) % 3]);
+                    const double offA = Off(a, wall, close), offB = Off(b, wall, close);
+                    if (offA * offB < 0.0 && !on.contains({a, b})) on[{a, b}] = Between(a, b, offA / (offA - offB));
+                }
+            }
+        cut_ = true;
+        // Neighbours that share an edge that crosses get its new vertex too, or a gap could open between them.
+        std::vector<uint32_t> beside;
+        for (const auto& [edge, middle] : on)
+            for (uint32_t t : touching_[edge.first])
+                if (made_[t].empty() || made_[t][0].chart != which) beside.push_back(t);
+        std::sort(beside.begin(), beside.end());
+        beside.erase(std::unique(beside.begin(), beside.end()), beside.end());
+        for (uint32_t t : beside) Rebuild(t, on, [&](const Polygon& polygon, const Triangle& from) { Put(polygon, from, "", t); });
+        for (uint32_t t : own)
+            Rebuild(t, on, [&](const Polygon& polygon, const Triangle& from) {
+                for (double sign : {-1.0, 1.0}) {
+                    Polygon half;
+                    bool    inside = false;
+                    for (uint32_t v : polygon) {
+                        const double off = v >= firstNew ? 0.0 : Off(v, wall, close);
+                        if (off * sign >= 0.0) half.push_back(v), inside |= off != 0.0;
+                    }
+                    if (inside && half.size() > 2) Put(half, from, sign < 0.0 ? "-" : "+", t);
+                }
+            });
+    }
+
+    // All of them, each from its newest vertex.
+    std::vector<Triangle> Take() {
+        std::vector<Triangle> all;
+        for (auto& list : made_)
+            for (Triangle& t : list) {
+                NewestFirst(t);
+                all.push_back(std::move(t));
+            }
+        return all;
+    }
+
+    Mesh mesh;  // its indices are those from before the cuts
+
+   private:
+    using Polygon   = std::vector<uint32_t>;
+    using Crossings = std::map<std::pair<uint32_t, uint32_t>, uint32_t>;  // the new vertex on each edge that crosses
+
+    static void NewestFirst(Triangle& t) { std::rotate(t.corner, std::max_element(t.corner, t.corner + 3), t.corner + 3); }
+
+    double Off(uint32_t v, const Middle& wall, double close) const {
+        const double off = glm::dot(dvec3(mesh.position[v]), wall.normal) - wall.offset;
+        return std::abs(off) < close ? 0.0 : off;
+    }
 
     uint32_t Between(uint32_t a, uint32_t b, double t) {
         const auto mix = [&](auto& list) { list.push_back(glm::mix(list[a], list[b], static_cast<float>(t))); };
         mesh.position.push_back(vec3(glm::mix(dvec3(mesh.position[a]), dvec3(mesh.position[b]), t)));
         mix(mesh.normal), mix(mesh.uv);
         if (glm::length(mesh.normal.back()) > 0.0f) mesh.normal.back() = glm::normalize(mesh.normal.back());
+        touching_.emplace_back();
         return static_cast<uint32_t>(mesh.position.size()) - 1;
     }
 
-    void Cut(int which, const Middle& wall, double close) {
-        std::vector<double> off(mesh.position.size());
-        for (size_t v = 0; v < off.size(); ++v) {
-            off[v] = glm::dot(dvec3(mesh.position[v]), wall.normal) - wall.offset;
-            if (std::abs(off[v]) < close) off[v] = 0.0;
-        }
-        // New vertices on the edges of the chart that cross. Neighbours that share such an edge get
-        // the vertex too, or a gap could open between them.
-        std::map<std::pair<uint32_t, uint32_t>, uint32_t> on;
-        const size_t                                      triangles = chart.size();
-        for (size_t t = 0; t < triangles; ++t)
-            for (int k = 0; k < 3 && chart[t] == which; ++k) {
-                const uint32_t a = std::min(mesh.index[t * 3 + k], mesh.index[t * 3 + (k + 1) % 3]), b = std::max(mesh.index[t * 3 + k], mesh.index[t * 3 + (k + 1) % 3]);
-                if (off[a] * off[b] < 0.0 && !on.contains({a, b})) on[{a, b}] = Between(a, b, off[a] / (off[a] - off[b]));
-            }
-        off.resize(mesh.position.size(), 0.0);
-        std::vector<uint32_t>    index;
-        std::vector<int>         charts;
-        std::vector<std::string> parts;
-        const auto               put = [&](const std::vector<uint32_t>& polygon, size_t t, const char* side) {
-            // From a new vertex, so that no triangle has its three corners in a line.
-            const size_t first = static_cast<size_t>(std::max_element(polygon.begin(), polygon.end()) - polygon.begin()), n = polygon.size();
-            for (size_t i = 1; i + 1 < n; ++i) {
-                for (uint32_t v : {polygon[first], polygon[(first + i) % n], polygon[(first + i + 1) % n]}) index.push_back(v);
-                charts.push_back(chart[t]);
-                parts.push_back(part[t] + side);
-            }
-        };
-        for (size_t t = 0; t < triangles; ++t) {
-            std::vector<uint32_t> polygon;
+    template <class Body>
+    void Rebuild(uint32_t t, const Crossings& on, const Body& body) {
+        const std::vector<Triangle> was = std::move(made_[t]);
+        made_[t].clear();
+        for (const Triangle& piece : was) {
+            Polygon polygon;
             for (int k = 0; k < 3; ++k) {
-                const uint32_t a = mesh.index[t * 3 + k], b = mesh.index[t * 3 + (k + 1) % 3];
+                const uint32_t a = piece.corner[k], b = piece.corner[(k + 1) % 3];
                 polygon.push_back(a);
                 if (const auto found = on.find(std::minmax(a, b)); found != on.end()) polygon.push_back(found->second);
             }
-            if (chart[t] != which) {
-                put(polygon, t, "");
-                continue;
-            }
-            for (double sign : {-1.0, 1.0}) {
-                std::vector<uint32_t> half;
-                bool                  inside = false;
-                for (uint32_t v : polygon)
-                    if (off[v] * sign >= 0.0) half.push_back(v), inside |= off[v] != 0.0;
-                if (inside && half.size() > 2) put(half, t, sign < 0.0 ? "-" : "+");
-            }
+            body(polygon, piece);
         }
-        mesh.index = std::move(index), chart = std::move(charts), part = std::move(parts);
     }
+
+    // From a new vertex, so that no triangle has its three corners in a line.
+    void Put(const Polygon& polygon, const Triangle& from, const char* side, uint32_t t) {
+        const size_t first = static_cast<size_t>(std::max_element(polygon.begin(), polygon.end()) - polygon.begin()), n = polygon.size();
+        for (size_t i = 1; i + 1 < n; ++i) made_[t].push_back({{polygon[first], polygon[(first + i) % n], polygon[(first + i + 1) % n]}, from.chart, from.part + side});
+        for (uint32_t v : polygon)
+            if (touching_[v].empty() || touching_[v].back() != t) touching_[v].push_back(t);
+    }
+
+    std::vector<std::vector<Triangle>>   made_;      // of each triangle the mesh had
+    std::vector<std::vector<uint32_t>>   touching_;  // of each vertex, the triangles the mesh had whose pieces may have it
+    std::map<int, std::vector<uint32_t>> ofChart_;
+    bool                                 cut_ = false;  // once at least
 };
 
 }  // namespace
@@ -160,9 +214,9 @@ Scene CutAtWalls(const Scene& scene, const Bvh& bvh, float texelsPerMetre, Filte
     for (size_t m = 0; m < scene.meshes.size(); ++m) {
         sum.before += static_cast<int>(charts[m].size());
         if (std::none_of(charts[m].begin(), charts[m].end(), [&](int c) { return walls.contains(c); })) continue;
-        Cutting cutting{scene.meshes[m], charts[m], std::vector<std::string>(charts[m].size())};
+        Cutting cutting(scene.meshes[m], charts[m]);
         for (auto& [chart, list] : walls) {
-            if (std::find(charts[m].begin(), charts[m].end(), chart) == charts[m].end()) continue;
+            if (!cutting.Has(chart)) continue;
             std::sort(list.begin(), list.end(), [](const Middle& a, const Middle& b) {
                 return std::tuple(std::lround(a.normal.x * 1e3), std::lround(a.normal.y * 1e3), std::lround(a.normal.z * 1e3), a.offset) <
                        std::tuple(std::lround(b.normal.x * 1e3), std::lround(b.normal.y * 1e3), std::lround(b.normal.z * 1e3), b.offset);
@@ -172,19 +226,20 @@ Scene CutAtWalls(const Scene& scene, const Bvh& bvh, float texelsPerMetre, Filte
         // Each side of a chart that was cut in a mesh of its own; the first keeps the mesh's place.
         std::map<std::pair<int, std::string>, Mesh*> homes;
         std::vector<std::pair<std::string, Mesh>>    made;
-        made.reserve(cutting.chart.size());
+        const std::vector<Cutting::Triangle> cut = cutting.Take();
+        made.reserve(cut.size());
         const Mesh& source = cutting.mesh;
         std::map<Mesh*, std::map<uint32_t, uint32_t>> moved;
         const auto                                    fresh = [&](const std::string& name) {
             made.push_back({name, Mesh{.name = name, .material = source.material, .smooth = source.smooth, .source = source.source}});
             return &made.back().second;
         };
-        for (size_t t = 0; t < cutting.chart.size(); ++t) {
-            const auto key = cutting.part[t].empty() ? std::pair(-1, std::string()) : std::pair(cutting.chart[t], cutting.part[t]);
+        for (const Cutting::Triangle& t : cut) {
+            const auto key = t.part.empty() ? std::pair(-1, std::string()) : std::pair(t.chart, t.part);
             auto&      home = homes[key];
             if (!home) home = fresh(made.empty() ? source.name : source.name + " cut " + std::to_string(made.size()));
             for (int k = 0; k < 3; ++k) {
-                const uint32_t v = source.index[t * 3 + k];
+                const uint32_t v = t.corner[k];
                 const auto [found, first] = moved[home].try_emplace(v, static_cast<uint32_t>(home->position.size()));
                 if (first) home->position.push_back(source.position[v]), home->normal.push_back(source.normal[v]), home->uv.push_back(source.uv[v]);
                 home->index.push_back(found->second);
