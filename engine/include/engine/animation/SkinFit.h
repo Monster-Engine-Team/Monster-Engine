@@ -3,7 +3,7 @@
  * SkinFit.h - A skinned model's bind pose reshaped once, when it is loaded.
  *
  * FitProportions gives it limbs as long as another body's: the skin is drawn out along each limb and
- * keeps its thickness; hands, feet and head keep their size. SpreadTwistWeights gives twist bones that
+ * keeps its thickness; hands, feet and head keep their size. SizeBones changes the size of any one bone. SpreadTwistWeights gives twist bones that
  * carry no skin their share of the limb, so that a turning hand does not pinch the forearm.
  * BindLooseSkin, FreeStraySkin, EaseWeights, StiffenSmallPieces, SoftenCliffs and SettleFootWeights mend
  * what a program that skins models gets wrong: vertices on no bone, a jacket's side on the arm that hangs
@@ -23,6 +23,16 @@ struct ProportionFit {
 
 // `body` is the model's own (RetargetBody::FromModel) and is brought up to date.
 void FitProportions(SkinnedModelData& data, RetargetBody& body, const RetargetBody& reference, const ProportionFit& fit);
+
+// A bone made longer or shorter, thicker or thinner (times what the file has), with all that is under
+// it: a hand with its fingers, the head with the hair. The joint itself stays where it is.
+struct BoneSize {
+    std::string bone;
+    float       length = 1.0f, thickness = 1.0f;
+};
+
+// Done to the bind pose, so that a bent finger is not sheared. Names the body has not got are left out.
+void SizeBones(SkinnedModelData& data, RetargetBody& body, const std::vector<BoneSize>& sizes);
 
 // Returns how many vertices got a share. Twist bones that already carry skin are left alone.
 int SpreadTwistWeights(SkinnedModelData& data, const RetargetBody& body);

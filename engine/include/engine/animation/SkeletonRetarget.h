@@ -107,6 +107,15 @@ struct RetargetTouch {
     float together = 0.0f;
 };
 
+// A bone moved and turned on top of every pose, with all that is under it: done last, so that nothing
+// takes it back (a hand moved leaves what it holds). In the body's axes as it stands at rest (x to its
+// left, y up, z ahead), and carried along with the bone from there.
+struct BoneOffset {
+    std::string bone;
+    glm::vec3   move{0.0f};  // m
+    glm::quat   turn{1.0f, 0.0f, 0.0f, 0.0f};
+};
+
 class SkeletonRetarget {
    public:
     // False: one of the two is not a person.
@@ -125,6 +134,8 @@ class SkeletonRetarget {
     // The target's bind pose lined up with the source's.
     const std::vector<Joint>& Aligned() const { return aligned_; }
     RetargetOptions&          Options() { return options_; }
+    // From the next Solve on. Names the target has not got are left out.
+    void SetOffsets(const std::vector<BoneOffset>& offsets);
 
    private:
     struct Bone {
@@ -158,6 +169,12 @@ class SkeletonRetarget {
 
     RetargetBody       source_, target_;
     RetargetOptions    options_;
+    struct Offset {
+        int        bone = -1;
+        BoneOffset by;
+    };
+    std::vector<Offset> offsets_;  // parents before children
+    void                ApplyOffsets(std::vector<Joint>& out) const;
     std::vector<Joint> aligned_;
     std::vector<Bone>  bones_;
     std::vector<Limb>  legs_, arms_;

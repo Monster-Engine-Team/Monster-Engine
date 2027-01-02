@@ -773,57 +773,44 @@ int SettleFootWeights(SkinnedModelData& data, RetargetBody& body) {
     return changed;
 }
 
-void FitProportions(SkinnedModelData& data, RetargetBody& body, const RetargetBody& reference, const ProportionFit& fit) {
-    const HumanoidJoints& m = body.map;
-    const HumanoidJoints& r = reference.map;
-    const size_t          n = body.rest.size();
-    if (n == 0 || data.Bones.size() != n || r.hips < 0) return;
+namespace {
 
-    // What each bone does to the skin on it: drawn out along its own length, about its joint.
-    std::vector<glm::mat3> draw(n, glm::mat3(1.0f));
-    std::vector<char>      own(n, 0);  // a part of its own; the others go with their parent
-    const auto             keep = [&](int b) {
-        if (b >= 0) own[static_cast<size_t>(b)] = 1;
-    };
-    const auto along = [&](int b, int to, float times) {
-        if (b < 0 || to < 0) return;
-        const glm::vec3 d = body.rest[static_cast<size_t>(to)].pos - body.rest[static_cast<size_t>(b)].pos;
-        keep(b);
-        if (glm::length(d) < 1e-6f) return;
-        const glm::vec3 u            = glm::normalize(d);
-        draw[static_cast<size_t>(b)] = glm::mat3(1.0f) + (times - 1.0f) * glm::outerProduct(u, u);
-    };
-    const auto limb = [&](int b, int to, int rb, int rto, float amount, float by = 1.0f) { along(b, to, glm::mix(1.0f, by * Between(reference, rb, rto) / std::max(Between(body, b, to), 1e-5f), amount)); };
-    keep(m.hips);
-    for (int b : m.neck) keep(b);
-    if (!m.spine.empty() && !m.neck.empty() && !r.spine.empty() && !r.neck.empty()) {
-        const auto path = [](const RetargetBody& b) {
-            float l = Between(b, b.map.hips, b.map.spine[0]);
-            for (size_t i = 0; i + 1 < b.map.spine.size(); ++i) l += Between(b, b.map.spine[i], b.map.spine[i + 1]);
-            return l + Between(b, b.map.chest, b.map.neck[0]);
-        };
-        // (The pelvis keeps its size: the rest of the trunk takes the whole difference.)
-        const float low = Between(body, m.hips, m.spine[0]), have = path(body), want = glm::mix(have, path(reference), fit.trunk);
-        const float times = std::max((want - low) / std::max(have - low, 1e-5f), 0.1f);
-        for (size_t i = 0; i < m.spine.size(); ++i) along(m.spine[i], i + 1 < m.spine.size() ? m.spine[i + 1] : m.neck[0], times);
+constexpr float kLeastSize = 0.2f, kMostSize = 3.0f;  // times: past these the skin folds or tears
+
+// The child with the most bones under it, one that is not on the bone itself. -1: none.
+int LongestChild(const RetargetBody& body, int bone) {
+    int            next = -1;
+    std::ptrdiff_t most = 0;
+    for (int c = 0; c < body.Count(); ++c) {
+        if (body.parents[static_cast<size_t>(c)] != bone || Between(body, c, bone) < 1e-4f) continue;
+        const std::ptrdiff_t under = std::count_if(body.order.begin(), body.order.end(), [&](int b) { return Under(body.parents, b, c); });
+        if (under > most) most = under, next = c;
     }
-    for (int s = 0; s < 2; ++s) {
-        if (m.clavicle[s] != m.chest) limb(m.clavicle[s], m.upperArm[s], r.clavicle[s], r.upperArm[s], fit.trunk);
-        limb(m.upperArm[s], m.lowerArm[s], r.upperArm[s], r.lowerArm[s], fit.arms);
-        limb(m.lowerArm[s], m.hand[s], r.lowerArm[s], r.hand[s], fit.arms);
-        // The legs so long that the hip joints stand as high: ankles are not all as high over the sole.
-        const auto  over  = [s](const RetargetBody& b, int joint) { return b.rest[static_cast<size_t>(joint)].pos.y - b.rest[static_cast<size_t>(b.map.foot[s])].pos.y - b.SoleOf(s).ball.y; };
-        const float hip   = over(reference, r.thigh[s]);
-        const float times = std::clamp((hip - over(body, m.foot[s])) / std::max(hip - over(reference, r.foot[s]), 1e-4f), 0.5f, 1.5f);
-        limb(m.thigh[s], m.calf[s], r.thigh[s], r.calf[s], fit.legs, times);
-        limb(m.calf[s], m.foot[s], r.calf[s], r.foot[s], fit.legs, times);
-        keep(m.hand[s]), keep(m.foot[s]);
-    }
+    return next;
+}
+
+// Which way a bone goes: a hand to its middle knuckle, a limb or the trunk to the next joint of its
+// chain (the child with the most bones under it), the last of a chain on from the one above it.
+glm::vec3 AlongBone(const RetargetBody& body, int bone) {
+    const auto at   = [&](int b) { return body.rest[static_cast<size_t>(b)].pos; };
+    int        next = -1;
+    for (int side = 0; side < 2; ++side)
+        if (bone == body.map.hand[side] && !body.map.finger[side][2].empty()) next = body.map.finger[side][2][0];
+    if (next < 0) next = LongestChild(body, bone);
+    const int       above = body.parents[static_cast<size_t>(bone)];
+    const glm::vec3 way   = next >= 0 ? at(next) - at(bone) : above >= 0 ? at(bone) - at(above) : glm::vec3(0.0f);
+    return glm::length(way) > 1e-5f ? glm::normalize(way) : glm::vec3(0.0f, 1.0f, 0.0f);
+}
+
+// The bind pose drawn out: what each bone does to the skin on it (about its joint) and to where the
+// joints under it are.
+void Redraw(SkinnedModelData& data, RetargetBody& body, const std::vector<glm::mat3>& draw) {
+    const HumanoidJoints&  m = body.map;
+    const size_t           n = body.rest.size();
     std::vector<glm::vec3> to(n);
     for (int b : body.order) {
         const size_t i = static_cast<size_t>(b);
         const int    p = body.parents[i];
-        if (p >= 0 && !own[i]) draw[i] = draw[static_cast<size_t>(p)];
         to[i] = p < 0 ? body.rest[i].pos : to[static_cast<size_t>(p)] + draw[static_cast<size_t>(p)] * (body.rest[i].pos - body.rest[static_cast<size_t>(p)].pos);
     }
     // The feet stay on the ground the file has: longer legs lift the rest.
@@ -875,6 +862,80 @@ void FitProportions(SkinnedModelData& data, RetargetBody& body, const RetargetBo
         data.Bones[i].LocalTransform = glm::inverse(p >= 0 ? bind[static_cast<size_t>(p)] : data.GlobalInverseTransform) * bind[i];
     }
     RetargetBody::FromModel(data, 0.0f, body);
+}
+
+}  // namespace
+
+void FitProportions(SkinnedModelData& data, RetargetBody& body, const RetargetBody& reference, const ProportionFit& fit) {
+    const HumanoidJoints& m = body.map;
+    const HumanoidJoints& r = reference.map;
+    const size_t          n = body.rest.size();
+    if (n == 0 || data.Bones.size() != n || r.hips < 0) return;
+
+    // What each bone does to the skin on it: drawn out along its own length, about its joint.
+    std::vector<glm::mat3> draw(n, glm::mat3(1.0f));
+    std::vector<char>      own(n, 0);  // a part of its own; the others go with their parent
+    const auto             keep = [&](int b) {
+        if (b >= 0) own[static_cast<size_t>(b)] = 1;
+    };
+    const auto along = [&](int b, int to, float times) {
+        if (b < 0 || to < 0) return;
+        const glm::vec3 d = body.rest[static_cast<size_t>(to)].pos - body.rest[static_cast<size_t>(b)].pos;
+        keep(b);
+        if (glm::length(d) < 1e-6f) return;
+        const glm::vec3 u            = glm::normalize(d);
+        draw[static_cast<size_t>(b)] = glm::mat3(1.0f) + (times - 1.0f) * glm::outerProduct(u, u);
+    };
+    const auto limb = [&](int b, int to, int rb, int rto, float amount, float by = 1.0f) { along(b, to, glm::mix(1.0f, by * Between(reference, rb, rto) / std::max(Between(body, b, to), 1e-5f), amount)); };
+    keep(m.hips);
+    for (int b : m.neck) keep(b);
+    if (!m.spine.empty() && !m.neck.empty() && !r.spine.empty() && !r.neck.empty()) {
+        const auto path = [](const RetargetBody& b) {
+            float l = Between(b, b.map.hips, b.map.spine[0]);
+            for (size_t i = 0; i + 1 < b.map.spine.size(); ++i) l += Between(b, b.map.spine[i], b.map.spine[i + 1]);
+            return l + Between(b, b.map.chest, b.map.neck[0]);
+        };
+        // (The pelvis keeps its size: the rest of the trunk takes the whole difference.)
+        const float low = Between(body, m.hips, m.spine[0]), have = path(body), want = glm::mix(have, path(reference), fit.trunk);
+        const float times = std::max((want - low) / std::max(have - low, 1e-5f), 0.1f);
+        for (size_t i = 0; i < m.spine.size(); ++i) along(m.spine[i], i + 1 < m.spine.size() ? m.spine[i + 1] : m.neck[0], times);
+    }
+    for (int s = 0; s < 2; ++s) {
+        if (m.clavicle[s] != m.chest) limb(m.clavicle[s], m.upperArm[s], r.clavicle[s], r.upperArm[s], fit.trunk);
+        limb(m.upperArm[s], m.lowerArm[s], r.upperArm[s], r.lowerArm[s], fit.arms);
+        limb(m.lowerArm[s], m.hand[s], r.lowerArm[s], r.hand[s], fit.arms);
+        // The legs so long that the hip joints stand as high: ankles are not all as high over the sole.
+        const auto  over  = [s](const RetargetBody& b, int joint) { return b.rest[static_cast<size_t>(joint)].pos.y - b.rest[static_cast<size_t>(b.map.foot[s])].pos.y - b.SoleOf(s).ball.y; };
+        const float hip   = over(reference, r.thigh[s]);
+        const float times = std::clamp((hip - over(body, m.foot[s])) / std::max(hip - over(reference, r.foot[s]), 1e-4f), 0.5f, 1.5f);
+        limb(m.thigh[s], m.calf[s], r.thigh[s], r.calf[s], fit.legs, times);
+        limb(m.calf[s], m.foot[s], r.calf[s], r.foot[s], fit.legs, times);
+        keep(m.hand[s]), keep(m.foot[s]);
+    }
+    for (int b : body.order) {
+        const size_t i = static_cast<size_t>(b);
+        if (body.parents[i] >= 0 && !own[i]) draw[i] = draw[static_cast<size_t>(body.parents[i])];
+    }
+    Redraw(data, body, draw);
+}
+
+void SizeBones(SkinnedModelData& data, RetargetBody& body, const std::vector<BoneSize>& sizes) {
+    const size_t           n = body.rest.size();
+    std::vector<glm::mat3> draw(n, glm::mat3(1.0f));
+    bool                   any = false;
+    if (n == 0 || data.Bones.size() != n || body.map.hips < 0) return;
+    for (int b : body.order) {
+        const size_t i = static_cast<size_t>(b);
+        if (body.parents[i] >= 0) draw[i] = draw[static_cast<size_t>(body.parents[i])];
+        for (const BoneSize& s : sizes) {
+            if (body.Find(s.bone) != b || (s.length == 1.0f && s.thickness == 1.0f)) continue;
+            const float     length = std::clamp(s.length, kLeastSize, kMostSize), thickness = std::clamp(s.thickness, kLeastSize, kMostSize);
+            const glm::vec3 u = AlongBone(body, b);
+            draw[i]           = (glm::mat3(thickness) + (length - thickness) * glm::outerProduct(u, u)) * draw[i];
+            any               = true;
+        }
+    }
+    if (any) Redraw(data, body, draw);
 }
 
 int SpreadTwistWeights(SkinnedModelData& data, const RetargetBody& body) {

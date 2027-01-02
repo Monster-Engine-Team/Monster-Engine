@@ -393,7 +393,7 @@ void SkeletonRetarget::AddTwists() {
 }
 
 bool SkeletonRetarget::Build(const RetargetBody& source, const RetargetBody& target, const RetargetOptions& options) {
-    bones_.clear(), legs_.clear(), arms_.clear(), twists_.clear(), aligned_.clear();
+    bones_.clear(), legs_.clear(), arms_.clear(), twists_.clear(), aligned_.clear(), offsets_.clear();
     source_ = source, target_ = target, options_ = options;
     if (!source_.Finish() || !target_.Finish()) return false;
     AlignRest();
@@ -603,6 +603,29 @@ void SkeletonRetarget::Solve(const std::vector<Joint>& source, std::vector<Joint
         if (t.matched) turn = std::remainder(turn - TwistOf(source_.rest, source_.parents, source, t.sDriver, t.sAxis), 6.28318531f);
         Joint& j = out[static_cast<size_t>(t.bone)];
         j.rot    = glm::normalize(j.rot * glm::angleAxis(t.share * turn, t.inBone));
+    }
+    ApplyOffsets(out);
+}
+
+void SkeletonRetarget::SetOffsets(const std::vector<BoneOffset>& offsets) {
+    offsets_.clear();
+    for (int b : target_.order)
+        for (const BoneOffset& o : offsets)
+            if (target_.Find(o.bone) == b && (o.move != glm::vec3(0.0f) || o.turn != kNoTurn)) offsets_.push_back({b, o});
+}
+
+void SkeletonRetarget::ApplyOffsets(std::vector<Joint>& out) const {
+    for (const Offset& o : offsets_) {
+        const size_t    b     = static_cast<size_t>(o.bone);
+        const glm::quat since = out[b].rot * glm::conjugate(target_.rest[b].rot);
+        const glm::quat turn  = glm::normalize(since * o.by.turn * glm::conjugate(since));
+        const glm::vec3 joint = out[b].pos, there = joint + since * o.by.move;
+        for (int i : target_.order) {
+            if (!Within(target_.parents, i, o.bone)) continue;
+            Joint& j = out[static_cast<size_t>(i)];
+            j.pos    = there + turn * (j.pos - joint);
+            j.rot    = glm::normalize(turn * j.rot);
+        }
     }
 }
 
