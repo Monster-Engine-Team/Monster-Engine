@@ -201,7 +201,17 @@ add_library(simple_engine ${SE_ENGINE_LIBRARY}
 )
 if (SE_ENGINE_SHARED)
     # Every function is exported; data programs reach through the headers is marked SE_API (core/Api.h).
-    set_target_properties(simple_engine PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    if (MSVC)
+        set(exports ${CMAKE_CURRENT_BINARY_DIR}/exports-$<CONFIG>)
+        file(GENERATE OUTPUT ${exports}.txt CONTENT "$<JOIN:$<TARGET_OBJECTS:simple_engine>,\n>\n")
+        add_custom_command(TARGET simple_engine PRE_LINK
+                COMMAND ${CMAKE_COMMAND} -DOBJECTS=${exports}.txt -DOUT=${exports}.def
+                        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ExportList.cmake
+                VERBATIM)
+        target_link_options(simple_engine PRIVATE /DEF:${exports}.def)
+    else ()
+        set_target_properties(simple_engine PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    endif ()
     target_compile_definitions(simple_engine PUBLIC SE_SHARED PRIVATE SE_ENGINE_BUILD)
     if (MSVC)
         # No _PchSym_ symbol in the precompiled header's object: the export list cannot hold its name.
