@@ -6,6 +6,7 @@
 #include <glad/glad.h>
 #include <stb_image.h>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <vector>
 
@@ -27,6 +28,7 @@ out vec2 vUV;
 out vec4 vColor;
 out vec4 vShape;
 out vec4 vBox;
+out vec2 vPixel;
 
 uniform mat4 uProjection;
 
@@ -36,6 +38,7 @@ void main() {
     vColor = aColor;
     vShape = aShape;
     vBox = aBox;
+    vPixel = aPos;
 }
 )";
 
@@ -45,10 +48,14 @@ in vec2 vUV;
 in vec4 vColor;
 in vec4 vShape;
 in vec4 vBox;
+in vec2 vPixel;
 
 out vec4 FragColor;
 
 uniform sampler2D uTexture;
+uniform int  uCutCount;       // UICuts
+uniform vec4 uCutRows[8];
+uniform vec4 uCutCorners[4];
 
 void main() {
     int mode = int(vShape.w + 0.5);
@@ -69,6 +76,12 @@ void main() {
         FragColor = vBox.w > 0.5 ? texture(uTexture, vBox.xy) * vColor : vColor;
     } else {
         FragColor = vColor;
+    }
+    for (int i = 0; i < uCutCount; ++i) {
+        vec4  x = uCutRows[i * 2], y = uCutRows[i * 2 + 1];
+        float r = uCutCorners[i].x;
+        vec2  q = abs(vec2(dot(x.xyz, vec3(vPixel, 1.0)), dot(y.xyz, vec3(vPixel, 1.0)))) - vec2(x.w, y.w) + r;
+        FragColor.a *= clamp(0.5 - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0) + r, 0.0, 1.0);
     }
 }
 )";
@@ -102,18 +115,9 @@ void UICanvas2D::InitializeResources() {
     vertexCapacity_ = 4096;
     indexCapacity_  = 6144;
     glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(BatchVertex) * vertexCapacity_, nullptr, GL_DYNAMIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(UIVertex) * vertexCapacity_, nullptr, GL_DYNAMIC_DRAW);
 
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void*)offsetof(BatchVertex, position));
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void*)offsetof(BatchVertex, uv));
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void*)offsetof(BatchVertex, color));
-    glEnableVertexAttribArray(3);
-    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void*)offsetof(BatchVertex, shape));
-    glEnableVertexAttribArray(4);
-    glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(BatchVertex), (void*)offsetof(BatchVertex, box));
+    UIVertex::Describe();
 
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(uint32_t) * indexCapacity_, nullptr, GL_DYNAMIC_DRAW);
@@ -293,7 +297,31 @@ void UICanvas2D::ClearOverlays() {
 
 void UICanvas2D::Render() {
     if (cachedCommands_.empty() && cachedOverlayCommands_.empty()) return;
+    BeginDrawing();
+    glBindVertexArray(vao_);
+    RenderCommands(cachedCommands_);
+    RenderCommands(cachedOverlayCommands_);  // on top, always last
+    EndDrawing();
+}
 
+void UICanvas2D::Take(UIGeometry& taken, const UICutsPtr& cuts) {
+    taken.Clear();
+    takenCuts_    = cuts;
+    taken_        = &taken;
+    takenScissor_ = {0, 0, -1, 0};
+    batchTexture_ = UIGeometry::kAnyTexture;
+    RenderCommands(commands_);
+    taken_ = nullptr;
+    commands_.clear();
+}
+
+void UICanvas2D::Draw(UIRetainedMesh& mesh) {
+    BeginDrawing();
+    mesh.Draw(viewportSize_.y, shaderProgram_);
+    EndDrawing();
+}
+
+void UICanvas2D::BeginDrawing() {
     glEnable(GL_BLEND);
     // (What is opaque stays so: an editor shows the picture in a panel.)
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -305,22 +333,13 @@ void UICanvas2D::Render() {
     glm::mat4 projection = glm::ortho(0.0f, viewportSize_.x, viewportSize_.y, 0.0f, -1.0f, 1.0f);
     glUniformMatrix4fv(glGetUniformLocation(shaderProgram_, "uProjection"), 1, GL_FALSE, &projection[0][0]);
     glUniform1i(glGetUniformLocation(shaderProgram_, "uTexture"), 0);
+    glUniform1i(glGetUniformLocation(shaderProgram_, "uCutCount"), 0);
     glActiveTexture(GL_TEXTURE0);
     batchTexture_ = 0;
     glBindTexture(GL_TEXTURE_2D, 0);
+}
 
-    glBindVertexArray(vao_);
-
-    RenderCommands();
-
-    // Overlay commands on top (always last)
-    if (!cachedOverlayCommands_.empty()) {
-        auto tempCached = cachedCommands_;
-        cachedCommands_ = cachedOverlayCommands_;
-        RenderCommands();
-        cachedCommands_ = tempCached;
-    }
-
+void UICanvas2D::EndDrawing() {
     glBindVertexArray(0);
     glUseProgram(0);
 
@@ -328,10 +347,25 @@ void UICanvas2D::Render() {
     glDisable(GL_SCISSOR_TEST);
 }
 
-void UICanvas2D::PushQuad(const glm::vec2 (&corners)[4], const glm::vec2 (&uvs)[4], const glm::vec4& color, const glm::vec4& shape) {
+void UICanvas2D::AddQuad(const UIVertex (&corners)[4]) {
+    if (taken_) {
+        const float mode    = corners[0].shape.w;
+        const bool  picture = mode == kModeTexture || mode == kModeGlyph || corners[0].box.w > 0.5f;
+        taken_->vertices.insert(taken_->vertices.end(), corners, corners + 4);
+        taken_->textures.push_back(picture ? batchTexture_ : UIGeometry::kAnyTexture);
+        taken_->scissors.push_back(takenScissor_);
+        taken_->cuts.push_back(takenCuts_);
+        return;
+    }
     const uint32_t base = static_cast<uint32_t>(batchVertices_.size());
-    for (int i = 0; i < 4; ++i) batchVertices_.push_back({corners[i], uvs[i], color, shape});
+    batchVertices_.insert(batchVertices_.end(), corners, corners + 4);
     for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) batchIndices_.push_back(base + i);
+}
+
+void UICanvas2D::PushQuad(const glm::vec2 (&corners)[4], const glm::vec2 (&uvs)[4], const glm::vec4& color, const glm::vec4& shape) {
+    UIVertex quad[4];
+    for (int i = 0; i < 4; ++i) quad[i] = {corners[i], uvs[i], color, shape};
+    AddQuad(quad);
 }
 
 void UICanvas2D::PushBox(const struct DrawBox& b, const glm::mat3& transform) {
@@ -347,29 +381,30 @@ void UICanvas2D::PushBox(const struct DrawBox& b, const glm::mat3& transform) {
     const glm::vec2 grow = b.hard ? glm::vec2(0.0f) : 1.0f / (glm::vec2(b.rect.z, b.rect.w) * scale);
     const float     x[2] = {b.part.x <= 0.0f ? -grow.x : b.part.x, b.part.z >= 1.0f ? 1.0f + grow.x : b.part.z};
     const float     y[2] = {b.part.y <= 0.0f ? -grow.y : b.part.y, b.part.w >= 1.0f ? 1.0f + grow.y : b.part.w};
-    const uint32_t  base = static_cast<uint32_t>(batchVertices_.size());
+    UIVertex        quad[4];
     for (int i = 0; i < 4; ++i) {
         const glm::vec2 at{x[i == 1 || i == 2], y[i >= 2]};
         const glm::vec3 corner = transform * glm::vec3(b.rect.x + at.x * b.rect.z, b.rect.y + at.y * b.rect.w, 1.0f);
         const glm::vec2 uv     = glm::mix(glm::vec2(b.uvRect), glm::vec2(b.uvRect.z, b.uvRect.w), at);
-        batchVertices_.push_back({glm::vec2(corner), (at * 2.0f - 1.0f) * half, b.color, {half.x, half.y, radius, b.hard ? kModeHard : kModeRounded},
-                                  {uv.x, uv.y, b.line * least, b.textureId ? 1.0f : 0.0f}});
+        quad[i] = {glm::vec2(corner), (at * 2.0f - 1.0f) * half, b.color, {half.x, half.y, radius, b.hard ? kModeHard : kModeRounded},
+                   {uv.x, uv.y, b.line * least, b.textureId ? 1.0f : 0.0f}};
     }
-    for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) batchIndices_.push_back(base + i);
+    AddQuad(quad);
 }
 
 void UICanvas2D::UseTexture(uint32_t textureId) {
     if (textureId == batchTexture_) return;
-    FlushBatch();
+    if (!taken_) FlushBatch();
     batchTexture_ = textureId;
+    if (taken_) return;
     glBindTexture(GL_TEXTURE_2D, textureId);
 }
 
-void UICanvas2D::RenderCommands() {
+void UICanvas2D::RenderCommands(const std::vector<DrawCommand>& commands) {
     batchVertices_.clear();
     batchIndices_.clear();
 
-    for (const auto& cmd : cachedCommands_) {
+    for (const auto& cmd : commands) {
         switch (cmd.type) {
             case DrawCommandType::RECT_FILLED: {
                 const auto& r = cmd.rectFilled;
@@ -412,15 +447,23 @@ void UICanvas2D::RenderCommands() {
             }
 
             case DrawCommandType::SCISSOR_PUSH: {
+                const auto& s = cmd.scissor;
+                if (taken_) {
+                    takenScissor_ = glm::max(glm::ivec4(s.rect), glm::ivec4(INT_MIN, INT_MIN, 0, 0));
+                    break;
+                }
                 FlushBatch();
                 glEnable(GL_SCISSOR_TEST);
-                const auto& s = cmd.scissor;
                 glScissor(static_cast<int>(s.rect.x), static_cast<int>(viewportSize_.y - s.rect.y - s.rect.w), std::max(0, static_cast<int>(s.rect.z)),
                           std::max(0, static_cast<int>(s.rect.w)));
                 break;
             }
 
             case DrawCommandType::SCISSOR_POP: {
+                if (taken_) {
+                    takenScissor_ = {0, 0, -1, 0};
+                    break;
+                }
                 FlushBatch();
                 glDisable(GL_SCISSOR_TEST);
                 break;
@@ -495,9 +538,9 @@ void UICanvas2D::FlushBatch() {
     glBindBuffer(GL_ARRAY_BUFFER, vbo_);
     if (batchVertices_.size() > vertexCapacity_) {
         vertexCapacity_ = batchVertices_.size() * 2;
-        glBufferData(GL_ARRAY_BUFFER, sizeof(BatchVertex) * vertexCapacity_, nullptr, GL_DYNAMIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(UIVertex) * vertexCapacity_, nullptr, GL_DYNAMIC_DRAW);
     }
-    glBufferSubData(GL_ARRAY_BUFFER, 0, batchVertices_.size() * sizeof(BatchVertex), batchVertices_.data());
+    glBufferSubData(GL_ARRAY_BUFFER, 0, batchVertices_.size() * sizeof(UIVertex), batchVertices_.data());
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
     if (batchIndices_.size() > indexCapacity_) {
         indexCapacity_ = batchIndices_.size() * 2;

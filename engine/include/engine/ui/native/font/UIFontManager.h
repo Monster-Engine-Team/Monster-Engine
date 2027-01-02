@@ -29,6 +29,8 @@ public:
     bool Initialize();
     void Shutdown();
     bool IsInitialized() const { return initialized_; }
+    // Another number once the fonts, and so their textures, were thrown away.
+    uint32_t Generation() const { return generation_; }
     
     // Font loading
     std::shared_ptr<UIFont> LoadFont(const std::string& path, float fontSize);
@@ -57,6 +59,7 @@ private:
 private:
     FT_Library ftLibrary_ = nullptr;
     bool initialized_ = false;
+    uint32_t generation_ = 0;
     
     std::string defaultFontPath_ = "assets/fonts/Roboto-Regular.ttf";
     

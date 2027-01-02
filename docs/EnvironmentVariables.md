@@ -19,6 +19,8 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_VK_MEMORY_PRIORITY` | on | `0`: the driver is not told which memory to keep on the card when it is full |
 | `SE_VK_IMAGE_USES` | on | `0`: an image is made for every use its format allows, not only for those it has |
 | `SE_TEXTURE_ASYNC` | on | `0`: decode textures in place |
+| `SE_UI_RETAINED` | on | `0`: lay out and draw all of the game interface at every frame, not only what changed |
+| `SE_UI_CUTS` | on | `0`: the game interface cuts what is in an element along upright rectangles only, without round or turned edges |
 
 ## Timing
 

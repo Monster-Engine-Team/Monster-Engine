@@ -4,6 +4,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <iterator>
+#include <optional>
+#include <tuple>
+#include <unordered_map>
 
 #include "engine/Application.h"
 #include "engine/core/Project.h"
@@ -15,6 +20,7 @@
 #include "engine/ui/native/font/UIFont.h"
 #include "engine/ui/native/font/UIFontManager.h"
 #include "engine/ui/native/render/UICanvas2D.h"
+#include "engine/ui/native/render/UIRetainedMesh.h"
 #include "engine/ui/scene/UIComponents.h"
 
 namespace se {
@@ -22,9 +28,15 @@ namespace {
 
 using glm::mat3;
 using glm::vec2;
+using glm::vec3;
 using glm::vec4;
 
 std::unique_ptr<ui::UICanvas2D> g_canvas;
+uint32_t g_pictures = 0;  // another number once the image files are read again
+
+// Of every scene drawn. One that only this list still holds is let go at the next draw, where there
+// is a graphics context to do it in.
+std::vector<std::shared_ptr<ui::UIRetainedMesh>> g_meshes;
 
 ui::UICanvas2D& Canvas() {
     if (!g_canvas) g_canvas = std::make_unique<ui::UICanvas2D>();
@@ -60,211 +72,6 @@ UIControlBase* ControlOf(Entity entity) {
 float SliderPart(const UISliderComponent& s) {
     return s.Max > s.Min ? glm::clamp((s.Value - s.Min) / (s.Max - s.Min), 0.0f, 1.0f) : 0.0f;
 }
-
-// ---- layout
-
-class Builder {
-   public:
-    Builder(Scene& scene, const vec2& screen) : scene_(scene), screen_(screen) {}
-
-    std::vector<UINode> Run() {
-        std::vector<std::pair<int, Entity>> canvases;
-        for (const auto handle : scene_.GetRegistry().view<UICanvasComponent>()) {
-            const Entity entity(handle, &scene_);
-            bool         inner = false;  // (a canvas in a canvas is one of its elements)
-            for (Entity e = entity.GetParent(); e.IsValid() && !inner; e = e.GetParent())
-                inner = Find<UICanvasComponent>(e) != nullptr;
-            const auto& canvas = *Find<UICanvasComponent>(entity);
-            if (!inner && canvas.Visible) canvases.push_back({canvas.Order, entity});
-        }
-        std::sort(canvases.begin(), canvases.end(), [](const auto& a, const auto& b) {
-            return a.first != b.first ? a.first < b.first : Scene::ComesBefore(a.second, b.second);
-        });
-        for (const auto& [order, entity] : canvases) {
-            const auto& canvas = *Find<UICanvasComponent>(entity);
-            const vec2  wanted = glm::max(vec2(canvas.ReferenceSize), vec2(1.0f));
-            const vec2  ratio  = glm::log2(glm::max(screen_, vec2(1.0f)) / wanted);
-            const float scale =
-                std::exp2(glm::mix(ratio.x, ratio.y, glm::clamp(canvas.Match, 0.0f, 1.0f)));
-            UINode node;
-            node.entity      = entity;
-            node.size        = screen_ / scale;
-            node.toScreen    = mat3(scale);
-            node.toScreen[2] = {0.0f, 0.0f, 1.0f};
-            node.clip        = {0.0f, 0.0f, screen_.x, screen_.y};
-            Add(node);
-        }
-        return std::move(nodes_);
-    }
-
-   private:
-    struct Slot {
-        vec2 at, size;
-    };
-
-    static bool Shown(Entity entity) {
-        const auto* rect = Find<UIRectComponent>(entity);
-        return !rect || rect->Visible;
-    }
-
-    std::vector<Entity> Members(Entity entity) const {
-        std::vector<Entity> all;
-        for (Entity child : entity.GetChildren())
-            if (Shown(child) && Find<UIRectComponent>(child)) all.push_back(child);
-        return all;
-    }
-
-    static int Columns(const UILayoutComponent& layout, float width) {
-        const float room = width - layout.Padding.x - layout.Padding.z + layout.Spacing;
-        return std::max(
-            1, static_cast<int>(room / std::max(1.0f, layout.CellSize.x + layout.Spacing) + 1e-3f));
-    }
-
-    // The size an element asks of the layout it is in.
-    vec2 Wanted(Entity entity) const {
-        vec2 size = Find<UIRectComponent>(entity)->Size;
-        Fit(entity, size);
-        return size;
-    }
-
-    // A layout with FitContent is as long as what is in it.
-    void Fit(Entity entity, vec2& size) const {
-        const auto* layout = Find<UILayoutComponent>(entity);
-        if (!layout || !layout->FitContent) return;
-        const int   axis    = layout->Direction == UIDirection::Horizontal ? 0 : 1;
-        const vec4  pad     = layout->Padding;
-        const float around  = axis == 0 ? pad.x + pad.z : pad.y + pad.w;
-        const auto  members = Members(entity);
-        size[axis]          = around + Length(*layout, members, size.x);
-    }
-
-    float Length(const UILayoutComponent& layout, const std::vector<Entity>& members,
-                 float width) const {
-        if (members.empty()) return 0.0f;
-        const auto count = static_cast<int>(members.size());
-        if (layout.Direction == UIDirection::Grid) {
-            const int columns = Columns(layout, width), rows = (count + columns - 1) / columns;
-            return static_cast<float>(rows) * (layout.CellSize.y + layout.Spacing) - layout.Spacing;
-        }
-        const int axis = layout.Direction == UIDirection::Horizontal ? 0 : 1;
-        float     sum  = layout.Spacing * static_cast<float>(count - 1);
-        for (Entity member : members) sum += Wanted(member)[axis];
-        return sum;
-    }
-
-    std::vector<Slot> Slots(const UILayoutComponent& layout, const std::vector<Entity>& members,
-                            const vec2& size) const {
-        std::vector<Slot> slots;
-        const vec4        pad  = layout.Padding;
-        const vec2        from = {pad.x, pad.y},
-                   room        = glm::max(size - from - vec2(pad.z, pad.w), vec2(0.0f));
-        const float factor     = static_cast<float>(layout.Align) * 0.5f;
-        if (layout.Direction == UIDirection::Grid) {
-            const int   columns = Columns(layout, size.x);
-            const vec2  cell    = layout.CellSize;
-            const float wide =
-                static_cast<float>(columns) * (cell.x + layout.Spacing) - layout.Spacing;
-            const float start = std::max(0.0f, room.x - wide) * factor;
-            for (size_t i = 0; i < members.size(); ++i) {
-                const int k = static_cast<int>(i);
-                slots.push_back({from + vec2(start, 0.0f) +
-                                     vec2(k % columns, k / columns) * (cell + layout.Spacing),
-                                 cell});
-            }
-            return slots;
-        }
-        const int axis = layout.Direction == UIDirection::Horizontal ? 0 : 1, other = 1 - axis;
-        // What does not fit runs over the end, never the start.
-        float at =
-            from[axis] + std::max(0.0f, room[axis] - Length(layout, members, size.x)) * factor;
-        for (Entity member : members) {
-            Slot slot{from, Wanted(member)};
-            if (layout.CrossAlign == UICrossAlign::Stretch) {
-                slot.size[other] = room[other];
-            } else {
-                slot.at[other] +=
-                    (room[other] - slot.size[other]) * static_cast<float>(layout.CrossAlign) * 0.5f;
-            }
-            slot.at[axis] = at;
-            at += slot.size[axis] + layout.Spacing;
-            slots.push_back(slot);
-        }
-        return slots;
-    }
-
-    void Add(const UINode& node) {
-        const int index = static_cast<int>(nodes_.size());
-        nodes_.push_back(node);
-        Children(index);
-        nodes_[static_cast<size_t>(index)].end = static_cast<int>(nodes_.size());
-    }
-
-    void Children(int index) {
-        const UINode parent = nodes_[static_cast<size_t>(index)];  // (the list grows)
-        mat3         place  = parent.toScreen;
-        vec4         clip   = parent.clip;
-        auto*        scroll = Find<UIScrollComponent>(parent.entity);
-        if (scroll) {
-            place = place * Move(-vec2(scroll->Offset));
-            vec2 low(1e9f), high(-1e9f);
-            for (int i = 0; i < 4; ++i) {
-                const vec2 corner = parent.ToScreen(parent.size * vec2(i & 1, i >> 1));
-                low = glm::min(low, corner), high = glm::max(high, corner);
-            }
-            clip = {glm::max(vec2(clip), low), glm::min(vec2(clip.z, clip.w), high)};
-        }
-
-        std::vector<Slot> slots;
-        const auto*       layout = Find<UILayoutComponent>(parent.entity);
-        if (layout) slots = Slots(*layout, Members(parent.entity), parent.size);
-
-        vec2   content(0.0f);
-        size_t next = 0;
-        for (Entity child : parent.entity.GetChildren()) {
-            if (!Shown(child)) continue;
-            UINode node;
-            node.entity      = child;
-            node.parent      = index;
-            node.clip        = clip;
-            node.opacity     = parent.opacity;
-            const auto* rect = Find<UIRectComponent>(child);
-            if (!rect) {  // (an entity that only holds others)
-                node.size = parent.size, node.toScreen = place;
-                Add(node);
-                continue;
-            }
-            const vec2 pivot = rect->Pivot;
-            vec2       at;  // of the pivot
-            if (layout) {
-                const Slot& slot = slots[next++];
-                node.size = slot.size, at = slot.at + slot.size * pivot;
-                node.inLayout = true;
-            } else {
-                const vec2 low = rect->AnchorMin, high = rect->AnchorMax;
-                node.size = glm::max((high - low) * parent.size + vec2(rect->Size), vec2(0.0f));
-                Fit(child, node.size);
-                at = glm::mix(low, high, pivot) * parent.size + vec2(rect->Position);
-            }
-            content           = glm::max(content, at + node.size * (1.0f - pivot));
-            const float angle = glm::radians(rect->Rotation), c = std::cos(angle),
-                        s = std::sin(angle);
-            mat3 turn(1.0f);
-            turn[0]       = {c * rect->Scale.x, s * rect->Scale.x, 0.0f};
-            turn[1]       = {-s * rect->Scale.y, c * rect->Scale.y, 0.0f};
-            node.toScreen = place * Move(at) * turn * Move(-node.size * pivot);
-            node.opacity *= glm::clamp(rect->Opacity, 0.0f, 1.0f);
-            Add(node);
-        }
-        if (scroll) {
-            if (layout) content += vec2(layout->Padding.z, layout->Padding.w);
-            scroll->Content = content;
-        }
-    }
-
-    Scene&              scene_;
-    vec2                screen_;
-    std::vector<UINode> nodes_;
-};
 
 // ---- text
 
@@ -317,6 +124,639 @@ std::vector<std::string> Lines(const Letters& letters, const std::string& text, 
     }
     return lines;
 }
+
+struct Written {
+    std::vector<std::string> lines;
+    vec2                     size{0.0f};
+    float                    step = 0.0f;  // from one line to the next
+};
+
+Written Write(const Letters& letters, const UITextComponent& text, float width) {
+    Written w;
+    w.lines = Lines(letters, text.Text, width, text.Wrap);
+    w.step  = letters.Height() * text.LineSpacing;
+    for (const auto& line : w.lines) w.size.x = std::max(w.size.x, letters.Width(line));
+    w.size.y = w.step * static_cast<float>(w.lines.size() - 1) + letters.Height();
+    return w;
+}
+
+// The size of a text. A layout asks for the same one many times, so what was measured is kept.
+vec2 Measured(const UITextComponent& text, float width, float scale) {
+    struct Asked {
+        std::string text, font;
+        float       size, pixels, width, spacing;
+        bool        operator==(const Asked&) const = default;
+    };
+    struct Hash {
+        size_t operator()(const Asked& a) const {
+            size_t hash = std::hash<std::string>{}(a.text);
+            for (const float part : {a.size, a.pixels, a.width})
+                hash = hash * 31 + std::hash<float>{}(part);
+            return hash;
+        }
+    };
+    constexpr size_t                             kMost = 4096;
+    static std::unordered_map<Asked, vec2, Hash> known;
+    const Letters letters(text.Font, std::max(1.0f, text.FontSize), scale);
+    if (!letters.font) return vec2(0.0f);
+    Asked asked{
+        text.Text,       text.Font, text.FontSize, letters.pixels, text.Wrap ? width : -1.0f,
+        text.LineSpacing};
+    if (const auto it = known.find(asked); it != known.end()) return it->second;
+    if (known.size() >= kMost) known.clear();
+    return known[std::move(asked)] = Write(letters, text, width).size;
+}
+
+// ---- cuts
+
+// What is in this element is not seen past its edges.
+bool CutsChildren(Entity entity) {
+    const auto* image = Find<UIImageComponent>(entity);
+    return (image && image->CutsChildren) || Find<UIScrollComponent>(entity);
+}
+
+// What cuts the children of an element that cuts them: what cuts itself, and its own edges. Those
+// of an upright one with square corners are left to its `clip`.
+ui::UICutsPtr CutsIn(const UINode& node) {
+    static const bool on = [] {
+        const char* value = std::getenv("SE_UI_CUTS");
+        return !value || value[0] != '0';
+    }();
+    const auto* image  = Find<UIImageComponent>(node.entity);
+    const float radius = image ? std::max(image->Radius, 0.0f) : 0.0f;
+    const vec2  right = node.toScreen[0], down = node.toScreen[1];
+    const bool  upright = std::abs(right.y) < 1e-4f && std::abs(down.x) < 1e-4f;
+    if (!on || (radius == 0.0f && upright) || std::abs(glm::determinant(node.toScreen)) < 1e-9f)
+        return node.cuts;
+
+    auto cuts = std::make_shared<ui::UICuts>();
+    if (node.cuts) {
+        *cuts = *node.cuts;
+        if (cuts->count ==
+            ui::UICuts::kMost) {  // the outermost one goes: its upright rectangle still cuts
+            std::move(cuts->rows.begin() + 2, cuts->rows.end(), cuts->rows.begin());
+            std::move(cuts->corners.begin() + 1, cuts->corners.end(), cuts->corners.begin());
+            --cuts->count;
+        }
+    }
+    const mat3 from  = glm::inverse(node.toScreen);
+    const vec2 scale = {glm::length(right), glm::length(down)}, half = node.size * scale * 0.5f;
+    const auto at = static_cast<size_t>(cuts->count++);
+    for (int axis : {0, 1})
+        cuts->rows[at * 2 + static_cast<size_t>(axis)] = {
+            vec3(from[0][axis], from[1][axis], from[2][axis] - node.size[axis] * 0.5f) *
+                scale[axis],
+            half[axis]};
+    cuts->corners[at].x = std::min(radius * std::min(scale.x, scale.y), std::min(half.x, half.y));
+    return cuts;
+}
+
+// The same edges, in a view of the screen that is moved and zoomed.
+ui::UICutsPtr Viewed(const ui::UICutsPtr& cuts, const vec2& at, float zoom) {
+    if (!cuts || (at == vec2(0.0f) && zoom == 1.0f)) return cuts;
+    auto seen = std::make_shared<ui::UICuts>(*cuts);
+    for (vec4& row : seen->rows) row.z = row.z * zoom - glm::dot(vec2(row), at), row.w *= zoom;
+    for (vec4& corner : seen->corners) corner *= zoom;
+    return seen;
+}
+
+// ---- layout
+
+class Builder {
+   public:
+    Builder(Scene& scene, const vec2& screen) : scene_(scene), screen_(screen) {}
+
+    // The screens that are shown, in the order they are drawn.
+    std::vector<std::pair<Entity, UICanvasComponent>> Screens() const {
+        std::vector<std::pair<Entity, UICanvasComponent>> canvases;
+        for (const auto handle : scene_.GetRegistry().view<UICanvasComponent>()) {
+            const Entity entity(handle, &scene_);
+            bool         inner = false;  // (a canvas in a canvas is one of its elements)
+            for (Entity e = entity.GetParent(); e.IsValid() && !inner; e = e.GetParent())
+                inner = Find<UICanvasComponent>(e) != nullptr;
+            const auto& canvas = *Find<UICanvasComponent>(entity);
+            if (!inner && canvas.Visible) canvases.push_back({entity, canvas});
+        }
+        std::sort(canvases.begin(), canvases.end(), [](const auto& a, const auto& b) {
+            return a.second.Order != b.second.Order ? a.second.Order < b.second.Order
+                                                    : Scene::ComesBefore(a.first, b.first);
+        });
+        return canvases;
+    }
+
+    std::vector<UINode> Run(const std::vector<std::pair<Entity, UICanvasComponent>>& canvases) {
+        for (const auto& [entity, canvas] : canvases) {
+            const vec2  wanted = glm::max(vec2(canvas.ReferenceSize), vec2(1.0f));
+            const vec2  ratio  = glm::log2(glm::max(screen_, vec2(1.0f)) / wanted);
+            const float scale =
+                std::exp2(glm::mix(ratio.x, ratio.y, glm::clamp(canvas.Match, 0.0f, 1.0f)));
+            UINode node;
+            node.entity      = entity;
+            node.size        = screen_ / scale;
+            node.toScreen    = mat3(scale);
+            node.toScreen[2] = {0.0f, 0.0f, 1.0f};
+            node.clip        = {0.0f, 0.0f, screen_.x, screen_.y};
+            Add(node);
+        }
+        return std::move(nodes_);
+    }
+
+    // One element of a laid out list again, with all that is in it. In what it returns the places
+    // count from that element, but for its own parent.
+    std::vector<UINode> Again(const std::vector<UINode>& nodes, int index) {
+        UINode node = nodes[static_cast<size_t>(index)];
+        if (node.parent >= 0) {
+            const UINode& parent = nodes[static_cast<size_t>(node.parent)];
+            if (!Arranges(parent.entity))
+                node = Child(parent, node.parent, Inside(parent), node.entity);
+        }
+        Add(node);
+        return std::move(nodes_);
+    }
+
+    // Where its children are depends on more than each one's rectangle.
+    static bool Arranges(Entity entity) {
+        return Find<UILayoutComponent>(entity) || Find<UIScrollComponent>(entity);
+    }
+
+   private:
+    struct Slot {
+        vec2 at, size;
+    };
+
+    static bool Shown(Entity entity) {
+        const auto* rect = Find<UIRectComponent>(entity);
+        return !rect || rect->Visible;
+    }
+
+    std::vector<Entity> Members(Entity entity) const {
+        std::vector<Entity> all;
+        for (Entity child : entity.GetChildren())
+            if (Shown(child) && Find<UIRectComponent>(child)) all.push_back(child);
+        return all;
+    }
+
+    static int Columns(const UILayoutComponent& layout, float width) {
+        const float room = width - layout.Padding.x - layout.Padding.z + layout.Spacing;
+        return std::max(
+            1, static_cast<int>(room / std::max(1.0f, layout.CellSize.x + layout.Spacing) + 1e-3f));
+    }
+
+    // The size an element asks of the layout it is in. `scale`: of that layout, on the screen.
+    // `width`: what the layout gives it; below 0, the element has its own.
+    vec2 Wanted(Entity entity, float width, float scale) const {
+        const auto& rect = *Find<UIRectComponent>(entity);
+        vec2        size = rect.Size;
+        if (width >= 0.0f) size.x = width;
+        Fit(entity, size, scale * std::abs(rect.Scale.x));
+        return size;
+    }
+
+    // The width that a column gives to each of its elements, or -1.
+    static float Given(const UILayoutComponent& layout, float width) {
+        if (layout.Direction != UIDirection::Vertical || layout.CrossAlign != UICrossAlign::Stretch)
+            return -1.0f;
+        return std::max(0.0f, width - layout.Padding.x - layout.Padding.z);
+    }
+
+    // With FitContent a text is as tall as its lines, and a layout as long as what is in it.
+    void Fit(Entity entity, vec2& size, float scale) const {
+        if (const auto* text = Find<UITextComponent>(entity); text && text->FitContent) {
+            const vec2 fit = Measured(*text, size.x, scale);
+            size           = {text->Wrap ? size.x : fit.x, fit.y};
+        }
+        const auto* layout = Find<UILayoutComponent>(entity);
+        if (!layout || !layout->FitContent) return;
+        const int   axis    = layout->Direction == UIDirection::Horizontal ? 0 : 1;
+        const vec4  pad     = layout->Padding;
+        const float around  = axis == 0 ? pad.x + pad.z : pad.y + pad.w;
+        const auto  members = Members(entity);
+        size[axis]          = around + Length(*layout, members, size.x, scale);
+    }
+
+    float Length(const UILayoutComponent& layout, const std::vector<Entity>& members, float width,
+                 float scale) const {
+        if (members.empty()) return 0.0f;
+        const auto count = static_cast<int>(members.size());
+        if (layout.Direction == UIDirection::Grid) {
+            const int columns = Columns(layout, width), rows = (count + columns - 1) / columns;
+            return static_cast<float>(rows) * (layout.CellSize.y + layout.Spacing) - layout.Spacing;
+        }
+        const int axis = layout.Direction == UIDirection::Horizontal ? 0 : 1;
+        float     sum  = layout.Spacing * static_cast<float>(count - 1);
+        for (Entity member : members) sum += Wanted(member, Given(layout, width), scale)[axis];
+        return sum;
+    }
+
+    std::vector<Slot> Slots(const UILayoutComponent& layout, const std::vector<Entity>& members,
+                            const vec2& size, float scale) const {
+        std::vector<Slot> slots;
+        const vec4        pad  = layout.Padding;
+        const vec2        from = {pad.x, pad.y},
+                   room        = glm::max(size - from - vec2(pad.z, pad.w), vec2(0.0f));
+        const float factor     = static_cast<float>(layout.Align) * 0.5f;
+        if (layout.Direction == UIDirection::Grid) {
+            const int   columns = Columns(layout, size.x);
+            const vec2  cell    = layout.CellSize;
+            const float wide =
+                static_cast<float>(columns) * (cell.x + layout.Spacing) - layout.Spacing;
+            const float start = std::max(0.0f, room.x - wide) * factor;
+            for (size_t i = 0; i < members.size(); ++i) {
+                const int k = static_cast<int>(i);
+                slots.push_back({from + vec2(start, 0.0f) +
+                                     vec2(k % columns, k / columns) * (cell + layout.Spacing),
+                                 cell});
+            }
+            return slots;
+        }
+        const int axis = layout.Direction == UIDirection::Horizontal ? 0 : 1, other = 1 - axis;
+        // What does not fit runs over the end, never the start.
+        float at = from[axis] +
+                   std::max(0.0f, room[axis] - Length(layout, members, size.x, scale)) * factor;
+        for (Entity member : members) {
+            Slot slot{from, Wanted(member, Given(layout, size.x), scale)};
+            if (layout.CrossAlign == UICrossAlign::Stretch) {
+                slot.size[other] = room[other];
+            } else {
+                slot.at[other] +=
+                    (room[other] - slot.size[other]) * static_cast<float>(layout.CrossAlign) * 0.5f;
+            }
+            slot.at[axis] = at;
+            at += slot.size[axis] + layout.Spacing;
+            slots.push_back(slot);
+        }
+        return slots;
+    }
+
+    void Add(const UINode& node) {
+        const int index = static_cast<int>(nodes_.size());
+        nodes_.push_back(node);
+        Children(index);
+        nodes_[static_cast<size_t>(index)].end = static_cast<int>(nodes_.size());
+    }
+
+    // Where the children of an element are, and what cuts them.
+    struct Room {
+        mat3          place;
+        vec4          clip;
+        ui::UICutsPtr cuts;
+    };
+
+    static Room Inside(const UINode& parent) {
+        Room room{parent.toScreen, parent.clip, parent.cuts};
+        if (const auto* scroll = Find<UIScrollComponent>(parent.entity))
+            room.place = room.place * Move(-vec2(scroll->Offset));
+        if (CutsChildren(parent.entity)) {
+            vec2 low(1e9f), high(-1e9f);
+            for (int i = 0; i < 4; ++i) {
+                const vec2 corner = parent.ToScreen(parent.size * vec2(i & 1, i >> 1));
+                low = glm::min(low, corner), high = glm::max(high, corner);
+            }
+            room.clip = {glm::max(vec2(room.clip), low),
+                         glm::min(vec2(room.clip.z, room.clip.w), high)};
+            room.cuts = CutsIn(parent);
+        }
+        return room;
+    }
+
+    // `slot`: where a layout puts it. `content` grows to hold it.
+    UINode Child(const UINode& parent, int index, const Room& room, Entity child,
+                 const Slot* slot = nullptr, vec2* content = nullptr) const {
+        UINode node;
+        node.entity      = child;
+        node.parent      = index;
+        node.clip        = room.clip;
+        node.cuts        = room.cuts;
+        node.opacity     = parent.opacity;
+        const auto* rect = Find<UIRectComponent>(child);
+        if (!rect) {  // (an entity that only holds others)
+            node.size = parent.size, node.toScreen = room.place;
+            return node;
+        }
+        const float angle = glm::radians(rect->Rotation), c = std::cos(angle), s = std::sin(angle);
+        const vec2  pivot = rect->Pivot;
+        vec2        at;  // of the pivot
+        if (slot) {
+            node.size = slot->size, at = slot->at + slot->size * pivot;
+            node.inLayout = true;
+        } else {
+            const vec2 low = rect->AnchorMin, high = rect->AnchorMax;
+            vec2       stretch = (high - low) * parent.size;
+            if (rect->StretchTurned)
+                stretch = {std::abs(c) * stretch.x + std::abs(s) * stretch.y,
+                           std::abs(s) * stretch.x + std::abs(c) * stretch.y};
+            node.size = glm::max(stretch + vec2(rect->Size), vec2(0.0f));
+            Fit(child, node.size, parent.Scale() * std::abs(rect->Scale.x));
+            at = glm::mix(low, high, pivot) * parent.size + vec2(rect->Position);
+        }
+        if (content) *content = glm::max(*content, at + node.size * (1.0f - pivot));
+        mat3 turn(1.0f);
+        turn[0]       = {c * rect->Scale.x, s * rect->Scale.x, 0.0f};
+        turn[1]       = {-s * rect->Scale.y, c * rect->Scale.y, 0.0f};
+        node.toScreen = room.place * Move(at) * turn * Move(-node.size * pivot);
+        node.opacity *= glm::clamp(rect->Opacity, 0.0f, 1.0f);
+        return node;
+    }
+
+    void Children(int index) {
+        const UINode parent = nodes_[static_cast<size_t>(index)];  // (the list grows)
+        const Room   room   = Inside(parent);
+        auto*        scroll = Find<UIScrollComponent>(parent.entity);
+
+        std::vector<Slot> slots;
+        const auto*       layout = Find<UILayoutComponent>(parent.entity);
+        if (layout) slots = Slots(*layout, Members(parent.entity), parent.size, parent.Scale());
+
+        vec2   content(0.0f);
+        size_t next = 0;
+        for (Entity child : parent.entity.GetChildren()) {
+            if (!Shown(child)) continue;
+            const Slot* slot = layout && Find<UIRectComponent>(child) ? &slots[next++] : nullptr;
+            Add(Child(parent, index, room, child, slot, &content));
+        }
+        if (scroll) {
+            if (layout) content += vec2(layout->Padding.z, layout->Padding.w);
+            scroll->Content = content;
+        }
+    }
+
+    Scene&              scene_;
+    vec2                screen_;
+    std::vector<UINode> nodes_;
+};
+
+// ---- what is kept between frames
+
+// The values an element was last laid out and drawn with. The game writes to the components without
+// telling anyone: a change is found by comparing them.
+struct Seen {
+    template <typename T>
+    using Maybe = std::optional<T>;
+
+    Maybe<UIRectComponent>  rect;
+    Maybe<UIImageComponent> image;
+    Maybe<UITextComponent>  text;
+    struct Rest {  // what few elements have
+        Maybe<UIButtonComponent>     button;
+        Maybe<UISliderComponent>     slider;
+        Maybe<UIToggleComponent>     toggle;
+        Maybe<UIInputFieldComponent> field;
+        Maybe<UILayoutComponent>     layout;
+        Maybe<UIScrollComponent>     scroll;
+    };
+    std::unique_ptr<Rest> rest;
+
+    bool                     redraw = true;
+    ui::UIRetainedMesh::Part part, bar;  // the element's, and its scroll bars'
+
+    bool Control() const {
+        return rest && (rest->button || rest->slider || rest->toggle || rest->field);
+    }
+    bool Scrolls() const {
+        return rest && rest->scroll;
+    }
+    bool TakesMouse() const {
+        return Control() || Scrolls() || (image && image->BlocksMouse);
+    }
+};
+
+// True if it changed, and then `seen` has the new value.
+template <typename T>
+bool Changed(const T* now, std::optional<T>& seen) {
+    if (!now) {
+        if (!seen) return false;
+        seen.reset();
+        return true;
+    }
+    if (seen && *seen == *now) return false;
+    seen = *now;
+    return true;
+}
+
+// A scene's components by type, looked up once and not for every element.
+class Components {
+   public:
+    explicit Components(Scene& scene) {
+        std::apply([&](auto*&... all) { ((all = &Of(scene, all)), ...); }, all_);
+    }
+    template <typename T>
+    const T* Find(entt::entity entity) const {
+        const auto& of = *std::get<entt::storage_for_t<T>*>(all_);
+        return of.contains(entity) ? &of.get(entity) : nullptr;
+    }
+
+   private:
+    template <typename Storage>
+    static Storage& Of(Scene& scene, Storage*) {
+        return scene.GetRegistry().storage<typename Storage::value_type>();
+    }
+    template <typename... T>
+    using Pointers = std::tuple<entt::storage_for_t<T>*...>;
+
+    Pointers<UIRectComponent, UIImageComponent, UITextComponent, UIButtonComponent,
+             UISliderComponent, UIToggleComponent, UIInputFieldComponent, UILayoutComponent,
+             UIScrollComponent, ScriptComponent, RelationshipComponent>
+        all_;
+};
+
+// The elements of a scene, laid out. Sync brings them up to date: only what a change reaches is
+// laid out again, and marked to be drawn again.
+//
+//   what changed                                  laid out again
+//   a color, a text, a picture                    nothing
+//   a text with FitContent                        as if its rectangle changed
+//   the corners of an element that cuts           it and what is in it
+//   the rectangle of an element                   it and what is in it; in a layout or a scrolled
+//                                                 area, all that is in that
+//   a child that came, went, was shown or hidden  the parent and what is in it
+//   any of these in a layout with FitContent      as if that one's rectangle changed too
+//   the size of the screen, a canvas              everything
+class KeptTree {
+   public:
+    const std::vector<UINode>& Nodes() const {
+        return nodes_;
+    }
+    std::vector<Seen>& Elements() {
+        return seen_;
+    }
+    // Elements came, went or changed places since the last call.
+    bool TakeReordered() {
+        return std::exchange(reordered_, false);
+    }
+
+    void Sync(Scene& scene, const vec2& screen) {
+        static const bool kept = [] {
+            const char* value = std::getenv("SE_UI_RETAINED");
+            return !value || value[0] != '0';
+        }();
+        Builder          builder(scene, screen);
+        const Components components(scene);
+        auto             canvases = builder.Screens();
+        if (!kept || &scene != scene_ || screen != screen_ || canvases != canvases_) {
+            if (!kept || &scene != scene_) nodes_.clear(), seen_.clear();
+            scene_ = &scene, screen_ = screen, canvases_ = std::move(canvases);
+            Replace(components, 0, Count(), builder.Run(canvases_));
+            for (int i = 0; i < Count(); ++i) Look(components, i);
+            return;
+        }
+        std::vector<int> again;
+        for (int i = 0; i < Count(); ++i)
+            if (const int from = Look(components, i); from >= 0) again.push_back(from);
+        std::sort(again.begin(), again.end());
+        // One inside another is laid out with it.
+        size_t count = 0;
+        for (const int i : again)
+            if (count == 0 || i >= Node(again[count - 1]).end) again[count++] = i;
+        again.resize(count);
+        // From the last one: the places of those before it stay as they are.
+        for (auto i = again.rbegin(); i != again.rend(); ++i)
+            Replace(components, *i, Node(*i).end, Builder(scene, screen).Again(nodes_, *i));
+    }
+
+   private:
+    int Count() const {
+        return static_cast<int>(nodes_.size());
+    }
+    const UINode& Node(int i) const {
+        return nodes_[static_cast<size_t>(i)];
+    }
+
+    // Compares an element with what was seen of it. Returns the element to lay out again, or -1.
+    int Look(const Components& all, int i) {
+        const entt::entity e    = Node(i).entity.GetHandle();
+        Seen&              seen = seen_[static_cast<size_t>(i)];
+        const auto*        rect = all.Find<UIRectComponent>(e);
+
+        const auto* image = all.Find<UIImageComponent>(e);
+        const auto* text  = all.Find<UITextComponent>(e);
+
+        bool moved  = Changed(rect, seen.rect);
+        bool drawn  = moved;
+        bool inside = false;  // where its children are
+        bool fits   = false;  // and with that, its own size
+        // (Where its children are cut. With a scroll there, its corners do it too.)
+        const auto edges = [](const auto& of) {
+            return of ? vec2(of->CutsChildren, of->Radius) : vec2(0.0f);
+        };
+        const vec2 edgesWere = edges(seen.image);
+        if (Changed(image, seen.image)) {
+            drawn          = true;
+            const vec2 now = edges(image);
+            inside |= now != edgesWere &&
+                      (now.x > 0.0f || edgesWere.x > 0.0f || all.Find<UIScrollComponent>(e));
+        }
+        const bool fitted = seen.text && seen.text->FitContent;
+        if (Changed(text, seen.text)) drawn = true, moved |= fitted || (text && text->FitContent);
+
+        const auto* button = all.Find<UIButtonComponent>(e);
+        const auto* slider = all.Find<UISliderComponent>(e);
+        const auto* toggle = all.Find<UIToggleComponent>(e);
+        const auto* field  = all.Find<UIInputFieldComponent>(e);
+        const auto* layout = all.Find<UILayoutComponent>(e);
+        const auto* scroll = all.Find<UIScrollComponent>(e);
+        if (!seen.rest && (button || slider || toggle || field || layout || scroll))
+            seen.rest = std::make_unique<Seen::Rest>();
+        if (seen.rest) {
+            auto& rest = *seen.rest;
+            drawn |= Changed(button, rest.button);
+            drawn |= Changed(slider, rest.slider);
+            drawn |= Changed(toggle, rest.toggle);
+            drawn |= Changed(field, rest.field);
+            fits = (rest.layout && rest.layout->FitContent) || (layout && layout->FitContent);
+            inside |= Changed(layout, rest.layout);
+            if (Changed(scroll, rest.scroll)) inside = drawn = true;
+        }
+        // Nobody knows what a component of the game's own draws.
+        const auto* script = all.Find<ScriptComponent>(e);
+        drawn |= rect && script && !script->components.empty();
+
+        inside |= !SameChildren(all, i, e);
+        seen.redraw |= drawn;
+        if (moved || (inside && fits)) return Reached(i);
+        return inside ? i : -1;
+    }
+
+    // The children that are shown are the ones in the list, in the same order.
+    bool SameChildren(const Components& all, int i, entt::entity e) const {
+        int next = i + 1;
+        if (const auto* relation = all.Find<RelationshipComponent>(e)) {
+            for (const entt::entity child : relation->Children) {
+                const auto* rect = all.Find<UIRectComponent>(child);
+                if (rect && !rect->Visible) continue;
+                if (next >= Node(i).end || Node(next).entity.GetHandle() != child) return false;
+                next = Node(next).end;
+            }
+        }
+        return next == Node(i).end;
+    }
+
+    // What has to be laid out again when the size or the place of an element changes.
+    int Reached(int i) const {
+        while (Node(i).parent >= 0) {
+            const int    up     = Node(i).parent;
+            const Entity parent = Node(up).entity;
+            if (!Builder::Arranges(parent)) return i;
+            const auto* layout = Find<UILayoutComponent>(parent);
+            if (!layout || !layout->FitContent) return up;
+            i = up;
+        }
+        return i;
+    }
+
+    // Puts `fresh` in the place of the elements from `from` to `to`.
+    void Replace(const Components& all, int from, int to, std::vector<UINode> fresh) {
+        const int count = static_cast<int>(fresh.size()), more = count - (to - from);
+        for (int k = 0; k < count; ++k) {
+            auto& node = fresh[static_cast<size_t>(k)];
+            if (k > 0 && node.parent >= 0) node.parent += from;
+            node.end += from;
+        }
+        const auto first = nodes_.begin() + from, last = nodes_.begin() + to;
+        const auto place = seen_.begin() + from;
+        if (std::equal(first, last, fresh.begin(), fresh.end(),
+                       [](const UINode& a, const UINode& b) { return a.entity == b.entity; })) {
+            for (int k = 0; k < count; ++k) {
+                const UINode &was = first[k], &now = fresh[static_cast<size_t>(k)];
+                place[k].redraw |=
+                    was.size != now.size || was.toScreen != now.toScreen ||
+                    was.opacity != now.opacity || was.clip != now.clip ||
+                    (was.cuts != now.cuts && (!was.cuts || !now.cuts || *was.cuts != *now.cuts));
+            }
+            std::move(fresh.begin(), fresh.end(), first);
+        } else {
+            for (int i = 0; i < from; ++i) {  // (those it is in)
+                auto& node = nodes_[static_cast<size_t>(i)];
+                if (node.end > from) node.end += more;
+            }
+            for (int i = to; i < Count(); ++i) {
+                auto& node = nodes_[static_cast<size_t>(i)];
+                node.end += more;
+                if (node.parent >= to) node.parent += more;
+            }
+            nodes_.insert(nodes_.erase(first, last), fresh.begin(), fresh.end());
+            std::vector<Seen> blank(static_cast<size_t>(count));
+            seen_.insert(seen_.erase(place, seen_.begin() + to),
+                         std::make_move_iterator(blank.begin()),
+                         std::make_move_iterator(blank.end()));
+            for (int i = from; i < from + count; ++i) Look(all, i);
+            reordered_ = true;
+        }
+        // (The layout itself writes UIScrollComponent::Content.)
+        for (int i = from; i < from + count; ++i) {
+            Seen& seen = seen_[static_cast<size_t>(i)];
+            if (seen.rest &&
+                Changed(all.Find<UIScrollComponent>(Node(i).entity.GetHandle()), seen.rest->scroll))
+                seen.redraw = true;
+        }
+    }
+
+    Scene*                                            scene_ = nullptr;
+    vec2                                              screen_{0.0f};
+    std::vector<std::pair<Entity, UICanvasComponent>> canvases_;
+    std::vector<UINode>                               nodes_;
+    std::vector<Seen>                                 seen_;  // of the same elements
+    bool                                              reordered_ = false;
+};
 
 vec4 Faded(vec4 color, float opacity) {
     color.a *= opacity;
@@ -410,11 +850,9 @@ void DrawImage(const UINode& node, const UIImageComponent& image, const vec4& ti
 void DrawText(const UINode& node, const UITextComponent& text) {
     const Letters letters(text.Font, std::max(1.0f, text.FontSize), node.Scale());
     if (!letters.font || text.Text.empty()) return;
-    const auto  lines  = Lines(letters, text.Text, node.size.x, text.Wrap);
-    const float step   = letters.Height() * text.LineSpacing;
-    const float height = step * static_cast<float>(lines.size() - 1) + letters.Height();
-    float       y      = (node.size.y - height) * static_cast<float>(text.VerticalAlign) * 0.5f;
-    for (const auto& line : lines) {
+    const Written written = Write(letters, text, node.size.x);
+    float y = (node.size.y - written.size.y) * static_cast<float>(text.VerticalAlign) * 0.5f;
+    for (const auto& line : written.lines) {
         const float x = (node.size.x - letters.Width(line)) * static_cast<float>(text.Align) * 0.5f;
         if (text.ShadowColor.a > 0.0f)
             Canvas().DrawTextIn(line, vec2(x, y) + vec2(text.ShadowOffset),
@@ -422,12 +860,40 @@ void DrawText(const UINode& node, const UITextComponent& text) {
                                 letters.unit);
         Canvas().DrawTextIn(line, {x, y}, Faded(text.Color, node.opacity), letters.id,
                             letters.pixels, letters.unit);
-        y += step;
+        y += written.step;
     }
 }
 
 float SliderInset(const UINode& node, const UISliderComponent& s) {
     return std::min(std::max(s.HandleSize, s.Thickness), node.size.x) * 0.5f;
+}
+
+// Until PopScissor, only whole pixels that `to` touches are drawn on.
+void Cut(const vec4& to) {
+    const vec2 low = glm::floor(vec2(to)), high = glm::ceil(vec2(to.z, to.w));
+    Canvas().PushScissor({low, glm::max(high - low, vec2(0.0f))});
+}
+
+void DrawBars(const UINode& node) {
+    auto&       canvas = Canvas();
+    const auto& scroll = *Find<UIScrollComponent>(node.entity);
+    Cut(node.clip);
+    canvas.PushTransform(node.toScreen);
+    for (const int axis : {0, 1}) {
+        const float content = axis ? scroll.Content.y : scroll.Content.x, room = node.size[axis];
+        if (!(axis ? scroll.Vertical : scroll.Horizontal) || content <= room + 0.5f || room <= 0)
+            continue;
+        const float size = std::max(24.0f, room * room / content);
+        const float at =
+            (axis ? scroll.Offset.y : scroll.Offset.x) / (content - room) * (room - size);
+        ui::DrawBox box;
+        box.rect   = axis ? vec4(node.size.x - 10.0f, at, 6.0f, size)
+                          : vec4(at, node.size.y - 10.0f, size, 6.0f);
+        box.radius = 3.0f, box.color = Faded(scroll.Bar, node.opacity);
+        canvas.DrawBox(box);
+    }
+    canvas.PopTransform();
+    canvas.PopScissor();
 }
 
 std::string Hidden(const UIInputFieldComponent& field, size_t bytes) {
@@ -503,6 +969,7 @@ Vector2 UIPainter::Measure(const std::string& text, float size, const std::strin
 bool UINode::Contains(const glm::vec2& pixel) const {
     if (pixel.x < clip.x || pixel.y < clip.y || pixel.x >= clip.z || pixel.y >= clip.w)
         return false;
+    if (cuts && !cuts->Contains(pixel)) return false;
     if (std::abs(glm::determinant(toScreen)) < 1e-9f) return false;
     const vec2 p = FromScreen(pixel);
     return p.x >= 0.0f && p.y >= 0.0f && p.x < size.x && p.y < size.y;
@@ -515,6 +982,17 @@ struct SceneUI::State {
     vec2   shown{0.0f};           // the size it has in the window
     bool   over = false;
     Entity hovered, pressed, focused;
+
+    KeptTree                            tree;
+    std::shared_ptr<ui::UIRetainedMesh> mesh;
+    struct Drawn {  // what all of the mesh was drawn with
+        vec2     at{0.0f}, size{0.0f};
+        float    zoom     = 0.0f;
+        uint32_t pictures = 0, fonts = 0;
+
+        bool operator==(const Drawn&) const = default;
+    } drawn;
+    Entity drawnFocus;
 
     vec2 Screen() const {
         if (size.x > 0.0f) return size;
@@ -583,6 +1061,8 @@ struct SceneUI::State {
 
     void Type(Scene& scene, UIInputFieldComponent& field, float dt);
     void Walk(Scene& scene, const std::vector<UINode>& nodes);
+
+    void DrawElement(const UINode& node) const;
 };
 
 SceneUI::SceneUI() : state_(std::make_unique<State>()) {}
@@ -595,7 +1075,8 @@ void SceneUI::SetScreen(const Vector2& at, const Vector2& size, const Vector2& r
 }
 
 std::vector<UINode> SceneUI::Layout(Scene& scene, const Vector2& screen) const {
-    return Builder(scene, screen).Run();
+    Builder builder(scene, screen);
+    return builder.Run(builder.Screens());
 }
 
 bool SceneUI::PointerOver() const {
@@ -620,12 +1101,15 @@ void SceneUI::SetVisible(Entity entity, bool visible) {
 }
 
 void SceneUI::Shutdown() {
+    for (const auto& mesh : g_meshes) mesh->Release();
+    g_meshes.clear();
     if (g_canvas) g_canvas->Shutdown();
     g_canvas.reset();
     ui::UIFontManager::Get().Shutdown();
 }
 
 void SceneUI::ReloadImages() {
+    ++g_pictures;
     if (g_canvas) g_canvas->ForgetTextures();
 }
 
@@ -773,9 +1257,11 @@ void SceneUI::Update(Scene& scene, float dt) {
     s.hovered = {}, s.over = false;
     if (scene.GetRegistry().view<UICanvasComponent>().empty()) return;
 
-    auto&      input = InputManager::Get();
-    const auto nodes = Layout(scene, Vector2(s.Screen()));
-    const auto find  = [&](Entity entity) -> const UINode* {
+    auto& input = InputManager::Get();
+    s.tree.Sync(scene, s.Screen());
+    const auto& nodes    = s.tree.Nodes();
+    const auto& elements = s.tree.Elements();
+    const auto  find     = [&](Entity entity) -> const UINode* {
         for (const auto& node : nodes)
             if (node.entity == entity) return &node;
         return nullptr;
@@ -788,12 +1274,8 @@ void SceneUI::Update(Scene& scene, float dt) {
     const vec2 mouse = (vec2(input.GetMousePosition()) - s.at) * zoom;
     int        hit   = -1;
     for (int i = static_cast<int>(nodes.size()) - 1; free && hit < 0 && i >= 0; --i) {
-        const auto& node  = nodes[static_cast<size_t>(i)];
-        const auto* image = Find<UIImageComponent>(node.entity);
-        if ((ControlOf(node.entity) || Find<UIScrollComponent>(node.entity) ||
-             (image && image->BlocksMouse)) &&
-            node.Contains(mouse))
-            hit = i;
+        const auto at = static_cast<size_t>(i);
+        if (elements[at].TakesMouse() && nodes[at].Contains(mouse)) hit = i;
     }
     s.over = hit >= 0;
     for (int i = hit; i >= 0; i = nodes[static_cast<size_t>(i)].parent) {
@@ -811,7 +1293,9 @@ void SceneUI::Update(Scene& scene, float dt) {
             break;
         }
     }
-    for (const auto& node : nodes) {
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        if (!elements[i].rest) continue;
+        const auto& node = nodes[i];
         if (auto* scroll = Find<UIScrollComponent>(node.entity)) {
             const vec2 most = glm::max(vec2(scroll->Content) - node.size, vec2(0.0f));
             scroll->Offset  = Vector2(glm::clamp(vec2(scroll->Offset), vec2(0.0f), most));
@@ -876,6 +1360,90 @@ void SceneUI::Update(Scene& scene, float dt) {
 
 // ---- drawing
 
+void SceneUI::State::DrawElement(const UINode& node) const {
+    auto&        canvas = Canvas();
+    const Entity e      = node.entity;
+    Cut(node.clip);
+    canvas.PushTransform(node.toScreen);
+    UIPainter painter;
+    painter.node_ = &node;
+
+    const auto* button = Find<UIButtonComponent>(e);
+    if (const auto* image = Find<UIImageComponent>(e)) {
+        const Vector4 tint = !button                  ? Vector4(1.0f, 1.0f, 1.0f, 1.0f)
+                             : button->Tint.x >= 0.0f ? button->Tint
+                             : button->Interactable   ? button->Normal
+                                                      : button->Disabled;
+        DrawImage(node, *image, tint);
+    }
+    if (const auto* s = Find<UISliderComponent>(e)) {
+        const float inset = SliderInset(node, *s), middle = node.size.y * 0.5f,
+                    x = glm::mix(inset, node.size.x - inset, SliderPart(*s)), thick = s->Thickness;
+        const float dim  = s->Interactable ? 1.0f : 0.5f;
+        const auto  tone = [&](const Vector4& c) { return Vector4(Faded(c, dim)); };
+        painter.Box({inset - thick * 0.5f, middle - thick * 0.5f},
+                    {node.size.x - inset * 2.0f + thick, thick}, tone(s->Background), thick * 0.5f);
+        painter.Box({inset - thick * 0.5f, middle - thick * 0.5f}, {x - inset + thick, thick},
+                    tone(s->Fill), thick * 0.5f);
+        if (s->HandleSize > 0.0f)
+            painter.Circle({x, middle}, s->HandleSize * 0.5f, tone(s->Handle));
+    }
+    if (const auto* t = Find<UIToggleComponent>(e)) {
+        const float dim  = t->Interactable ? 1.0f : 0.5f;
+        const auto  tone = [&](const Vector4& c) { return Vector4(Faded(c, dim)); };
+        const float side = std::min(node.size.y, node.size.x);
+        if (t->Look == UIToggleLook::Box) {
+            painter.Box({0.0f, (node.size.y - side) * 0.5f}, {side, side}, tone(t->Background),
+                        side * 0.2f);
+            if (t->On) {
+                const auto at = [&](float x, float y) {
+                    return Vector2(x * side, y * side + (node.size.y - side) * 0.5f);
+                };
+                painter.Line(at(0.22f, 0.52f), at(0.43f, 0.72f), tone(t->Mark), side * 0.13f);
+                painter.Line(at(0.39f, 0.72f), at(0.79f, 0.29f), tone(t->Mark), side * 0.13f);
+            }
+        } else {
+            const float wide = std::min(node.size.x, side * 1.8f), r = side * 0.5f,
+                        y = (node.size.y - side) * 0.5f;
+            painter.Box({0.0f, y}, {wide, side}, tone(t->On ? t->Mark : t->Background), r);
+            painter.Circle({t->On ? wide - r : r, y + r}, r * 0.76f, tone({1, 1, 1, 1}));
+        }
+    }
+    if (const auto* text = Find<UITextComponent>(e)) DrawText(node, *text);
+    if (const auto* f = Find<UIInputFieldComponent>(e)) {
+        const bool    typing = e == focused;
+        const Letters letters(f->Font, std::max(1.0f, f->FontSize), node.Scale());
+        const float   caret = letters.Width(Hidden(*f, static_cast<size_t>(std::max(0, f->Caret)))),
+                    room    = std::max(1.0f, node.size.x - f->Padding * 2.0f),
+                    shift   = typing ? std::max(0.0f, caret - room) : 0.0f;
+        const float y       = (node.size.y - letters.Height()) * 0.5f;
+        const vec2  low     = node.ToScreen({f->Padding - 2.0f, 0.0f}),
+                   high     = node.ToScreen({node.size.x - f->Padding + 2.0f, node.size.y});
+        if (std::abs(node.toScreen[0].y) < 1e-4f)
+            canvas.PopScissor(), Cut({glm::max(vec2(node.clip), low),
+                                      glm::min(vec2(node.clip.z, node.clip.w), high)});
+        if (f->Text.empty() && !typing) {
+            painter.Text(f->Placeholder, {f->Padding, y}, f->FontSize, f->PlaceholderColor,
+                         f->Font);
+        } else {
+            painter.Text(Hidden(*f, f->Text.size()), {f->Padding - shift, y}, f->FontSize, f->Color,
+                         f->Font);
+        }
+        if (typing && f->Blink < 0.5f)
+            painter.Box({f->Padding - shift + caret, y}, {2.0f, letters.Height()}, f->Color);
+        canvas.PopScissor(), Cut(node.clip);
+    }
+    if (const auto* script = Find<ScriptComponent>(e); script && Find<UIRectComponent>(e)) {
+        const auto components = script->components;
+        for (const auto& c : components)
+            if (c) c->OnDrawUI(painter);
+    }
+    if (e == focused && !Find<UIInputFieldComponent>(e))
+        painter.Outline({-4.0f, -4.0f}, Vector2(node.size + 8.0f), {1, 1, 1, 0.8f}, 2.0f, 8.0f);
+    canvas.PopTransform();
+    canvas.PopScissor();
+}
+
 void SceneUI::Draw(Scene& scene) {
     Draw(scene, Vector2(state_->Screen()));
 }
@@ -887,145 +1455,73 @@ void SceneUI::Draw(Scene& scene, const Vector2& screen) {
 void SceneUI::Draw(Scene& scene, const Vector2& screen, const Vector2& at, float zoom,
                    const Vector2& size) {
     if (scene.GetRegistry().view<UICanvasComponent>().empty()) return;
-    auto nodes = Layout(scene, screen);
+    State& s = *state_;
+    s.tree.Sync(scene, screen);
+    const auto& nodes    = s.tree.Nodes();
+    auto&       elements = s.tree.Elements();
     if (nodes.empty()) return;
-    mat3 view(zoom);
-    view[2] = {vec2(at), 1.0f};
-    for (auto& node : nodes) {
-        node.toScreen = view * node.toScreen;
-        node.clip     = node.clip * zoom + vec4(vec2(at), vec2(at));
-        node.clip     = {glm::max(vec2(node.clip), vec2(0.0f)),
-                         glm::min(vec2(node.clip.z, node.clip.w), vec2(size))};
-    }
     auto& canvas = Canvas();
     canvas.SetViewport(size.x, size.y);
     canvas.BeginFrame();
 
-    vec4       clip(-1.0f);
-    const auto cut = [&](const vec4& to) {
-        if (to == clip) return;
-        if (clip.x >= 0.0f) canvas.PopScissor();
-        clip           = to;
-        const vec2 low = glm::floor(vec2(to)), high = glm::ceil(vec2(to.z, to.w));
-        canvas.PushScissor({low, glm::max(high - low, vec2(0.0f))});
-    };
-    const auto bar = [&](const UINode& node) {
-        const auto& scroll = *Find<UIScrollComponent>(node.entity);
-        cut(node.clip);
-        canvas.PushTransform(node.toScreen);
-        for (const int axis : {0, 1}) {
-            const float content = axis ? scroll.Content.y : scroll.Content.x,
-                        room    = node.size[axis];
-            if (!(axis ? scroll.Vertical : scroll.Horizontal) || content <= room + 0.5f ||
-                room <= 0)
-                continue;
-            const float size = std::max(24.0f, room * room / content);
-            const float at =
-                (axis ? scroll.Offset.y : scroll.Offset.x) / (content - room) * (room - size);
-            ui::DrawBox box;
-            box.rect   = axis ? vec4(node.size.x - 10.0f, at, 6.0f, size)
-                              : vec4(at, node.size.y - 10.0f, size, 6.0f);
-            box.radius = 3.0f, box.color = Faded(scroll.Bar, node.opacity);
-            canvas.DrawBox(box);
-        }
-        canvas.PopTransform();
-    };
-
-    std::vector<int> scrolls;  // open ones: their bars go over what is in them
-    for (int i = 0; i <= static_cast<int>(nodes.size()); ++i) {
-        while (!scrolls.empty() && nodes[static_cast<size_t>(scrolls.back())].end <= i)
-            bar(nodes[static_cast<size_t>(scrolls.back())]), scrolls.pop_back();
-        if (i == static_cast<int>(nodes.size())) break;
-        const UINode& node = nodes[static_cast<size_t>(i)];
-        const Entity  e    = node.entity;
-        if (Find<UIScrollComponent>(e)) scrolls.push_back(i);
-        if (node.clip.z <= node.clip.x || node.clip.w <= node.clip.y || node.opacity <= 0.0f)
-            continue;
-        cut(node.clip);
-        canvas.PushTransform(node.toScreen);
-        UIPainter painter;
-        painter.node_ = &node;
-
-        const auto* button = Find<UIButtonComponent>(e);
-        if (const auto* image = Find<UIImageComponent>(e)) {
-            const Vector4 tint = !button                  ? Vector4(1.0f, 1.0f, 1.0f, 1.0f)
-                                 : button->Tint.x >= 0.0f ? button->Tint
-                                 : button->Interactable   ? button->Normal
-                                                          : button->Disabled;
-            DrawImage(node, *image, tint);
-        }
-        if (const auto* s = Find<UISliderComponent>(e)) {
-            const float inset = SliderInset(node, *s), middle = node.size.y * 0.5f,
-                        x     = glm::mix(inset, node.size.x - inset, SliderPart(*s)),
-                        thick = s->Thickness;
-            const float dim   = s->Interactable ? 1.0f : 0.5f;
-            const auto  tone  = [&](const Vector4& c) { return Vector4(Faded(c, dim)); };
-            painter.Box({inset - thick * 0.5f, middle - thick * 0.5f},
-                        {node.size.x - inset * 2.0f + thick, thick}, tone(s->Background),
-                        thick * 0.5f);
-            painter.Box({inset - thick * 0.5f, middle - thick * 0.5f}, {x - inset + thick, thick},
-                        tone(s->Fill), thick * 0.5f);
-            if (s->HandleSize > 0.0f)
-                painter.Circle({x, middle}, s->HandleSize * 0.5f, tone(s->Handle));
-        }
-        if (const auto* t = Find<UIToggleComponent>(e)) {
-            const float dim  = t->Interactable ? 1.0f : 0.5f;
-            const auto  tone = [&](const Vector4& c) { return Vector4(Faded(c, dim)); };
-            const float side = std::min(node.size.y, node.size.x);
-            if (t->Look == UIToggleLook::Box) {
-                painter.Box({0.0f, (node.size.y - side) * 0.5f}, {side, side}, tone(t->Background),
-                            side * 0.2f);
-                if (t->On) {
-                    const auto at = [&](float x, float y) {
-                        return Vector2(x * side, y * side + (node.size.y - side) * 0.5f);
-                    };
-                    painter.Line(at(0.22f, 0.52f), at(0.43f, 0.72f), tone(t->Mark), side * 0.13f);
-                    painter.Line(at(0.39f, 0.72f), at(0.79f, 0.29f), tone(t->Mark), side * 0.13f);
-                }
-            } else {
-                const float wide = std::min(node.size.x, side * 1.8f), r = side * 0.5f,
-                            y = (node.size.y - side) * 0.5f;
-                painter.Box({0.0f, y}, {wide, side}, tone(t->On ? t->Mark : t->Background), r);
-                painter.Circle({t->On ? wide - r : r, y + r}, r * 0.76f, tone({1, 1, 1, 1}));
-            }
-        }
-        if (const auto* text = Find<UITextComponent>(e)) DrawText(node, *text);
-        if (const auto* f = Find<UIInputFieldComponent>(e)) {
-            const bool    typing = e == state_->focused;
-            const Letters letters(f->Font, std::max(1.0f, f->FontSize), node.Scale());
-            const float   caret =
-                            letters.Width(Hidden(*f, static_cast<size_t>(std::max(0, f->Caret)))),
-                        room  = std::max(1.0f, node.size.x - f->Padding * 2.0f),
-                        shift = typing ? std::max(0.0f, caret - room) : 0.0f;
-            const float y     = (node.size.y - letters.Height()) * 0.5f;
-            const vec2  low   = node.ToScreen({f->Padding - 2.0f, 0.0f}),
-                       high   = node.ToScreen({node.size.x - f->Padding + 2.0f, node.size.y});
-            if (std::abs(node.toScreen[0].y) < 1e-4f)
-                cut({glm::max(vec2(node.clip), low),
-                     glm::min(vec2(node.clip.z, node.clip.w), high)});
-            if (f->Text.empty() && !typing) {
-                painter.Text(f->Placeholder, {f->Padding, y}, f->FontSize, f->PlaceholderColor,
-                             f->Font);
-            } else {
-                painter.Text(Hidden(*f, f->Text.size()), {f->Padding - shift, y}, f->FontSize,
-                             f->Color, f->Font);
-            }
-            if (typing && f->Blink < 0.5f)
-                painter.Box({f->Padding - shift + caret, y}, {2.0f, letters.Height()}, f->Color);
-            cut(node.clip);
-        }
-        if (const auto* script = Find<ScriptComponent>(e); script && Find<UIRectComponent>(e)) {
-            const auto components = script->components;
-            for (const auto& c : components)
-                if (c) c->OnDrawUI(painter);
-        }
-        if (e == state_->focused && !Find<UIInputFieldComponent>(e))
-            painter.Outline({-4.0f, -4.0f}, Vector2(node.size + 8.0f), {1, 1, 1, 0.8f}, 2.0f, 8.0f);
-        canvas.PopTransform();
+    std::erase_if(g_meshes, [](const auto& mesh) {
+        if (mesh.use_count() > 1) return false;
+        mesh->Release();
+        return true;
+    });
+    if (std::find(g_meshes.begin(), g_meshes.end(), s.mesh) == g_meshes.end()) {
+        if (!s.mesh) s.mesh = std::make_shared<ui::UIRetainedMesh>();
+        g_meshes.push_back(s.mesh);
     }
-    if (clip.x >= 0.0f) canvas.PopScissor();
-    canvas.EndFrame();
-    canvas.Render();
+
+    const State::Drawn drawn{at, size, zoom, g_pictures, ui::UIFontManager::Get().Generation()};
+    const bool         all = drawn != s.drawn;
+    s.drawn                = drawn;
+    if (s.focused != s.drawnFocus) {
+        for (size_t i = 0; i < nodes.size(); ++i)
+            if (nodes[i].entity == s.focused || nodes[i].entity == s.drawnFocus)
+                elements[i].redraw = true;
+        s.drawnFocus = s.focused;
+    }
+
+    mat3 view(zoom);
+    view[2] = {vec2(at), 1.0f};
+    ui::UIGeometry geometry;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        Seen& element = elements[i];
+        if (!all && !element.redraw) continue;
+        element.redraw = false;
+        UINode node    = nodes[i];
+        node.toScreen  = view * node.toScreen;
+        node.cuts      = Viewed(node.cuts, vec2(at), zoom);
+        node.clip      = node.clip * zoom + vec4(vec2(at), vec2(at));
+        node.clip      = {glm::max(vec2(node.clip), vec2(0.0f)),
+                          glm::min(vec2(node.clip.z, node.clip.w), vec2(size))};
+        if (node.clip.z > node.clip.x && node.clip.w > node.clip.y && node.opacity > 0.0f)
+            s.DrawElement(node);
+        canvas.Take(geometry, node.cuts);
+        s.mesh->Store(element.part, geometry);
+        if (element.Scrolls())
+            DrawBars(node);
+        else if (element.bar.count == 0)
+            continue;
+        canvas.Take(geometry, element.Scrolls() ? CutsIn(node) : nullptr);
+        s.mesh->Store(element.bar, geometry);
+    }
+
+    if (s.tree.TakeReordered() || s.mesh->OutOfOrder()) {
+        s.mesh->BeginOrder();
+        std::vector<size_t> scrolls;  // open ones: their bars go over what is in them
+        for (size_t i = 0; i <= nodes.size(); ++i) {
+            while (!scrolls.empty() && nodes[scrolls.back()].end <= static_cast<int>(i))
+                s.mesh->Place(elements[scrolls.back()].bar), scrolls.pop_back();
+            if (i == nodes.size()) break;
+            s.mesh->Place(elements[i].part);
+            if (elements[i].Scrolls()) scrolls.push_back(i);
+        }
+        s.mesh->EndOrder();
+    }
+    canvas.Draw(*s.mesh);
 }
 
 }  // namespace se

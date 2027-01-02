@@ -76,7 +76,8 @@ void RegisterUI(ComponentRegistry& r) {
         .Field("rotation", &UIRectComponent::Rotation).Step(0.5f)
         .Field("scale", &UIRectComponent::Scale).Step(0.01f)
         .Field("opacity", &UIRectComponent::Opacity).Range(0, 1).Step(0.01f)
-        .Field("visible", &UIRectComponent::Visible);
+        .Field("visible", &UIRectComponent::Visible)
+        .Field("stretchTurned", &UIRectComponent::StretchTurned);
 
     r.Register<UIImageComponent>("Image")
         .Category("UI")
@@ -89,7 +90,8 @@ void RegisterUI(ComponentRegistry& r) {
         .Field("slice", &UIImageComponent::Slice).Step(1.0f)
         .Field("fill", &UIImageComponent::Fill).Range(0, 1).Step(0.01f)
         .Field("fillFrom", &UIImageComponent::FillFrom).Options({"Left", "Right", "Top", "Bottom"})
-        .Field("blocksMouse", &UIImageComponent::BlocksMouse);
+        .Field("blocksMouse", &UIImageComponent::BlocksMouse)
+        .Field("cutsChildren", &UIImageComponent::CutsChildren);
 
     r.Register<UITextComponent>("Text")
         .Category("UI")
@@ -102,7 +104,8 @@ void RegisterUI(ComponentRegistry& r) {
         .Field("wrap", &UITextComponent::Wrap)
         .Field("lineSpacing", &UITextComponent::LineSpacing).Range(0, 10).Step(0.01f)
         .Field("shadowColor", &UITextComponent::ShadowColor).Color()
-        .Field("shadowOffset", &UITextComponent::ShadowOffset).Step(0.25f);
+        .Field("shadowOffset", &UITextComponent::ShadowOffset).Step(0.25f)
+        .Field("fitContent", &UITextComponent::FitContent);
 
     auto button = r.Register<UIButtonComponent>("Button").Category("UI");
     Control(button);

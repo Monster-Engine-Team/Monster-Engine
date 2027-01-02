@@ -23,6 +23,8 @@ struct UICanvasComponent {
     int     Order      = 0;     // a higher one is drawn over a lower one
     bool    Visible    = true;
     bool    Navigation = false;  // the arrows and Enter, or a gamepad, walk its controls
+
+    bool operator==(const UICanvasComponent&) const = default;
 };
 
 // Where an element is, in its parent. The anchors are two points of the parent, from (0, 0), its
@@ -36,6 +38,12 @@ struct UIRectComponent {
     Vector2 Scale{1.0f, 1.0f};
     float   Opacity = 1.0f;  // these two are its children's as well
     bool    Visible = true;
+    // Apart anchors stretch the element before it is turned: a wider parent makes it wider, along
+    // its own width, whichever way that points. With this they stretch it after: the side of it
+    // that grows is the one that points to where the parent grew.
+    bool StretchTurned = false;
+
+    bool operator==(const UIRectComponent&) const = default;
 };
 
 enum class UIImageFit { Stretch, Contain, Cover, Slice };
@@ -51,9 +59,12 @@ struct UIImageComponent {
     UIImageFit  Fit = UIImageFit::Stretch;
     Vector4     Slice{0.0f, 0.0f, 0.0f, 0.0f};  // Slice: the picture's left, top, right and bottom
                                                 // edges, in its pixels, which are not stretched
-    float  Fill        = 1.0f;                  // how much of it is drawn, for a bar
-    UISide FillFrom    = UISide::Left;
-    bool   BlocksMouse = true;  // what is behind it, the game included, does not get the click
+    float  Fill         = 1.0f;                 // how much of it is drawn, for a bar
+    UISide FillFrom     = UISide::Left;
+    bool   BlocksMouse  = true;   // what is behind it, the game included, does not get the click
+    bool   CutsChildren = false;  // nothing in it is seen past its edges, round corners included
+
+    bool operator==(const UIImageComponent&) const = default;
 };
 
 enum class UIAlign { Start, Center, End };
@@ -68,6 +79,10 @@ struct UITextComponent {
     float       LineSpacing = 1.0f;
     Vector4     ShadowColor{0.0f, 0.0f, 0.0f, 0.0f};
     Vector2     ShadowOffset{2.0f, 2.0f};
+    bool FitContent = false;  // the element is as tall as its text, whatever its Size; and as
+                              // wide, when the text does not wrap
+
+    bool operator==(const UITextComponent&) const = default;
 };
 
 // What the controls below share. Using one calls OnUIEvent on the components of its entity, of the
@@ -76,6 +91,8 @@ struct UIControlBase {
     bool        Interactable = true;
     std::string Action;  // a name of yours: UIEvent::action
     Entity      Target;
+
+    bool operator==(const UIControlBase&) const = default;
 };
 
 // Tints the entity's image. Show and Hide make simple menus without code.
@@ -88,6 +105,8 @@ struct UIButtonComponent : UIControlBase {
     Entity  Show, Hide;        // made visible and hidden by a click
 
     Vector4 Tint{-1.0f, 0.0f, 0.0f, 0.0f};  // now; -1 before the first frame
+
+    bool operator==(const UIButtonComponent&) const = default;
 };
 
 struct UISliderComponent : UIControlBase {
@@ -97,6 +116,8 @@ struct UISliderComponent : UIControlBase {
     Vector4 Background{0.16f, 0.17f, 0.20f, 1.0f};
     Vector4 Fill{0.96f, 0.65f, 0.14f, 1.0f};
     Vector4 Handle{1.0f, 1.0f, 1.0f, 1.0f};
+
+    bool operator==(const UISliderComponent&) const = default;
 };
 
 enum class UIToggleLook { Box, Switch };
@@ -106,6 +127,8 @@ struct UIToggleComponent : UIControlBase {
     UIToggleLook Look = UIToggleLook::Box;
     Vector4      Background{0.16f, 0.17f, 0.20f, 1.0f};
     Vector4      Mark{0.96f, 0.65f, 0.14f, 1.0f};
+
+    bool operator==(const UIToggleComponent&) const = default;
 };
 
 struct UIInputFieldComponent : UIControlBase {
@@ -120,6 +143,8 @@ struct UIInputFieldComponent : UIControlBase {
 
     int   Caret = 0;  // in bytes of Text
     float Blink = 0.0f;
+
+    bool operator==(const UIInputFieldComponent&) const = default;
 };
 
 enum class UIDirection { Vertical, Horizontal, Grid };
@@ -134,9 +159,12 @@ struct UILayoutComponent {
     UICrossAlign CrossAlign = UICrossAlign::Stretch;  // across it
     Vector2      CellSize{120.0f, 120.0f};            // Grid: every child's size
     bool         FitContent = false;  // the element is as long as its children, whatever its Size
+
+    bool operator==(const UILayoutComponent&) const = default;
 };
 
-// Shows a part of its children, which may be larger than it, and scrolls.
+// Shows a part of its children, which may be larger than it, and scrolls. They are cut at its
+// edges, and at the round corners of its UIImageComponent.
 struct UIScrollComponent {
     bool    Vertical = true, Horizontal = false;
     float   Speed = 60.0f;                 // a notch of the wheel
@@ -144,6 +172,8 @@ struct UIScrollComponent {
 
     Vector2 Offset{0.0f, 0.0f};
     Vector2 Content{0.0f, 0.0f};  // the size of what is in it, as of the last layout
+
+    bool operator==(const UIScrollComponent&) const = default;
 };
 
 }  // namespace se

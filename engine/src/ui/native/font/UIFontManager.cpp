@@ -36,6 +36,7 @@ bool UIFontManager::Initialize() {
 
 void UIFontManager::Shutdown() {
     if (!initialized_) return;
+    ++generation_;
     
     // Unloaded here, not only dropped: whoever still holds a font frees it later, when neither
     // FreeType nor the GL context is there any more.

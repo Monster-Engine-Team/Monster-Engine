@@ -56,17 +56,35 @@ se::SceneUI::SetVisible(pauseMenu, true);
 
 `GetScene()->GetUI().PointerOver()` tells that the mouse is over the interface: the game should not use that click.
 
+Write to the components as above: nothing has to be told. The layout and the rectangles are kept between frames, and only what a change reaches is done again:
+
+| Change | Done again |
+|--------|------------|
+| Color, text, picture, button under the mouse | That element's drawing |
+| A text with `fitContent` | As its size |
+| The corners of an element that cuts its children | The element and what is in it |
+| Position, size, rotation, scale, opacity, scroll | The element and what is in it. In a layout or a scrolled area, all that is in that |
+| Shown, hidden, added, removed, reordered | The parent and what is in it |
+| Any of the last two, in a layout with `FitContent` | Also the list that one is in, and so on up |
+| Size of the screen, a canvas | Everything |
+
+An element with a component of the game's own is drawn again at every frame, as nobody knows what its `OnDrawUI` draws.
+
 ## Components
 
 | Name | Type | Does |
 |------|------|------|
 | Canvas | `UICanvasComponent` | A screen. Lengths are pixels of its `referenceSize`; `navigation` lets arrows and gamepad walk it. |
 | RectTransform | `UIRectComponent` | Place, size, turn, opacity |
-| Image | `UIImageComponent` | Color, picture, round corners, border, 9-slice, `fill` for bars |
-| Text | `UITextComponent` | Any `.ttf`, UTF-8, wrapped |
+| Image | `UIImageComponent` | Color, picture, round corners, border, 9-slice, `fill` for bars. `cutsChildren`: nothing in it is seen past its edges, round corners included |
+| Text | `UITextComponent` | Any `.ttf`, UTF-8, wrapped. `fitContent`: the element is as tall as its text, in a list too; and as wide, when it does not wrap |
 | Button, Slider, Toggle, InputField | `UIButtonComponent`... | Controls |
 | Layout | `UILayoutComponent` | Children in a column, a row or a grid |
 | ScrollView | `UIScrollComponent` | Shows a part of its children |
+
+A turned element with its anchors apart is stretched along its own width and height. With `stretchTurned` on its RectTransform it is stretched towards where its parent grew: turned by 90 degrees, a wider parent makes it taller.
+
+Edges that are round or turned cut up to four deep, one in another; past that, the outermost cut along upright rectangles.
 
 ## An element of your own
 

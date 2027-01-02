@@ -16,6 +16,9 @@
 namespace se {
 
 class Scene;
+namespace ui {
+struct UICuts;
+}
 
 // Something the player did to a control. Component::OnUIEvent gets it.
 struct UIEvent {
@@ -62,6 +65,7 @@ struct UINode {
     float     opacity = 1.0f;
     glm::vec4 clip{0.0f};        // pixels: left, top, right, bottom
     bool      inLayout = false;  // its parent's UILayoutComponent places it
+    std::shared_ptr<const ui::UICuts> cuts;  // round and turned edges that cut it too, if any
 
     bool      Contains(const glm::vec2& pixel) const;
     glm::vec2 ToScreen(const glm::vec2& point) const {

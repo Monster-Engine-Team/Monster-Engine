@@ -8,6 +8,8 @@
 #include <string>
 #include <unordered_map>
 
+#include "engine/ui/native/render/UIRetainedMesh.h"
+
 namespace se::ui {
 
 // Draw command types
@@ -142,7 +144,12 @@ public:
     void BeginFrame();
     void EndFrame();
     void Render();
-    
+
+    // For who keeps what it draws (UIRetainedMesh): the commands since BeginFrame, or the last Take, as rectangles. They are
+    // not drawn by Render, and their z order is not used. `cuts` cut all of them.
+    void Take(UIGeometry& taken, const UICutsPtr& cuts = nullptr);
+    void Draw(UIRetainedMesh& mesh);
+
     // Overlay management - overlays are rendered on top and not cleared by BeginFrame
     void BeginOverlay();
     void EndOverlay();
@@ -199,7 +206,9 @@ private:
     void InitializeResources();
     void ShutdownResources();
     void FlushBatch();
-    void RenderCommands();
+    void RenderCommands(const std::vector<DrawCommand>& commands);
+    void BeginDrawing();
+    void EndDrawing();
     
     // Sorted rendering
     void SortCommands();
@@ -219,19 +228,16 @@ private:
     
     // OpenGL resources
     // One batch: drawn when the texture it needs changes, at a scissor change and at the end.
-    struct BatchVertex {
-        glm::vec2 position;
-        glm::vec2 uv;     // texture coordinates; for a rounded shape, the pixel offset from its centre
-        glm::vec4 color;
-        glm::vec4 shape;  // half width, half height, corner radius, mode (0 flat, 1 texture, 2 glyph, 3 rounded)
-        glm::vec4 box{0.0f};  // rounded: texture coordinates, outline width, 1 with a texture
-    };
     void PushQuad(const glm::vec2 (&corners)[4], const glm::vec2 (&uvs)[4], const glm::vec4& color, const glm::vec4& shape);
     void PushBox(const struct DrawBox& box, const glm::mat3& transform);
+    void AddQuad(const UIVertex (&corners)[4]);
     void UseTexture(uint32_t textureId);
-    std::vector<BatchVertex> batchVertices_;
+    std::vector<UIVertex> batchVertices_;
     std::vector<uint32_t> batchIndices_;
     uint32_t batchTexture_ = 0;
+    UIGeometry* taken_ = nullptr;  // during Take: where the rectangles go, and the scissor they have
+    glm::ivec4 takenScissor_{0};
+    UICutsPtr takenCuts_;
     size_t vertexCapacity_ = 0;
     size_t indexCapacity_ = 0;
     struct LoadedTexture {
