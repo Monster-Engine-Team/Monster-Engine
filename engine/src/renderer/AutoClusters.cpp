@@ -140,7 +140,7 @@ bool AutoClusters::LookFits(const ClusterRenderer::Look& look) {
     if (!look.Shading) return false;
     if (const TextureMaterial* t = look.Texture.get()) {
         if (t->Glass > 0.0f) return false;
-        if (t->Shading == TextureMaterial::kShadingWater || t->Shading == TextureMaterial::kShadingImpostor || t->Shading == TextureMaterial::kShadingFoliage) return false;
+        if (t->Shading == TextureMaterial::kShadingWater || t->Shading == TextureMaterial::kShadingImpostor || t->Shading == TextureMaterial::kShadingOctahedral || t->Shading == TextureMaterial::kShadingFoliage) return false;
     }
     const std::shared_ptr<Shader> shader = look.Shading->GetShader();
     if (!shader) return false;
@@ -317,13 +317,14 @@ void AutoClusters::Start(const std::shared_ptr<VertexArray>& mesh, const Cluster
     job.array     = mesh;
     job.shading   = look.Shading;
     job.triangles = tris;
+    job.keepsLeaves = va.KeepsLeaves();
     Submit(std::move(job), std::make_shared<std::vector<ModelVertex>>(std::move(source.vertices)), std::make_shared<std::vector<glm::vec2>>(std::move(source.lightUVs)),
            look.Texture && look.Texture->Baked, std::make_shared<std::vector<glm::uvec2>>(), std::make_shared<std::vector<uint32_t>>(std::move(source.indices)));
 }
 
 bool AutoClusters::StartPlant(const std::shared_ptr<VertexArray>& mesh, const ClusterRenderer::Look& look) {
     // (What a cut-out leaf covers its texture knows; baked light is kept where a voxel keeps what it covers.)
-    if (!LeafVoxels::Enabled() || (look.Texture && (look.Texture->AlphaCutoff > 0.0f || look.Texture->Baked))) return false;
+    if (!LeafVoxels::Enabled() || mesh->KeepsLeaves() || (look.Texture && (look.Texture->AlphaCutoff > 0.0f || look.Texture->Baked))) return false;
     std::vector<std::shared_ptr<VertexArray>> parts;
     if (mesh->Parts())
         for (const auto& part : mesh->Parts()->all)
@@ -392,7 +393,7 @@ void AutoClusters::GiveBones(const std::vector<Source>& parts, const std::vector
 
 void AutoClusters::Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> vertices, std::shared_ptr<std::vector<glm::vec2>> lightUVs, bool keepCharts,
                           std::shared_ptr<std::vector<glm::uvec2>> skin, std::shared_ptr<std::vector<uint32_t>> copy) {
-    job.result = pool_->Submit([vertices, lightUVs, keepCharts, skin, copy]() {
+    job.result = pool_->Submit([vertices, lightUVs, keepCharts, skin, copy, keepsLeaves = job.keepsLeaves]() {
         const double     t0 = Now();
         ClusterMeshInput in;
         in.Positions      = &(*vertices)[0].Position.x;
@@ -405,6 +406,7 @@ void AutoClusters::Submit(Job job, std::shared_ptr<std::vector<ModelVertex>> ver
         in.UVs            = &(*vertices)[0].TexCoord.x;
         in.UVStride       = sizeof(ModelVertex);
         if (keepCharts && !lightUVs->empty()) in.LightUVs = &(*lightUVs)[0].x, in.LightUVStride = sizeof(glm::vec2);
+        in.Whole = keepsLeaves && LeafVoxels::Suits(in);
         std::vector<Built> made(1);
         Built&             b = made[0];
         b.mesh     = ClusterMesh::Build(in);

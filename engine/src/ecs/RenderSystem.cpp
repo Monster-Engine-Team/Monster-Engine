@@ -45,6 +45,7 @@ std::shared_ptr<Material> RenderSystem::skinnedMaterial_;
 std::unordered_map<InstanceBatchKey, RenderSystem::Batch, InstanceBatchKeyHash> RenderSystem::batches_;
 std::unordered_map<uint32_t, std::shared_ptr<TextureMaterial>>                  RenderSystem::debugLooks_;
 StillModels RenderSystem::still_;
+FarPlants   RenderSystem::far_;
 
 size_t InstanceBatchKeyHash::operator()(const InstanceBatchKey& key) const {
     size_t hash = std::hash<const void*>()(key.va) ^ (std::hash<const void*>()(key.mat) << 1) ^ (size_t(key.castsShadows) << 2) ^ (size_t(key.receivesShadows) << 3);
@@ -132,6 +133,7 @@ void RenderSystem::Shutdown() {
     SkySystem::Shutdown();
     batches_.clear();
     debugLooks_.clear();
+    far_.Clear();
     instancedMaterial_.reset();
     modelMaterial_.reset();
     skinnedMaterial_.reset();
@@ -158,7 +160,7 @@ void RenderSystem::Render(Scene& scene, const Camera& camera, float aspectRatio)
     AutoLod::Stats()   = AutoLodStats{};
     skipped_           = 0;
     SubmitMeshes(scene, renderer, view);
-    SubmitModels(scene, renderer);
+    SubmitModels(scene, renderer, view);
     FoliageComponent::Submit(scene, renderer, modelMaterial_);
     SubmitSkinned(scene, renderer);
     SubmitBatches(renderer);
@@ -284,7 +286,7 @@ void RenderSystem::SubmitModel(SceneRenderer& renderer, const StillModels::Seen&
     }
 }
 
-void RenderSystem::SubmitModels(Scene& scene, SceneRenderer& renderer) {
+void RenderSystem::SubmitModels(Scene& scene, SceneRenderer& renderer, const LodView& view) {
     SE_PROFILE_SCOPE_COLOR("RenderSystem::ModelRender", ProfilerColors::SunFlower);
     // A submission carries its look, and its draw sets it. What an instance leaves in the shader is the last one's
     // alone: set once, not for every part of every copy.
@@ -296,6 +298,7 @@ void RenderSystem::SubmitModels(Scene& scene, SceneRenderer& renderer) {
     std::ignore = registry.storage<TransformComponent>(), std::ignore = registry.storage<AnimatorComponent>();  // (there before other threads ask)
     constexpr size_t kBlock = StillModels::kBlock, kBlocksARun = 32;
     const size_t     blocks = (all + kBlock - 1) / kBlock;
+    far_.Begin(renderer, view, blocks);
     skipped_ += SumRuns<uint32_t>(blocks, kBlocksARun, [&](size_t from, size_t to) {
         std::array<StillModels::Seen, kBlock> seen;
         uint32_t                              skipped = 0;
@@ -309,6 +312,7 @@ void RenderSystem::SubmitModels(Scene& scene, SceneRenderer& renderer) {
                     ++skipped;
                     continue;
                 }
+                if (far_.Stand(b, model.model.get(), at->WorldMatrix)) continue;
                 const auto* animator = std::as_const(registry).try_get<AnimatorComponent>(entity);
                 seen[i]              = {model.model.get(), at->WorldMatrix, model.CastShadows, model.ReceiveShadows, animator && animator->HasBones()};
             }
@@ -335,6 +339,8 @@ void RenderSystem::SubmitModels(Scene& scene, SceneRenderer& renderer) {
         still_.EndSubmit(b, renderer, owners, lastLook);
     }
     renderer.FinishStill();
+    EnsureModelMaterial();
+    far_.Submit(renderer, modelMaterial_);
     for (const auto& [shader, submesh] : lastLook) {
         shader->bind();
         shader->setInt("uHasBones", 0);

@@ -25,7 +25,7 @@ constexpr GLenum kDepthUnit = GL_TEXTURE14, kSurfaceUnit = GL_TEXTURE0 + 46, kNo
 
 // Lit by nothing but what packed_surface.glsl holds: a colour map, and none of the rarer parts of the model.
 bool Plain(const TextureMaterial& m) {
-    const bool shading = m.Shading == 0 || m.Shading == TextureMaterial::kShadingImpostor;
+    const bool shading = m.Shading == 0 || m.Shading == TextureMaterial::kShadingImpostor || m.Shading == TextureMaterial::kShadingOctahedral;
     const bool glows   = m.HasEmissive() || m.EmissiveColor != glm::vec3(0.0f);
     return shading && m.HasAlbedo() && !glows && !m.Baked && m.Glass <= 0.0f && m.ClearCoat <= 0.0f && m.Anisotropy == 0.0f;
 }
@@ -49,7 +49,7 @@ bool SceneRenderer::CanKeepSurfaces() const {
 bool SceneRenderer::KeepsSurface(const Submission& s) const {
     if (!keepSurfaces_ || !s.vertex_array || !s.material || !s.Seen || !s.ReceiveShadows || s.UseCustomPBR || !s.textureMaterial) return false;
     const TextureMaterial& m = *s.textureMaterial;
-    if (s.Batch < 0 && !m.Packed && !(s.Cluster >= 0 && IsCutout(s))) return false;
+    if (s.Batch < 0 && !m.Packed && !IsOctahedral(&m) && !(s.Cluster >= 0 && IsCutout(s))) return false;
     if (!Plain(m) || m.Reflectance != 0.5f || m.SheenColor != glm::vec3(0.0f) || m.SubsurfaceColor != glm::vec3(0.0f)) return false;
     if (s.Cluster >= 0 ? ClusterRenderer::View() != 0 : !WithoutTangents(*s.vertex_array)) return false;
     const std::shared_ptr<Shader> shader = s.material->GetShader();

@@ -47,6 +47,8 @@ struct ClusterMeshInput {
     // One a triangle (null: all 0). Give each material its own vertices: a vertex counts as the
     // material of the first triangle that uses it.
     const uint32_t* Materials = nullptr;
+    // No coarser levels: its own triangles are drawn from anywhere (a crown, which coarser levels would take leaves from).
+    bool Whole = false;
 };
 
 struct ClusterMeshCluster {

@@ -132,6 +132,7 @@ class AutoClusters {
         std::shared_future<std::vector<Built>> result;    // of a plant: shared by its parts' jobs
         size_t                     part      = 0;         // ... which is this one's
         uint64_t                   triangles = 0;
+        bool                       keepsLeaves = false;   // VertexArray::KeepsLeaves
     };
     // A mesh's vertices as model.vert would read them.
     struct Source {

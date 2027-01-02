@@ -47,6 +47,7 @@ class SampleLayer : public se::Layer {
     virtual void Frame(float)           {}                 // before the scene's own update
     virtual void Submit(se::SceneRenderer&) {}             // what is drawn without an entity
     virtual void Panel()                {}                 // the sample's own controls
+    virtual bool ShowsClusters() const  { return true; }   // the panel has the cluster views and counts
     virtual int  Views() const          { return 1; }
     virtual glm::vec3 ToSun() const     { return {0.5f, 1.0f, 0.45f}; }
     virtual void GoTo(int view)         = 0;
@@ -64,13 +65,14 @@ class SampleLayer : public se::Layer {
     std::unique_ptr<se::ImGuiLayer> ownImGui_;  // where the application draws no ImGui
 
     void DrawPanel();
+    void ClusterControls();
     void Light();
     void Fly(float dt);
     void Capture();
 
     std::shared_ptr<se::TextureMaterial> floor_;
     se::ClusterRenderer::Stats           stats_;
-    bool                                 counting_ = false;
+    bool                                 counting_ = false, turning_ = false;
     float                                yaw_ = -90.0f, pitch_ = 0.0f, time_ = 0.0f, sinceCount_ = 1.0f;
     float                                ms_ = 0.0f;
 };

@@ -146,6 +146,9 @@ class SceneRenderer {
                      const std::shared_ptr<TextureMaterial>& textureMaterial, const Matrix4* transforms, const float* fades,
                      size_t count, bool castsShadows = true, bool seen = true);
 
+    // Whether octahedral impostors (TextureMaterial::kShadingOctahedral) are drawn: what is submitted with that look is left out where not.
+    bool CanDrawOctahedral();
+
     // Submit instanced geometry (multiple transforms in a single draw call)
     void SubmitInstanced(const std::shared_ptr<InstancedMesh>& instancedMesh,
                          const std::shared_ptr<Material>& material, bool castsShadows = true,
@@ -1043,6 +1046,9 @@ class SceneRenderer {
     static bool IsCutout(const Submission& s);
     // An impostor's card (TextureMaterial::kShadingImpostor): placed by the vertex shader.
     static bool IsImpostor(const Submission& s);
+    // OctahedralCard.cpp: whether they can be drawn as the renderer is set, and what their shader reads.
+    static bool IsOctahedral(const TextureMaterial* look);
+    static void BindOctahedral(Shader& shader, const TextureMaterial& look);
     // Surfaces lit once a pixel (KeptSurfaces.cpp): a wood's triangles are smaller than a pixel, and shading each
     // of them lit most pixels several times over. The G-buffer keeps such a surface whole (packed_surface.glsl), and one
     // triangle over the screen lights them all, with the same model.frag. SE_KEEP_SURFACES=0: off.
@@ -1241,6 +1247,8 @@ class SceneRenderer {
     // G-Buffer for deferred lighting
     std::unique_ptr<GBufferPass> gbuffer_;
     std::shared_ptr<Shader> gbufferShader_;
+    std::shared_ptr<Shader> octahedral_;  // SE_SHADOW: into the sun's maps
+    bool                    octahedralTried_ = false, octahedralRefused_ = false;
     std::shared_ptr<Shader> gbufferInstancedShader_;
     std::shared_ptr<Shader> gbufferSkinnedShader_;
     
