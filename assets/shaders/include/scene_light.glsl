@@ -118,12 +118,12 @@ struct ProbeSum {
     float seen, all;  // what the probes that see the point weigh; what they would if all saw it
 };
 
-void addProbe(inout ProbeSum sum, ivec3 c, float weight, vec3 receiver, vec3 n, vec3 metres) {
+void addProbe(inout ProbeSum sum, ivec3 c, float weight, vec3 receiver, vec3 n, vec3 metres, float least) {
     if (uProbeReachInfo.z > 0.5) {
         vec2 sees = probeSees(c, receiver, n, metres);
         if (sees.x < 0.0) return;
         sum.all += weight * sees.y;
-        weight  *= sees.y * sees.x;
+        weight  *= sees.y * max(sees.x, least);
         if (weight <= 0.0) return;  // no fetches for what is hidden
         sum.seen += weight;
     }
@@ -138,17 +138,19 @@ float probeGain(ProbeSum sum, float least) { return 1.0 / max(sum.seen, max(1e-6
 
 // A texel of a probe's reach holds one distance for the foot of a wall and the wall above it, by which the corner
 // they make is hidden from every side. Where under this share of a world volume's probes sees the point, they are
-// asked again for one this far off the surface, in cells.
-const float kProbesFew = 0.1;
+// asked again for one this far off the surface, in cells. Between two things closer than the probes none may see it
+// even so: the hidden ones then count this much, which is nothing beside one that does.
+const float kProbesFew = 0.03;
 const float kProbesLift = 0.2;
+const float kProbesHidden = 0.0003;
 
-ProbeSum probeCorners(vec3 receiver, vec3 n, ivec3 base, vec3 f, ivec3 last, vec3 metres) {
+ProbeSum probeCorners(vec3 receiver, vec3 n, ivec3 base, vec3 f, ivec3 last, vec3 metres, float least) {
     ProbeSum sum = ProbeSum(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), 0.0, 0.0);
     for (int k = 0; k < 8; ++k) {
         ivec3 o  = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
         vec3  t  = mix(vec3(1.0) - f, f, vec3(o));
         float wt = t.x * t.y * t.z;
-        if (wt > 0.0) addProbe(sum, min(base + o, last), wt, receiver, n, metres);
+        if (wt > 0.0) addProbe(sum, min(base + o, last), wt, receiver, n, metres, least);
     }
     return sum;
 }
@@ -162,15 +164,15 @@ void probeEight(vec3 q, vec3 n, ivec3 base, vec3 f, out vec4 cr, out vec4 cg, ou
     // Keep the full grid bias for interpolation. Test visibility halfway back to the
     // surface so the offset does not put a contact on the other side of a thin wall.
     vec3 receiver = world ? q - 0.5 * uProbeNormalOffset * n : q;
-    ProbeSum near = probeCorners(receiver, n, base, f, last, metres);
+    ProbeSum near = probeCorners(receiver, n, base, f, last, metres, 0.0);
     float gain = uProbeReachInfo.z > 0.5 ? probeGain(near, world ? 0.01 : 0.25) : 1.0;
     cr = near.r * gain, cg = near.g * gain, cb = near.b * gain, cs = near.sky * gain;
     if (!world || uProbeReachInfo.z <= 0.5) return;
     float enough = smoothstep(0.0, kProbesFew, near.seen / max(near.all, 1e-6));
     if (enough >= 1.0) return;
     vec3     lifted = q + kProbesLift * min(metres.x, min(metres.y, metres.z)) * n;
-    ProbeSum again = probeCorners(lifted, n, base, f, last, metres);
-    gain = probeGain(again, 0.01);
+    ProbeSum again = probeCorners(lifted, n, base, f, last, metres, kProbesHidden);
+    gain = probeGain(again, 0.0);
     cr = mix(again.r * gain, cr, enough);
     cg = mix(again.g * gain, cg, enough);
     cb = mix(again.b * gain, cb, enough);
@@ -442,7 +444,7 @@ bool ssrHistory(vec3 p, float spread, out vec3 seen, out float trust) {
     if (then.w <= 0.02) return false;
     vec2 was  = then.xy / then.w * 0.5 + 0.5;
     vec2 edge = smoothstep(vec2(0.0), vec2(0.06), was) * smoothstep(vec2(0.0), vec2(0.06), vec2(1.0) - was);
-    // `spread`: how again, in radians seen from p's mirror... as a width at p over its distance
+    // `spread`: how wide, in radians seen from p's mirror... as a width at p over its distance
     // from the eye: that many pixels of the picture are averaged (its smaller copies).
     float pixels = spread / max(then.w, 0.05) * 0.5 * float(textureSize(uSsrHistory, 0).y) * max(uSsrProj.z, 1.0);
     seen      = textureLod(uSsrHistory, was, clamp(log2(max(pixels, 1.0)), 0.0, 5.0)).rgb;
@@ -469,8 +471,8 @@ vec4 screenReflection(vec3 worldPos, vec3 n, vec3 r, float perceptualRoughness) 
         if (dot(r, n) <= 0.0) return vec4(0.0);
     }
     if (!ssrMarch(from, r, grain, hit, gap, uv)) return vec4(0.0);
-    // A rough surface mirrors a blur: each point of it, a cone of directions round r, againr the
-    // rougher (about its roughness squared, in radians) and so againr the further off what it
+    // A rough surface mirrors a blur: each point of it, a cone of directions round r, wider the
+    // rougher (about its roughness squared, in radians) and so wider the further off what it
     // mirrors is: a chair's leg is sharp where it meets a waxed floor and soft higher up.
     float alpha = perceptualRoughness * perceptualRoughness;
     if (!ssrHistory(from + r * hit, uSsrSharp > 0.5 ? 0.0 : hit * alpha * 1.4, seen, trust)) return vec4(0.0);
