@@ -249,7 +249,8 @@ void InterfacePanel::Edit(Editor& editor, const std::vector<se::UINode>& nodes) 
             }
         }
         if (hovered_ && (onKnob || onGrip)) {
-            const glm::vec2 d = glm::abs(glm::vec2(glm::mat2(node.toScreen) * (grip - 0.5f)));
+            const glm::vec2 d =
+                glm::abs(glm::vec2(se::ui::Along(node.toScreen, node.size * 0.5f) * (grip - 0.5f)));
             ImGui::SetMouseCursor(onKnob          ? ImGuiMouseCursor_Hand
                                   : d.x > 2 * d.y ? ImGuiMouseCursor_ResizeEW
                                   : d.y > 2 * d.x ? ImGuiMouseCursor_ResizeNS
@@ -289,7 +290,8 @@ void InterfacePanel::Edit(Editor& editor, const std::vector<se::UINode>& nodes) 
             moved_ = true;
         const bool snap = snap_ != io.KeyCtrl;
         if (moved_ && !node.inLayout) {
-            const glm::mat2 out(parent.toScreen);  // from the parent's units to pixels
+            const glm::mat2 out = se::ui::Along(
+                parent.toScreen, parent.size * 0.5f);  // from the parent's units to pixels
             const glm::vec2 by = std::abs(glm::determinant(out)) > 1e-9f
                                      ? glm::inverse(out) * (mouse - from_)
                                      : glm::vec2(0.0f);

@@ -197,7 +197,8 @@ void Reparent(se::Scene& scene, const se::Vector2& screen, se::Entity entity, se
     const auto nodes = scene.GetUI().Layout(scene, screen);
     const int  at    = pivot(nodes, after);
     if (at < 0) return;
-    const glm::mat2 turn(nodes[static_cast<size_t>(at)].toScreen);
+    const auto&     around = nodes[static_cast<size_t>(at)];
+    const glm::mat2 turn   = se::ui::Along(around.toScreen, around.size * 0.5f);
     if (std::abs(glm::determinant(turn)) > 1e-9f)
         rect.Position = se::Vector2(
             glm::round((glm::vec2(rect.Position) + glm::inverse(turn) * (before - after)) *

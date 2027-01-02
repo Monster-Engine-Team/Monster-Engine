@@ -55,6 +55,7 @@ constexpr const char* kFonts    = ".ttf .otf";
 template <typename T>
 void Control(ComponentBuilder<T> control) {
     control.Field("interactable", &T::Interactable).Field("action", &T::Action).Field("target", &T::Target);
+    control.Field("selected", &T::Selected);
 }
 
 void RegisterUI(ComponentRegistry& r) {
@@ -64,7 +65,9 @@ void RegisterUI(ComponentRegistry& r) {
         .Field("match", &UICanvasComponent::Match).Range(0, 1).Step(0.01f)
         .Field("order", &UICanvasComponent::Order)
         .Field("visible", &UICanvasComponent::Visible)
-        .Field("navigation", &UICanvasComponent::Navigation);
+        .Field("navigation", &UICanvasComponent::Navigation)
+        .Field("hoverFocuses", &UICanvasComponent::HoverFocuses)
+        .Field("focusColor", &UICanvasComponent::FocusColor).Color();
 
     r.Register<UIRectComponent>("RectTransform")
         .Category("UI")
@@ -78,6 +81,13 @@ void RegisterUI(ComponentRegistry& r) {
         .Field("opacity", &UIRectComponent::Opacity).Range(0, 1).Step(0.01f)
         .Field("visible", &UIRectComponent::Visible)
         .Field("stretchTurned", &UIRectComponent::StretchTurned);
+
+    r.Register<UITiltComponent>("Tilt")
+        .Category("UI")
+        .Field("x", &UITiltComponent::X).Step(0.5f)
+        .Field("y", &UITiltComponent::Y).Step(0.5f)
+        .Field("distance", &UITiltComponent::Distance).Range(1, 100000).Step(5.0f)
+        .Field("twoSided", &UITiltComponent::TwoSided);
 
     r.Register<UIImageComponent>("Image")
         .Category("UI")
@@ -105,6 +115,9 @@ void RegisterUI(ComponentRegistry& r) {
         .Field("arcSweep", &UIEffectsComponent::ArcSweep).Range(0, 360).Step(1.0f)
         .Field("roundEnds", &UIEffectsComponent::RoundEnds)
         .Field("backgroundBlur", &UIEffectsComponent::BackgroundBlur).Range(0, 200).Step(0.5f)
+        .Field("backgroundBlurEnd", &UIEffectsComponent::BackgroundBlurEnd).Range(0, 1).Step(0.01f)
+        .Field("borderSides", &UIEffectsComponent::BorderSides).Step(0.05f)
+        .Field("mask", &UIEffectsComponent::Mask).File(kPictures)
         .Field("shadowColor", &UIEffectsComponent::ShadowColor).Color()
         .Field("shadowOffset", &UIEffectsComponent::ShadowOffset).Step(0.5f)
         .Field("shadowBlur", &UIEffectsComponent::ShadowBlur).Range(0, 1000).Step(0.5f)
@@ -127,6 +140,7 @@ void RegisterUI(ComponentRegistry& r) {
         .Field("outlineWidth", &UITextComponent::OutlineWidth).Range(0, 32).Step(0.25f)
         .Field("outlineColor", &UITextComponent::OutlineColor).Color()
         .Field("colors", &UITextComponent::Colors)
+        .Field("rich", &UITextComponent::Rich)
         .Field("fitContent", &UITextComponent::FitContent);
 
     auto button = r.Register<UIButtonComponent>("Button").Category("UI");
@@ -138,6 +152,30 @@ void RegisterUI(ComponentRegistry& r) {
         .Field("fadeTime", &UIButtonComponent::FadeTime).Range(0, 10).Step(0.005f)
         .Field("show", &UIButtonComponent::Show)
         .Field("hide", &UIButtonComponent::Hide);
+
+    r.Register<UIStyleComponent>("Style")
+        .Category("UI")
+        .Field("normal", &UIStyleComponent::Normal).Color()
+        .Field("selected", &UIStyleComponent::Selected).Color()
+        .Field("hovered", &UIStyleComponent::Hovered).Color()
+        .Field("focused", &UIStyleComponent::Focused).Color()
+        .Field("pressed", &UIStyleComponent::Pressed).Color()
+        .Field("disabled", &UIStyleComponent::Disabled).Color()
+        .Field("fadeTime", &UIStyleComponent::FadeTime).Range(0, 10).Step(0.005f);
+
+    r.Register<UINavigationComponent>("Navigation")
+        .Category("UI")
+        .Field("up", &UINavigationComponent::Up)
+        .Field("down", &UINavigationComponent::Down)
+        .Field("left", &UINavigationComponent::Left)
+        .Field("right", &UINavigationComponent::Right);
+
+    r.Register<UIFocusGroupComponent>("FocusGroup")
+        .Category("UI")
+        .Field("first", &UIFocusGroupComponent::First)
+        .Field("remember", &UIFocusGroupComponent::Remember)
+        .Field("wrap", &UIFocusGroupComponent::Wrap)
+        .Field("closed", &UIFocusGroupComponent::Closed);
 
     auto slider = r.Register<UISliderComponent>("Slider").Category("UI");
     Control(slider);
@@ -185,7 +223,14 @@ void RegisterUI(ComponentRegistry& r) {
         .Field("vertical", &UIScrollComponent::Vertical)
         .Field("horizontal", &UIScrollComponent::Horizontal)
         .Field("speed", &UIScrollComponent::Speed).Range(0, 10000).Step(1.0f)
-        .Field("bar", &UIScrollComponent::Bar).Color();
+        .Field("bar", &UIScrollComponent::Bar).Color()
+        .Field("track", &UIScrollComponent::Track).Color()
+        .Field("barWidth", &UIScrollComponent::BarWidth).Range(0, 1000).Step(0.5f)
+        .Field("barRadius", &UIScrollComponent::BarRadius).Range(0, 1000).Step(0.5f)
+        .Field("barMargin", &UIScrollComponent::BarMargin).Step(0.5f)
+        .Field("barEnds", &UIScrollComponent::BarEnds).Range(0, 10000).Step(1.0f)
+        .Field("barLeast", &UIScrollComponent::BarLeast).Range(1, 10000).Step(1.0f)
+        .Field("fade", &UIScrollComponent::Fade).Range(0, 10000).Step(1.0f);
 }
 
 template <typename T>

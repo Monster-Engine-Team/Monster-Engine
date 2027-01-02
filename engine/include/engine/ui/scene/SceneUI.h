@@ -12,6 +12,8 @@
 
 #include "Engine.h"
 #include "engine/ecs/Entity.h"
+#include "engine/ui/native/render/UITransform.h"
+#include "engine/ui/scene/UIComponents.h"
 
 namespace se {
 
@@ -56,6 +58,21 @@ struct UIPointerEvent {
     Vector2 move{0.0f, 0.0f};  // Drag: since the last one, in the units of its Position
 };
 
+// A control is now over, chosen, pressed, or not. Component::OnUIState gets it, of the control and
+// of the entities above it. To change colors only, see UIStyleComponent.
+struct UIStateEvent {
+    Entity         entity;
+    UIControlState was = UIControlState::Normal, now = UIControlState::Normal;
+};
+
+// A scrolled area moved, or what is in it changed size. Component::OnUIScroll gets it, of the area
+// and of the entities above it, and once when the area is first seen.
+struct UIScrollEvent {
+    Entity  entity;
+    Vector2 offset{0.0f, 0.0f};
+    Vector2 most{0.0f, 0.0f};  // what offset goes up to
+};
+
 // What Component::OnDrawUI draws with: lengths in the canvas' units, from the element's top left
 // corner. It is turned, scaled, faded and cut as the element is.
 class UIPainter {
@@ -94,21 +111,22 @@ struct UINode {
     int       parent = -1;  // its place in the list; -1 for a canvas
     int       end    = 0;   // after its last descendant
     glm::vec2 size{0.0f};
-    glm::mat3 toScreen{1.0f};  // from its own units, (0, 0) at its top left, to pixels
+    glm::mat3 toScreen{1.0f};  // from its own units, (0, 0) at its top left, to pixels (ToScreen)
     float     opacity = 1.0f;
+    glm::vec4 tint{1.0f};                    // by UIStyleComponent
     glm::vec4 clip{0.0f};                    // pixels: left, top, right, bottom
     bool      inLayout = false;              // its parent's UILayoutComponent places it
     std::shared_ptr<const ui::UICuts> cuts;  // round and turned edges that cut it too, if any
 
     bool      Contains(const glm::vec2& pixel) const;
     glm::vec2 ToScreen(const glm::vec2& point) const {
-        return glm::vec2(toScreen * glm::vec3(point, 1.0f));
+        return ui::Through(toScreen, point);
     }
     glm::vec2 FromScreen(const glm::vec2& pixel) const {
-        return glm::vec2(glm::inverse(toScreen) * glm::vec3(pixel, 1.0f));
+        return ui::Through(glm::inverse(toScreen), pixel);
     }
     float Scale() const {
-        return glm::length(glm::vec2(toScreen[0]));
+        return ui::ScaleAt(toScreen, size * 0.5f).x;
     }
 };
 
@@ -136,6 +154,23 @@ class SceneUI {
     Entity Dragged() const;  // the element the mouse drags (UIPointerEvent)
     Entity Focused() const;  // by the keyboard: the input field typed in, or the control chosen
     void   Focus(Entity entity);
+    // Chooses a control in an element, as when the arrows come into it (UIFocusGroupComponent): for
+    // a menu that opens. False if there is none.
+    bool FocusIn(Scene& scene, Entity element);
+
+    // Scrolls the areas an element is in, as little as needed, until it is seen with `margin`
+    // around it. Done at the next Update or Draw, once all is laid out. Walking to a control does
+    // it too.
+    void Reveal(Entity entity, float margin = 0.0f);
+
+    // What the last Update did with the keyboard and the gamepad. A game that reads them too leaves
+    // alone what was used, or the Enter that ends a field also presses the button behind it.
+    struct Used {
+        bool confirm = false;  // Enter, or A
+        bool move    = false;  // the arrows, the pad or the left stick
+        bool typing  = false;  // a field had the keyboard, also if that Enter ended it
+    };
+    Used LastUsed() const;
 
     // As if the player had clicked the control. False if it cannot be clicked.
     bool Click(Scene& scene, Entity entity);

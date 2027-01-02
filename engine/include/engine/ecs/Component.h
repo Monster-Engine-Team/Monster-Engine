@@ -10,6 +10,8 @@ class Entity;
 class UIPainter;
 struct UIEvent;
 struct UIPointerEvent;
+struct UIStateEvent;
+struct UIScrollEvent;
 
 /**
  * Base class for components that require lifecycle management (similar to Unity's MonoBehaviour).
@@ -43,6 +45,10 @@ class Component {
     // The mouse did something to an element that takes it: this entity, or one under it. Any
     // button, also on what is no control, and dragging.
     virtual void OnUIPointer(const UIPointerEvent& event) {}
+    // A control, this entity's or one under it, is now over, chosen, pressed, or not.
+    virtual void OnUIState(const UIStateEvent& event) {}
+    // A scrolled area, this entity's or one under it, moved.
+    virtual void OnUIScroll(const UIScrollEvent& event) {}
     // Draws an element of the interface, on an entity with a UIRectComponent. An editor calls it
     // too, on a component that never woke up: use only its fields.
     virtual void OnDrawUI(UIPainter& painter) {}

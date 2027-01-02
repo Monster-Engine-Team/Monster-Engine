@@ -72,6 +72,39 @@ class Inventory : public se::Component {
 
 A drag starts after six pixels. An element that follows the mouse is under it, and would be what gets the `Drop`: turn off its `blocksMouse` from `DragStart` to `DragEnd`. Losing the mouse, such as when the cursor is locked, ends a drag without a `Drop`.
 
+## The arrows and the gamepad
+
+With `navigation` on the canvas, the arrows, the pad and the left stick go to the nearest control that way, and Enter or A uses it. A scrolled area follows. The stick only walks while the cursor is free.
+
+| To | Use |
+|----|-----|
+| Choose where an arrow goes | Navigation on the control: `up`, `down`, `left`, `right`. One that is hidden or disabled is passed over |
+| Keep the arrows in a list while there is more of it | FocusGroup on the list. `wrap`: past the last is the first. `closed`: they never leave, for a window over the others |
+| Come back to where the player was | FocusGroup remembers; without `remember`, its `first` one |
+| One line lit for mouse and keys | `hoverFocuses` on the canvas. `focusColor` is the line round the chosen one |
+
+```cpp
+auto& ui = GetScene()->GetUI();
+se::SceneUI::SetVisible(menu, true);
+ui.FocusIn(*GetScene(), menu);  // chooses a control in it
+ui.Reveal(lastEntry, 20.0f);    // scrolls until it is seen, with 20 around it
+```
+
+The game sees the same keys. `ui.LastUsed()` tells what the last update did with them: `confirm`, `move`, `typing`. The Enter that ends a field has `confirm`, so it does not also open what is behind it.
+
+## Looks by state
+
+A control is, from the strongest to the weakest: Disabled, Pressed, Focused, Hovered, Selected (`selected`, set by you) or Normal. A Style component multiplies the color of its element and of all in it by one color for each. It follows the control it is on, or the closest one above it, so the icon and the label of a button have styles of their own:
+
+```cpp
+auto& style    = label.AddComponent<se::UIStyleComponent>();
+style.Normal   = {1, 1, 1, 0.6f};
+style.Focused  = {1, 0.8f, 0.4f, 1};
+style.FadeTime = 0.15f;
+```
+
+For more than a color, `OnUIState(const se::UIStateEvent&)` tells a component that a control on its element, or under it, changed. `control.Now` has the state.
+
 ## Change it from the game
 
 ```cpp
@@ -89,9 +122,10 @@ Write to the components as above: nothing has to be told. The layout and the rec
 | Change | Done again |
 |--------|------------|
 | Color, text, picture, button under the mouse | That element's drawing |
+| Style | The drawing of the element and of what is in it |
 | A text with `fitContent` | As its size |
 | The corners of an element that cuts its children | The element and what is in it |
-| Position, size, rotation, scale, opacity, scroll | The element and what is in it. In a layout or a scrolled area, all that is in that |
+| Position, size, rotation, scale, opacity, tilt, scroll | The element and what is in it. In a layout or a scrolled area, all that is in that |
 | Shown, hidden, added, removed, reordered | The parent and what is in it |
 | Any of the last two, in a layout with `FitContent` | Also the list that one is in, and so on up |
 | Size of the screen, a canvas | Everything |
@@ -104,16 +138,34 @@ An element with a component of the game's own is drawn again at every frame, as 
 |------|------|------|
 | Canvas | `UICanvasComponent` | A screen. Lengths are pixels of its `referenceSize`; `navigation` lets arrows and gamepad walk it. |
 | RectTransform | `UIRectComponent` | Place, size, turn, opacity |
+| Tilt | `UITiltComponent` | Turns an element and all in it out of the screen, in perspective. `twoSided` off: gone when its back is seen |
 | Image | `UIImageComponent` | Color, picture, round corners, border, 9-slice, `fill` for bars, a `part` of the picture, which may be mirrored. `cutsChildren`: nothing in it is seen past its edges, round corners included |
 | Effects | `UIEffectsComponent` | For an image: blur of what is behind, shadow, glow, gradient, arc. See below |
-| Text | `UITextComponent` | Any `.ttf`, UTF-8, wrapped; outline, soft shadow, `letterSpacing`. `colors`: `[#ff8844]Fire[/] sword` has two. `fitContent`: the element is as tall as its text, in a list too; and as wide, when it does not wrap |
+| Text | `UITextComponent` | Any `.ttf`, UTF-8, wrapped; outline, soft shadow, `letterSpacing`. `colors`: `[#ff8844]Fire[/] sword` has two. `fitContent`: the element is as tall as its text, in a list too; and as wide, when it does not wrap. `rich`: marks for more than colors, see below |
 | Button, Slider, Toggle, InputField | `UIButtonComponent`... | Controls |
 | Layout | `UILayoutComponent` | Children in a column, a row or a grid |
-| ScrollView | `UIScrollComponent` | Shows a part of its children |
+| ScrollView | `UIScrollComponent` | Shows a part of its children. `fade`: they fade before an edge that hides more. `track`, `barWidth`, `barMargin`...: its bar. `OnUIScroll` tells that it moved |
+| Style, Navigation, FocusGroup | `UIStyleComponent`... | See above |
 
 A turned element with its anchors apart is stretched along its own width and height. With `stretchTurned` on its RectTransform it is stretched towards where its parent grew: turned by 90 degrees, a wider parent makes it taller.
 
 Edges that are round or turned cut up to four deep, one in another; past that, the outermost cut along upright rectangles.
+
+With `rich`, a text has these marks. `[/]` ends the last one that is open, and what is no mark stays as text:
+
+| Mark | Does |
+|------|------|
+| `[#ff8844]Fire[/]` | Color; eight digits have opacity |
+| `[s]done[/]`, `[u]here[/]` | Struck out, underlined |
+| `[size=1.5]12[/]`, `[font=fonts/Bold.ttf]12[/]` | Larger, another font, on the same line of letters |
+| `[img=ui/key_e.png]`, `[icon=ui/sword.png 1.4]` | A picture as tall as the letters, or 1.4 times that. `icon` takes the color of the text |
+
+A card that turns has two faces in one element. Only the one that is seen takes clicks:
+
+```cpp
+front.AddComponent<se::UITiltComponent>() = {.Y = angle, .TwoSided = false};
+back.AddComponent<se::UITiltComponent>()  = {.Y = angle + 180.0f, .TwoSided = false};
+```
 
 ## Effects
 
@@ -126,6 +178,9 @@ An element with an Image may have an Effects component too:
 | Gradient | `gradient` Linear or Radial, from the image's `color` at `gradientFrom` to `gradientColor` at `gradientTo`. Multiplies the picture |
 | Round bar | On the image: `radius` of half its size, `borderWidth`, a `color` with no opacity. Here: `arcFrom`, `arcSweep`, `roundEnds` |
 | Cooldown over an icon | `arcSweep` |
+| Line on some sides | On the image: `borderWidth`. Here: `borderSides`, how much of it the left, top, right and bottom have |
+| Any shape | `mask`: a picture whose opacity cuts the element, its blur and its shadow, and its children if it cuts them |
+| Glass that ends | `gradient`, and `backgroundBlurEnd` 0: the blur goes away along it |
 
 ```cpp
 auto& glass  = panel.GetComponent<se::UIImageComponent>();

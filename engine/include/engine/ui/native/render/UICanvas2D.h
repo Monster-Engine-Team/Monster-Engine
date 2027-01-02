@@ -100,6 +100,7 @@ struct DrawBox {
     // Only this much of a turn round the middle, in degrees clockwise from the top.
     float arcFrom = 0.0f, arcSweep = 360.0f;
     bool roundEnds = false;  // of an outline with the shape of a ring
+    glm::vec4 sides{1.0f};   // of an outline: how much of `line` the left, top, right and bottom one have
 
     // Above 0, what is behind it with a blur of this sigma, in pixels of the screen; of its color
     // only the opacity counts. Needs a mesh: Render skips it.
@@ -266,7 +267,8 @@ private:
     
     // OpenGL resources
     // One batch: drawn when the texture it needs changes, at a scissor change and at the end.
-    void PushQuad(const glm::vec2 (&corners)[4], const glm::vec2 (&uvs)[4], const glm::vec4& color, const glm::vec4& shape);
+    void PushQuad(const glm::vec2 (&corners)[4], const glm::vec2 (&uvs)[4], const glm::vec4& color, const glm::vec4& shape,
+                  const float* tilts = nullptr);
     void PushBox(const struct DrawBox& box, const glm::mat3& transform);
     void PushShadow(const struct DrawShadow& shadow, const glm::mat3& transform);
     void AddQuad(const UIVertex (&corners)[4]);

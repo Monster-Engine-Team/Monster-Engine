@@ -3,7 +3,8 @@
 // each one what is kept has to draw the same picture as a SceneUI that never saw the scene before.
 //   scene_ui_check            exits with 1 when a picture differs
 // Then screens whose picture is known: texts that set the size of their element, children cut by
-// round and turned edges, shadows, gradients, arcs, blur, letters, and what the mouse does.
+// round and turned edges, shadows, gradients, arcs, blur, letters, perspective, masks, and what the
+// mouse, the arrows and a scrolled area do.
 //   scene_ui_check --hashes   prints a number for each picture too, to compare two builds of the
 //                             engine
 //   scene_ui_check --time     how long a screen of 5000 elements takes, by what changes
@@ -107,11 +108,24 @@ std::string MakeImageFile() {
     return path.generic_string();
 }
 
+// White, with no opacity at all in its right half.
+std::string MakeMaskFile() {
+    constexpr int        kSide = 64;
+    std::vector<uint8_t> file  = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, kSide, 0, kSide, 0, 32, 40};
+    for (int i = 0; i < kSide * kSide; ++i)
+        file.insert(file.end(), {255, 255, 255, uint8_t(i % kSide < kSide / 2 ? 255 : 0)});
+    const auto path = std::filesystem::absolute("scene_ui_check_mask.tga");
+    std::ofstream(path, std::ios::binary)
+        .write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size()));
+    return path.generic_string();
+}
+
 class Screen {
    public:
     // `more`: also what came later. Without it the changes are the ones they always were, to
     // compare with older builds.
-    Screen(std::string image, bool more) : more_(more), image_(std::move(image)) {
+    Screen(std::string image, bool more)
+        : more_(more), image_(std::move(image)), mask_(more ? MakeMaskFile() : "") {
         canvas_ = scene.CreateEntity("Canvas");
         canvas_.AddComponent<se::UICanvasComponent>();
         AddLists();
@@ -120,7 +134,7 @@ class Screen {
 
     // One change. Its name.
     const char* Change() {
-        const int what = Pick(more_ ? 40 : 29);
+        const int what = Pick(more_ ? 50 : 29);
         Entity    e    = Any();
         auto&     rect = Rect(e);
         switch (what) {
@@ -253,6 +267,53 @@ class Screen {
                     if (one->Colors) one->Text = "[#ff8800]" + Words() + "[/]" + Words();
                 }
                 return "letters";
+            case 40:
+            case 41:
+                if (Pick(3) == 0) {
+                    scene.GetRegistry().remove<se::UITiltComponent>(e.GetHandle());
+                    return "tilt";
+                }
+                scene.GetRegistry().emplace_or_replace<se::UITiltComponent>(
+                    e.GetHandle(), se::UITiltComponent{Roll(-180, 180), Roll(-180, 180),
+                                                       Roll(200, 2000), Pick(2) == 0});
+                return "tilt";
+            case 42:
+            case 43:
+                if (Pick(4) == 0)
+                    scene.GetRegistry().remove<se::UIStyleComponent>(e.GetHandle());
+                else
+                    scene.GetRegistry()
+                        .emplace_or_replace<se::UIStyleComponent>(e.GetHandle())
+                        .Tint = Color();
+                return "style";
+            case 44:
+                if (auto* one = Get<se::UIEffectsComponent>()) one->Mask = Pick(3) ? mask_ : "";
+                return "mask";
+            case 45:
+                if (auto* one = Get<se::UIEffectsComponent>())
+                    one->BorderSides = {Roll(0, 1), float(Pick(2)), Roll(0, 1), float(Pick(2))},
+                    one->BackgroundBlurEnd = Roll(0, 1);
+                return "sides";
+            case 46:
+                if (auto* one = Get<se::UIScrollComponent>())
+                    one->Fade = float(Pick(3) * 30), one->Track = Color(),
+                    one->BarWidth = Roll(0, 20), one->BarRadius = Roll(0, 10),
+                    one->BarMargin = Roll(-10, 10), one->BarEnds = Roll(0, 30);
+                return "fade";
+            case 47:
+                if (auto* one = Get<se::UITextComponent>()) {
+                    one->Rich = Pick(4) != 0;
+                    one->Text = "[s]" + Words() + "[/][size=1.5]" + Words() + "[/] [img=" + image_ +
+                                " 1.4][#88ff0080]" + Words() + "[icon=" + mask_ + "][/][u]" +
+                                Words();
+                }
+                return "marks";
+            case 48:
+                canvas_.GetComponent<se::UICanvasComponent>().FocusColor = Color();
+                return "focus color";
+            case 49:
+                kept_.Reveal(e, Roll(0, 20));
+                return "reveal";
             default:
                 return "nothing";
         }
@@ -418,7 +479,8 @@ class Screen {
 
     std::mt19937                       random_{20270102};
     bool                               more_ = false;
-    std::string                        image_;
+    std::string                        image_, mask_;
+    se::SceneUI&                       kept_ = scene.GetUI();
     Entity                             canvas_;
     std::vector<Entity>                elements_, listed_;
     std::vector<std::shared_ptr<Dial>> dials_;
@@ -941,6 +1003,467 @@ int Looks(const std::string& file) {
     return g_wrong > 0;
 }
 
+// What the controls and the scrolled areas told a panel, as "Focused two".
+class Told : public se::Component {
+   public:
+    std::vector<std::string> states;
+    std::vector<float>       offsets;
+    float                    most = -1.0f;
+    void                     OnUIState(const se::UIStateEvent& event) override {
+        static const char* const kName[] = {"Normal",  "Selected", "Hovered",
+                                            "Focused", "Pressed",  "Disabled"};
+        states.push_back(std::string(kName[int(event.now)]) + " " +
+                         event.entity.GetComponent<se::NameComponent>().Name);
+    }
+    void OnUIScroll(const se::UIScrollEvent& event) override {
+        offsets.push_back(event.offset.y), most = event.most.y;
+    }
+};
+
+// Perspective, masks, styles, marks in a text, scrolled areas, and the arrows.
+int Later() {
+    Target            target;
+    se::Scene         scene("Interface", se::SceneSettings{.EnablePhysics = false});
+    se::SceneUI&      kept = scene.GetUI();
+    const se::Vector2 screen{float(kWidth), float(kHeight)};
+    Entity            canvas = scene.CreateEntity("Canvas");
+    auto&             root   = canvas.AddComponent<se::UICanvasComponent>();
+    root.ReferenceSize = screen, root.FocusColor = {0, 0, 0, 0}, root.Navigation = true;
+    const auto add = [&](const char* name, Entity parent, const se::Vector2& at,
+                         const se::Vector2& size) {
+        Entity e = scene.CreateEntity(name);
+        e.SetParent(parent);
+        auto& rect     = e.AddComponent<se::UIRectComponent>();
+        rect.AnchorMin = rect.AnchorMax = {0, 0};
+        rect.Position = at, rect.Size = size;
+        return e;
+    };
+    const auto node = [&](Entity e) {
+        for (const auto& one : kept.Layout(scene, screen))
+            if (one.entity == e) return one;
+        return se::UINode{};
+    };
+    Picture    now;
+    const auto take = [&] { now = target.Read([&] { kept.Draw(scene, screen); }); };
+    const auto at   = [&](float x, float y, int of = 0) {
+        return int(
+            now[((kHeight - 1 - size_t(270 + y)) * kWidth + size_t(480 + x)) * 4 + size_t(of)]);
+    };
+    const auto like = [](int a, int b, int by = 4) { return std::abs(a - b) <= by; };
+
+    // In perspective: a point x to the right of the middle is at x cos / (1 + x sin / distance).
+    Entity box   = add("Box", canvas, {480, 270}, {400, 200});
+    auto&  image = box.AddComponent<se::UIImageComponent>();
+    image.Color = {1, 0, 0, 1}, image.Fill = 0.5f;
+    auto&      tilt = box.AddComponent<se::UITiltComponent>();
+    const auto lit  = [&](float x, float y) {
+        const bool on = at(x, y) > 128;
+        image.Fill    = 1.0f;
+        const bool in = node(box).Contains({480 + x + 0.5f, 270 + y + 0.5f});
+        Expect("a click in perspective", in == on);
+        return on;
+    };
+    image.Fill = 1.0f, tilt.Y = 60.0f, tilt.Distance = 400.0f;
+    take();
+    Expect("turned to the right", lit(66, 0) && !lit(73, 0) && lit(-173, 0) && !lit(-180, 0));
+    Expect("its near side is taller", lit(-170, 165) && !lit(66, 75) && lit(64, 65));
+    tilt.Y = 0.0f, tilt.X = 60.0f;
+    take();
+    Expect("turned up", lit(0, -38) && !lit(0, -44) && lit(0, 60) && !lit(0, 67));
+    tilt.X = 0.0f;
+    take();
+    const Picture flat = now;
+    scene.GetRegistry().remove<se::UITiltComponent>(box.GetHandle());
+    take();
+    Expect("no turn: as without it", now == flat);
+    auto& card = box.AddComponent<se::UITiltComponent>();
+    image.Fill = 0.25f, card.Y = 180.0f;
+    take();
+    Expect("its back is mirrored", at(150, 0) > 250 && at(-150, 0) < 20 && at(90, 0) < 20);
+    card.TwoSided = false;
+    Entity on     = add("On", box, {50, 100}, {60, 60});
+    on.AddComponent<se::UIImageComponent>();
+    take();
+    Expect("no back, nor what is on it", at(150, 0) < 20);
+    Expect("nor a click on it", !node(on).Contains({480 + 150, 270}));
+    card.Y = 80.0f, card.Distance = 1000.0f;
+    take();
+    Expect("its face, until it is seen from the side", at(-25, 0) > 250);
+    card.Distance = 1.0f, card.TwoSided = true;
+    take();
+    Expect("through the eye: nothing breaks", now.size() == size_t(kWidth) * kHeight * 4);
+    // Cut by an edge that is in perspective.
+    image = {}, image.Color = {0, 0, 0, 0}, image.CutsChildren = true, image.Radius = 60.0f;
+    card                                            = {.Y = 60.0f, .Distance = 400.0f};
+    on.GetComponent<se::UIRectComponent>()          = {.AnchorMin = {0, 0}, .AnchorMax = {0, 0}};
+    on.GetComponent<se::UIRectComponent>().Position = {200, 100};
+    on.GetComponent<se::UIRectComponent>().Size     = {900, 900};
+    take();
+    Expect("cut in perspective",
+           at(66, 0) > 250 && at(73, 0) < 20 && at(-173, 0) > 250 && at(-180, 0) < 20);
+    Expect("round in perspective", at(-172, 155) < 20 && at(-172, -155) < 20 && at(-130, 0) > 250);
+    scene.GetRegistry().remove<se::UITiltComponent>(box.GetHandle());
+    se::SceneUI::SetVisible(on, false);
+    image = {};
+
+    // Each side of a border by itself.
+    auto& fx    = box.AddComponent<se::UIEffectsComponent>();
+    image.Color = {0, 0, 0, 0}, image.BorderWidth = 20.0f;
+    const auto sides = [&](const se::Vector4& of) {
+        fx.BorderSides = of;
+        take();
+        return std::string() + char('0' + (at(-195, 0) > 250)) + char('0' + (at(0, -95) > 250)) +
+               char('0' + (at(194, 0) > 250)) + char('0' + (at(0, 94) > 250));
+    };
+    Expect("the left line",
+           sides({1, 0, 0, 0}) == "1000" && at(-190, 90) > 250 && at(-175, 0) < 20);
+    Expect("the top and the bottom one", sides({0, 1, 0, 1}) == "0101");
+    Expect("the right one, thinner",
+           sides({0, 0, 0.5f, 0}) == "0010" && at(192, 0) > 250 && at(187, 0) < 20);
+    Expect("no line", sides({0, 0, 0, 0}) == "0000");
+    Expect("all of them", sides({1, 1, 1, 1}) == "1111");
+    image = {}, fx = {};
+
+    // Stripes behind it.
+    Entity stripes = add("Stripes", canvas, {480, 270}, {400, 200});
+    stripes.SetSiblingIndex(0);
+    for (int i = 0; i < 20; ++i)
+        add("Stripe", stripes, {float(i) * 20 + 5, 100}, {10, 200})
+            .AddComponent<se::UIImageComponent>();
+    image.Color = {1, 1, 1, 0}, fx.BackgroundBlur = 40.0f;
+    fx.Gradient = se::UIGradient::Linear, fx.GradientColor = {1, 1, 1, 0};
+    fx.GradientFrom = {0.25f, 0}, fx.GradientTo = {0.75f, 0};
+    take();
+    Expect("a blur under a gradient", like(at(105, 0), at(115, 0), 8));
+    fx.BackgroundBlurEnd = 0.0f;
+    take();
+    Expect("a blur that ends", like(at(-115, 0), at(-105, 0), 8) && at(165, 0) > 250 &&
+                                   at(175, 0) < 20 && at(5, 0) > 170 && at(15, 0) < 90);
+    // A mask: nothing in the right half, not even the blur.
+    fx = {}, fx.BackgroundBlur = 40.0f, fx.Mask = MakeMaskFile();
+    take();
+    Expect("a blur in a shape",
+           like(at(-115, 0), at(-105, 0), 8) && at(105, 0) > 250 && at(115, 0) < 20);
+    se::SceneUI::SetVisible(stripes, false);
+    image = {}, fx.BackgroundBlur = 0.0f, fx.ShadowColor = {1, 1, 1, 1};
+    fx.ShadowOffset = {0, 30}, fx.ShadowBlur = 0.0f;
+    take();
+    Expect("a shape",
+           at(-100, 0) > 250 && at(100, 0) < 20 && at(-100, 120) > 250 && at(100, 120) < 20);
+    fx.ShadowColor = {0, 0, 0, 0};
+    image.Color    = {0, 0, 0, 0}, se::SceneUI::SetVisible(on, true);
+    take();
+    Expect("what it does not cut", at(100, 0) > 250);
+    image.CutsChildren = true;
+    take();
+    Expect("what it cuts", at(100, 0) < 20 && at(-100, 0) > 250 && at(-100, 110) < 20);
+    se::SceneUI::ReloadImages();
+    take();
+    Expect("the pictures read again", at(100, 0) < 20 && at(-100, 0) > 250);
+    fx.Mask = "no such file.png";
+    take();
+    Expect("a mask that is not there", at(100, 0) > 250);
+    se::SceneUI::SetVisible(on, false);
+    image = {}, fx = {}, image.Color = {0, 0, 0, 0};
+
+    // Marks in a text.
+    auto& text = box.AddComponent<se::UITextComponent>();
+    text.Text = "Iron sword of the north wind and more", text.FontSize = 40.0f;
+    text.Align = se::UIAlign::Center, text.VerticalAlign = se::UIAlign::Center;
+    take();
+    const Picture plain = now;
+    text.Rich           = true;
+    take();
+    Expect("no marks: as a plain text", now == plain);
+    text.Text = "[s][/]Ir[#ffffff]on swo[/]rd of the north[size=1] wind[/] and more";
+    take();
+    Expect("marks that change nothing, in the middle of words", [&] {
+        int off = 0;
+        for (size_t i = 0; i < now.size(); ++i) off = std::max(off, std::abs(now[i] - plain[i]));
+        return off < 90;
+    }());
+    const auto size = [&] { return node(box).size; };
+    text.Wrap = false, text.FitContent = true, text.Text = "III";
+    const glm::vec2 one = size();
+    text.Text           = "I[#00ff00]I[/][s]I[/]";
+    Expect("colors and lines take no room", std::abs(size().x - one.x) < 0.5f && size().y == one.y);
+    text.Text = "[size=2]III[/]";
+    Expect("twice as large",
+           std::abs(size().x - 2 * one.x) < 2.0f && std::abs(size().y - 2 * one.y) < 2.0f);
+    text.Text = "III\n[size=2]III[/]";
+    Expect("two lines of their own height", std::abs(size().y - 3 * one.y) < 2.0f);
+    text.Text       = "I[wrong]I[size=x]I[/]";
+    const float odd = size().x;
+    text.Rich = false, text.Text = "I[wrong]I[size=x]I";
+    Expect("what is no mark is text", std::abs(size().x - odd) < 0.5f);
+    text.Rich               = true;
+    const std::string shape = MakeMaskFile();
+    text.Text               = "[icon=" + shape + " 2]";
+    Expect("a picture twice as tall as the letters", std::abs(size().x - 80.0f) < 0.5f);
+    text.Color = {0, 1, 0, 1};
+    take();
+    Expect("an icon in the color of the text",
+           at(-20, 0, 1) > 250 && at(-20, 0, 0) < 20 && at(20, 0, 1) < 20);
+    text.Text = "[img=" + shape + " 2]";
+    take();
+    Expect("and a picture in its own", at(-20, 0, 1) > 250 && at(-20, 0, 0) > 250);
+    text.Text = "[img=no such file.png]I", text.Color = {1, 1, 1, 1};
+    Expect("a picture that is not there", std::abs(size().x - one.x / 3) < 1.0f);
+    const auto count = [&] {
+        int lights = 0;
+        for (float y = -60; y < 60; ++y)
+            for (float x = -100; x < 100; ++x) lights += at(x, y) > 128;
+        return lights;
+    };
+    text.Text = "[s]      [/]";
+    take();
+    const int   struck = count();
+    const float long_  = size().x;
+    Expect("struck out, from end to end",
+           std::abs(float(struck) - long_ * 40.0f * 0.07f) < long_ + 4.0f && struck > long_);
+    text.Text = "      ";
+    take();
+    Expect("not struck out", count() == 0);
+    // (Words of several looks wrap as one.)
+    text.Wrap = true, text.Text = "II I[s]III[/]II";
+    box.GetComponent<se::UIRectComponent>().Size.x = one.x * 2.4f;
+    Expect("a word of three looks wraps as one", std::abs(size().y - 2 * one.y) < 1.0f);
+    scene.GetRegistry().remove<se::UITextComponent>(box.GetHandle());
+    se::SceneUI::SetVisible(box, false);
+
+    // A scrolled area with ten rows of 50 in 200.
+    Entity panel               = add("panel", canvas, {480, 270}, {400, 200});
+    Told*  told                = &panel.AddComponent<Told>();
+    Entity area                = add("area", panel, {200, 100}, {400, 200});
+    auto&  list                = area.AddComponent<se::UILayoutComponent>();
+    list.Spacing               = 0.0f;
+    auto&               scroll = area.AddComponent<se::UIScrollComponent>();
+    std::vector<Entity> rows;
+    static const char*  kNames[] = {"r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"};
+    for (const char* name : kNames) {
+        rows.push_back(add(name, area, {0, 0}, {400, 50}));
+        rows.back().AddComponent<se::UIImageComponent>();
+        rows.back().AddComponent<se::UIButtonComponent>().Hovered = {1, 1, 1, 1};
+    }
+    scene.OnUpdate(0.01f);
+    auto&      input = se::InputManager::Get();
+    const auto step  = [&](float dt = 0.01f) { kept.Update(scene, dt), input.Update(); };
+    const auto press = [&](se::KeyCode key) {
+        input.OnKeyPressed(key);
+        step();
+        input.OnKeyReleased(key);
+    };
+    input.OnMouseMoved(5, 5);
+    step(), step();
+    Expect("an area tells where it is at first",
+           told->offsets == std::vector<float>{0.0f} && told->most == 300.0f);
+    scroll.Bar = {0, 0, 0, 0}, scroll.Fade = 40.0f;
+    take();
+    Expect("no fade where nothing more is", at(0, -98) > 250 && at(0, 50) > 250);
+    Expect("faded at the other end", like(at(0, 79), 134, 10) && at(0, 97) < 40);
+    scroll.Offset.y = 20.0f;
+    take();
+    Expect("as far as there is more", at(0, -75) > 250 && like(at(0, -91), 134, 20));
+    scroll.Offset.y = 300.0f;
+    take();
+    Expect("at its end", at(0, 97) > 250 && like(at(0, -81), 134, 10));
+    step();
+    Expect("an area tells that it moved", told->offsets.back() == 300.0f);
+    const size_t heard = told->offsets.size();
+    step(), step();
+    Expect("once", told->offsets.size() == heard);
+    scroll.Offset.y = 0.0f, scroll.Fade = 0.0f;
+    kept.Reveal(rows[5]);
+    step();
+    Expect("as little as needed", std::abs(scroll.Offset.y - 100.0f) < 0.01f);
+    kept.Reveal(rows[4]);
+    step();
+    Expect("seen already", std::abs(scroll.Offset.y - 100.0f) < 0.01f);
+    kept.Reveal(rows[1], 10.0f);
+    take();  // (drawing does it too)
+    Expect("back, with room around", std::abs(scroll.Offset.y - 40.0f) < 0.01f);
+    kept.Reveal(rows[9], 500.0f);
+    step();
+    Expect("not past its start or its end", scroll.Offset.y >= 0.0f && scroll.Offset.y <= 300.0f);
+    // The bar: a track of 180 from 10 to 190, 12 wide at the right, and 180 * 200 / 500 of it.
+    for (Entity row : rows) row.GetComponent<se::UIImageComponent>().Color = {0, 0, 0, 1};
+    scroll.Offset.y = 150.0f, scroll.Bar = {1, 0, 0, 1}, scroll.Track = {0, 1, 0, 1};
+    scroll.BarWidth = 12.0f, scroll.BarRadius = 0.0f, scroll.BarMargin = 0.0f,
+    scroll.BarEnds = 10.0f;
+    take();
+    Expect("a track", at(193, -85, 1) > 250 && at(193, -95, 1) < 20 && at(193, 85, 1) > 250 &&
+                          at(185, -85, 1) < 20);
+    Expect("its bar in the middle", at(193, 0) > 250 && at(193, -34) > 250 && at(193, -38) < 20 &&
+                                        at(193, 33) > 250 && at(193, 38) < 20);
+    scroll.BarMargin = -20.0f;
+    take();
+    Expect("beside the area", at(213, 0) > 250 && at(193, 0) < 20);
+    scroll.Bar = scroll.Track = {0, 0, 0, 0}, scroll.Offset.y = 0.0f;
+
+    // The arrows go through the rows, and the area with them.
+    press(se::Key::Down);
+    Expect("the first one", kept.Focused() == rows[0] && kept.LastUsed().move);
+    step();
+    Expect("nothing pressed, nothing used", !kept.LastUsed().move && !kept.LastUsed().confirm);
+    for (int i = 0; i < 6; ++i) press(se::Key::Down);
+    take();
+    Expect("walking scrolls",
+           kept.Focused() == rows[6] && std::abs(scroll.Offset.y - 150.0f) < 0.01f);
+    told->states.clear();
+    press(se::Key::Up);
+    Expect("states", told->states == std::vector<std::string>{"Focused r5", "Normal r6"});
+    auto& button        = rows[5].GetComponent<se::UIButtonComponent>();
+    button.Interactable = false, told->states.clear();
+    step();
+    Expect("disabled", told->states == std::vector<std::string>{"Disabled r5"} &&
+                           button.Now == se::UIControlState::Disabled);
+    button.Interactable = true;
+
+    // A style for what is in a control.
+    Entity icon = add("icon", rows[0], {200, 25}, {20, 20});
+    icon.AddComponent<se::UIImageComponent>();
+    auto& style  = icon.AddComponent<se::UIStyleComponent>();
+    style.Normal = {1, 0, 0, 1}, style.Focused = {0, 1, 0, 1}, style.Selected = {0, 0, 1, 1};
+    style.FadeTime  = 0.3f;
+    scroll.Offset.y = 0.0f;
+    step(), take();
+    Expect("its color at rest", at(0, -75) > 250 && at(0, -75, 1) < 20);
+    kept.Focus(rows[0]);
+    step(0.1f), take();
+    // (1 - e^-1 of the way.)
+    Expect("on its way", like(at(0, -75, 1), 161, 6) && like(at(0, -75), 94, 6));
+    for (int i = 0; i < 40; ++i) step(0.1f);
+    take();
+    Expect("when its control is chosen", at(0, -75, 1) > 250 && at(0, -75) < 20 &&
+                                             glm::vec4(style.Tint) == glm::vec4(0, 1, 0, 1));
+    kept.Focus({}), rows[0].GetComponent<se::UIButtonComponent>().Selected = true;
+    style.FadeTime = 0.0f;
+    step(), take();
+    Expect("when it is the one that is open", at(0, -75, 2) > 250 && at(0, -75, 1) < 20);
+    rows[0].AddComponent<se::UIStyleComponent>().Selected = {1, 1, 0.5f, 1};
+    step(), take();
+    Expect("one in another: both", like(at(0, -75, 2), 128, 4));
+    se::SceneUI::SetVisible(panel, false);
+
+    // Two columns in groups, and a button outside of them.
+    //     a0 b0
+    //     a1 b1  out
+    //     a2 b2
+    Entity              left  = add("left", canvas, {200, 200}, {100, 300}),
+                        right = add("right", canvas, {400, 200}, {100, 300});
+    std::vector<Entity> a, b;
+    const auto          control = [&](const char* name, Entity parent, float x, float y) {
+        Entity e = add(name, parent, {x, y}, {80, 40});
+        e.AddComponent<se::UIImageComponent>(), e.AddComponent<se::UIButtonComponent>();
+        return e;
+    };
+    static const char *kA[] = {"a0", "a1", "a2"}, *kB[] = {"b0", "b1", "b2"};
+    for (int i = 0; i < 3; ++i)
+        a.push_back(control(kA[i], left, 50, 50.0f + 100.0f * float(i))),
+            b.push_back(control(kB[i], right, 50, 50.0f + 100.0f * float(i)));
+    Entity out    = control("out", canvas, 700, 200);
+    auto&  groupB = right.AddComponent<se::UIFocusGroupComponent>();
+    left.AddComponent<se::UIFocusGroupComponent>().Wrap = true;
+    const auto goes = [&](Entity from, se::KeyCode key, Entity to) {
+        kept.Focus(from);
+        press(key);
+        return kept.Focused() == to;
+    };
+    Expect("past the last one is the first",
+           goes(a[2], se::Key::Down, a[0]) && goes(a[0], se::Key::Up, a[2]));
+    Expect("not without Wrap", goes(b[2], se::Key::Down, b[2]));
+    Expect("out of a group, the one chosen last in the other",
+           goes(a[0], se::Key::Right, b[2]) && goes(b[1], se::Key::Right, out) &&
+               goes(out, se::Key::Left, b[1]));
+    groupB.Remember = false, groupB.First = b[0];
+    Expect("or its first", goes(a[2], se::Key::Right, b[0]));
+    groupB.First = {};
+    Expect("or the nearest", goes(a[2], se::Key::Right, b[2]));
+    groupB.Closed = true;
+    Expect("closed", goes(b[1], se::Key::Right, b[1]) && goes(b[1], se::Key::Left, b[1]) &&
+                         goes(b[1], se::Key::Down, b[2]));
+    groupB.First = b[1];
+    Expect("closed: from under it, into it", goes(a[0], se::Key::Down, b[1]));
+    Expect("nothing chosen: into it", goes({}, se::Key::Down, b[1]));
+    groupB.Closed = false;
+    Expect("into an element", kept.FocusIn(scene, right) && kept.Focused() == b[1] &&
+                                  kept.FocusIn(scene, left) && kept.FocusIn(scene, out) &&
+                                  kept.Focused() == out && !kept.FocusIn(scene, panel) &&
+                                  !kept.FocusIn(scene, {}));
+    auto& links = a[0].AddComponent<se::UINavigationComponent>();
+    links.Right = out, links.Down = a[1];
+    a[1].AddComponent<se::UINavigationComponent>().Down     = a[2];
+    a[1].GetComponent<se::UIButtonComponent>().Interactable = false;
+    Expect("a link", goes(a[0], se::Key::Right, out));
+    Expect("over one that cannot be used", goes(a[0], se::Key::Down, a[2]));
+    links.Left = a[0];
+    Expect("a link to itself", goes(a[0], se::Key::Left, a[0]));
+    links.Right = right;
+    Expect("a link to a group", goes(a[0], se::Key::Right, b[1]));
+    a[1].GetComponent<se::UINavigationComponent>().Down = a[0];
+    Expect("links in a circle", goes(a[0], se::Key::Down, a[2]));
+
+    // The mouse chooses too, when it moves.
+    root.HoverFocuses = true, kept.Focus({});
+    input.OnMouseMoved(700, 200);
+    step();
+    Expect("the mouse chooses", kept.Focused() == out);
+    press(se::Key::Left);
+    Expect("the arrows after it", kept.Focused() == b[1]);
+    step();
+    Expect("a mouse at rest does not", kept.Focused() == b[1]);
+    input.OnMouseMoved(600, 400);
+    step();
+    input.OnMouseButtonPressed(se::Mouse::ButtonLeft);
+    step();
+    input.OnMouseButtonReleased(se::Mouse::ButtonLeft);
+    step();
+    Expect("it stays when the mouse leaves", kept.Focused() == b[1]);
+
+    // Enter ends a field: the game can know that it was for it.
+    Entity field = add("field", canvas, {700, 400}, {200, 40});
+    field.AddComponent<se::UIInputFieldComponent>();
+    kept.Focus(field);
+    step();
+    Expect("a field has the keyboard", kept.LastUsed().typing && !kept.LastUsed().confirm);
+    press(se::Key::Enter);
+    Expect("its Enter",
+           kept.LastUsed().typing && kept.LastUsed().confirm && !kept.Focused().IsValid());
+    step();
+    Expect("and only that one", !kept.LastUsed().typing && !kept.LastUsed().confirm);
+
+    // All of it, written and read.
+    se::SceneUI::SetVisible(panel, true);
+    se::SceneUI::SetVisible(box, true);
+    image.Color = {1, 1, 1, 1}, fx.Mask = shape, fx.BorderSides = {1, 0, 1, 0};
+    image.BorderWidth = 5.0f, image.BorderColor = {1, 0, 0, 1};
+    box.AddComponent<se::UITiltComponent>() = {20.0f, -30.0f, 700.0f, false};
+    auto& marks                             = out.AddComponent<se::UITextComponent>();
+    marks.Rich = true, marks.Text = "[s]out[/] [icon=" + shape + "]";
+    scroll.Fade = 30.0f, scroll.Track = {0, 1, 0, 1}, scroll.BarMargin = -12.0f;
+    kept.Focus({});
+    for (const auto handle : scene.GetRegistry().view<se::UIStyleComponent>())
+        scene.GetRegistry().get<se::UIStyleComponent>(handle).Tint.x = -1.0f;
+    for (const auto handle : scene.GetRegistry().view<se::UIButtonComponent>())
+        scene.GetRegistry().get<se::UIButtonComponent>(handle).Tint.x = -1.0f;
+    scroll.Offset.y = 0.0f;
+    take();
+    se::Scene   read("Read", se::SceneSettings{.EnablePhysics = false});
+    std::string error;
+    const auto  saved = se::SceneFile::Write(scene);
+    Expect("reading what was saved", se::SceneFile::Read(read, saved, &error));
+    Expect("the same picture when read",
+           target.Read([&] { read.GetUI().Draw(read, screen); }) == now);
+    Expect("and the same file", se::SceneFile::Write(read) == saved);
+    for (const auto handle : read.GetRegistry().view<se::UINavigationComponent>())
+        if (const Entity to = read.GetRegistry().get<se::UINavigationComponent>(handle).Right;
+            to.IsValid())
+            Expect("a link in the scene that was read", to.GetScene() == &read);
+
+    std::printf("scene_ui_check: perspective, masks and the arrows, %d wrong so far\n", g_wrong);
+    return g_wrong > 0;
+}
+
 // Rows of slots with five elements each.
 int Time() {
     using Clock = std::chrono::steady_clock;
@@ -1068,6 +1591,6 @@ int main(int count, char** arguments) {
     if (option == "--hashes") return Check(true, false);
     if (option == "--show") return Looks(count > 2 ? arguments[2] : "scene_ui_check.ppm");
     const int old = Check(false, false), all = Check(false, true), known = Known(),
-              looks = Looks("");
-    return old || all || known || looks;
+              looks = Looks(""), later = Later();
+    return old || all || known || looks || later;
 }

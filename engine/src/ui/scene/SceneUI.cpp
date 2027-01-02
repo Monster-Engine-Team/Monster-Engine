@@ -22,6 +22,7 @@
 #include "engine/ui/native/font/UIFontManager.h"
 #include "engine/ui/native/render/UICanvas2D.h"
 #include "engine/ui/native/render/UIRetainedMesh.h"
+#include "engine/ui/native/render/UITransform.h"
 #include "engine/ui/scene/UIComponents.h"
 
 namespace se {
@@ -108,6 +109,9 @@ struct Letters {
     float Height() const {
         return font ? font->GetLineHeight() * unit : 0.0f;
     }
+    float Above() const {  // from the top of a line to what the letters stand on
+        return font ? font->GetAscender() * unit : 0.0f;
+    }
 };
 
 std::vector<std::string> Lines(const Letters& letters, const std::string& text, float width,
@@ -173,6 +177,223 @@ Colored ReadColors(const std::string& marked, const vec4& color) {
     return out;
 }
 
+// ---- pictures
+
+struct Picture {
+    uint32_t   id = 0;
+    glm::ivec2 size{0};
+};
+
+Picture LoadPicture(const std::string& file) {
+    Picture p;
+    if (file.empty()) return p;
+    const std::u8string path =
+        ResolveAsset(std::filesystem::path(std::u8string(file.begin(), file.end())))
+            .generic_u8string();
+    p.id = Canvas().LoadTexture({path.begin(), path.end()}, &p.size);
+    return p;
+}
+
+// ---- text with marks (UITextComponent::Rich)
+
+struct RichLook {
+    vec4        color{1.0f};
+    float       size = 0.0f;
+    std::string font;
+    bool        struck = false, underlined = false;
+
+    bool operator==(const RichLook&) const = default;
+};
+
+// Letters that look the same, spaces, a picture, or the end of a line.
+struct RichPiece {
+    enum class Kind { Letters, Space, Picture, End } kind = Kind::Letters;
+    std::string text;  // a picture's file
+    RichLook    look;
+    bool        tinted = false;  // a picture in the color of the text
+    float       larger = 1.0f;   // a picture, than the letters
+
+    float x = 0.0f, width = 0.0f;      // in its line
+    float above = 0.0f, below = 0.0f;  // of what the letters stand on
+};
+
+struct RichLine {
+    std::vector<RichPiece> pieces;
+    float                  width = 0.0f, above = 0.0f, below = 0.0f;
+};
+
+bool ReadNumber(std::string_view text, float& out) {
+    const auto end = text.data() + text.size();
+    return !text.empty() && std::from_chars(text.data(), end, out).ptr == end;
+}
+
+// What is not a mark stays in the text as it is.
+std::vector<RichPiece> ReadRich(const UITextComponent& text) {
+    using Kind = RichPiece::Kind;
+    std::vector<RichPiece> pieces;
+    std::vector<RichLook>  open{
+        {.color = text.Color, .size = std::max(1.0f, text.FontSize), .font = text.Font}};
+    const auto mark = [&](std::string_view tag) {
+        RichLook look = open.back();
+        if (tag == "/") {
+            if (open.size() > 1) open.pop_back();
+            return true;
+        }
+        if (tag == "s") {
+            look.struck = true;
+        } else if (tag == "u") {
+            look.underlined = true;
+        } else if (tag.starts_with("#")) {
+            uint32_t   value = 0;
+            const auto end   = tag.data() + tag.size();
+            if ((tag.size() != 7 && tag.size() != 9) ||
+                std::from_chars(tag.data() + 1, end, value, 16).ptr != end)
+                return false;
+            if (tag.size() == 7) value = value << 8 | 0xFF;
+            look.color = vec4(value >> 24, value >> 16 & 255, value >> 8 & 255, value & 255) /
+                         255.0f * vec4(1.0f, 1.0f, 1.0f, text.Color.a);
+        } else if (tag.starts_with("size=")) {
+            float by = 1.0f;
+            if (!ReadNumber(tag.substr(5), by) || !(by > 0.0f) || by > 100.0f) return false;
+            look.size = std::max(1.0f, look.size * by);
+        } else if (tag.starts_with("font=")) {
+            look.font = tag.substr(5);
+        } else if (tag.starts_with("img=") || tag.starts_with("icon=")) {
+            RichPiece        piece{.kind = Kind::Picture, .look = look, .tinted = tag[1] == 'c'};
+            std::string_view file = tag.substr(tag.find('=') + 1);
+            if (const size_t space = file.rfind(' ');
+                space != file.npos && ReadNumber(file.substr(space + 1), piece.larger))
+                file = file.substr(0, space);
+            if (file.empty()) return false;
+            piece.larger = std::clamp(piece.larger, 0.01f, 100.0f);
+            piece.text   = file;
+            pieces.push_back(std::move(piece));
+            return true;
+        } else {
+            return false;
+        }
+        open.push_back(std::move(look));
+        return true;
+    };
+    const std::string_view all = text.Text;
+    for (size_t at = 0; at < all.size();) {
+        if (all[at] == '[') {
+            const size_t end = all.find(']', at);
+            if (end != all.npos && mark(all.substr(at + 1, end - at - 1))) {
+                at = end + 1;
+                continue;
+            }
+        }
+        const Kind kind = all[at] == '\n'  ? Kind::End
+                          : all[at] == ' ' ? Kind::Space
+                                           : Kind::Letters;
+        if (pieces.empty() || kind == Kind::End || pieces.back().kind != kind ||
+            pieces.back().look != open.back())
+            pieces.push_back({.kind = kind, .look = open.back()});
+        pieces.back().text += all[at++];
+    }
+    pieces.push_back({.kind = Kind::End, .look = open.back()});
+    return pieces;
+}
+
+// The lines of a text with marks. A word may have several looks in it, and a picture beside letters
+// belongs to their word. All of a line stands on the same height, and it is as tall as it needs.
+std::vector<RichLine> RichLines(const UITextComponent& text, float width, float scale) {
+    using Kind          = RichPiece::Kind;
+    const float spaced  = text.LetterSpacing;
+    const auto  letters = [&](const RichLook& look) {
+        return Letters(look.font, look.size, scale, spaced);
+    };
+    // (With the room after its last letter: a line takes that of its last one off.)
+    const auto measure = [&](RichPiece& piece) {
+        const float size = piece.look.size;
+        if (piece.kind == Kind::Picture) {
+            const Picture picture = LoadPicture(piece.text);
+            const float   tall    = size * piece.larger;
+            piece.width           = picture.id ? tall * static_cast<float>(picture.size.x) /
+                                                     static_cast<float>(std::max(picture.size.y, 1))
+                                               : 0.0f;
+            piece.width += spaced * size;
+            piece.above = size * 0.35f + tall * 0.5f, piece.below = tall * 0.5f - size * 0.35f;
+            return;
+        }
+        const Letters one = letters(piece.look);
+        piece.above = one.Above(), piece.below = one.Height() - one.Above();
+        piece.width = piece.kind == Kind::End ? 0.0f : one.Width(piece.text) + one.spacing;
+    };
+    std::vector<RichLine>  lines;
+    RichLine               line;
+    std::vector<RichPiece> gap, word;
+    float                  gapWide = 0.0f, wordWide = 0.0f;
+
+    const auto add = [&](std::vector<RichPiece>& from) {
+        for (auto& piece : from) {
+            auto* last = line.pieces.empty() ? nullptr : &line.pieces.back();
+            line.width += piece.width;
+            if (last && last->kind == Kind::Letters && piece.kind != Kind::Picture &&
+                last->look == piece.look)
+                last->text += piece.text, last->width += piece.width;
+            else
+                line.pieces.push_back(std::move(piece));
+            // (A space is drawn with the letters beside it: one line strikes them all out.)
+            if (line.pieces.back().kind == Kind::Space) line.pieces.back().kind = Kind::Letters;
+        }
+        from.clear();
+    };
+    const auto endLine = [&](const RichPiece& end) {
+        float x = 0.0f;
+        for (auto& piece : line.pieces) {
+            piece.x    = x, x += piece.width;
+            line.above = std::max(line.above, piece.above);
+            line.below = std::max(line.below, piece.below);
+        }
+        if (line.pieces.empty())
+            line.above = end.above, line.below = end.below;
+        else
+            line.width -= spaced * line.pieces.back().look.size,
+                line.pieces.back().width -= spaced * line.pieces.back().look.size;
+        lines.push_back(std::exchange(line, {}));
+    };
+    const auto endWord = [&] {
+        if (word.empty()) return;
+        const float after = spaced * word.back().look.size;
+        if (text.Wrap && !line.pieces.empty() &&
+            line.width + gapWide + wordWide - after > width + 0.5f) {
+            endLine(word.back());
+            gap.clear();
+        }
+        add(gap), add(word);
+        gapWide = wordWide = 0.0f;
+    };
+    for (auto& piece : ReadRich(text)) {
+        measure(piece);
+        if (piece.kind == Kind::Space) {
+            endWord();
+            gapWide += piece.width;
+            gap.push_back(std::move(piece));
+        } else if (piece.kind == Kind::End) {
+            endWord();
+            add(gap);
+            gapWide = 0.0f;
+            endLine(piece);
+        } else {
+            wordWide += piece.width;
+            word.push_back(std::move(piece));
+        }
+    }
+    return lines;
+}
+
+vec2 RichSize(const std::vector<RichLine>& lines, float spacing) {
+    vec2 size(0.0f);
+    for (const auto& line : lines) {
+        const float tall = line.above + line.below;
+        size.x           = std::max(size.x, line.width);
+        size.y += &line == &lines.back() ? tall : tall * spacing;
+    }
+    return size;
+}
+
 struct Written {
     std::vector<std::string> lines;
     vec2                     size{0.0f};
@@ -194,7 +415,8 @@ vec2 Measured(const UITextComponent& text, float width, float scale) {
     struct Asked {
         std::string text, font;
         float       size, pixels, width, spacing, letterSpacing;
-        bool        colors;
+        bool        colors, rich;
+        uint32_t    pictures;
         bool        operator==(const Asked&) const = default;
     };
     struct Hash {
@@ -216,10 +438,14 @@ vec2 Measured(const UITextComponent& text, float width, float scale) {
                 text.Wrap ? width : -1.0f,
                 text.LineSpacing,
                 text.LetterSpacing,
-                text.Colors};
+                text.Colors,
+                text.Rich,
+                text.Rich ? g_pictures : 0u};
     if (const auto it = known.find(asked); it != known.end()) return it->second;
     if (known.size() >= kMost) known.clear();
-    return known[std::move(asked)] = Write(letters, text, width).size;
+    const vec2 size = text.Rich ? RichSize(RichLines(text, width, scale), text.LineSpacing)
+                                : Write(letters, text, width).size;
+    return known[std::move(asked)] = size;
 }
 
 // ---- cuts
@@ -230,18 +456,36 @@ bool CutsChildren(Entity entity) {
     return (image && image->CutsChildren) || Find<UIScrollComponent>(entity);
 }
 
+// How far from each edge of a scrolled area what is in it fades: only where there is more of it.
+vec4 Fades(const UINode& node) {
+    const auto* scroll = Find<UIScrollComponent>(node.entity);
+    if (!scroll || scroll->Fade <= 0.0f) return vec4(0.0f);
+    const vec2 before = glm::max(vec2(scroll->Offset), vec2(0.0f)),
+               after  = glm::max(vec2(scroll->Content) - node.size - before, vec2(0.0f));
+    const vec2 ways{scroll->Horizontal, scroll->Vertical};
+    return glm::min(vec4(before * ways, after * ways), vec4(scroll->Fade));
+}
+
+enum class CutBy { Edges, EdgesAndFade, MaskOnly };
+
 // What cuts the children of an element that cuts them: what cuts itself, and its own edges. Those
-// of an upright one with square corners are left to its `clip`.
-ui::UICutsPtr CutsIn(const UINode& node) {
+// of an upright one with square corners are left to its `clip`. MaskOnly: what cuts the element.
+ui::UICutsPtr CutsIn(const UINode& node, CutBy by = CutBy::EdgesAndFade) {
     static const bool on = [] {
         const char* value = std::getenv("SE_UI_CUTS");
         return !value || value[0] != '0';
     }();
-    const auto* image  = Find<UIImageComponent>(node.entity);
-    const float radius = image ? std::max(image->Radius, 0.0f) : 0.0f;
+    const auto* image   = Find<UIImageComponent>(node.entity);
+    const auto* effects = Find<UIEffectsComponent>(node.entity);
+    const bool  masked  = image && effects && !effects->Mask.empty();
+    const float radius  = image ? std::max(image->Radius, 0.0f) : 0.0f;
+    const vec4  fades   = by == CutBy::EdgesAndFade ? Fades(node) : vec4(0.0f);
     const vec2  right = node.toScreen[0], down = node.toScreen[1];
-    const bool  upright = std::abs(right.y) < 1e-4f && std::abs(down.x) < 1e-4f;
-    if (!on || (radius == 0.0f && upright) || std::abs(glm::determinant(node.toScreen)) < 1e-9f)
+    const bool  tilted  = ui::Tilted(node.toScreen);
+    const bool  upright = !tilted && std::abs(right.y) < 1e-4f && std::abs(down.x) < 1e-4f;
+    const bool  edges   = by != CutBy::MaskOnly && (radius > 0.0f || !upright);
+    if (!on || (!edges && !masked && fades == vec4(0.0f)) ||
+        std::abs(glm::determinant(node.toScreen)) < 1e-9f)
         return node.cuts;
 
     auto cuts = std::make_shared<ui::UICuts>();
@@ -251,31 +495,61 @@ ui::UICutsPtr CutsIn(const UINode& node) {
             ui::UICuts::kMost) {  // the outermost one goes: its upright rectangle still cuts
             std::move(cuts->rows.begin() + 2, cuts->rows.end(), cuts->rows.begin());
             std::move(cuts->corners.begin() + 1, cuts->corners.end(), cuts->corners.begin());
+            std::move(cuts->depths.begin() + 1, cuts->depths.end(), cuts->depths.begin());
+            std::move(cuts->fades.begin() + 1, cuts->fades.end(), cuts->fades.begin());
             --cuts->count;
+            if (--cuts->maskAt < 0) cuts->maskAt = -1, cuts->maskFile.clear();
         }
     }
     const mat3 from  = glm::inverse(node.toScreen);
-    const vec2 scale = {glm::length(right), glm::length(down)}, half = node.size * scale * 0.5f;
+    const vec2 scale = ui::ScaleAt(node.toScreen, node.size * 0.5f),
+               half  = node.size * scale * 0.5f;
     const auto at = static_cast<size_t>(cuts->count++);
     for (int axis : {0, 1})
         cuts->rows[at * 2 + static_cast<size_t>(axis)] = {
-            vec3(from[0][axis], from[1][axis], from[2][axis] - node.size[axis] * 0.5f) *
+            vec3(from[0][axis] - from[0].z * node.size[axis] * 0.5f,
+                 from[1][axis] - from[1].z * node.size[axis] * 0.5f,
+                 from[2][axis] - from[2].z * node.size[axis] * 0.5f) *
                 scale[axis],
             half[axis]};
-    cuts->corners[at].x = std::min(radius * std::min(scale.x, scale.y), std::min(half.x, half.y));
+    cuts->corners[at] = {std::min(radius * std::min(scale.x, scale.y), std::min(half.x, half.y)),
+                         by == CutBy::MaskOnly ? 1.0f : 0.0f, 0.0f, 0.0f};
+    cuts->depths[at]  = {from[0].z, from[1].z, from[2].z, tilted ? 1.0f : 0.0f};
+    cuts->fades[at]   = fades * vec4(scale, scale);
+    if (masked) cuts->maskAt = static_cast<int>(at), cuts->maskFile = effects->Mask;
     return cuts;
 }
 
-// The same edges, in a view of the screen that is moved and zoomed.
+// The same edges, in a view of the screen that is moved and zoomed, with the picture loaded.
 ui::UICutsPtr Viewed(const ui::UICutsPtr& cuts, const vec2& at, float zoom) {
-    if (!cuts || (at == vec2(0.0f) && zoom == 1.0f)) return cuts;
+    if (!cuts || (at == vec2(0.0f) && zoom == 1.0f && cuts->maskFile.empty())) return cuts;
     auto seen = std::make_shared<ui::UICuts>(*cuts);
     for (vec4& row : seen->rows) row.z = row.z * zoom - glm::dot(vec2(row), at), row.w *= zoom;
-    for (vec4& corner : seen->corners) corner *= zoom;
+    for (vec4& corner : seen->corners) corner.x *= zoom;
+    for (vec4& fade : seen->fades) fade *= zoom;
+    for (vec4& depth : seen->depths)
+        depth.z -= glm::dot(vec2(depth), at) / zoom, depth.x /= zoom, depth.y /= zoom;
+    seen->mask = LoadPicture(seen->maskFile).id;
     return seen;
 }
 
 // ---- layout
+
+vec4 ToneOf(Entity entity) {
+    const auto* style = Find<UIStyleComponent>(entity);
+    if (!style) return vec4(1.0f);
+    return style->Tint.x < 0.0f ? vec4(style->Normal) : vec4(style->Tint);
+}
+
+// Out of the screen and into perspective, about the origin.
+mat3 Tilt(const UITiltComponent& tilt) {
+    const auto  clean = [](float v) { return std::abs(v) < 1e-6f ? 0.0f : v; };
+    const float x = glm::radians(tilt.X), y = glm::radians(tilt.Y),
+                away = std::max(tilt.Distance, 1.0f);
+    const float sx = clean(std::sin(x)), cx = clean(std::cos(x)), sy = clean(std::sin(y)),
+                cy = clean(std::cos(y));
+    return {vec3(cy, 0.0f, sy / away), vec3(sx * sy, cx, -sx * cy / away), vec3(0.0f, 0.0f, 1.0f)};
+}
 
 class Builder {
    public:
@@ -311,6 +585,7 @@ class Builder {
             node.toScreen    = mat3(scale);
             node.toScreen[2] = {0.0f, 0.0f, 1.0f};
             node.clip        = {0.0f, 0.0f, screen_.x, screen_.y};
+            node.tint        = ToneOf(entity);
             Add(node);
         }
         return std::move(nodes_);
@@ -464,7 +739,12 @@ class Builder {
         if (CutsChildren(parent.entity)) {
             vec2 low(1e9f), high(-1e9f);
             for (int i = 0; i < 4; ++i) {
-                const vec2 corner = parent.ToScreen(parent.size * vec2(i & 1, i >> 1));
+                const vec2 at = parent.size * vec2(i & 1, i >> 1);
+                if (ui::DepthAt(parent.toScreen, at) < ui::kNearest) {  // (behind the eye)
+                    low = vec2(-1e9f), high = vec2(1e9f);
+                    break;
+                }
+                const vec2 corner = parent.ToScreen(at);
                 low = glm::min(low, corner), high = glm::max(high, corner);
             }
             room.clip = {glm::max(vec2(room.clip), low),
@@ -483,6 +763,7 @@ class Builder {
         node.clip        = room.clip;
         node.cuts        = room.cuts;
         node.opacity     = parent.opacity;
+        node.tint        = parent.tint * ToneOf(child);
         const auto* rect = Find<UIRectComponent>(child);
         if (!rect) {  // (an entity that only holds others)
             node.size = parent.size, node.toScreen = room.place;
@@ -508,19 +789,27 @@ class Builder {
         mat3 turn(1.0f);
         turn[0]       = {c * rect->Scale.x, s * rect->Scale.x, 0.0f};
         turn[1]       = {-s * rect->Scale.y, c * rect->Scale.y, 0.0f};
+        const auto* tilt = Find<UITiltComponent>(child);
+        if (tilt) turn = Tilt(*tilt) * turn;
         node.toScreen = room.place * Move(at) * turn * Move(-node.size * pivot);
+        if (tilt && !tilt->TwoSided &&
+            glm::determinant(ui::Along(node.toScreen, node.size * 0.5f)) <= 0.0f)
+            node.clip = vec4(0.0f);  // its back is seen: nothing of it, nor of what is in it
         node.opacity *= glm::clamp(rect->Opacity, 0.0f, 1.0f);
         return node;
     }
 
     void Children(int index) {
         const UINode parent = nodes_[static_cast<size_t>(index)];  // (the list grows)
-        const Room   room   = Inside(parent);
         auto*        scroll = Find<UIScrollComponent>(parent.entity);
 
         std::vector<Slot> slots;
         const auto*       layout = Find<UILayoutComponent>(parent.entity);
         if (layout) slots = Slots(*layout, Members(parent.entity), parent.size, parent.Scale());
+
+        // Where it fades depends on how long what is in it is.
+        if (scroll && scroll->Fade > 0.0f) scroll->Content = Vector2(Extent(parent, layout, slots));
+        const Room room = Inside(parent);
 
         vec2   content(0.0f);
         size_t next = 0;
@@ -533,6 +822,21 @@ class Builder {
             if (layout) content += vec2(layout->Padding.z, layout->Padding.w);
             scroll->Content = content;
         }
+    }
+
+    // The size of what is in a scrolled area.
+    vec2 Extent(const UINode& parent, const UILayoutComponent* layout,
+                const std::vector<Slot>& slots) const {
+        const Room room{parent.toScreen, parent.clip, nullptr};
+        vec2       content(0.0f);
+        size_t     next = 0;
+        for (Entity child : parent.entity.GetChildren()) {
+            if (!Shown(child)) continue;
+            const Slot* slot = layout && Find<UIRectComponent>(child) ? &slots[next++] : nullptr;
+            Child(parent, 0, room, child, slot, &content);
+        }
+        if (layout) content += vec2(layout->Padding.z, layout->Padding.w);
+        return content;
     }
 
     Scene&              scene_;
@@ -559,6 +863,8 @@ struct Seen {
         Maybe<UIInputFieldComponent> field;
         Maybe<UILayoutComponent>     layout;
         Maybe<UIScrollComponent>     scroll;
+        Maybe<UITiltComponent>       tilt;
+        Maybe<UIStyleComponent>      style;
     };
     std::unique_ptr<Rest> rest;
 
@@ -611,7 +917,8 @@ class Components {
 
     Pointers<UIRectComponent, UIImageComponent, UITextComponent, UIEffectsComponent,
              UIButtonComponent, UISliderComponent, UIToggleComponent, UIInputFieldComponent,
-             UILayoutComponent, UIScrollComponent, ScriptComponent, RelationshipComponent>
+             UILayoutComponent, UIScrollComponent, UITiltComponent, UIStyleComponent,
+             ScriptComponent, RelationshipComponent>
         all_;
 };
 
@@ -620,6 +927,7 @@ class Components {
 //
 //   what changed                                  laid out again
 //   a color, a text, a picture                    nothing
+//   the tint of a style                           nothing: what is in it is tinted again
 //   a text with FitContent                        as if its rectangle changed
 //   the corners of an element that cuts           it and what is in it
 //   the rectangle of an element                   it and what is in it; in a layout or a scrolled
@@ -656,8 +964,10 @@ class KeptTree {
             return;
         }
         std::vector<int> again;
+        toned_.clear();
         for (int i = 0; i < Count(); ++i)
             if (const int from = Look(components, i); from >= 0) again.push_back(from);
+        for (const int i : toned_) Tone(i);
         std::sort(again.begin(), again.end());
         // One inside another is laid out with it.
         size_t count = 0;
@@ -675,6 +985,16 @@ class KeptTree {
     }
     const UINode& Node(int i) const {
         return nodes_[static_cast<size_t>(i)];
+    }
+
+    void Tone(int from) {
+        for (int i = from; i < Node(from).end; ++i) {
+            auto&      node = nodes_[static_cast<size_t>(i)];
+            const vec4 tint =
+                (node.parent < 0 ? vec4(1.0f) : Node(node.parent).tint) * ToneOf(node.entity);
+            if (tint == node.tint) continue;
+            node.tint = tint, seen_[static_cast<size_t>(i)].redraw = true;
+        }
     }
 
     // Compares an element with what was seen of it. Returns the element to lay out again, or -1.
@@ -711,11 +1031,20 @@ class KeptTree {
         const auto* field   = all.Find<UIInputFieldComponent>(e);
         const auto* layout  = all.Find<UILayoutComponent>(e);
         const auto* scroll  = all.Find<UIScrollComponent>(e);
-        if (!seen.rest && (effects || button || slider || toggle || field || layout || scroll))
+        const auto* tilt    = all.Find<UITiltComponent>(e);
+        const auto* style   = all.Find<UIStyleComponent>(e);
+        if (!seen.rest &&
+            (effects || button || slider || toggle || field || layout || scroll || tilt || style))
             seen.rest = std::make_unique<Seen::Rest>();
         if (seen.rest) {
             auto& rest = *seen.rest;
-            drawn |= Changed(effects, rest.effects);
+            if (effects || rest.effects) {
+                const std::string maskWas = rest.effects ? rest.effects->Mask : "";
+                drawn |= Changed(effects, rest.effects);
+                inside |= maskWas != (effects ? effects->Mask : "") && CutsChildren(Node(i).entity);
+            }
+            if (Changed(tilt, rest.tilt)) moved = drawn = true;
+            if (Changed(style, rest.style)) toned_.push_back(i);
             drawn |= Changed(button, rest.button);
             drawn |= Changed(slider, rest.slider);
             drawn |= Changed(toggle, rest.toggle);
@@ -777,7 +1106,7 @@ class KeptTree {
                 const UINode &was = first[k], &now = fresh[static_cast<size_t>(k)];
                 place[k].redraw |=
                     was.size != now.size || was.toScreen != now.toScreen ||
-                    was.opacity != now.opacity || was.clip != now.clip ||
+                    was.opacity != now.opacity || was.tint != now.tint || was.clip != now.clip ||
                     (was.cuts != now.cuts && (!was.cuts || !now.cuts || *was.cuts != *now.cuts));
             }
             std::move(fresh.begin(), fresh.end(), first);
@@ -813,6 +1142,7 @@ class KeptTree {
     std::vector<std::pair<Entity, UICanvasComponent>> canvases_;
     std::vector<UINode>                               nodes_;
     std::vector<Seen>                                 seen_;  // of the same elements
+    std::vector<int>                                  toned_;  // their style changed, in this Sync
     bool                                              reordered_ = false;
 };
 
@@ -821,31 +1151,23 @@ vec4 Faded(vec4 color, float opacity) {
     return color;
 }
 
-// ---- pictures
-
-struct Picture {
-    uint32_t   id = 0;
-    glm::ivec2 size{0};
-};
-
-Picture LoadPicture(const std::string& file) {
-    Picture p;
-    if (file.empty()) return p;
-    const std::u8string path =
-        ResolveAsset(std::filesystem::path(std::u8string(file.begin(), file.end())))
-            .generic_u8string();
-    p.id = Canvas().LoadTexture({path.begin(), path.end()}, &p.size);
-    return p;
+vec4 Toned(const vec4& color, const UINode& node) {
+    return Faded(color * node.tint, node.opacity);
 }
 
+// ---- images
+
 // What is behind a box, blurred: as a box of its own, with its edges.
-void DrawBehind(const UINode& node, ui::DrawBox box, float blur) {
+// `end`: how much of it is left at the end of the gradient of the box.
+void DrawBehind(const UINode& node, ui::DrawBox box, float blur, float end = 1.0f) {
     static const bool on = [] {
         const char* value = std::getenv("SE_UI_BLUR");
         return !value || value[0] != '0';
     }();
-    box.color  = vec4(1.0f, 1.0f, 1.0f, node.opacity);
+    box.color  = vec4(1.0f, 1.0f, 1.0f, node.opacity * node.tint.a);
     box.behind = blur * node.Scale();
+    if (end == 1.0f) box.blend = ui::DrawBox::Blend::None;
+    box.endColor = Faded(box.color, glm::clamp(end, 0.0f, 1.0f));
     if (on && box.behind > 0.0f && box.color.a > 0.0f) Canvas().DrawBox(box);
 }
 
@@ -858,7 +1180,7 @@ void DrawImage(const UINode& node, const UIImageComponent& image, const vec4& ti
     const Picture                   picture = LoadPicture(image.File);
     if (!image.File.empty() && !picture.id) return;
     box.rect         = {0.0f, 0.0f, node.size};
-    box.color        = Faded(vec4(image.Color) * tint, node.opacity);
+    box.color        = Toned(vec4(image.Color) * tint, node);
     box.radius       = image.Radius;
     const float fill = glm::clamp(image.Fill, 0.0f, 1.0f);
     vec4        part{0.0f, 0.0f, 1.0f, 1.0f};
@@ -873,7 +1195,7 @@ void DrawImage(const UINode& node, const UIImageComponent& image, const vec4& ti
     if (effects.ShadowColor.a > 0.0f) {
         ui::DrawShadow shadow;
         shadow.rect = box.rect, shadow.radius = image.Radius;
-        shadow.color  = Faded(effects.ShadowColor, node.opacity);
+        shadow.color  = Toned(effects.ShadowColor, node);
         shadow.offset = effects.ShadowOffset;
         shadow.blur = std::max(effects.ShadowBlur, 0.0f), shadow.spread = effects.ShadowSpread;
         // (Under what hides it anyway, there is no seam between the two.)
@@ -882,12 +1204,9 @@ void DrawImage(const UINode& node, const UIImageComponent& image, const vec4& ti
                        (effects.Gradient == UIGradient::None || effects.GradientColor.a >= 1.0f);
         canvas.DrawShadow(shadow);
     }
-    if (effects.BackgroundBlur > 0.0f) DrawBehind(node, box, effects.BackgroundBlur);
-
-    box.textureId = picture.id;
     if (effects.Gradient != UIGradient::None) {
         const vec2 from = effects.GradientFrom, to = effects.GradientTo, span = to - from;
-        box.endColor = Faded(vec4(effects.GradientColor) * tint, node.opacity);
+        box.endColor = Toned(vec4(effects.GradientColor) * tint, node);
         if (effects.Gradient == UIGradient::Linear) {
             // Straight across its direction as it is seen, not as it is in the square from 0 to 1.
             const vec2  along = span * node.size * node.size;
@@ -910,6 +1229,10 @@ void DrawImage(const UINode& node, const UIImageComponent& image, const vec4& ti
             }
         }
     }
+
+    if (effects.BackgroundBlur > 0.0f)
+        DrawBehind(node, box, effects.BackgroundBlur, effects.BackgroundBlurEnd);
+    box.textureId = picture.id;
 
     const vec4 used = image.Part;
     box.uvRect      = used;
@@ -968,16 +1291,81 @@ void DrawImage(const UINode& node, const UIImageComponent& image, const vec4& ti
     }
     if (image.BorderWidth > 0.0f && image.BorderColor.a > 0.0f) {
         box.rect      = {0.0f, 0.0f, node.size};
-        box.color     = Faded(vec4(image.BorderColor) * tint, node.opacity);
+        box.color     = Toned(vec4(image.BorderColor) * tint, node);
         box.line      = image.BorderWidth;
         box.textureId = 0;
         box.blend     = ui::DrawBox::Blend::None;
         box.roundEnds = effects.RoundEnds;
+        box.sides     = effects.BorderSides;
         canvas.DrawBox(box);
     }
 }
 
+void DrawRich(const UINode& node, const UITextComponent& text) {
+    const auto  lines  = RichLines(text, node.size.x, node.Scale());
+    const float top    = (node.size.y - RichSize(lines, text.LineSpacing).y) *
+                         static_cast<float>(text.VerticalAlign) * 0.5f;
+    const auto  pieces = [&](const auto& draw) {
+        float y = top;
+        for (const auto& line : lines) {
+            const float x = (node.size.x - line.width) * static_cast<float>(text.Align) * 0.5f;
+            for (const auto& piece : line.pieces) draw(piece, vec2(x + piece.x, y + line.above));
+            y += (line.above + line.below) * text.LineSpacing;
+        }
+    };
+    // `at`: where the letters start, on the line they stand on.
+    const auto put = [&](const RichPiece& piece, const vec2& at, const vec4& color, float outline,
+                         float blur) {
+        if (piece.kind == RichPiece::Kind::Picture) return;
+        const Letters letters(piece.look.font, piece.look.size, node.Scale(), text.LetterSpacing);
+        if (!letters.font) return;
+        Canvas().DrawTextIn(piece.text, at - vec2(0.0f, piece.above), Toned(color, node),
+                            letters.id, letters.pixels, letters.unit,
+                            {.spacing = letters.spacing / letters.unit,
+                             .outline = outline / letters.unit,
+                             .blur    = blur / letters.unit});
+    };
+    const float outline = text.OutlineColor.a > 0.0f ? std::max(text.OutlineWidth, 0.0f) : 0.0f;
+    if (text.ShadowColor.a > 0.0f)
+        pieces([&](const RichPiece& piece, const vec2& at) {
+            put(piece, at + vec2(text.ShadowOffset), text.ShadowColor, outline,
+                std::max(text.ShadowBlur, 0.0f));
+        });
+    if (outline > 0.0f)
+        pieces([&](const RichPiece& piece, const vec2& at) {
+            put(piece, at, text.OutlineColor, outline, 0.0f);
+        });
+    pieces([&](const RichPiece& piece, const vec2& at) {
+        const RichLook& look = piece.look;
+        if (piece.kind == RichPiece::Kind::Picture) {
+            ui::DrawBox   box;
+            const Picture picture = LoadPicture(piece.text);
+            const vec2    size(picture.size);
+            const float   tall = piece.above + piece.below;
+            box.textureId      = picture.id;
+            box.rect = {at - vec2(0.0f, piece.above), tall * size.x / std::max(size.y, 1.0f), tall};
+            box.color =
+                Toned(piece.tinted ? look.color : vec4(1.0f, 1.0f, 1.0f, look.color.a), node);
+            if (box.textureId) Canvas().DrawBox(box);
+        }
+        put(piece, at, look.color, 0.0f, 0.0f);
+        const float thick = std::max(look.size * 0.07f, 1.0f / std::max(node.Scale(), 1e-3f));
+        const auto  rule  = [&](float y) {
+            ui::DrawBox box;
+            box.rect  = {at.x, at.y + y - thick * 0.5f, piece.width, thick};
+            box.color = Toned(look.color, node);
+            Canvas().DrawBox(box);
+        };
+        if (look.struck) rule(look.size * -0.27f);
+        if (look.underlined) rule(look.size * 0.13f);
+    });
+}
+
 void DrawText(const UINode& node, const UITextComponent& text) {
+    if (text.Rich) {
+        DrawRich(node, text);
+        return;
+    }
     const Letters letters(text.Font, std::max(1.0f, text.FontSize), node.Scale(),
                           text.LetterSpacing);
     if (!letters.font || text.Text.empty()) return;
@@ -995,8 +1383,7 @@ void DrawText(const UINode& node, const UITextComponent& text) {
     };
     const auto put = [&](const std::string& piece, const vec2& at, const vec4& color, float outline,
                          float blur) {
-        Canvas().DrawTextIn(piece, at, Faded(color, node.opacity), letters.id, letters.pixels,
-                            letters.unit,
+        Canvas().DrawTextIn(piece, at, Toned(color, node), letters.id, letters.pixels, letters.unit,
                             {.spacing = letters.spacing / letters.unit,
                              .outline = outline / letters.unit,
                              .blur    = blur / letters.unit});
@@ -1057,13 +1444,24 @@ void DrawBars(const UINode& node) {
         const float content = axis ? scroll.Content.y : scroll.Content.x, room = node.size[axis];
         if (!(axis ? scroll.Vertical : scroll.Horizontal) || content <= room + 0.5f || room <= 0)
             continue;
-        const float size = std::max(24.0f, room * room / content);
+        const float ends = std::max(scroll.BarEnds, 0.0f), track = room - 2.0f * ends;
+        if (track <= 0.0f) continue;
+        const float size =
+            std::clamp(track * room / content, std::min(scroll.BarLeast, track), track);
         const float at =
-            (axis ? scroll.Offset.y : scroll.Offset.x) / (content - room) * (room - size);
+            ends +
+            glm::clamp((axis ? scroll.Offset.y : scroll.Offset.x) / (content - room), 0.0f, 1.0f) *
+                (track - size);
+        const float wide = scroll.BarWidth, side = node.size[1 - axis] - scroll.BarMargin - wide;
         ui::DrawBox box;
-        box.rect   = axis ? vec4(node.size.x - 10.0f, at, 6.0f, size)
-                          : vec4(at, node.size.y - 10.0f, size, 6.0f);
-        box.radius = 3.0f, box.color = Faded(scroll.Bar, node.opacity);
+        box.radius = scroll.BarRadius;
+        if (scroll.Track.a > 0.0f) {
+            box.rect  = axis ? vec4(side, ends, wide, track) : vec4(ends, side, track, wide);
+            box.color = Toned(scroll.Track, node);
+            canvas.DrawBox(box);
+        }
+        box.rect  = axis ? vec4(side, at, wide, size) : vec4(at, side, size, wide);
+        box.color = Toned(scroll.Bar, node);
         canvas.DrawBox(box);
     }
     canvas.PopTransform();
@@ -1078,6 +1476,169 @@ std::string Hidden(const UIInputFieldComponent& field, size_t bytes) {
     return stars;
 }
 
+// ---- walking from one control to another
+
+// The controls of a layout that can be chosen. Elements are given by their place in it, or -1.
+class Walker {
+   public:
+    // `asked`: only those of a canvas with Navigation.
+    Walker(const std::vector<UINode>& nodes, bool asked = true) : nodes_(nodes) {
+        bool on = true;
+        for (int i = 0; i < static_cast<int>(nodes.size()); ++i) {
+            const auto& node = Node(i);
+            if (node.parent < 0) on = !asked || Find<UICanvasComponent>(node.entity)->Navigation;
+            const auto* control = on ? ControlOf(node.entity) : nullptr;
+            // (No clip: the back of something that is turned away.)
+            if (control && control->Interactable && node.clip != vec4(0.0f)) all_.push_back(i);
+        }
+    }
+
+    bool Empty() const {
+        return all_.empty();
+    }
+    int Of(Entity entity) const {
+        for (int i = 0; entity.IsValid() && i < static_cast<int>(nodes_.size()); ++i)
+            if (Node(i).entity == entity) return i;
+        return -1;
+    }
+    bool Usable(int i) const {
+        return std::binary_search(all_.begin(), all_.end(), i);
+    }
+
+    // The window over all others, if there is one: the arrows do not leave it.
+    int Window() const {
+        int window = -1;
+        for (const int i : all_)
+            for (int up = Node(i).parent; up >= 0; up = Node(up).parent)
+                if (const auto* group = Group(up); group && group->Closed)
+                    window = std::max(window, up);
+        return window;
+    }
+
+    // The one to choose when nothing is.
+    int Start() const {
+        const int window = Window();
+        return window >= 0 ? Into(window, -1) : Empty() ? -1 : Arrive(all_.front(), -1);
+    }
+
+    // The one to choose in an element, coming from `from`.
+    int Into(int element, int from) const {
+        if (Usable(element)) return element;
+        if (const int known = Known(element); known >= 0) return known;
+        for (const int i : all_)
+            if (Holds(element, i)) return Arrive(i, from);
+        return -1;
+    }
+
+    // `to`: one step right, left, down or up.
+    int Next(int now, const vec2& to) const {
+        if (const int linked = Linked(now, to); linked >= 0) return linked;
+        for (int up = Node(now).parent;; up = Node(up).parent) {
+            while (up >= 0 && !Group(up)) up = Node(up).parent;
+            if (const int close = Nearest(now, to, up, false); close >= 0)
+                return Arrive(close, now);
+            if (up < 0) return -1;
+            if (Group(up)->Wrap)
+                if (const int wrapped = Nearest(now, to, up, true); wrapped >= 0)
+                    return Arrive(wrapped, now);
+            if (Group(up)->Closed) return -1;
+        }
+    }
+
+   private:
+    const UINode& Node(int i) const {
+        return nodes_[static_cast<size_t>(i)];
+    }
+    const UIFocusGroupComponent* Group(int i) const {
+        return Find<UIFocusGroupComponent>(Node(i).entity);
+    }
+    bool Holds(int element, int i) const {
+        return i >= element && i < Node(element).end;
+    }
+
+    // What a group says to choose in it.
+    int Known(int element) const {
+        const auto* group = Group(element);
+        if (!group) return -1;
+        for (const Entity& entity : {group->Remember ? group->Last : Entity(), group->First})
+            if (const int i = Of(entity); i >= 0 && Usable(i) && Holds(element, i)) return i;
+        return -1;
+    }
+
+    // Each group that is entered on the way to `i` may have another one in it to choose.
+    int Arrive(int i, int from) const {
+        std::vector<int> entered;
+        for (bool again = true; again;) {
+            again = false;
+            std::vector<int> groups;
+            for (int up = Node(i).parent; up >= 0; up = Node(up).parent)
+                if (Group(up) && (from < 0 || !Holds(up, from))) groups.push_back(up);
+            for (auto at = groups.rbegin(); at != groups.rend() && !again; ++at) {
+                if (std::find(entered.begin(), entered.end(), *at) != entered.end()) continue;
+                entered.push_back(*at);
+                if (const int known = Known(*at); known >= 0 && known != i) i = known, again = true;
+            }
+        }
+        return i;
+    }
+
+    int Linked(int now, const vec2& to) const {
+        std::vector<int> passed;
+        for (int i = now; i >= 0;) {
+            const auto* links = Find<UINavigationComponent>(Node(i).entity);
+            if (!links) return -1;
+            i = Of(to.x < 0.0f   ? links->Left
+                   : to.x > 0.0f ? links->Right
+                   : to.y < 0.0f ? links->Up
+                                 : links->Down);
+            if (i < 0 || i == now || std::find(passed.begin(), passed.end(), i) != passed.end())
+                return -1;
+            if (const int in = Into(i, now); in >= 0) return in;
+            passed.push_back(i);
+        }
+        return -1;
+    }
+
+    // The nearest one that way, in `group` if it is not -1; one beside the way counts as further.
+    // `behind`: the furthest one the other way.
+    int Nearest(int now, const vec2& to, int group, bool behind) const {
+        const int  axis = to.x != 0.0f ? 0 : 1, other = 1 - axis;
+        const auto extent = [&](int i) {
+            const auto& node = Node(i);
+            const vec2  a = node.ToScreen({0.0f, 0.0f}), b = node.ToScreen(node.size);
+            return vec4(glm::min(a, b), glm::max(a, b));
+        };
+        const vec4 from = extent(now);
+        int        best = -1;
+        float      cost = 0.0f;
+        for (const int i : all_) {
+            if (i == now || (group >= 0 && !Holds(group, i))) continue;
+            const vec4  at = extent(i);
+            const float along =
+                (at[axis] + at[axis + 2] - from[axis] - from[axis + 2]) * 0.5f * to[axis];
+            if (behind ? along >= -1.0f : along <= 1.0f) continue;
+            const float gap =
+                std::max({0.0f, at[other] - from[other + 2], from[other] - at[other + 2]});
+            const float one = along + 3.0f * gap;
+            if (best < 0 || one < cost) best = i, cost = one;
+        }
+        return best;
+    }
+
+    const std::vector<UINode>& nodes_;
+    std::vector<int>           all_;  // in order
+};
+
+const UICanvasComponent* CanvasOf(const std::vector<UINode>& nodes, Entity entity) {
+    for (const auto& node : nodes) {
+        if (node.entity != entity) continue;
+        const UINode* root = &node;
+        while (root->parent >= 0) root = &nodes[static_cast<size_t>(root->parent)];
+        return Find<UICanvasComponent>(root->entity);
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 // ---- painter
@@ -1088,16 +1649,15 @@ Vector2 UIPainter::Size() const {
 
 void UIPainter::Box(const Vector2& at, const Vector2& size, const Vector4& color, float radius) {
     ui::DrawBox box;
-    box.rect = {vec2(at), vec2(size)}, box.color = Faded(color, node_->opacity),
-    box.radius = radius;
+    box.rect = {vec2(at), vec2(size)}, box.color = Toned(color, *node_), box.radius = radius;
     Canvas().DrawBox(box);
 }
 
 void UIPainter::Outline(const Vector2& at, const Vector2& size, const Vector4& color, float width,
                         float radius) {
     ui::DrawBox box;
-    box.rect = {vec2(at), vec2(size)}, box.color = Faded(color, node_->opacity),
-    box.radius = radius, box.line = width;
+    box.rect = {vec2(at), vec2(size)}, box.color = Toned(color, *node_), box.radius = radius,
+    box.line = width;
     if (width > 0.0f) Canvas().DrawBox(box);
 }
 
@@ -1105,7 +1665,7 @@ void UIPainter::Arc(const Vector2& center, float radius, const Vector4& color, f
                     float from, float sweep, bool roundEnds) {
     ui::DrawBox box;
     box.rect = {vec2(center) - radius, vec2(radius * 2.0f)}, box.radius = radius;
-    box.color = Faded(color, node_->opacity), box.line = width;
+    box.color = Toned(color, *node_), box.line = width;
     box.arcFrom = from, box.arcSweep = sweep, box.roundEnds = roundEnds;
     if (width > 0.0f) Canvas().DrawBox(box);
 }
@@ -1113,7 +1673,7 @@ void UIPainter::Arc(const Vector2& center, float radius, const Vector4& color, f
 void UIPainter::Shadow(const Vector2& at, const Vector2& size, const Vector4& color, float blur,
                        float radius) {
     ui::DrawShadow shadow;
-    shadow.rect = {vec2(at), vec2(size)}, shadow.color = Faded(color, node_->opacity);
+    shadow.rect = {vec2(at), vec2(size)}, shadow.color = Toned(color, *node_);
     shadow.blur = blur, shadow.radius = radius;
     Canvas().DrawShadow(shadow);
 }
@@ -1144,7 +1704,7 @@ void UIPainter::Line(const Vector2& from, const Vector2& to, const Vector4& colo
 void UIPainter::Image(const std::string& file, const Vector2& at, const Vector2& size,
                       const Vector4& tint) {
     ui::DrawBox box;
-    box.rect = {vec2(at), vec2(size)}, box.color = Faded(tint, node_->opacity);
+    box.rect = {vec2(at), vec2(size)}, box.color = Toned(tint, *node_);
     box.textureId = LoadPicture(file).id;
     if (box.textureId) Canvas().DrawBox(box);
 }
@@ -1152,8 +1712,7 @@ void UIPainter::Image(const std::string& file, const Vector2& at, const Vector2&
 void UIPainter::Text(const std::string& text, const Vector2& at, float size, const Vector4& color,
                      const std::string& font) {
     const Letters letters(font, std::max(1.0f, size), node_->Scale());
-    Canvas().DrawTextIn(text, at, Faded(color, node_->opacity), letters.id, letters.pixels,
-                        letters.unit);
+    Canvas().DrawTextIn(text, at, Toned(color, *node_), letters.id, letters.pixels, letters.unit);
 }
 
 Vector2 UIPainter::Measure(const std::string& text, float size, const std::string& font) const {
@@ -1188,6 +1747,7 @@ struct SceneUI::State {
     } held[3];  // left, right, middle
     Entity under, dragged;
     vec2   mouseWas{0.0f};
+    bool   mouseKnown = false;  // it was seen once: what it does next is a move
     struct Clicked {
         Entity entity;
         vec2   at{0.0f};
@@ -1205,6 +1765,17 @@ struct SceneUI::State {
         bool operator==(const Drawn&) const = default;
     } drawn;
     Entity drawnFocus;
+    vec4   drawnFocusColor{0.0f};
+
+    Used  used;
+    vec2  padWay{0.0f};     // where the pad or the stick is held
+    float padAgain = 0.0f;  // seconds until that counts again
+    struct Wanted {
+        Entity entity;
+        float  margin = 0.0f;
+    };
+    std::vector<Wanted>        reveal;
+    std::vector<UIScrollEvent> scrolled;  // the last one sent, of each area
 
     vec2 Screen() const {
         if (size.x > 0.0f) return size;
@@ -1212,14 +1783,19 @@ struct SceneUI::State {
         return {static_cast<float>(window.GetWidth()), static_cast<float>(window.GetHeight())};
     }
 
-    void Send(Scene& scene, const UIPointerEvent& event) const {
+    // To the components of an element and of those it is in.
+    template <typename Event>
+    static void SendUp(Scene& scene, const Event& event, void (Component::*hear)(const Event&)) {
         if (!Alive(scene, event.entity)) return;
         std::vector<std::shared_ptr<Component>> hearing;
         for (Entity e = event.entity; e.IsValid(); e = e.GetParent())
             if (const auto* script = Find<ScriptComponent>(e))
                 hearing.insert(hearing.end(), script->components.begin(), script->components.end());
         for (const auto& c : hearing)
-            if (c && c->IsEnabled() && c->HasStarted()) c->OnUIPointer(event);
+            if (c && c->IsEnabled() && c->HasStarted()) (c.get()->*hear)(event);
+    }
+    void Send(Scene& scene, const UIPointerEvent& event) const {
+        SendUp(scene, event, &Component::OnUIPointer);
     }
     void Point(Scene& scene, const std::vector<UINode>& nodes, Entity now, const vec2& mouse,
                bool free, float dt);
@@ -1284,7 +1860,16 @@ struct SceneUI::State {
     }
 
     void Type(Scene& scene, UIInputFieldComponent& field, float dt);
-    void Walk(Scene& scene, const std::vector<UINode>& nodes);
+    vec2 Way(float dt);
+    void Walk(Scene& scene, const std::vector<UINode>& nodes, float dt);
+    void Bring(Scene& scene, const vec2& screen);
+    // The groups that the chosen one is in know it, for when the arrows come back.
+    void Remember(Scene& scene) const {
+        if (!Alive(scene, focused)) return;
+        for (Entity up = focused.GetParent(); up.IsValid(); up = up.GetParent())
+            if (auto* group = Find<UIFocusGroupComponent>(up)) group->Last = focused;
+    }
+    void Tell(Scene& scene, float dt);
 
     void DrawElement(const UINode& node) const;
 };
@@ -1320,6 +1905,26 @@ void SceneUI::Focus(Entity entity) {
 }
 bool SceneUI::Click(Scene& scene, Entity entity) {
     return Alive(scene, entity) && state_->Click(scene, entity);
+}
+
+bool SceneUI::FocusIn(Scene& scene, Entity element) {
+    if (!Alive(scene, element)) return false;
+    // (A layout of its own: this is called from what hears of an event, in the middle of an
+    // Update.)
+    const auto   nodes = Layout(scene, Vector2(state_->Screen()));
+    const Walker walker(nodes, false);
+    const int    at = walker.Of(element), to = at < 0 ? -1 : walker.Into(at, -1);
+    if (to < 0) return false;
+    const Entity chosen = nodes[static_cast<size_t>(to)].entity;
+    state_->Focus(chosen);
+    Reveal(chosen);
+    return true;
+}
+void SceneUI::Reveal(Entity entity, float margin) {
+    if (entity.IsValid()) state_->reveal.push_back({entity, margin});
+}
+SceneUI::Used SceneUI::LastUsed() const {
+    return state_->used;
 }
 
 void SceneUI::SetVisible(Entity entity, bool visible) {
@@ -1407,43 +2012,65 @@ void SceneUI::State::Type(Scene& scene, UIInputFieldComponent& field, float dt) 
     const std::string now = text;
     if (now != was) Send(scene, entity, {.type = UIEvent::Type::Change, .text = now});
     if (input.IsKeyJustPressed(Key::Enter) || input.IsKeyJustPressed(Key::KPEnter)) {
-        focused = {};
+        focused = {}, used.confirm = true;
         Send(scene, entity, {.type = UIEvent::Type::Submit, .text = now});
     }
 }
 
-// Moves the focus to the nearest control in the direction pressed, and uses it.
-void SceneUI::State::Walk(Scene& scene, const std::vector<UINode>& nodes) {
-    auto&      input = InputManager::Get();
-    const auto way   = [&](KeyCode key, GamepadButton button) {
-        return input.IsKeyPressedOrRepeated(key) || input.IsGamepadButtonPressed(button);
-    };
-    vec2 to(0.0f);
-    if (way(Key::Left, Gamepad::DPadLeft)) to = {-1, 0};
-    if (way(Key::Right, Gamepad::DPadRight)) to = {1, 0};
-    if (way(Key::Up, Gamepad::DPadUp)) to = {0, -1};
-    if (way(Key::Down, Gamepad::DPadDown)) to = {0, 1};
-    bool use = input.IsKeyJustPressed(Key::Enter) || input.IsGamepadButtonPressed(Gamepad::A);
+// Where the arrows, the pad or the left stick go in this frame. The last two count again while
+// they are held, as a key does.
+vec2 SceneUI::State::Way(float dt) {
+    constexpr float kFirst = 0.4f, kThen = 0.1f;  // seconds
+    auto&           input = InputManager::Get();
+    vec2            to(0.0f), held(0.0f);
+    const auto      pad = [&](GamepadButton button) { return input.IsGamepadButtonDown(button); };
+    // (In a game without a cursor the stick walks the player.)
+    if (input.GetCursorMode() == CursorMode::Normal) {
+        const vec2 stick{input.GetGamepadAxis(Gamepad::LeftX),
+                         input.GetGamepadAxis(Gamepad::LeftY)};
+        // (Harder to start than to keep, or a thumb at the limit would step many times.)
+        const int axis = std::abs(stick.x) > std::abs(stick.y) ? 0 : 1;
+        if (std::abs(stick[axis]) > (padWay == vec2(0.0f) ? 0.6f : 0.4f))
+            held[axis] = stick[axis] > 0.0f ? 1.0f : -1.0f;
+    }
+    if (pad(Gamepad::DPadLeft)) held = {-1, 0};
+    if (pad(Gamepad::DPadRight)) held = {1, 0};
+    if (pad(Gamepad::DPadUp)) held = {0, -1};
+    if (pad(Gamepad::DPadDown)) held = {0, 1};
+    padAgain -= dt;
+    if (held != padWay)
+        padWay = to = held, padAgain = kFirst;
+    else if (held != vec2(0.0f) && padAgain <= 0.0f)
+        to = held, padAgain = kThen;
+    if (input.IsKeyPressedOrRepeated(Key::Left)) to = {-1, 0};
+    if (input.IsKeyPressedOrRepeated(Key::Right)) to = {1, 0};
+    if (input.IsKeyPressedOrRepeated(Key::Up)) to = {0, -1};
+    if (input.IsKeyPressedOrRepeated(Key::Down)) to = {0, 1};
+    return to;
+}
+
+// Moves the focus to the next control in the direction pressed, and uses it.
+void SceneUI::State::Walk(Scene& scene, const std::vector<UINode>& nodes, float dt) {
+    auto& input = InputManager::Get();
+    vec2  to    = Way(dt);
+    bool  use   = input.IsKeyJustPressed(Key::Enter) || input.IsGamepadButtonPressed(Gamepad::A);
     if (Find<UIInputFieldComponent>(focused)) use = false, to.x = 0.0f;  // (it has those keys)
     if (to == vec2(0.0f) && !use) return;
 
-    std::vector<const UINode*> all;
-    const UINode*              now = nullptr;
-    for (const auto& node : nodes) {
-        int root = node.parent;
-        while (root >= 0 && nodes[static_cast<size_t>(root)].parent >= 0)
-            root = nodes[static_cast<size_t>(root)].parent;
-        if (root < 0 ||
-            !Find<UICanvasComponent>(nodes[static_cast<size_t>(root)].entity)->Navigation)
-            continue;
-        const auto* control = ControlOf(node.entity);
-        if (!control || !control->Interactable) continue;
-        all.push_back(&node);
-        if (node.entity == focused) now = &node;
-    }
-    if (all.empty()) return;
-    if (!now) {
-        focused = all.front()->entity;
+    const Walker walker(nodes);
+    if (walker.Empty()) return;
+    Remember(scene);
+    used.confirm |= use, used.move = to != vec2(0.0f);
+    const auto choose = [&](int i) {
+        if (i < 0) return;
+        const Entity entity = nodes[static_cast<size_t>(i)].entity;
+        Focus(entity);
+        reveal.push_back({entity, 0.0f});
+    };
+    const int now = walker.Of(focused), window = walker.Window();
+    if (now < 0 || !walker.Usable(now) ||
+        (window >= 0 && (now < window || now >= nodes[static_cast<size_t>(window)].end))) {
+        choose(walker.Start());
         return;
     }
     if (use) {
@@ -1455,26 +2082,113 @@ void SceneUI::State::Walk(Scene& scene, const std::vector<UINode>& nodes) {
         SlideTo(scene, focused, slider->Value + step * to.x);
         return;
     }
-    // The nearest one that way; one beside the way counts as further.
-    const int  axis = to.x != 0.0f ? 0 : 1, other = 1 - axis;
-    const auto extent = [](const UINode& node) {
-        const vec2 a = node.ToScreen({0.0f, 0.0f}), b = node.ToScreen(node.size);
-        return vec4(glm::min(a, b), glm::max(a, b));
-    };
-    const vec4    from = extent(*now);
-    const UINode* best = nullptr;
-    float         cost = 0.0f;
-    for (const auto* node : all) {
-        const vec4  at = extent(*node);
-        const float along =
-            (at[axis] + at[axis + 2] - from[axis] - from[axis + 2]) * 0.5f * to[axis];
-        if (node == now || along <= 1.0f) continue;
-        const float gap =
-            std::max({0.0f, at[other] - from[other + 2], from[other] - at[other + 2]});
-        const float one = along + 3.0f * gap;
-        if (!best || one < cost) best = node, cost = one;
+    choose(walker.Next(now, to));
+}
+
+// Scrolls to what Reveal was asked for. An area in another moves with it: one at a time, from the
+// innermost, each with all laid out again.
+void SceneUI::State::Bring(Scene& scene, const vec2& screen) {
+    for (const auto& [entity, margin] : std::exchange(reveal, {})) {
+        if (!Alive(scene, entity)) continue;
+        for (Entity up = entity.GetParent(); up.IsValid(); up = up.GetParent()) {
+            auto* scroll = Find<UIScrollComponent>(up);
+            if (!scroll) continue;
+            const UINode *area = nullptr, *node = nullptr;
+            for (const auto& one : tree.Nodes()) {
+                if (one.entity == up) area = &one;
+                if (one.entity == entity) node = &one;
+            }
+            if (!area || !node || std::abs(glm::determinant(area->toScreen)) < 1e-9f) break;
+            vec2 low(1e9f), high(-1e9f);
+            for (int i = 0; i < 4; ++i) {
+                const vec2 at = area->FromScreen(node->ToScreen(node->size * vec2(i & 1, i >> 1)));
+                low = glm::min(low, at), high = glm::max(high, at);
+            }
+            const float around = std::max(margin, scroll->Fade);
+            const vec2  most   = glm::max(vec2(scroll->Content) - area->size, vec2(0.0f));
+            vec2        offset(scroll->Offset);
+            for (const int axis : {0, 1}) {
+                if (!(axis ? scroll->Vertical : scroll->Horizontal)) continue;
+                // (Its start, if it is too long to be seen whole.)
+                const float after  = high[axis] + around - area->size[axis],
+                            before = low[axis] - around;
+                offset[axis] += std::min(std::max(after, 0.0f), std::max(before, 0.0f));
+                if (before < 0.0f) offset[axis] += before;
+            }
+            offset = glm::clamp(offset, vec2(0.0f), most);
+            if (offset == vec2(scroll->Offset)) continue;
+            scroll->Offset = Vector2(offset);
+            tree.Sync(scene, screen);
+        }
     }
-    if (best) Focus(best->entity);
+}
+
+// What became of the controls and the scrolled areas in this update, for the game and for the
+// styles. (The game may have changed the scene since the layout: what is gone is left out.)
+void SceneUI::State::Tell(Scene& scene, float dt) {
+    const auto& nodes    = tree.Nodes();
+    const auto& elements = tree.Elements();
+    Remember(scene);
+
+    std::vector<UIStateEvent>  changes;
+    std::vector<UIScrollEvent> moves;
+    std::erase_if(scrolled, [&](const auto& one) { return !Alive(scene, one.entity); });
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        if (!elements[i].rest) continue;
+        const Entity e = nodes[i].entity;
+        if (!Alive(scene, e)) continue;
+        if (auto* control = ControlOf(e)) {
+            const bool over = e == hovered, chosen = e == focused;
+            const auto now = !control->Interactable             ? UIControlState::Disabled
+                             : e == pressed && (over || chosen) ? UIControlState::Pressed
+                             : chosen                           ? UIControlState::Focused
+                             : over                             ? UIControlState::Hovered
+                             : control->Selected                ? UIControlState::Selected
+                                                                : UIControlState::Normal;
+            if (now != control->Now) changes.push_back({e, std::exchange(control->Now, now), now});
+        }
+        if (const auto* scroll = Find<UIScrollComponent>(e)) {
+            const vec2 ways{scroll->Horizontal, scroll->Vertical},
+                most = glm::max(vec2(scroll->Content) - nodes[i].size, vec2(0.0f)) * ways;
+            const UIScrollEvent now{e, scroll->Offset, Vector2(most)};
+            const auto was = std::find_if(scrolled.begin(), scrolled.end(),
+                                          [&](const auto& one) { return one.entity == e; });
+            if (was == scrolled.end())
+                scrolled.push_back(now);
+            else if (was->offset == now.offset && was->most == now.most)
+                continue;
+            else
+                *was = now;
+            moves.push_back(now);
+        }
+    }
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        if (!elements[i].rest || !elements[i].rest->style || !Alive(scene, nodes[i].entity))
+            continue;
+        auto* style = Find<UIStyleComponent>(nodes[i].entity);
+        if (!style) continue;
+        auto state = UIControlState::Normal;
+        for (Entity up = nodes[i].entity; up.IsValid(); up = up.GetParent())
+            if (const auto* control = ControlOf(up)) {
+                state = control->Now;
+                break;
+            }
+        const vec4 wanted(state == UIControlState::Disabled   ? style->Disabled
+                          : state == UIControlState::Pressed  ? style->Pressed
+                          : state == UIControlState::Focused  ? style->Focused
+                          : state == UIControlState::Hovered  ? style->Hovered
+                          : state == UIControlState::Selected ? style->Selected
+                                                              : style->Normal);
+        vec4       tint = style->Tint.x < 0.0f || style->FadeTime <= 0.0f
+                              ? wanted
+                              : glm::mix(vec4(style->Tint), wanted,
+                                         1.0f - std::exp(-3.0f * dt / style->FadeTime));
+        // (It arrives: one that only comes closer would be drawn again in every frame.)
+        if (glm::all(glm::lessThan(glm::abs(tint - wanted), vec4(0.002f)))) tint = wanted;
+        style->Tint = Vector4(tint);
+    }
+    for (const auto& change : changes) SendUp(scene, change, &Component::OnUIState);
+    for (const auto& move : moves) SendUp(scene, move, &Component::OnUIScroll);
 }
 
 // Tells the elements what the mouse does. `now`: the one under it.
@@ -1518,8 +2232,11 @@ void SceneUI::State::Point(Scene& scene, const std::vector<UINode>& nodes, Entit
                     .other  = other};
         for (const auto& one : places) {
             if (one.entity != entity) continue;
-            event.at   = Vector2(vec2(one.fromScreen * vec3(mouse, 1.0f)));
-            event.move = Vector2(vec2(one.parentFromScreen * vec3(move, 0.0f)));
+            event.at         = Vector2(ui::Through(one.fromScreen, mouse));
+            const mat3& back = one.parentFromScreen;
+            event.move = Vector2(ui::Tilted(back)
+                                     ? ui::Through(back, mouse) - ui::Through(back, mouse - move)
+                                     : vec2(back * vec3(move, 0.0f)));
         }
         Send(scene, event);
     };
@@ -1570,11 +2287,12 @@ void SceneUI::Update(Scene& scene, float dt) {
     for (Entity* entity : {&s.pressed, &s.focused, &s.under, &s.dragged, &s.clicked.entity,
                            &s.held[0].entity, &s.held[1].entity, &s.held[2].entity})
         if (!Alive(scene, *entity)) *entity = {};
-    s.hovered = {}, s.over = false;
+    s.hovered = {}, s.over = false, s.used = {};
     if (scene.GetRegistry().view<UICanvasComponent>().empty()) return;
 
     auto& input = InputManager::Get();
     s.tree.Sync(scene, s.Screen());
+    s.Bring(scene, s.Screen());
     const auto& nodes    = s.tree.Nodes();
     const auto& elements = s.tree.Elements();
     const auto  find     = [&](Entity entity) -> const UINode* {
@@ -1602,6 +2320,15 @@ void SceneUI::Update(Scene& scene, float dt) {
             break;
         }
     }
+    const auto hovers = [&](Entity entity) {
+        const auto* canvas = CanvasOf(nodes, entity);
+        return canvas && canvas->HoverFocuses && !Find<UIInputFieldComponent>(entity);
+    };
+    const bool moved = std::exchange(s.mouseKnown, free) && mouse != s.mouseWas;
+    if (const auto* control = ControlOf(s.hovered);
+        moved && control && control->Interactable && s.hovered != s.focused &&
+        !Find<UIInputFieldComponent>(s.focused) && hovers(s.hovered))
+        s.Focus(s.hovered);
     if (const float wheel = input.GetScrollDelta(); wheel != 0.0f) {
         for (int i = hit; i >= 0; i = nodes[static_cast<size_t>(i)].parent) {
             auto* scroll = Find<UIScrollComponent>(nodes[static_cast<size_t>(i)].entity);
@@ -1632,9 +2359,12 @@ void SceneUI::Update(Scene& scene, float dt) {
 
     // What follows calls the game, which may change anything: components are looked up again.
     if (free && input.IsMouseButtonJustPressed(Mouse::ButtonLeft)) {
-        s.focused           = {};
         const auto* control = ControlOf(s.hovered);
         s.pressed           = control && control->Interactable ? s.hovered : Entity();
+        if (s.pressed.IsValid() && hovers(s.pressed))
+            s.focused = s.pressed;
+        else if (!s.focused.IsValid() || !hovers(s.focused))
+            s.focused = {};
         if (auto* field = Find<UIInputFieldComponent>(s.pressed)) {
             s.Focus(s.pressed);
             // The caret goes where the click is.
@@ -1669,12 +2399,14 @@ void SceneUI::Update(Scene& scene, float dt) {
             s.Click(scene, pressed);
     }
     if (auto* field = Alive(scene, s.focused) ? Find<UIInputFieldComponent>(s.focused) : nullptr) {
+        s.used.typing = true;
         s.Type(scene, *field, dt);
-        if (s.focused.IsValid()) s.Walk(scene, nodes);  // (else Enter was for the field)
+        if (!s.used.confirm) s.Walk(scene, nodes, dt);  // (else Enter was for the field)
     } else {
-        s.Walk(scene, nodes);
+        s.Walk(scene, nodes, dt);
     }
     s.Point(scene, nodes, under, mouse, free, dt);
+    s.Tell(scene, dt);
 }
 
 // ---- drawing
@@ -1738,7 +2470,7 @@ void SceneUI::State::DrawElement(const UINode& node) const {
         const float y       = (node.size.y - letters.Height()) * 0.5f;
         const vec2  low     = node.ToScreen({f->Padding - 2.0f, 0.0f}),
                    high     = node.ToScreen({node.size.x - f->Padding + 2.0f, node.size.y});
-        if (std::abs(node.toScreen[0].y) < 1e-4f)
+        if (std::abs(node.toScreen[0].y) < 1e-4f && !ui::Tilted(node.toScreen))
             canvas.PopScissor(), Cut({glm::max(vec2(node.clip), low),
                                       glm::min(vec2(node.clip.z, node.clip.w), high)});
         if (f->Text.empty() && !typing) {
@@ -1757,8 +2489,9 @@ void SceneUI::State::DrawElement(const UINode& node) const {
         for (const auto& c : components)
             if (c) c->OnDrawUI(painter);
     }
-    if (e == focused && !Find<UIInputFieldComponent>(e))
-        painter.Outline({-4.0f, -4.0f}, Vector2(node.size + 8.0f), {1, 1, 1, 0.8f}, 2.0f, 8.0f);
+    if (e == focused && drawnFocusColor.a > 0.0f && !Find<UIInputFieldComponent>(e))
+        painter.Outline({-4.0f, -4.0f}, Vector2(node.size + 8.0f), Vector4(drawnFocusColor), 2.0f,
+                        8.0f);
     canvas.PopTransform();
     canvas.PopScissor();
 }
@@ -1776,6 +2509,7 @@ void SceneUI::Draw(Scene& scene, const Vector2& screen, const Vector2& at, float
     if (scene.GetRegistry().view<UICanvasComponent>().empty()) return;
     State& s = *state_;
     s.tree.Sync(scene, screen);
+    s.Bring(scene, screen);
     const auto& nodes    = s.tree.Nodes();
     auto&       elements = s.tree.Elements();
     if (nodes.empty()) return;
@@ -1796,11 +2530,13 @@ void SceneUI::Draw(Scene& scene, const Vector2& screen, const Vector2& at, float
     const State::Drawn drawn{at, size, zoom, g_pictures, ui::UIFontManager::Get().Generation()};
     const bool         all = drawn != s.drawn;
     s.drawn                = drawn;
-    if (s.focused != s.drawnFocus) {
+    const auto* chosenOn   = s.focused.IsValid() ? CanvasOf(nodes, s.focused) : nullptr;
+    const vec4  focusColor = chosenOn ? vec4(chosenOn->FocusColor) : vec4(0.0f);
+    if (s.focused != s.drawnFocus || focusColor != s.drawnFocusColor) {
         for (size_t i = 0; i < nodes.size(); ++i)
             if (nodes[i].entity == s.focused || nodes[i].entity == s.drawnFocus)
                 elements[i].redraw = true;
-        s.drawnFocus = s.focused;
+        s.drawnFocus = s.focused, s.drawnFocusColor = focusColor;
     }
 
     mat3 view(zoom);
@@ -1812,7 +2548,7 @@ void SceneUI::Draw(Scene& scene, const Vector2& screen, const Vector2& at, float
         element.redraw = false;
         UINode node    = nodes[i];
         node.toScreen  = view * node.toScreen;
-        node.cuts      = Viewed(node.cuts, vec2(at), zoom);
+        node.cuts      = Viewed(CutsIn(nodes[i], CutBy::MaskOnly), vec2(at), zoom);
         node.clip      = node.clip * zoom + vec4(vec2(at), vec2(at));
         node.clip      = {glm::max(vec2(node.clip), vec2(0.0f)),
                           glm::min(vec2(node.clip.z, node.clip.w), vec2(size))};
@@ -1824,7 +2560,10 @@ void SceneUI::Draw(Scene& scene, const Vector2& screen, const Vector2& at, float
             DrawBars(node);
         else if (element.bar.count == 0)
             continue;
-        canvas.Take(geometry, element.Scrolls() ? CutsIn(node) : nullptr);
+        // (A bar beside the area is not cut by it.)
+        const auto* scroll = Find<UIScrollComponent>(node.entity);
+        const auto  by     = scroll && scroll->BarMargin < 0.0f ? CutBy::MaskOnly : CutBy::Edges;
+        canvas.Take(geometry, scroll ? Viewed(CutsIn(nodes[i], by), vec2(at), zoom) : nullptr);
         s.mesh->Store(element.bar, geometry);
     }
 

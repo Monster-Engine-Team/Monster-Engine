@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <glm.hpp>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace se::ui {
@@ -14,10 +15,11 @@ struct UIVertex {
     glm::vec4 color;
     glm::vec4 shape;  // half width, half height, corner radius, mode (0 flat, 1 texture, 2 glyph, 3
                       // rounded, 4 hard, 5 shadow, 6 shadow with nothing under what casts it, 7
-                      // what is behind, blurred)
+                      // what is behind, blurred, 8 an outline with sides of their own)
     glm::vec4 box{0.0f};  // rounded: texture coordinates, outline width, 1 with a texture; shadow:
                           // how far it is moved, sigma of its blur, how much it is grown;
-                          // behind: that sigma, third
+                          // behind: that sigma, third; sides: the width of the left, the top,
+                          // the right and the bottom one
     uint32_t color2 = 0;  // what `color` turns into where the gradient ends, 8 bits each
     // Half floats, a place in the gradient: it ends 1 away from (0, 0), or, when the second is
     // kAlong, where the first is 1.
@@ -25,6 +27,8 @@ struct UIVertex {
     // An arc: its middle and half of its sweep, in turns, 16 bits each. 0: no arc, below 0: with
     // round ends.
     uint32_t arc = 0;
+    // In perspective, how far away it is (DepthAt); 0 for what is flat on the screen.
+    float tilt = 0.0f;
 
     static constexpr float kAlong = 6e4f;
 
@@ -32,15 +36,24 @@ struct UIVertex {
 };
 
 // The edges that cut what is in a box with round corners, or in a turned one: a scissor only cuts
-// along upright rectangles. One box in another is cut by both, up to kMost of them.
+// along upright rectangles. One box in another is cut by both, up to kMost of them. They may also
+// fade what is near them, and one may have a picture whose opacity counts for what is in the box.
 struct UICuts {
     static constexpr int kMost = 4;
 
     // From a pixel to the offset from the box's centre, along its width and its height. The last
     // number of each is half of that length. All in pixels.
     std::array<glm::vec4, kMost * 2> rows{};
-    std::array<glm::vec4, kMost>     corners{};  // the radius, and three that are not used
-    int                              count = 0;
+    std::array<glm::vec4, kMost>     corners{};  // the radius; 1 if only the picture counts
+    // For a box in perspective: what both offsets are divided by, from a pixel too, and then 1.
+    std::array<glm::vec4, kMost> depths{};
+    // How far from the left, the top, the right and the bottom edge it takes to be seen in full.
+    std::array<glm::vec4, kMost> fades{};
+    int                          count = 0;
+
+    int         maskAt = -1;  // the box with a picture
+    std::string maskFile;
+    uint32_t    mask = 0;  // its texture
 
     bool operator==(const UICuts&) const = default;
     bool Contains(const glm::vec2& pixel) const;

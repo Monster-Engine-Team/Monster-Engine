@@ -23,6 +23,10 @@ struct UICanvasComponent {
     int     Order      = 0;     // a higher one is drawn over a lower one
     bool    Visible    = true;
     bool    Navigation = false;  // the arrows and Enter, or a gamepad, walk its controls
+    // The control the mouse comes over is chosen as if walked to, and stays so when it leaves: a
+    // menu then has one line lit, whatever the player holds.
+    bool    HoverFocuses = false;
+    Vector4 FocusColor{1.0f, 1.0f, 1.0f, 0.8f};  // the line round the chosen one; no opacity: none
 
     bool operator==(const UICanvasComponent&) const = default;
 };
@@ -44,6 +48,19 @@ struct UIRectComponent {
     bool StretchTurned = false;
 
     bool operator==(const UIRectComponent&) const = default;
+};
+
+// Turns an element out of the screen, in perspective, with all that is in it. About its pivot, and
+// after its Rotation.
+struct UITiltComponent {
+    float X = 0.0f;  // degrees: its top goes away
+    float Y = 0.0f;  // degrees: its right side goes away
+    // From the eye to the screen: a smaller one bends it more. A part that comes closer than the
+    // eye is not drawn: keep it above half the element's size.
+    float Distance = 1200.0f;
+    bool  TwoSided = true;  // without it, it is gone when its back is seen: the faces of a card
+
+    bool operator==(const UITiltComponent&) const = default;
 };
 
 enum class UIImageFit { Stretch, Contain, Cover, Slice };
@@ -90,7 +107,16 @@ struct UIEffectsComponent {
 
     // What is behind it, the game included, is blurred: how far, as in CSS. The image
     // goes over that: give its color little opacity.
-    float BackgroundBlur = 0.0f;
+    float BackgroundBlur    = 0.0f;
+    float BackgroundBlurEnd = 1.0f;  // how much of that is left where the gradient ends
+
+    // Of the image's border: how much of BorderWidth the left, top, right and bottom line have.
+    Vector4 BorderSides{1.0f, 1.0f, 1.0f, 1.0f};
+
+    // A picture stretched over the element. Where it has no opacity nothing of the element is seen,
+    // its blur and its shadow included, nor what is in it if it cuts its children. Of several in
+    // one another, only the innermost counts.
+    std::string Mask;
 
     // Of its rectangle, and never seen through it. Without an offset, a glow.
     Vector4 ShadowColor{0.0f, 0.0f, 0.0f, 0.0f};
@@ -118,11 +144,19 @@ struct UITextComponent {
     float       OutlineWidth = 0.0f;  // around the letters, not over them
     Vector4     OutlineColor{0.0f, 0.0f, 0.0f, 1.0f};
     bool        Colors = false;  // "[#ff8844]Fire[/] sword": a part of the text in another color
-    bool FitContent    = false;  // the element is as tall as its text, whatever its Size; and as
-                                 // wide, when the text does not wrap
+    // Colors, and more marks. [/] ends the last one that is open.
+    //   [s]struck out[/]  [u]underlined[/]  [size=1.5]larger[/]  [font=file.ttf]another[/]
+    //   [img=key.png]     a picture as tall as the letters; [img=key.png 1.4] is larger
+    //   [icon=key.png]    the same, in the color of the text
+    bool Rich       = false;
+    bool FitContent = false;  // the element is as tall as its text, whatever its Size; and as
+                              // wide, when the text does not wrap
 
     bool operator==(const UITextComponent&) const = default;
 };
+
+// The first of these that is true, from the last one up; Hovered goes before Selected.
+enum class UIControlState { Normal, Selected, Hovered, Focused, Pressed, Disabled };
 
 // What the controls below share. Using one calls OnUIEvent on the components of its entity, of the
 // entities above it, and of Target.
@@ -130,8 +164,44 @@ struct UIControlBase {
     bool        Interactable = true;
     std::string Action;  // a name of yours: UIEvent::action
     Entity      Target;
+    bool        Selected = false;  // yours to set: the open tab, the weapon in hand
+
+    UIControlState Now = UIControlState::Normal;  // as of the last update
 
     bool operator==(const UIControlBase&) const = default;
+};
+
+// Multiplies the color of an element and of all that is in it, by the state of the control that it
+// is, or else the closest one it is in. On the button for the whole line, and on an icon or a label
+// in it for what only that one does.
+struct UIStyleComponent {
+    Vector4 Normal{1.0f, 1.0f, 1.0f, 1.0f};
+    Vector4 Selected{1.0f, 1.0f, 1.0f, 1.0f};
+    Vector4 Hovered{1.0f, 1.0f, 1.0f, 1.0f};
+    Vector4 Focused{1.0f, 1.0f, 1.0f, 1.0f};
+    Vector4 Pressed{1.0f, 1.0f, 1.0f, 1.0f};
+    Vector4 Disabled{1.0f, 1.0f, 1.0f, 0.4f};
+    float   FadeTime = 0.08f;  // seconds from one to another
+
+    Vector4 Tint{-1.0f, 0.0f, 0.0f, 0.0f};  // now; -1 before the first frame
+
+    bool operator==(const UIStyleComponent&) const = default;
+};
+
+// On a control: where the arrows go from it. Without one, to the nearest control that way. One that
+// is hidden or cannot be used is passed over, to its own neighbor.
+struct UINavigationComponent {
+    Entity Up, Down, Left, Right;
+};
+
+// On an element that holds controls: the arrows stay among them while there is one that way.
+struct UIFocusGroupComponent {
+    Entity First;             // the one chosen when the arrows come in; empty: the nearest
+    bool   Remember = true;   // the one that was chosen when they left, once there is one
+    bool   Wrap     = false;  // past the last one is the first
+    bool   Closed   = false;  // the arrows never leave: a window over the others
+
+    Entity Last;  // chosen in it
 };
 
 // Tints the entity's image. Show and Hide make simple menus without code.
@@ -206,8 +276,15 @@ struct UILayoutComponent {
 // edges, and at the round corners of its UIImageComponent.
 struct UIScrollComponent {
     bool    Vertical = true, Horizontal = false;
-    float   Speed = 60.0f;                 // a notch of the wheel
-    Vector4 Bar{1.0f, 1.0f, 1.0f, 0.35f};  // no opacity: none is drawn
+    float   Speed = 60.0f;                  // a notch of the wheel
+    Vector4 Bar{1.0f, 1.0f, 1.0f, 0.35f};   // no opacity: none is drawn
+    Vector4 Track{0.0f, 0.0f, 0.0f, 0.0f};  // what the bar moves along
+    float   BarWidth = 6.0f, BarRadius = 3.0f;
+    float   BarMargin = 4.0f;   // from the side it is at; below 0, outside
+    float   BarEnds   = 0.0f;   // room before and after the track
+    float   BarLeast  = 24.0f;  // the bar is never shorter
+    // What is in it fades over this length before an edge that hides more of it.
+    float Fade = 0.0f;
 
     Vector2 Offset{0.0f, 0.0f};
     Vector2 Content{0.0f, 0.0f};  // the size of what is in it, as of the last layout

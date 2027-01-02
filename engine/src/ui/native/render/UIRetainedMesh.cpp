@@ -38,8 +38,10 @@ bool Same(const UICutsPtr& a, const UICutsPtr& b) {
 bool UICuts::Contains(const glm::vec2& pixel) const {
     for (size_t i = 0; i < size_t(count); ++i) {
         const glm::vec4 &x = rows[i * 2], &y = rows[i * 2 + 1];
-        const glm::vec2  at{x.x * pixel.x + x.y * pixel.y + x.z,
-                           y.x * pixel.x + y.y * pixel.y + y.z};
+        if (corners[i].y > 0.5f) continue;
+        glm::vec2 at{x.x * pixel.x + x.y * pixel.y + x.z, y.x * pixel.x + y.y * pixel.y + y.z};
+        if (const glm::vec4& depth = depths[i]; depth.w > 0.5f)
+            at /= depth.x * pixel.x + depth.y * pixel.y + depth.z;
         const glm::vec2  q = glm::abs(at) - glm::vec2(x.w, y.w) + corners[i].x;
         if (glm::length(glm::max(q, 0.0f)) + std::min(std::max(q.x, q.y), 0.0f) > corners[i].x)
             return false;
@@ -58,6 +60,7 @@ void UIVertex::Describe() {
     field(2, 4, offsetof(UIVertex, color));
     field(3, 4, offsetof(UIVertex, shape));
     field(4, 4, offsetof(UIVertex, box));
+    field(8, 1, offsetof(UIVertex, tilt));
     const auto packed = [](GLuint place, GLint size, GLenum type, GLboolean whole, size_t offset) {
         glEnableVertexAttribArray(place);
         glVertexAttribPointer(place, size, type, whole, sizeof(UIVertex),
@@ -265,11 +268,22 @@ void UIRetainedMesh::Draw(const glm::vec2& viewport, uint32_t program, UIBackdro
         if (!Same(cuts, batch.cuts)) {
             cuts = batch.cuts;
             glUniform1i(glGetUniformLocation(program, "uCutCount"), cuts ? cuts->count : 0);
+            glUniform1i(glGetUniformLocation(program, "uMaskAt"),
+                        cuts && cuts->mask ? cuts->maskAt : -1);
             if (cuts) {
                 glUniform4fv(glGetUniformLocation(program, "uCutRows"), UICuts::kMost * 2,
                              &cuts->rows[0].x);
                 glUniform4fv(glGetUniformLocation(program, "uCutCorners"), UICuts::kMost,
                              &cuts->corners[0].x);
+                glUniform4fv(glGetUniformLocation(program, "uCutDepths"), UICuts::kMost,
+                             &cuts->depths[0].x);
+                glUniform4fv(glGetUniformLocation(program, "uCutFades"), UICuts::kMost,
+                             &cuts->fades[0].x);
+                if (cuts->mask) {
+                    glActiveTexture(GL_TEXTURE1);
+                    glBindTexture(GL_TEXTURE_2D, cuts->mask);
+                    glActiveTexture(GL_TEXTURE0);
+                }
             }
         }
         glBindTexture(GL_TEXTURE_2D, texture);
