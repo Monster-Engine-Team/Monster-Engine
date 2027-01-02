@@ -31,6 +31,31 @@ struct UIEvent {
     std::string text;          // an input field's
 };
 
+// Something the mouse did to an element that takes it: a control, a scrolled area, or an image with
+// BlocksMouse. Component::OnUIPointer gets it, of the element and of those it is in.
+struct UIPointerEvent {
+    enum class Type {
+        Enter,  // the mouse came over it; while something is dragged too
+        Leave,
+        Press,
+        Release,      // also when the mouse is no longer over it
+        Click,        // pressed and released on it, and not dragged
+        DoubleClick,  // after the second Click
+        DragStart,    // it moved some pixels while pressed
+        Drag,
+        DragEnd,  // also when the drag was broken off; after Drop
+        Drop      // `other` was let go over `entity`
+    };
+    enum class Button { None, Left, Right, Middle };
+
+    Type    type   = Type::Enter;
+    Button  button = Button::None;
+    Entity  entity;            // the element
+    Entity  other;             // Drop, and Enter and Leave during a drag: what is dragged
+    Vector2 at{0.0f, 0.0f};    // where, in the element's units, from its top left corner
+    Vector2 move{0.0f, 0.0f};  // Drag: since the last one, in the units of its Position
+};
+
 // What Component::OnDrawUI draws with: lengths in the canvas' units, from the element's top left
 // corner. It is turned, scaled, faded and cut as the element is.
 class UIPainter {
@@ -40,6 +65,14 @@ class UIPainter {
     void Box(const Vector2& at, const Vector2& size, const Vector4& color, float radius = 0.0f);
     void Outline(const Vector2& at, const Vector2& size, const Vector4& color, float width,
                  float radius = 0.0f);
+    // A ring, or a part of one: in degrees, clockwise from the top. The radius is the outer one.
+    void Arc(const Vector2& center, float radius, const Vector4& color, float width, float from,
+             float sweep, bool roundEnds = false);
+    // The soft shadow of a box, or a glow. `blur` as in CSS.
+    void Shadow(const Vector2& at, const Vector2& size, const Vector4& color, float blur,
+                float radius = 0.0f);
+    // What is behind a box, blurred.
+    void Blur(const Vector2& at, const Vector2& size, float blur, float radius = 0.0f);
     void Circle(const Vector2& center, float radius, const Vector4& color);
     void Line(const Vector2& from, const Vector2& to, const Vector4& color, float width = 2.0f);
     void Image(const std::string& file, const Vector2& at, const Vector2& size,
@@ -63,8 +96,8 @@ struct UINode {
     glm::vec2 size{0.0f};
     glm::mat3 toScreen{1.0f};  // from its own units, (0, 0) at its top left, to pixels
     float     opacity = 1.0f;
-    glm::vec4 clip{0.0f};        // pixels: left, top, right, bottom
-    bool      inLayout = false;  // its parent's UILayoutComponent places it
+    glm::vec4 clip{0.0f};                    // pixels: left, top, right, bottom
+    bool      inLayout = false;              // its parent's UILayoutComponent places it
     std::shared_ptr<const ui::UICuts> cuts;  // round and turned edges that cut it too, if any
 
     bool      Contains(const glm::vec2& pixel) const;
@@ -86,7 +119,8 @@ class SceneUI {
 
     // Where the game's picture is in the window, in pixels: an editor shows it in a panel. The
     // whole window unless set. `resolution`: the picture's own size, if it is shown at another.
-    void SetScreen(const Vector2& at, const Vector2& size, const Vector2& resolution = Vector2(0.0f));
+    void SetScreen(const Vector2& at, const Vector2& size,
+                   const Vector2& resolution = Vector2(0.0f));
 
     std::vector<UINode> Layout(Scene& scene, const Vector2& screen) const;
 
@@ -99,6 +133,7 @@ class SceneUI {
 
     bool   PointerOver() const;  // the mouse is over something that takes it: the game should not
     Entity Hovered() const;
+    Entity Dragged() const;  // the element the mouse drags (UIPointerEvent)
     Entity Focused() const;  // by the keyboard: the input field typed in, or the control chosen
     void   Focus(Entity entity);
 

@@ -698,6 +698,26 @@ void CopyImage(Texture& src, GLint srcLevel, GLint sx, GLint sy, GLint sz, Textu
     AfterCopy();
 }
 
+void BlitImage(const Attachment& src, const GLint (&from)[4], const Attachment& dst, const GLint (&to)[4], bool linear) {
+    Texture *s = Tex(src.tex), *d = Tex(dst.tex);
+    if (!s || !d || !s->image || !d->image || s->fmt.depth || d->fmt.depth) return;
+    if (from[0] == from[2] || from[1] == from[3] || to[0] == to[2] || to[1] == to[3]) return;
+    if (g->tracing) Trace("blit %s -> %s", TexDesc(NameOf(*s)).c_str(), TexDesc(NameOf(*d)).c_str());
+    const auto layers = [](const Attachment& a) {
+        return VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, static_cast<uint32_t>(a.level), static_cast<uint32_t>(a.layer), 1};
+    };
+    VkImageBlit blit{};
+    blit.srcSubresource = layers(src), blit.dstSubresource = layers(dst);
+    blit.srcOffsets[0] = {from[0], from[1], 0}, blit.srcOffsets[1] = {from[2], from[3], 1};
+    blit.dstOffsets[0] = {to[0], to[1], 0}, blit.dstOffsets[1] = {to[2], to[3], 1};
+    EndScope();
+    g_waits.Read(s->track, Part{blit.srcSubresource.mipLevel, 1, blit.srcSubresource.baseArrayLayer, 1}, Use::Copy);
+    g_waits.Write(d->track, Part{blit.dstSubresource.mipLevel, 1, blit.dstSubresource.baseArrayLayer, 1}, Use::Copy);
+    BeforeCopy();
+    vkCmdBlitImage(Cmd(), s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    AfterCopy();
+}
+
 Framebuffer* Fb(GLuint name) {
     if (name == 0) return &g->defaultFb;
     auto it = g->framebuffers.find(name);

@@ -44,6 +44,34 @@ class MainMenu : public se::Component {
 
 Something elsewhere in the scene hears it when it is the control's `target`. `show` and `hide` of a button open and close panels with no code.
 
+## The mouse, on anything
+
+`OnUIEvent` is for controls. `OnUIPointer` tells what the mouse does to any element that takes it, an image with `blocksMouse` too: over it, pressed, clicked with any button, clicked twice, dragged and dropped. A component hears it for its own element and for all that is in it, so one on the inventory hears every slot:
+
+```cpp
+#include "engine/ecs/Component.h"
+#include "engine/ui/scene/SceneUI.h"
+#include "engine/ui/scene/UIComponents.h"
+
+class Inventory : public se::Component {
+   public:
+    void OnUIPointer(const se::UIPointerEvent& event) override {
+        using Type   = se::UIPointerEvent::Type;
+        using Button = se::UIPointerEvent::Button;
+        if (event.type == Type::Click && event.button == Button::Right) menuOf = event.entity;
+        if (event.type == Type::Drag && event.button == Button::Left) {
+            se::Entity dragged = event.entity;
+            auto&      rect    = dragged.GetComponent<se::UIRectComponent>();
+            rect.Position      = rect.Position + event.move;
+        }
+        if (event.type == Type::Drop) from = event.other, to = event.entity;
+    }
+    se::Entity menuOf, from, to;
+};
+```
+
+A drag starts after six pixels. An element that follows the mouse is under it, and would be what gets the `Drop`: turn off its `blocksMouse` from `DragStart` to `DragEnd`. Losing the mouse, such as when the cursor is locked, ends a drag without a `Drop`.
+
 ## Change it from the game
 
 ```cpp
@@ -76,8 +104,9 @@ An element with a component of the game's own is drawn again at every frame, as 
 |------|------|------|
 | Canvas | `UICanvasComponent` | A screen. Lengths are pixels of its `referenceSize`; `navigation` lets arrows and gamepad walk it. |
 | RectTransform | `UIRectComponent` | Place, size, turn, opacity |
-| Image | `UIImageComponent` | Color, picture, round corners, border, 9-slice, `fill` for bars. `cutsChildren`: nothing in it is seen past its edges, round corners included |
-| Text | `UITextComponent` | Any `.ttf`, UTF-8, wrapped. `fitContent`: the element is as tall as its text, in a list too; and as wide, when it does not wrap |
+| Image | `UIImageComponent` | Color, picture, round corners, border, 9-slice, `fill` for bars, a `part` of the picture, which may be mirrored. `cutsChildren`: nothing in it is seen past its edges, round corners included |
+| Effects | `UIEffectsComponent` | For an image: blur of what is behind, shadow, glow, gradient, arc. See below |
+| Text | `UITextComponent` | Any `.ttf`, UTF-8, wrapped; outline, soft shadow, `letterSpacing`. `colors`: `[#ff8844]Fire[/] sword` has two. `fitContent`: the element is as tall as its text, in a list too; and as wide, when it does not wrap |
 | Button, Slider, Toggle, InputField | `UIButtonComponent`... | Controls |
 | Layout | `UILayoutComponent` | Children in a column, a row or a grid |
 | ScrollView | `UIScrollComponent` | Shows a part of its children |
@@ -85,6 +114,37 @@ An element with a component of the game's own is drawn again at every frame, as 
 A turned element with its anchors apart is stretched along its own width and height. With `stretchTurned` on its RectTransform it is stretched towards where its parent grew: turned by 90 degrees, a wider parent makes it taller.
 
 Edges that are round or turned cut up to four deep, one in another; past that, the outermost cut along upright rectangles.
+
+## Effects
+
+An element with an Image may have an Effects component too:
+
+| Look | Fields |
+|------|--------|
+| Frosted glass | `backgroundBlur`: what is behind, the game included, is blurred. Give the image's `color` little opacity: it goes over that |
+| Shadow, glow | `shadowColor`, `shadowOffset`, `shadowBlur`, `shadowSpread`. Without an offset it is a glow. It has the shape of the element's rectangle, not of its picture, and is not seen through it |
+| Gradient | `gradient` Linear or Radial, from the image's `color` at `gradientFrom` to `gradientColor` at `gradientTo`. Multiplies the picture |
+| Round bar | On the image: `radius` of half its size, `borderWidth`, a `color` with no opacity. Here: `arcFrom`, `arcSweep`, `roundEnds` |
+| Cooldown over an icon | `arcSweep` |
+
+```cpp
+auto& glass  = panel.GetComponent<se::UIImageComponent>();
+glass.Color  = {0.05f, 0.06f, 0.08f, 0.5f};
+glass.Radius = 12.0f;
+panel.AddComponent<se::UIEffectsComponent>().BackgroundBlur = 16.0f;
+
+auto& ring       = stamina.GetComponent<se::UIImageComponent>();  // 128 by 128
+ring.Color       = {0, 0, 0, 0};
+ring.Radius      = 64.0f;
+ring.BorderWidth = 8.0f;
+auto& arc        = stamina.AddComponent<se::UIEffectsComponent>();
+arc.ArcSweep     = 360.0f * 0.75f;
+arc.RoundEnds    = true;
+```
+
+A blur costs by the area it covers, at every frame, as the game behind it moves. Those side by side share one, so they do not show in each other. `SE_UI_BLUR=0` leaves it out.
+
+A letter with an outline or a soft shadow is kept for each width of them: to animate one, animate its opacity. `opacity` fades every element on its own: where two of them overlap, the one behind shows through.
 
 ## An element of your own
 

@@ -874,6 +874,19 @@ void ClearBuffer(GLenum buffer, GLint drawbuffer, const GLfloat* value) {
     vkCmdClearAttachments(Cmd(), 1, &a, 1, &rect);
 }
 
+void BlitFramebuffer(const GLint (&from)[4], const GLint (&to)[4], bool linear) {
+    const auto color = [](const Framebuffer* fb, GLenum buffer, bool window) -> const Attachment* {
+        if (!fb) return nullptr;
+        if (window) return &fb->color[0];
+        if (buffer < GL_COLOR_ATTACHMENT0 || buffer >= GL_COLOR_ATTACHMENT0 + kMaxDrawBuffers) return nullptr;
+        return &fb->color[buffer - GL_COLOR_ATTACHMENT0];
+    };
+    const Framebuffer *read = Fb(g->st.readFb), *draw = Fb(g->st.drawFb);
+    const Attachment*  a = color(read, read ? read->readBuffer : GL_NONE, g->st.readFb == 0);
+    const Attachment*  b = color(draw, draw ? draw->drawBuffers[0] : GL_NONE, g->st.drawFb == 0);
+    if (a && b && a->tex && b->tex) BlitImage(*a, from, *b, to, linear);
+}
+
 void ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void* dst) {
     Framebuffer* fb = Fb(g->st.readFb);
     if (!fb) return;

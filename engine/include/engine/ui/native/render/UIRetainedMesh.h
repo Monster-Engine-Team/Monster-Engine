@@ -13,8 +13,20 @@ struct UIVertex {
     glm::vec2 uv;  // texture coordinates; for a rounded shape, the pixel offset from its centre
     glm::vec4 color;
     glm::vec4 shape;  // half width, half height, corner radius, mode (0 flat, 1 texture, 2 glyph, 3
-                      // rounded, 4 hard)
-    glm::vec4 box{0.0f};  // rounded: texture coordinates, outline width, 1 with a texture
+                      // rounded, 4 hard, 5 shadow, 6 shadow with nothing under what casts it, 7
+                      // what is behind, blurred)
+    glm::vec4 box{0.0f};  // rounded: texture coordinates, outline width, 1 with a texture; shadow:
+                          // how far it is moved, sigma of its blur, how much it is grown;
+                          // behind: that sigma, third
+    uint32_t color2 = 0;  // what `color` turns into where the gradient ends, 8 bits each
+    // Half floats, a place in the gradient: it ends 1 away from (0, 0), or, when the second is
+    // kAlong, where the first is 1.
+    uint32_t blend = 0;
+    // An arc: its middle and half of its sweep, in turns, 16 bits each. 0: no arc, below 0: with
+    // round ends.
+    uint32_t arc = 0;
+
+    static constexpr float kAlong = 6e4f;
 
     static void Describe();  // to the vertex array in use, for the buffer in use
 };
@@ -38,7 +50,8 @@ using UICutsPtr = std::shared_ptr<const UICuts>;  // null: none
 // Rectangles ready to draw: four vertices for each, and what has to be bound for it.
 struct UIGeometry {
     static constexpr uint32_t kAnyTexture = 0,
-                              kNothing    = UINT32_MAX;  // (nothing: room that is not used)
+                              kBackdrop   = UINT32_MAX - 1,  // what is behind it, blurred
+        kNothing                          = UINT32_MAX;      // (room that is not used)
 
     std::vector<UIVertex> vertices;
     std::vector<uint32_t> textures;
@@ -85,9 +98,9 @@ class UIRetainedMesh {
     void Place(Part& part);
     void EndOrder();
 
-    void Draw(float    viewportHeight,
-              uint32_t program);  // with the canvas' shader, in use: UICanvas2D::Draw
-    void Release();               // what it has on the graphics card; the next Draw sends it again
+    // With the canvas' shader, in use: UICanvas2D::Draw.
+    void Draw(const glm::vec2& viewport, uint32_t program, class UIBackdrop& backdrop);
+    void Release();  // what it has on the graphics card; the next Draw sends it again
 
    private:
     struct Batch {
@@ -100,8 +113,17 @@ class UIRetainedMesh {
         uint32_t first = 0, end = 0;
     };
 
-    void MakeBatches();
-    void Send();
+    // Rectangles that show what is behind them from one picture of it.
+    struct Behind {
+        glm::vec4 region{0.0f};
+        float     sigma = 0.0f;
+        uint32_t  last  = 0;  // the last of them
+    };
+
+    void      MakeBatches();
+    glm::vec4 Bounds(uint32_t quad) const;  // on the screen, and cut: left, top, right, bottom
+    Behind    Gather(size_t batch) const;
+    void      Send();
 
     UIGeometry         quads_, ordered_;
     std::vector<Batch> batches_;

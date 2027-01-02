@@ -8,6 +8,8 @@
 #include <cstring>
 #include <type_traits>
 
+#include "engine/ui/native/render/UIBackdrop.h"
+
 namespace se::ui {
 
 namespace {
@@ -56,6 +58,14 @@ void UIVertex::Describe() {
     field(2, 4, offsetof(UIVertex, color));
     field(3, 4, offsetof(UIVertex, shape));
     field(4, 4, offsetof(UIVertex, box));
+    const auto packed = [](GLuint place, GLint size, GLenum type, GLboolean whole, size_t offset) {
+        glEnableVertexAttribArray(place);
+        glVertexAttribPointer(place, size, type, whole, sizeof(UIVertex),
+                              reinterpret_cast<void*>(offset));
+    };
+    packed(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, offsetof(UIVertex, color2));
+    packed(6, 2, GL_HALF_FLOAT, GL_FALSE, offsetof(UIVertex, blend));
+    packed(7, 2, GL_SHORT, GL_TRUE, offsetof(UIVertex, arc));
 }
 
 void UIGeometry::Resize(uint32_t quads) {
@@ -123,7 +133,8 @@ void UIRetainedMesh::MakeBatches() {
         const uint32_t texture = quads_.textures[i];
         if (texture == UIGeometry::kNothing) continue;
         Batch* last = batches_.empty() ? nullptr : &batches_.back();
-        if (last && last->scissor == quads_.scissors[i] && Same(last->cuts, quads_.cuts[i]) &&
+        if (last && texture != UIGeometry::kBackdrop && last->texture != UIGeometry::kBackdrop &&
+            last->scissor == quads_.scissors[i] && Same(last->cuts, quads_.cuts[i]) &&
             (texture == UIGeometry::kAnyTexture || last->texture == UIGeometry::kAnyTexture ||
              last->texture == texture)) {
             if (texture != UIGeometry::kAnyTexture) last->texture = texture;
@@ -183,12 +194,74 @@ void UIRetainedMesh::Send() {
     changed_.clear();
 }
 
-void UIRetainedMesh::Draw(float viewportHeight, uint32_t program) {
+glm::vec4 UIRetainedMesh::Bounds(uint32_t quad) const {
+    const UIVertex* corners = quads_.vertices.data() + size_t(quad) * kVertices;
+    glm::vec2       low = corners[0].position, high = low;
+    for (uint32_t i = 1; i < kVertices; ++i)
+        low = glm::min(low, corners[i].position), high = glm::max(high, corners[i].position);
+    if (const glm::ivec4& cut = quads_.scissors[quad]; cut.z >= 0) {
+        low  = glm::max(low, glm::vec2(cut));
+        high = glm::min(high, glm::vec2(cut.x + cut.z, cut.y + cut.w));
+    }
+    return {low, high};
+}
+
+// The one of this batch, and those after it with the same blur, until one is over something that
+// was drawn since, or so far from the others that more would be blurred for nothing than for them.
+UIRetainedMesh::Behind UIRetainedMesh::Gather(size_t batch) const {
+    const auto area = [](const glm::vec4& of) {
+        return std::max(of.z - of.x, 0.0f) * std::max(of.w - of.y, 0.0f);
+    };
+    const uint32_t first = batches_[batch].first;
+    Behind         behind{Bounds(first), quads_.vertices[size_t(first) * kVertices].box.z, first};
+    float          used = area(behind.region);
+    std::vector<glm::vec4> drawn;
+    uint32_t               next = first;
+    for (size_t k = batch + 1; k < batches_.size(); ++k) {
+        if (batches_[k].texture != UIGeometry::kBackdrop) continue;
+        const uint32_t  quad = batches_[k].first;
+        const glm::vec4 at   = Bounds(quad);
+        for (; next < quad; ++next)
+            if (quads_.textures[next] != UIGeometry::kNothing) drawn.push_back(Bounds(next));
+        const bool      over = std::any_of(drawn.begin(), drawn.end(), [&](const glm::vec4& o) {
+            return o.x < at.z && at.x < o.z && o.y < at.w && at.y < o.w;
+        });
+        const glm::vec4 both{
+            glm::min(glm::vec2(behind.region), glm::vec2(at)),
+            glm::max(glm::vec2(behind.region.z, behind.region.w), glm::vec2(at.z, at.w))};
+        used += area(at);
+        if (over || quads_.vertices[size_t(quad) * kVertices].box.z != behind.sigma ||
+            area(both) > 2.0f * used)
+            break;
+        behind.region = both, behind.last = quad;
+    }
+    return behind;
+}
+
+void UIRetainedMesh::Draw(const glm::vec2& viewport, uint32_t program, UIBackdrop& backdrop) {
     if (batchesChanged_) MakeBatches();
     if (batches_.empty()) return;
     Send();
     UICutsPtr cuts;  // (the canvas starts with none)
-    for (const Batch& batch : batches_) {
+    Behind    behind;
+    uint32_t  blurred = 0;
+    glm::vec2 blurredScale{0.0f};
+    for (size_t i = 0; i < batches_.size(); ++i) {
+        const Batch& batch   = batches_[i];
+        uint32_t     texture = batch.texture;
+        if (texture == UIGeometry::kBackdrop) {
+            if (blurred == 0 || batch.first > behind.last) {
+                behind  = Gather(i);
+                blurred = backdrop.Blur(behind.region, behind.sigma, viewport, blurredScale);
+                glUseProgram(program);
+                glBindVertexArray(vao_);
+                glEnable(GL_BLEND);
+            }
+            if (blurred == 0) continue;
+            texture = blurred;
+            glUniform3f(glGetUniformLocation(program, "uBehind"), blurredScale.x, blurredScale.y,
+                        std::ceil(viewport.y));
+        }
         if (!Same(cuts, batch.cuts)) {
             cuts = batch.cuts;
             glUniform1i(glGetUniformLocation(program, "uCutCount"), cuts ? cuts->count : 0);
@@ -199,14 +272,14 @@ void UIRetainedMesh::Draw(float viewportHeight, uint32_t program) {
                              &cuts->corners[0].x);
             }
         }
-        glBindTexture(GL_TEXTURE_2D, batch.texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
         const glm::ivec4& cut = batch.scissor;
         if (cut.z < 0) {
             glDisable(GL_SCISSOR_TEST);
         } else {
             glEnable(GL_SCISSOR_TEST);
             glScissor(cut.x,
-                      static_cast<int>(viewportHeight - static_cast<float>(cut.y) -
+                      static_cast<int>(viewport.y - static_cast<float>(cut.y) -
                                        static_cast<float>(cut.w)),
                       cut.z, std::max(0, cut.w));
         }

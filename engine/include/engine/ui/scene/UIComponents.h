@@ -64,7 +64,41 @@ struct UIImageComponent {
     bool   BlocksMouse  = true;   // what is behind it, the game included, does not get the click
     bool   CutsChildren = false;  // nothing in it is seen past its edges, round corners included
 
+    // The part of the picture that is used: its left, top, right and bottom, from 0 to 1. Left and
+    // right, or top and bottom, the other way round mirror it.
+    Vector4 Part{0.0f, 0.0f, 1.0f, 1.0f};
+    float   SliceScale = 1.0f;  // Slice: how large a pixel of those edges is
+
     bool operator==(const UIImageComponent&) const = default;
+};
+
+enum class UIGradient { None, Linear, Radial };
+
+// What few images need: an element with a UIImageComponent may have this too.
+struct UIEffectsComponent {
+    // The color of the image turns into GradientColor from one point of the element to another: (0,
+    // 0) is its top left corner, (1, 1) the bottom right one. Radial: around From, out to To across
+    // and down; a To that is beside From, or under it, makes a circle.
+    UIGradient Gradient = UIGradient::None;
+    Vector4    GradientColor{0.0f, 0.0f, 0.0f, 1.0f};
+    Vector2    GradientFrom{0.5f, 0.0f}, GradientTo{0.5f, 1.0f};
+
+    // Only a part of a turn around its middle, in degrees, clockwise from the top: a cooldown, or,
+    // for an image with a border and no color, a round bar. Not for Slice.
+    float ArcFrom = 0.0f, ArcSweep = 360.0f;
+    bool  RoundEnds = false;  // of a round bar
+
+    // What is behind it, the game included, is blurred: how far, as in CSS. The image
+    // goes over that: give its color little opacity.
+    float BackgroundBlur = 0.0f;
+
+    // Of its rectangle, and never seen through it. Without an offset, a glow.
+    Vector4 ShadowColor{0.0f, 0.0f, 0.0f, 0.0f};
+    Vector2 ShadowOffset{0.0f, 8.0f};
+    float   ShadowBlur   = 24.0f;
+    float   ShadowSpread = 0.0f;  // larger than the element by this much on each side
+
+    bool operator==(const UIEffectsComponent&) const = default;
 };
 
 enum class UIAlign { Start, Center, End };
@@ -75,12 +109,17 @@ struct UITextComponent {
     float       FontSize = 32.0f;
     Vector4     Color{1.0f, 1.0f, 1.0f, 1.0f};
     UIAlign     Align = UIAlign::Center, VerticalAlign = UIAlign::Center;
-    bool        Wrap        = true;
-    float       LineSpacing = 1.0f;
+    bool        Wrap          = true;
+    float       LineSpacing   = 1.0f;
+    float       LetterSpacing = 0.0f;  // more room between letters, as a part of FontSize
     Vector4     ShadowColor{0.0f, 0.0f, 0.0f, 0.0f};
     Vector2     ShadowOffset{2.0f, 2.0f};
-    bool FitContent = false;  // the element is as tall as its text, whatever its Size; and as
-                              // wide, when the text does not wrap
+    float       ShadowBlur   = 0.0f;
+    float       OutlineWidth = 0.0f;  // around the letters, not over them
+    Vector4     OutlineColor{0.0f, 0.0f, 0.0f, 1.0f};
+    bool        Colors = false;  // "[#ff8844]Fire[/] sword": a part of the text in another color
+    bool FitContent    = false;  // the element is as tall as its text, whatever its Size; and as
+                                 // wide, when the text does not wrap
 
     bool operator==(const UITextComponent&) const = default;
 };

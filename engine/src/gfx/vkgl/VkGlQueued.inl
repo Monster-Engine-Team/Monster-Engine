@@ -474,7 +474,7 @@ const QueuedEntry kQueued[] = {
     SE_Q(glTexParameteri), SE_Q(glTexParameterf), SE_Q(glGenerateMipmap), SE_Q(glCopyImageSubData), SE_Q(glBindImageTexture),
     SE_Q(glEnableVertexAttribArray), SE_Q(glDisableVertexAttribArray), SE_Q(glVertexAttribPointer), SE_Q(glVertexAttribIPointer),
     SE_Q(glVertexAttribDivisor), SE_Q(glFramebufferTexture2D), SE_Q(glFramebufferTexture), SE_Q(glFramebufferTextureLayer),
-    SE_Q(glFramebufferRenderbuffer), SE_Q(glDrawBuffer), SE_Q(glReadBuffer), SE_Q(glRenderbufferStorage),
+    SE_Q(glFramebufferRenderbuffer), SE_Q(glDrawBuffer), SE_Q(glReadBuffer), SE_Q(glBlitFramebuffer), SE_Q(glRenderbufferStorage),
     SE_Q(glUniform1i), SE_Q(glUniform2i), SE_Q(glUniform3i), SE_Q(glUniform4i), SE_Q(glUniform1ui),
     SE_Q(glUniform1f), SE_Q(glUniform2f), SE_Q(glUniform3f), SE_Q(glUniform4f),
     SE_UNIFORM(glUniform1iv, GLint, 1), SE_UNIFORM(glUniform2iv, GLint, 2), SE_UNIFORM(glUniform3iv, GLint, 3), SE_UNIFORM(glUniform4iv, GLint, 4),

@@ -21,6 +21,7 @@ Read once at start. Unset = default. In PowerShell: `$env:SE_GFX = "gl"` to set,
 | `SE_TEXTURE_ASYNC` | on | `0`: decode textures in place |
 | `SE_UI_RETAINED` | on | `0`: lay out and draw all of the game interface at every frame, not only what changed |
 | `SE_UI_CUTS` | on | `0`: the game interface cuts what is in an element along upright rectangles only, without round or turned edges |
+| `SE_UI_BLUR` | on | `0`: no `backgroundBlur` in the game interface: what is behind shows as it is |
 
 ## Timing
 

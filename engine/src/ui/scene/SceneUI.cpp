@@ -3,6 +3,7 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
@@ -86,14 +87,23 @@ struct Letters {
     std::shared_ptr<ui::UIFont> font;
     uint32_t                    id     = 0;
     float                       pixels = 0.0f, unit = 1.0f;  // of one pixel, in the canvas' units
+    float                       spacing = 0.0f;              // between two letters, in those units
 
-    Letters(const std::string& file, float size, float scale) : id(FontId(file)) {
+    Letters(const std::string& file, float size, float scale, float spaced = 0.0f)
+        : id(FontId(file)), spacing(spaced * size) {
         pixels = std::clamp(std::round(size * scale), 1.0f, 256.0f);
         unit   = size / pixels;
         font   = ui::UIFontManager::Get().GetFont(id, pixels);
     }
     float Width(const std::string& text) const {
-        return font ? font->MeasureWidth(text) * unit : 0.0f;
+        if (!font) return 0.0f;
+        const float width = font->MeasureWidth(text) * unit;
+        return spacing == 0.0f ? width : width + spacing * std::max(Count(text) - 1.0f, 0.0f);
+    }
+    static float Count(const std::string& text) {
+        return static_cast<float>(std::count_if(text.begin(), text.end(), [](char c) {
+            return (static_cast<unsigned char>(c) & 0xC0) != 0x80;
+        }));
     }
     float Height() const {
         return font ? font->GetLineHeight() * unit : 0.0f;
@@ -125,6 +135,44 @@ std::vector<std::string> Lines(const Letters& letters, const std::string& text, 
     return lines;
 }
 
+// A text without the marks of its colors, and where each of them starts in it.
+struct Colored {
+    struct Run {
+        size_t from = 0;
+        vec4   color{1.0f};
+    };
+    std::string      text;
+    std::vector<Run> runs;
+};
+
+// What is not a mark stays in the text as it is.
+Colored ReadColors(const std::string& marked, const vec4& color) {
+    Colored out;
+    for (size_t at = 0; at < marked.size();) {
+        if (marked.compare(at, 3, "[/]") == 0) {
+            out.runs.push_back({out.text.size(), color});
+            at += 3;
+            continue;
+        }
+        const size_t digits = marked.compare(at, 2, "[#") == 0
+                                  ? std::min(marked.find(']', at), marked.size()) - at - 2
+                                  : 0;
+        uint32_t     value  = 0;
+        const char*  first  = marked.data() + at + 2;
+        if ((digits == 6 || digits == 8) &&
+            std::from_chars(first, first + digits, value, 16).ptr == first + digits) {
+            if (digits == 6) value = value << 8 | 0xFF;
+            out.runs.push_back({out.text.size(), vec4(value >> 24, value >> 16 & 255,
+                                                      value >> 8 & 255, value & 255) /
+                                                     255.0f * vec4(1.0f, 1.0f, 1.0f, color.a)});
+            at += digits + 3;
+            continue;
+        }
+        out.text += marked[at++];
+    }
+    return out;
+}
+
 struct Written {
     std::vector<std::string> lines;
     vec2                     size{0.0f};
@@ -133,7 +181,8 @@ struct Written {
 
 Written Write(const Letters& letters, const UITextComponent& text, float width) {
     Written w;
-    w.lines = Lines(letters, text.Text, width, text.Wrap);
+    w.lines = Lines(letters, text.Colors ? ReadColors(text.Text, text.Color).text : text.Text,
+                    width, text.Wrap);
     w.step  = letters.Height() * text.LineSpacing;
     for (const auto& line : w.lines) w.size.x = std::max(w.size.x, letters.Width(line));
     w.size.y = w.step * static_cast<float>(w.lines.size() - 1) + letters.Height();
@@ -144,24 +193,30 @@ Written Write(const Letters& letters, const UITextComponent& text, float width) 
 vec2 Measured(const UITextComponent& text, float width, float scale) {
     struct Asked {
         std::string text, font;
-        float       size, pixels, width, spacing;
+        float       size, pixels, width, spacing, letterSpacing;
+        bool        colors;
         bool        operator==(const Asked&) const = default;
     };
     struct Hash {
         size_t operator()(const Asked& a) const {
             size_t hash = std::hash<std::string>{}(a.text);
-            for (const float part : {a.size, a.pixels, a.width})
+            for (const float part : {a.size, a.pixels, a.width, a.letterSpacing})
                 hash = hash * 31 + std::hash<float>{}(part);
             return hash;
         }
     };
     constexpr size_t                             kMost = 4096;
     static std::unordered_map<Asked, vec2, Hash> known;
-    const Letters letters(text.Font, std::max(1.0f, text.FontSize), scale);
+    const Letters letters(text.Font, std::max(1.0f, text.FontSize), scale, text.LetterSpacing);
     if (!letters.font) return vec2(0.0f);
-    Asked asked{
-        text.Text,       text.Font, text.FontSize, letters.pixels, text.Wrap ? width : -1.0f,
-        text.LineSpacing};
+    Asked asked{text.Text,
+                text.Font,
+                text.FontSize,
+                letters.pixels,
+                text.Wrap ? width : -1.0f,
+                text.LineSpacing,
+                text.LetterSpacing,
+                text.Colors};
     if (const auto it = known.find(asked); it != known.end()) return it->second;
     if (known.size() >= kMost) known.clear();
     return known[std::move(asked)] = Write(letters, text, width).size;
@@ -497,6 +552,7 @@ struct Seen {
     Maybe<UIImageComponent> image;
     Maybe<UITextComponent>  text;
     struct Rest {  // what few elements have
+        Maybe<UIEffectsComponent>    effects;
         Maybe<UIButtonComponent>     button;
         Maybe<UISliderComponent>     slider;
         Maybe<UIToggleComponent>     toggle;
@@ -553,9 +609,9 @@ class Components {
     template <typename... T>
     using Pointers = std::tuple<entt::storage_for_t<T>*...>;
 
-    Pointers<UIRectComponent, UIImageComponent, UITextComponent, UIButtonComponent,
-             UISliderComponent, UIToggleComponent, UIInputFieldComponent, UILayoutComponent,
-             UIScrollComponent, ScriptComponent, RelationshipComponent>
+    Pointers<UIRectComponent, UIImageComponent, UITextComponent, UIEffectsComponent,
+             UIButtonComponent, UISliderComponent, UIToggleComponent, UIInputFieldComponent,
+             UILayoutComponent, UIScrollComponent, ScriptComponent, RelationshipComponent>
         all_;
 };
 
@@ -648,16 +704,18 @@ class KeptTree {
         const bool fitted = seen.text && seen.text->FitContent;
         if (Changed(text, seen.text)) drawn = true, moved |= fitted || (text && text->FitContent);
 
-        const auto* button = all.Find<UIButtonComponent>(e);
-        const auto* slider = all.Find<UISliderComponent>(e);
-        const auto* toggle = all.Find<UIToggleComponent>(e);
-        const auto* field  = all.Find<UIInputFieldComponent>(e);
-        const auto* layout = all.Find<UILayoutComponent>(e);
-        const auto* scroll = all.Find<UIScrollComponent>(e);
-        if (!seen.rest && (button || slider || toggle || field || layout || scroll))
+        const auto* effects = all.Find<UIEffectsComponent>(e);
+        const auto* button  = all.Find<UIButtonComponent>(e);
+        const auto* slider  = all.Find<UISliderComponent>(e);
+        const auto* toggle  = all.Find<UIToggleComponent>(e);
+        const auto* field   = all.Find<UIInputFieldComponent>(e);
+        const auto* layout  = all.Find<UILayoutComponent>(e);
+        const auto* scroll  = all.Find<UIScrollComponent>(e);
+        if (!seen.rest && (effects || button || slider || toggle || field || layout || scroll))
             seen.rest = std::make_unique<Seen::Rest>();
         if (seen.rest) {
             auto& rest = *seen.rest;
+            drawn |= Changed(effects, rest.effects);
             drawn |= Changed(button, rest.button);
             drawn |= Changed(slider, rest.slider);
             drawn |= Changed(toggle, rest.toggle);
@@ -780,28 +838,88 @@ Picture LoadPicture(const std::string& file) {
     return p;
 }
 
+// What is behind a box, blurred: as a box of its own, with its edges.
+void DrawBehind(const UINode& node, ui::DrawBox box, float blur) {
+    static const bool on = [] {
+        const char* value = std::getenv("SE_UI_BLUR");
+        return !value || value[0] != '0';
+    }();
+    box.color  = vec4(1.0f, 1.0f, 1.0f, node.opacity);
+    box.behind = blur * node.Scale();
+    if (on && box.behind > 0.0f && box.color.a > 0.0f) Canvas().DrawBox(box);
+}
+
 void DrawImage(const UINode& node, const UIImageComponent& image, const vec4& tint) {
-    auto&         canvas = Canvas();
-    ui::DrawBox   box;
-    const Picture picture = LoadPicture(image.File);
+    static const UIEffectsComponent kNone;
+    const auto*                     own     = Find<UIEffectsComponent>(node.entity);
+    const auto&                     effects = own ? *own : kNone;
+    auto&                           canvas  = Canvas();
+    ui::DrawBox                     box;
+    const Picture                   picture = LoadPicture(image.File);
     if (!image.File.empty() && !picture.id) return;
     box.rect         = {0.0f, 0.0f, node.size};
     box.color        = Faded(vec4(image.Color) * tint, node.opacity);
     box.radius       = image.Radius;
-    box.textureId    = picture.id;
     const float fill = glm::clamp(image.Fill, 0.0f, 1.0f);
     vec4        part{0.0f, 0.0f, 1.0f, 1.0f};
     if (image.FillFrom == UISide::Left) part.z = fill;
     if (image.FillFrom == UISide::Right) part.x = 1.0f - fill;
     if (image.FillFrom == UISide::Top) part.w = fill;
     if (image.FillFrom == UISide::Bottom) part.y = 1.0f - fill;
-    box.part = part;
+    box.part     = part;
+    box.arcFrom  = effects.ArcFrom;
+    box.arcSweep = effects.ArcSweep;
 
-    const vec2 of = picture.size;
+    if (effects.ShadowColor.a > 0.0f) {
+        ui::DrawShadow shadow;
+        shadow.rect = box.rect, shadow.radius = image.Radius;
+        shadow.color  = Faded(effects.ShadowColor, node.opacity);
+        shadow.offset = effects.ShadowOffset;
+        shadow.blur = std::max(effects.ShadowBlur, 0.0f), shadow.spread = effects.ShadowSpread;
+        // (Under what hides it anyway, there is no seam between the two.)
+        shadow.under = box.color.a >= 1.0f && !picture.id && fill >= 1.0f &&
+                       effects.ArcSweep >= 360.0f &&
+                       (effects.Gradient == UIGradient::None || effects.GradientColor.a >= 1.0f);
+        canvas.DrawShadow(shadow);
+    }
+    if (effects.BackgroundBlur > 0.0f) DrawBehind(node, box, effects.BackgroundBlur);
+
+    box.textureId = picture.id;
+    if (effects.Gradient != UIGradient::None) {
+        const vec2 from = effects.GradientFrom, to = effects.GradientTo, span = to - from;
+        box.endColor = Faded(vec4(effects.GradientColor) * tint, node.opacity);
+        if (effects.Gradient == UIGradient::Linear) {
+            // Straight across its direction as it is seen, not as it is in the square from 0 to 1.
+            const vec2  along = span * node.size * node.size;
+            const float whole = glm::dot(span, along);
+            if (whole > 1e-9f) {
+                box.blend   = ui::DrawBox::Blend::Along;
+                box.blendX  = {along.x / whole, 0.0f};
+                box.blendY  = {along.y / whole, 0.0f};
+                box.blendAt = {-glm::dot(from, along) / whole, 0.0f};
+            }
+        } else {
+            vec2 reach = glm::abs(span) * node.size;
+            if (reach.x < 1e-4f) reach.x = reach.y;
+            if (reach.y < 1e-4f) reach.y = reach.x;
+            if (reach.x > 0.0f) {
+                box.blend   = ui::DrawBox::Blend::Around;
+                box.blendX  = {node.size.x / reach.x, 0.0f};
+                box.blendY  = {0.0f, node.size.y / reach.y};
+                box.blendAt = -from * node.size / reach;
+            }
+        }
+    }
+
+    const vec4 used = image.Part;
+    box.uvRect      = used;
+    const vec2 of =
+        glm::max(vec2(picture.size) * glm::abs(vec2(used.z, used.w) - vec2(used)), vec2(1e-3f));
     if (picture.id && image.Fit == UIImageFit::Slice) {
-        const vec4 s = glm::max(vec4(image.Slice), vec4(0.0f));
-        const vec2 squeeze =
-            glm::min(vec2(1.0f), node.size / glm::max(vec2(s.x + s.z, s.y + s.w), vec2(1e-3f)));
+        const vec4  s     = glm::max(vec4(image.Slice), vec4(0.0f));
+        const float large = std::max(image.SliceScale, 0.0f);
+        const vec2  squeeze =
+            glm::min(vec2(large), node.size / glm::max(vec2(s.x + s.z, s.y + s.w), vec2(1e-3f)));
         const float x[4] = {0, s.x * squeeze.x, node.size.x - s.z * squeeze.x, node.size.x},
                     y[4] = {0, s.y * squeeze.y, node.size.y - s.w * squeeze.y, node.size.y};
         const float u[4] = {0, s.x / of.x, 1 - s.z / of.x, 1},
@@ -817,9 +935,17 @@ void DrawImage(const UINode& node, const UIImageComponent& image, const vec4& ti
                                           1.0f);
                 if (b.x <= a.x || b.y <= a.y) continue;
                 ui::DrawBox piece = box;
-                const vec2  uv0{u[i], v[j]}, uv1{u[i + 1], v[j + 1]};
-                piece.rect   = {vec2(x[i], y[j]) + a * size, (b - a) * size};
-                piece.uvRect = {glm::mix(uv0, uv1, a), glm::mix(uv0, uv1, b)};
+                const vec2  usedAt{used}, usedTo{used.z, used.w};
+                const vec2  uv0 = glm::mix(usedAt, usedTo, vec2(u[i], v[j])),
+                           uv1  = glm::mix(usedAt, usedTo, vec2(u[i + 1], v[j + 1]));
+                const vec2 a1 = glm::mix(vec2(x[i], y[j]), vec2(x[i + 1], y[j + 1]), a) / node.size,
+                           b1 = glm::mix(vec2(x[i], y[j]), vec2(x[i + 1], y[j + 1]), b) / node.size;
+                piece.blendAt = box.blendAt + a1.x * box.blendX + a1.y * box.blendY;
+                piece.blendX  = box.blendX * (b1.x - a1.x);
+                piece.blendY  = box.blendY * (b1.y - a1.y);
+                piece.arcSweep = 360.0f;
+                piece.rect     = {vec2(x[i], y[j]) + a * size, (b - a) * size};
+                piece.uvRect   = {glm::mix(uv0, uv1, a), glm::mix(uv0, uv1, b)};
                 piece.radius = 0.0f, piece.part = {0, 0, 1, 1}, piece.hard = true;
                 canvas.DrawBox(piece);
             }
@@ -833,35 +959,83 @@ void DrawImage(const UINode& node, const UIImageComponent& image, const vec4& ti
                 box.rect = {(node.size - size) * 0.5f, size};
             } else {
                 const vec2 seen = wide > 1.0f ? vec2(1.0f / wide, 1.0f) : vec2(1.0f, wide);
-                box.uvRect      = {(1.0f - seen) * 0.5f, (1.0f + seen) * 0.5f};
+                box.uvRect      = {glm::mix(vec2(used), vec2(used.z, used.w), (1.0f - seen) * 0.5f),
+                                   glm::mix(vec2(used), vec2(used.z, used.w), (1.0f + seen) * 0.5f)};
             }
         }
-        if (box.color.a > 0.0f) canvas.DrawBox(box);
+        if (box.color.a > 0.0f || (box.blend != ui::DrawBox::Blend::None && box.endColor.a > 0.0f))
+            canvas.DrawBox(box);
     }
     if (image.BorderWidth > 0.0f && image.BorderColor.a > 0.0f) {
         box.rect      = {0.0f, 0.0f, node.size};
         box.color     = Faded(vec4(image.BorderColor) * tint, node.opacity);
         box.line      = image.BorderWidth;
         box.textureId = 0;
+        box.blend     = ui::DrawBox::Blend::None;
+        box.roundEnds = effects.RoundEnds;
         canvas.DrawBox(box);
     }
 }
 
 void DrawText(const UINode& node, const UITextComponent& text) {
-    const Letters letters(text.Font, std::max(1.0f, text.FontSize), node.Scale());
+    const Letters letters(text.Font, std::max(1.0f, text.FontSize), node.Scale(),
+                          text.LetterSpacing);
     if (!letters.font || text.Text.empty()) return;
     const Written written = Write(letters, text, node.size.x);
-    float y = (node.size.y - written.size.y) * static_cast<float>(text.VerticalAlign) * 0.5f;
-    for (const auto& line : written.lines) {
-        const float x = (node.size.x - letters.Width(line)) * static_cast<float>(text.Align) * 0.5f;
-        if (text.ShadowColor.a > 0.0f)
-            Canvas().DrawTextIn(line, vec2(x, y) + vec2(text.ShadowOffset),
-                                Faded(text.ShadowColor, node.opacity), letters.id, letters.pixels,
-                                letters.unit);
-        Canvas().DrawTextIn(line, {x, y}, Faded(text.Color, node.opacity), letters.id,
-                            letters.pixels, letters.unit);
-        y += written.step;
+    const float   top =
+        (node.size.y - written.size.y) * static_cast<float>(text.VerticalAlign) * 0.5f;
+    const auto lines = [&](const auto& draw) {
+        float y = top;
+        for (const auto& line : written.lines) {
+            draw(line,
+                 vec2((node.size.x - letters.Width(line)) * static_cast<float>(text.Align) * 0.5f,
+                      y));
+            y += written.step;
+        }
+    };
+    const auto put = [&](const std::string& piece, const vec2& at, const vec4& color, float outline,
+                         float blur) {
+        Canvas().DrawTextIn(piece, at, Faded(color, node.opacity), letters.id, letters.pixels,
+                            letters.unit,
+                            {.spacing = letters.spacing / letters.unit,
+                             .outline = outline / letters.unit,
+                             .blur    = blur / letters.unit});
+    };
+    const float outline = text.OutlineColor.a > 0.0f ? std::max(text.OutlineWidth, 0.0f) : 0.0f;
+    if (text.ShadowColor.a > 0.0f)
+        lines([&](const std::string& line, const vec2& at) {
+            put(line, at + vec2(text.ShadowOffset), text.ShadowColor, outline,
+                std::max(text.ShadowBlur, 0.0f));
+        });
+    if (outline > 0.0f)
+        lines([&](const std::string& line, const vec2& at) {
+            put(line, at, text.OutlineColor, outline, 0.0f);
+        });
+    if (!text.Colors) {
+        lines([&](const std::string& line, const vec2& at) {
+            put(line, at, text.Color, 0.0f, 0.0f);
+        });
+        return;
     }
+    // The lines are pieces of the text, in order: what is between two of them is spaces or an end.
+    const Colored colored = ReadColors(text.Text, text.Color);
+    size_t        from = 0, run = 0;
+    vec4          color = text.Color;
+    lines([&](const std::string& line, const vec2& at) {
+        from     = std::min(colored.text.find(line, from), colored.text.size());
+        size_t k = 0;
+        while (k < line.size()) {
+            while (run < colored.runs.size() && colored.runs[run].from <= from + k)
+                color = colored.runs[run++].color;
+            const size_t end    = run < colored.runs.size()
+                                      ? std::min(colored.runs[run].from - from, line.size())
+                                      : line.size();
+            const float  before = k ? letters.Width(line.substr(0, k)) + letters.spacing : 0.0f;
+            put(line.substr(k, end - k), at + vec2(before, 0.0f), color, 0.0f, 0.0f);
+            k = end;
+        }
+        from += line.size();
+    });
 }
 
 float SliderInset(const UINode& node, const UISliderComponent& s) {
@@ -927,6 +1101,29 @@ void UIPainter::Outline(const Vector2& at, const Vector2& size, const Vector4& c
     if (width > 0.0f) Canvas().DrawBox(box);
 }
 
+void UIPainter::Arc(const Vector2& center, float radius, const Vector4& color, float width,
+                    float from, float sweep, bool roundEnds) {
+    ui::DrawBox box;
+    box.rect = {vec2(center) - radius, vec2(radius * 2.0f)}, box.radius = radius;
+    box.color = Faded(color, node_->opacity), box.line = width;
+    box.arcFrom = from, box.arcSweep = sweep, box.roundEnds = roundEnds;
+    if (width > 0.0f) Canvas().DrawBox(box);
+}
+
+void UIPainter::Shadow(const Vector2& at, const Vector2& size, const Vector4& color, float blur,
+                       float radius) {
+    ui::DrawShadow shadow;
+    shadow.rect = {vec2(at), vec2(size)}, shadow.color = Faded(color, node_->opacity);
+    shadow.blur = blur, shadow.radius = radius;
+    Canvas().DrawShadow(shadow);
+}
+
+void UIPainter::Blur(const Vector2& at, const Vector2& size, float blur, float radius) {
+    ui::DrawBox box;
+    box.rect = {vec2(at), vec2(size)}, box.radius = radius;
+    DrawBehind(*node_, box, blur);
+}
+
 void UIPainter::Circle(const Vector2& center, float radius, const Vector4& color) {
     Box(Vector2(vec2(center) - radius), Vector2(vec2(radius * 2.0f)), color, radius);
 }
@@ -983,6 +1180,21 @@ struct SceneUI::State {
     bool   over = false;
     Entity hovered, pressed, focused;
 
+    // The mouse, for OnUIPointer.
+    struct Held {
+        Entity entity;  // what the button went down on
+        vec2   at{0.0f};
+        bool   drags = false;
+    } held[3];  // left, right, middle
+    Entity under, dragged;
+    vec2   mouseWas{0.0f};
+    struct Clicked {
+        Entity entity;
+        vec2   at{0.0f};
+        int    button = -1;
+        float  ago    = 0.0f;
+    } clicked;
+
     KeptTree                            tree;
     std::shared_ptr<ui::UIRetainedMesh> mesh;
     struct Drawn {  // what all of the mesh was drawn with
@@ -999,6 +1211,18 @@ struct SceneUI::State {
         const auto& window = Application::Get().GetWindow();
         return {static_cast<float>(window.GetWidth()), static_cast<float>(window.GetHeight())};
     }
+
+    void Send(Scene& scene, const UIPointerEvent& event) const {
+        if (!Alive(scene, event.entity)) return;
+        std::vector<std::shared_ptr<Component>> hearing;
+        for (Entity e = event.entity; e.IsValid(); e = e.GetParent())
+            if (const auto* script = Find<ScriptComponent>(e))
+                hearing.insert(hearing.end(), script->components.begin(), script->components.end());
+        for (const auto& c : hearing)
+            if (c && c->IsEnabled() && c->HasStarted()) c->OnUIPointer(event);
+    }
+    void Point(Scene& scene, const std::vector<UINode>& nodes, Entity now, const vec2& mouse,
+               bool free, float dt);
 
     void Send(Scene& scene, Entity entity, UIEvent event) const {
         const UIControlBase* control = ControlOf(entity);
@@ -1084,6 +1308,9 @@ bool SceneUI::PointerOver() const {
 }
 Entity SceneUI::Hovered() const {
     return state_->hovered;
+}
+Entity SceneUI::Dragged() const {
+    return state_->dragged;
 }
 Entity SceneUI::Focused() const {
     return state_->focused;
@@ -1250,9 +1477,98 @@ void SceneUI::State::Walk(Scene& scene, const std::vector<UINode>& nodes) {
     if (best) Focus(best->entity);
 }
 
+// Tells the elements what the mouse does. `now`: the one under it.
+void SceneUI::State::Point(Scene& scene, const std::vector<UINode>& nodes, Entity now,
+                           const vec2& mouse, bool free, float dt) {
+    using Event                      = UIPointerEvent;
+    constexpr float       kFar       = 6.0f;   // in pixels: less is a click
+    constexpr float       kTwice     = 0.35f;  // seconds between the clicks of a double one
+    constexpr MouseButton kButtons[] = {Mouse::ButtonLeft, Mouse::ButtonRight, Mouse::ButtonMiddle};
+
+    // All that is asked of the layout comes before the first event: who hears it may change it.
+    struct Place {
+        Entity entity;
+        mat3   fromScreen{1.0f}, parentFromScreen{1.0f};
+    };
+    std::vector<Place> places;
+    const auto         place = [&](Entity entity) {
+        if (!entity.IsValid()) return;
+        for (const auto& one : places)
+            if (one.entity == entity) return;
+        for (const auto& node : nodes) {
+            if (node.entity != entity) continue;
+            const auto back = [](const mat3& m) {
+                return std::abs(glm::determinant(m)) < 1e-9f ? mat3(0.0f) : glm::inverse(m);
+            };
+            places.push_back({entity, back(node.toScreen),
+                              node.parent < 0
+                                          ? mat3(1.0f)
+                                          : back(nodes[static_cast<size_t>(node.parent)].toScreen)});
+            return;
+        }
+    };
+    place(now), place(under);
+    for (const Held& one : held) place(one.entity);
+
+    const auto send = [&](Event::Type type, Entity entity, int button = -1, Entity other = {},
+                          const vec2& move = vec2(0.0f)) {
+        Event event{.type   = type,
+                    .button = static_cast<Event::Button>(button + 1),
+                    .entity = entity,
+                    .other  = other};
+        for (const auto& one : places) {
+            if (one.entity != entity) continue;
+            event.at   = Vector2(vec2(one.fromScreen * vec3(mouse, 1.0f)));
+            event.move = Vector2(vec2(one.parentFromScreen * vec3(move, 0.0f)));
+        }
+        Send(scene, event);
+    };
+
+    auto&      input = InputManager::Get();
+    const vec2 moved = mouse - std::exchange(mouseWas, mouse);
+    clicked.ago += dt;
+    if (now != under) {
+        const Entity was = std::exchange(under, now);
+        send(Event::Type::Leave, was, -1, dragged);
+        send(Event::Type::Enter, now, -1, dragged);
+    }
+    for (int i = 0; i < 3; ++i) {
+        Held& one = held[i];
+        if (free && input.IsMouseButtonJustPressed(kButtons[i])) {
+            one = {now, mouse, false};
+            send(Event::Type::Press, now, i);
+        }
+        if (!one.entity.IsValid()) continue;
+        const bool down = free && input.IsMouseButtonDown(kButtons[i]);
+        if (!one.drags && free && !dragged.IsValid() && glm::length(mouse - one.at) >= kFar) {
+            one.drags = true, dragged = one.entity;
+            send(Event::Type::DragStart, one.entity, i);
+            send(Event::Type::Drag, one.entity, i, {}, mouse - one.at);
+        } else if (one.drags && free && moved != vec2(0.0f)) {
+            send(Event::Type::Drag, one.entity, i, {}, moved);
+        }
+        if (down) continue;
+        const Held was = std::exchange(one, Held{});
+        send(Event::Type::Release, was.entity, i);
+        if (was.drags) {
+            dragged = {};
+            if (free && now.IsValid() && now != was.entity)
+                send(Event::Type::Drop, now, i, was.entity);
+            send(Event::Type::DragEnd, was.entity, i);
+        } else if (free && now == was.entity) {
+            const bool twice = clicked.entity == now && clicked.button == i &&
+                               clicked.ago <= kTwice && glm::length(mouse - clicked.at) < kFar;
+            clicked = twice ? Clicked{} : Clicked{now, mouse, i, 0.0f};
+            send(Event::Type::Click, now, i);
+            if (twice) send(Event::Type::DoubleClick, now, i);
+        }
+    }
+}
+
 void SceneUI::Update(Scene& scene, float dt) {
     State& s = *state_;
-    for (Entity* entity : {&s.pressed, &s.focused})
+    for (Entity* entity : {&s.pressed, &s.focused, &s.under, &s.dragged, &s.clicked.entity,
+                           &s.held[0].entity, &s.held[1].entity, &s.held[2].entity})
         if (!Alive(scene, *entity)) *entity = {};
     s.hovered = {}, s.over = false;
     if (scene.GetRegistry().view<UICanvasComponent>().empty()) return;
@@ -1277,7 +1593,8 @@ void SceneUI::Update(Scene& scene, float dt) {
         const auto at = static_cast<size_t>(i);
         if (elements[at].TakesMouse() && nodes[at].Contains(mouse)) hit = i;
     }
-    s.over = hit >= 0;
+    s.over             = hit >= 0;
+    const Entity under = hit >= 0 ? nodes[static_cast<size_t>(hit)].entity : Entity();
     for (int i = hit; i >= 0; i = nodes[static_cast<size_t>(i)].parent) {
         const auto& node = nodes[static_cast<size_t>(i)];
         if (ControlOf(node.entity)) {
@@ -1353,9 +1670,11 @@ void SceneUI::Update(Scene& scene, float dt) {
     }
     if (auto* field = Alive(scene, s.focused) ? Find<UIInputFieldComponent>(s.focused) : nullptr) {
         s.Type(scene, *field, dt);
-        if (!s.focused.IsValid()) return;  // (Enter was for the field)
+        if (s.focused.IsValid()) s.Walk(scene, nodes);  // (else Enter was for the field)
+    } else {
+        s.Walk(scene, nodes);
     }
-    s.Walk(scene, nodes);
+    s.Point(scene, nodes, under, mouse, free, dt);
 }
 
 // ---- drawing

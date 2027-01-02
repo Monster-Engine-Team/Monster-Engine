@@ -768,6 +768,10 @@ void APIENTRY X_glDrawBuffer(GLenum buf) {
 void APIENTRY X_glReadBuffer(GLenum buf) {
     if (Framebuffer* fb = Fb(g->st.readFb)) fb->readBuffer = buf;
 }
+void APIENTRY X_glBlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1, GLbitfield mask, GLenum filter) {
+    if (mask & ~static_cast<GLbitfield>(GL_COLOR_BUFFER_BIT)) LogOnce("glBlitFramebuffer of depth or stencil skipped");
+    if (mask & GL_COLOR_BUFFER_BIT) BlitFramebuffer({sx0, sy0, sx1, sy1}, {dx0, dy0, dx1, dy1}, filter == GL_LINEAR);
+}
 void APIENTRY X_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void* dst) {
     ReadPixels(x, y, w, h, format, type, dst);
 }
@@ -1114,7 +1118,7 @@ const FnEntry kFunctions[] = {
     SE_VKGL_FN(glGenFramebuffers), SE_VKGL_FN(glDeleteFramebuffers), SE_VKGL_FN(glBindFramebuffer),
     SE_VKGL_FN(glCheckFramebufferStatus), SE_VKGL_FN(glFramebufferTexture2D), SE_VKGL_FN(glFramebufferTexture),
     SE_VKGL_FN(glFramebufferTextureLayer), SE_VKGL_FN(glFramebufferRenderbuffer), SE_VKGL_FN(glDrawBuffers),
-    SE_VKGL_FN(glDrawBuffer), SE_VKGL_FN(glReadBuffer), SE_VKGL_FN(glReadPixels), SE_VKGL_FN(glGenRenderbuffers),
+    SE_VKGL_FN(glDrawBuffer), SE_VKGL_FN(glReadBuffer), SE_VKGL_FN(glReadPixels), SE_VKGL_FN(glBlitFramebuffer), SE_VKGL_FN(glGenRenderbuffers),
     SE_VKGL_FN(glDeleteRenderbuffers), SE_VKGL_FN(glBindRenderbuffer), SE_VKGL_FN(glRenderbufferStorage),
     SE_VKGL_FN(glCreateShader), SE_VKGL_FN(glShaderSource), SE_VKGL_FN(glCompileShader), SE_VKGL_FN(glGetShaderiv),
     SE_VKGL_FN(glGetShaderInfoLog), SE_VKGL_FN(glDeleteShader), SE_VKGL_FN(glCreateProgram), SE_VKGL_FN(glAttachShader),

@@ -9,6 +9,7 @@ class ComponentSystem;
 class Entity;
 class UIPainter;
 struct UIEvent;
+struct UIPointerEvent;
 
 /**
  * Base class for components that require lifecycle management (similar to Unity's MonoBehaviour).
@@ -39,6 +40,9 @@ class Component {
     // The player used a control of the interface: this entity's, one under it, or one that names
     // this entity as its Target (engine/ui/scene/SceneUI.h).
     virtual void OnUIEvent(const UIEvent& event) {}
+    // The mouse did something to an element that takes it: this entity, or one under it. Any
+    // button, also on what is no control, and dragging.
+    virtual void OnUIPointer(const UIPointerEvent& event) {}
     // Draws an element of the interface, on an entity with a UIRectComponent. An editor calls it
     // too, on a component that never woke up: use only its fields.
     virtual void OnDrawUI(UIPainter& painter) {}

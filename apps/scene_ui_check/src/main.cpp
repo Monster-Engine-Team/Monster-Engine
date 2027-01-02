@@ -2,10 +2,12 @@
 // every kind of element goes through many changes, picked at random from a fixed seed, and after
 // each one what is kept has to draw the same picture as a SceneUI that never saw the scene before.
 //   scene_ui_check            exits with 1 when a picture differs
-// Then screens whose picture is known: texts that set the size of their element, and children cut
-// by round and turned edges.
+// Then screens whose picture is known: texts that set the size of their element, children cut by
+// round and turned edges, shadows, gradients, arcs, blur, letters, and what the mouse does.
 //   scene_ui_check --hashes   prints a number for each picture too, to compare two builds of the
-//   engine scene_ui_check --time     how long a screen of 5000 elements takes, by what changes
+//                             engine
+//   scene_ui_check --time     how long a screen of 5000 elements takes, by what changes
+//   scene_ui_check --show f   draws a screen with all of the looks in it into f, a .ppm file
 #include <GLFW/glfw3.h>
 #include <glad/glad.h>
 
@@ -24,7 +26,10 @@
 #include "engine/Application.h"
 #include "engine/ecs/Component.h"
 #include "engine/ecs/Scene.h"
+#include "engine/ecs/SceneFile.h"
 #include "engine/ecs/ScriptComponent.h"
+#include "engine/ecs/SimpleComponents.h"
+#include "engine/input/InputManager.h"
 #include "engine/ui/scene/SceneUI.h"
 #include "engine/ui/scene/UIComponents.h"
 
@@ -50,10 +55,10 @@ class Dial : public se::Component {
 // Something to draw on, and to read back.
 class Target {
    public:
-    Target() {
+    explicit Target(int width = kWidth, int height = kHeight) : width_(width), height_(height) {
         glGenTextures(1, &picture_);
         glBindTexture(GL_TEXTURE_2D, picture_);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kWidth, kHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width_, height_, 0, GL_RGBA, GL_UNSIGNED_BYTE,
                      nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glGenFramebuffers(1, &frame_);
@@ -63,18 +68,19 @@ class Target {
     template <typename Draw>
     Picture Read(const Draw& draw) {
         glBindFramebuffer(GL_FRAMEBUFFER, frame_);
-        glViewport(0, 0, kWidth, kHeight);
+        glViewport(0, 0, width_, height_);
         glDisable(GL_SCISSOR_TEST);
         glClearColor(0.05f, 0.05f, 0.05f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         draw();
-        Picture pixels(size_t(kWidth) * kHeight * 4);
+        Picture pixels(size_t(width_) * height_ * 4);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, kWidth, kHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        glReadPixels(0, 0, width_, height_, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
         return pixels;
     }
 
    private:
+    int    width_, height_;
     GLuint picture_ = 0, frame_ = 0;
 };
 
@@ -114,7 +120,7 @@ class Screen {
 
     // One change. Its name.
     const char* Change() {
-        const int what = Pick(more_ ? 34 : 29);
+        const int what = Pick(more_ ? 40 : 29);
         Entity    e    = Any();
         auto&     rect = Rect(e);
         switch (what) {
@@ -231,6 +237,22 @@ class Screen {
                 one.GetComponent<se::UITextComponent>().Text = Words();
                 return "text in a list";
             }
+            case 34:
+            case 35:
+                Adorn(e);
+                return "looks";
+            case 36:
+                if (auto* one = Get<se::UIEffectsComponent>()) one->BackgroundBlur = Roll(0, 40);
+                if (Pick(4) == 0) scene.GetRegistry().remove<se::UIEffectsComponent>(e.GetHandle());
+                return "blur";
+            case 37:
+                if (auto* one = Get<se::UITextComponent>()) {
+                    one->LetterSpacing = Roll(-0.05f, 0.3f), one->OutlineWidth = Roll(0, 3);
+                    one->ShadowColor = Color(), one->ShadowBlur = Roll(0, 8);
+                    one->Colors = Pick(2);
+                    if (one->Colors) one->Text = "[#ff8800]" + Words() + "[/]" + Words();
+                }
+                return "letters";
             default:
                 return "nothing";
         }
@@ -290,6 +312,22 @@ class Screen {
         image.BorderColor = Color();
         image.Fill        = Pick(2) ? 1.0f : Roll(0.0f, 1.0f);
         image.FillFrom    = se::UISide(Pick(4));
+    }
+    void Adorn(Entity e) {
+        if (!e.HasComponent<se::UIImageComponent>()) return;
+        if (!e.HasComponent<se::UIEffectsComponent>()) e.AddComponent<se::UIEffectsComponent>();
+        auto& image      = e.GetComponent<se::UIImageComponent>();
+        auto& fx         = e.GetComponent<se::UIEffectsComponent>();
+        image.Part       = {Roll(0, 0.4f), Roll(0, 0.4f), Roll(0.6f, 1), Roll(0.6f, 1)};
+        image.SliceScale = Roll(0.5f, 3.0f);
+        fx.Gradient      = se::UIGradient(Pick(3));
+        fx.GradientColor = Color();
+        fx.GradientFrom = {Roll(0, 1), Roll(0, 1)}, fx.GradientTo = {Roll(0, 1), Roll(0, 1)};
+        fx.ArcFrom = Roll(-360, 360), fx.ArcSweep = Pick(2) ? 360.0f : Roll(0, 360);
+        fx.RoundEnds    = Pick(2);
+        fx.ShadowColor  = Color();
+        fx.ShadowOffset = Point(20), fx.ShadowBlur = Roll(0, 40);
+        fx.ShadowSpread = Roll(-10, 10);
     }
     void Arrange(se::UILayoutComponent& layout) {
         layout.Direction  = se::UIDirection(Pick(3));
@@ -560,6 +598,349 @@ int Known() {
     return g_wrong > 0;
 }
 
+// What the mouse told a panel, as "Click slot".
+class Heard : public se::Component {
+   public:
+    std::vector<std::string> all;
+    se::Vector2              dragged{0.0f, 0.0f};
+    Entity                   dropped;
+    void                     OnUIPointer(const se::UIPointerEvent& event) override {
+        using Type = se::UIPointerEvent::Type;
+        static const char* const kName[] = {"Enter",       "Leave",     "Press", "Release", "Click",
+                                                                "DoubleClick", "DragStart", "Drag",  "DragEnd", "Drop"};
+        const char* button = event.button == se::UIPointerEvent::Button::Right ? " right" : "";
+        if (event.type == Type::Drag) dragged = dragged + event.move;
+        if (event.type == Type::Drop) dropped = event.other;
+        if (event.type != Type::Drag || all.empty() || all.back().find("Drag ") != 0)
+            all.push_back(std::string(kName[int(event.type)]) + " " +
+                                              event.entity.GetComponent<se::NameComponent>().Name + button);
+        if (erase.IsValid() && event.type == Type::Drop)
+            erase.GetScene()->DestroyEntity(std::exchange(erase, Entity()));
+    }
+    Entity erase;  // at the next drop
+};
+
+// Looks and letters, and the mouse.
+int Looks(const std::string& file) {
+    Target            target;
+    se::Scene         scene("Interface", se::SceneSettings{.EnablePhysics = false});
+    const se::Vector2 screen{float(kWidth), float(kHeight)};
+    Entity            canvas                                   = scene.CreateEntity("Canvas");
+    canvas.AddComponent<se::UICanvasComponent>().ReferenceSize = screen;
+    const auto add = [&](const char* name, Entity parent, const se::Vector2& at,
+                         const se::Vector2& size) {
+        Entity e = scene.CreateEntity(name);
+        e.SetParent(parent);
+        auto& rect     = e.AddComponent<se::UIRectComponent>();
+        rect.AnchorMin = rect.AnchorMax = {0, 0};
+        rect.Position = at, rect.Size = size;
+        return e;
+    };
+    // Every one of them in the middle of a screen that is dark, 400 by 200.
+    Entity stripes = add("Stripes", canvas, {480, 270}, {400, 200});
+    Entity box     = add("Box", canvas, {480, 270}, {400, 200});
+    for (int i = 0; i < 20; ++i)
+        add("Stripe", stripes, {float(i) * 20 + 5, 100}, {10, 200})
+            .AddComponent<se::UIImageComponent>();
+    se::SceneUI::SetVisible(stripes, false);
+    auto& image = box.AddComponent<se::UIImageComponent>();
+    auto& fx    = box.AddComponent<se::UIEffectsComponent>();
+    // The red, green and blue at a point, in units from the middle of the box.
+    Picture    now;
+    const auto take = [&] { now = target.Read([&] { scene.GetUI().Draw(scene, screen); }); };
+    const auto at   = [&](float x, float y, int of = 0) {
+        return int(
+            now[((kHeight - 1 - size_t(270 + y)) * kWidth + size_t(480 + x)) * 4 + size_t(of)]);
+    };
+    const auto like = [](int a, int b, int by = 4) { return std::abs(a - b) <= by; };
+
+    image.Color = {1, 0, 0, 1}, fx.Gradient = se::UIGradient::Linear;
+    fx.GradientColor = {0, 0, 1, 1}, fx.GradientFrom = {0, 0}, fx.GradientTo = {1, 0};
+    take();
+    Expect("a gradient across", like(at(-199, 0), 254) && like(at(0, 0), 127) &&
+                                    like(at(100, 50, 2), 191) && like(at(198, 0), 1));
+    fx.GradientFrom = {0.25f, 0}, fx.GradientTo = {0.75f, 0};
+    take();
+    Expect("one that starts later", like(at(-150, 0), 255) && like(at(-101, 0), 255) &&
+                                        like(at(0, 0), 127) && like(at(150, 0), 0));
+    fx.GradientFrom = {0, 0}, fx.GradientTo = {1, 1};
+    take();
+    // (Straight across: 100 along one axis and 200 against the other is the same color.)
+    Expect("one aslant", like(at(-50, 50), at(-25, 0)) && like(at(0, 0), 127));
+    fx.Gradient     = se::UIGradient::Radial;
+    fx.GradientFrom = {0.5f, 0.5f}, fx.GradientTo = {0.5f, 1.0f};
+    take();
+    Expect("a round one", like(at(0, 0), 254) && like(at(50, 0), 127) && like(at(0, 50), 127) &&
+                              like(at(150, 0), 0) && like(at(0, 98), 5));
+    fx.GradientTo = {1, 1};
+    take();
+    Expect("one as wide as the box", like(at(100, 0), 127) && like(at(0, 50), 127));
+    fx.Gradient = se::UIGradient::None;
+
+    image.Color = {1, 1, 1, 1}, fx.ArcSweep = 90.0f;
+    take();
+    Expect("a quarter",
+           at(60, -60) > 250 && at(-60, -60) < 20 && at(60, 60) < 20 && at(-5, 5) < 20);
+    fx.ArcFrom = 90.0f, fx.ArcSweep = 200.0f;
+    take();
+    Expect("more than a half", at(60, 60) > 250 && at(-60, 60) > 250 && at(-80, -10) > 250 &&
+                                   at(-60, -60) < 20 && at(60, -60) < 20);
+    fx.ArcSweep = 0.0f;
+    take();
+    Expect("nothing of a turn", at(60, 60) < 20 && at(0, 0) < 20);
+    image.Color = {0, 0, 0, 0}, image.BorderWidth = 20.0f, image.Radius = 100.0f;
+    fx.ArcFrom = -45.0f, fx.ArcSweep = 90.0f;
+    auto& rect = box.GetComponent<se::UIRectComponent>();
+    rect.Size  = {200, 200};
+    take();
+    // Its end is at 45 degrees, 90 from the middle: (64, -64).
+    Expect("a part of a ring", at(0, -90) > 250 && at(0, -70) < 20 && at(0, 90) < 20 &&
+                                   at(60, -66) > 250 && at(70, -57) < 20);
+    fx.RoundEnds = true;
+    take();
+    Expect("with round ends", at(69, -58) > 250 && at(74, -52) < 20 && at(0, -90) > 250);
+    image = {}, fx = {}, rect.Size = {400, 200};
+
+    fx.ShadowColor = {1, 1, 1, 1}, image.Color = {0, 0, 0, 1};
+    fx.ShadowOffset = {0, 0}, fx.ShadowBlur = 20.0f;
+    take();
+    Expect("a shadow: half of it at the edge",
+           like(at(203, 0), 105, 12) && at(212, 0) < 60 && at(235, 0) < 16 && at(0, 0) == 0);
+    fx.ShadowOffset = {0, 30}, fx.ShadowBlur = 0.0f;
+    take();
+    Expect("one that is moved", at(0, 115) > 250 && at(0, 135) < 20 && at(0, -105) < 20);
+    image.Color = {0, 0, 0, 0};
+    take();
+    Expect("not seen through the box", at(0, 80) < 20 && at(0, 115) > 250);
+    fx.ShadowOffset = {0, 0}, fx.ShadowSpread = 10.0f, image.Radius = 20.0f;
+    take();
+    Expect("a larger one", at(205, 0) > 250 && at(0, 107) > 250 && at(213, 0) < 20 &&
+                               at(195, 0) < 20 && at(208, 108) < 20);
+    image = {}, fx = {};
+
+    // Stripes of white and nothing, 10 wide: blurred they are an even grey.
+    se::SceneUI::SetVisible(stripes, true);
+    image.Color = {1, 1, 1, 0};
+    take();
+    Expect("no blur", at(5, 0) > 250 && at(15, 0) < 20);
+    for (const float blur : {20.0f, 60.0f, 150.0f}) {
+        fx.BackgroundBlur = blur;
+        take();
+        // The stripes are 400 by 200, half of them white: what the blur's width leaves of that.
+        const float s    = blur * std::sqrt(2.0f);
+        const int   want = int(13 + 121 * std::erf(200 / s) * std::erf(100 / s));
+        Expect("what is behind, blurred", like(at(5, 0), at(15, 0), 6) && like(at(5, 0), want, 6));
+    }
+    fx.BackgroundBlur = 2.0f;
+    take();
+    Expect("a little", at(5, 0) > 240 && at(15, 0) < 30 && like(at(10, 0), 134, 60));
+    fx.BackgroundBlur = 40.0f, rect.Size = {200, 100}, image.Radius = 50.0f;
+    take();
+    Expect("only in the box",
+           at(5, 60) > 250 && at(15, 60) < 20 && at(85, 45) > 250 && like(at(5, 0), 134, 10));
+    rect.Opacity = 0.5f;
+    take();
+    Expect("faded", like(at(5, 0), (255 + 134) / 2, 10));
+    rect.Opacity = 1.0f, image.Color = {0, 0, 0, 0.5f};
+    take();
+    Expect("under a color", like(at(5, 0), 67, 8));
+    // One over another: the second blurs the first too.
+    Entity second  = add("Second", canvas, {480, 270}, {40, 40});
+    auto&  glass   = second.AddComponent<se::UIImageComponent>();
+    auto&  glassFx = second.AddComponent<se::UIEffectsComponent>();
+    glass.Color = {1, 1, 1, 0}, glassFx.BackgroundBlur = 10.0f;
+    take();
+    Expect("blur over blur", like(at(5, 0), 67, 8) && like(at(15, 0), 67, 8));
+    second.GetComponent<se::UIRectComponent>().Position = {480, 350};
+    take();
+    Expect("two apart", like(at(5, 0), 67, 8) && like(at(5, 80), at(15, 80), 25));
+    second.GetComponent<se::UIRectComponent>().Visible = false;
+    se::SceneUI::SetVisible(stripes, false);
+    image = {}, fx = {}, rect.Size = {400, 200};
+
+    // The picture is blue by its column and green by its row, 8 more each pixel, with a red frame.
+    image.File = MakeImageFile();
+    take();
+    const int left = at(-150, 0, 2), up = at(0, -75, 1);
+    image.Part = {1, 0, 0, 1};
+    take();
+    Expect("mirrored", like(at(149, 0, 2), left, 6) && like(at(0, -75, 1), up, 6));
+    image.Part = {0.5f, 0.5f, 1, 1};
+    take();
+    Expect("a part of a picture", like(at(-199, 0, 2), 128, 8) && like(at(0, -99, 1), 128, 8));
+    image.Part = {0, 0, 1, 1}, image.Fit = se::UIImageFit::Slice, image.Slice = {4, 4, 4, 4};
+    take();
+    Expect("edges as large as they are", at(-198, 0, 0) > 240 && at(-188, 2, 0) < 160);
+    image.SliceScale = 5.0f;
+    take();
+    Expect("and larger", at(-185, 2, 0) > 240 && at(-170, 2, 0) < 160);
+    image = {}, fx = {}, image.Color = {0, 0, 0, 0};
+
+    auto& text = box.AddComponent<se::UITextComponent>();
+    text.Text = "III", text.FontSize = 60.0f, text.Wrap = false, text.FitContent = true;
+    const auto wide = [&] {
+        for (const auto& one : scene.GetUI().Layout(scene, screen))
+            if (one.entity == box) return one.size.x;
+        return 0.0f;
+    };
+    const float plain  = wide();
+    text.LetterSpacing = 0.5f;
+    Expect("room between letters", std::abs(wide() - plain - 60.0f) < 1.0f);
+    text.LetterSpacing = 0.0f, text.Colors = true, text.Text = "[#00ff00]I[/]I[#0000ff80]I";
+    Expect("marks take no room", std::abs(wide() - plain) < 0.5f);
+    const auto most = [&](int of) {
+        int best = 0;
+        for (float y = -30; y < 30; ++y)
+            for (float x = -60; x < 60; ++x) best = std::max(best, at(x, y, of));
+        return best;
+    };
+    text.Color = {1, 0, 0, 1};
+    take();
+    Expect("three colors", most(0) > 240 && most(1) > 240 && like(most(2), 134, 20));
+    text.Text = "[#12]I[", text.Color = {1, 1, 1, 1};
+    Expect("what is no mark is text", wide() > plain * 1.5f);
+    text.Colors = false, text.Text = "I", text.Color = {1, 0, 0, 1};
+    text.OutlineWidth = 5.0f, text.OutlineColor = {0, 1, 0, 1};
+    take();
+    Expect("an outline", most(0) > 240 && most(1) > 240 && at(0, 0, 0) > 240 && at(0, 0, 1) < 20);
+    text.OutlineWidth = 0.0f, text.ShadowColor = {0, 0, 1, 1}, text.ShadowOffset = {40, 0};
+    take();
+    Expect("a shadow of letters", at(40, 0, 2) > 240 && most(1) < 20);
+    text.ShadowBlur = 20.0f;
+    take();
+    Expect("a soft one", at(40, 0, 2) > 25 && at(40, 0, 2) < 200 && at(50, 0, 2) > 16);
+    se::SceneUI::SetVisible(box, false);
+
+    // The mouse, on a panel with two slots that are no controls.
+    Entity panel = add("panel", canvas, {480, 270}, {400, 200});
+    panel.AddComponent<se::UIImageComponent>();
+    Heard* heard = &panel.AddComponent<Heard>();
+    Entity one   = add("one", panel, {100, 100}, {100, 100}),
+           two   = add("two", panel, {300, 100}, {100, 100});
+    one.AddComponent<se::UIImageComponent>(), two.AddComponent<se::UIImageComponent>();
+    scene.OnUpdate(0.01f);  // (the component wakes up)
+    auto&      input = se::InputManager::Get();
+    const auto step  = [&](float x, float y, int down = -1, int up = -1, float dt = 0.01f) {
+        input.OnMouseMoved(x, y);
+        if (down >= 0) input.OnMouseButtonPressed(se::MouseButton(down));
+        if (up >= 0) input.OnMouseButtonReleased(se::MouseButton(up));
+        scene.GetUI().Update(scene, dt);
+        input.Update();
+    };
+    const auto told = [&](const std::vector<std::string>& wanted) {
+        const bool right = heard->all == wanted;
+        if (!right)
+            for (const auto& each : heard->all) std::printf("  heard %s\n", each.c_str());
+        heard->all.clear();
+        return right;
+    };
+    step(10, 10);
+    told({});
+    step(380, 270);
+    Expect("over a slot", told({"Enter one"}));
+    step(480, 270);
+    Expect("over the panel", told({"Leave one", "Enter panel"}));
+    step(380, 270), step(380, 270, 1), step(380, 270, -1, 1);
+    Expect("a right click", told({"Leave panel", "Enter one", "Press one right",
+                                  "Release one right", "Click one right"}));
+    step(380, 270, 0), step(380, 270, -1, 0), step(381, 270, 0), step(381, 270, -1, 0);
+    Expect("a double click", told({"Press one", "Release one", "Click one", "Press one",
+                                   "Release one", "Click one", "DoubleClick one"}));
+    step(380, 270, -1, -1, 1.0f), step(380, 270, 0), step(380, 270, -1, 0);
+    step(380, 270, -1, -1, 1.0f), step(380, 270, 0), step(380, 270, -1, 0);
+    Expect("two slow clicks", told({"Press one", "Release one", "Click one", "Press one",
+                                    "Release one", "Click one"}));
+    heard->dragged = {0, 0};
+    step(380, 270, 0), step(400, 275), step(580, 280), step(580, 280, -1, 0);
+    Expect("one dropped on the other",
+           told({"Press one", "DragStart one", "Drag one", "Leave one", "Enter two", "Drag one",
+                 "Release one", "Drop two", "DragEnd one"}) &&
+               heard->dropped == one && std::abs(heard->dragged.x - 200.0f) < 0.1f &&
+               std::abs(heard->dragged.y - 10.0f) < 0.1f);
+    heard->erase = one;
+    step(380, 270), step(380, 270, 0), step(580, 270), step(580, 270, -1, 0);
+    step(480, 270);
+    Expect("what is dragged is destroyed by the drop",
+           !scene.GetUI().Dragged().IsValid() && heard->all.back() == "Enter panel");
+    heard->all.clear();
+
+    {
+        se::SceneUI::SetVisible(panel, false);
+        se::SceneUI::SetVisible(stripes, true);
+        stripes.GetComponent<se::UIRectComponent>().Position = {250, 400};
+        const auto card = [&](float x, float y, const se::Vector2& size) {
+            Entity e = add("Card", canvas, {x, y}, size);
+            e.AddComponent<se::UIImageComponent>(), e.AddComponent<se::UIEffectsComponent>();
+            return e;
+        };
+        add("Back", stripes, {200, 100}, {400, 200}).AddComponent<se::UIImageComponent>().Color = {
+            0.8f, 0.3f, 0.1f, 0.6f};
+        Entity paneCard = card(250, 400, {300, 140});
+        auto&  pane     = paneCard.GetComponent<se::UIImageComponent>();
+        auto&  paneFx   = paneCard.GetComponent<se::UIEffectsComponent>();
+        pane.Color = {0.1f, 0.15f, 0.2f, 0.35f}, paneFx.BackgroundBlur = 24.0f, pane.Radius = 20.0f;
+        pane.BorderWidth = 1.0f, pane.BorderColor = {1, 1, 1, 0.3f};
+        Entity lightCard = card(150, 130, {180, 120});
+        auto&  light     = lightCard.GetComponent<se::UIImageComponent>();
+        auto&  lightFx   = lightCard.GetComponent<se::UIEffectsComponent>();
+        light.Radius = 14.0f, lightFx.ShadowColor = {1, 0.5f, 0.1f, 0.9f};
+        lightFx.ShadowOffset = {0, 0}, lightFx.ShadowBlur = 40.0f;
+        light.Color = {0.16f, 0.17f, 0.2f, 1}, lightFx.Gradient = se::UIGradient::Linear;
+        lightFx.GradientColor = {0.05f, 0.05f, 0.06f, 1};
+        Entity ringCard       = card(380, 130, {140, 140});
+        auto&  ring           = ringCard.GetComponent<se::UIImageComponent>();
+        auto&  ringFx         = ringCard.GetComponent<se::UIEffectsComponent>();
+        ring.Color = {0, 0, 0, 0}, ring.Radius = 70.0f, ring.BorderWidth = 14.0f;
+        ringFx.ArcFrom = -120.0f, ringFx.ArcSweep = 240.0f, ringFx.RoundEnds = true;
+        ring.BorderColor = {0.2f, 0.8f, 0.6f, 1};
+        Entity coolCard  = card(560, 130, {120, 120});
+        auto&  cool      = coolCard.GetComponent<se::UIImageComponent>();
+        auto&  coolFx    = coolCard.GetComponent<se::UIEffectsComponent>();
+        cool.Radius = 16.0f, cool.Color = {0.9f, 0.9f, 0.9f, 0.8f}, coolFx.ArcSweep = 250.0f;
+        Entity glowCard = card(760, 130, {220, 180});
+        auto&  glow     = glowCard.GetComponent<se::UIImageComponent>();
+        auto&  glowFx   = glowCard.GetComponent<se::UIEffectsComponent>();
+        glow.Color = {1, 0.45f, 0.2f, 0.8f}, glowFx.Gradient = se::UIGradient::Radial;
+        glowFx.GradientColor = {1, 0.45f, 0.2f, 0}, glowFx.GradientFrom = {0.5f, 0.5f};
+        glowFx.GradientTo = {1, 1};
+        const auto words  = [&](float y, const char* what) -> se::UITextComponent& {
+            auto& t = add("Words", canvas, {710, y}, {460, 60}).AddComponent<se::UITextComponent>();
+            t.Text = what, t.FontSize = 40.0f;
+            return t;
+        };
+        auto& outlined        = words(310, "Outlined");
+        outlined.OutlineWidth = 3.0f, outlined.OutlineColor = {0.1f, 0.3f, 0.9f, 1};
+        auto& soft       = words(370, "Soft shadow");
+        soft.ShadowColor = {1, 0.4f, 0.1f, 1}, soft.ShadowBlur = 12.0f, soft.ShadowOffset = {0, 0};
+        words(430, "S P A C E D").LetterSpacing                    = 0.15f;
+        words(490, "[#ff8844]Fire[/] sword [#66ccff]+5[/]").Colors = true;
+        take();
+        // Saved, and read into another scene, it looks the same.
+        se::Scene   read("Read", se::SceneSettings{.EnablePhysics = false});
+        std::string error;
+        Expect("reading what was saved",
+               se::SceneFile::Read(read, se::SceneFile::Write(scene), &error));
+        Expect("the same picture when read",
+               target.Read([&] { read.GetUI().Draw(read, screen); }) == now);
+        // On a smaller screen and back, as when a window is resized.
+        const Picture before = now;
+        target.Read([&] { scene.GetUI().Draw(scene, {640.0f, 360.0f}); });
+        take();
+        Expect("resized and back", now == before);
+        if (!file.empty()) {
+            std::ofstream out(file, std::ios::binary);
+            out << "P6\n" << kWidth << " " << kHeight << "\n255\n";
+            for (int y = kHeight - 1; y >= 0; --y)
+                for (int x = 0; x < kWidth; ++x)
+                    out.write(
+                        reinterpret_cast<const char*>(&now[(size_t(y) * kWidth + size_t(x)) * 4]),
+                        3);
+        }
+    }
+    std::printf("scene_ui_check: looks and the mouse, %d wrong so far\n", g_wrong);
+    return g_wrong > 0;
+}
+
 // Rows of slots with five elements each.
 int Time() {
     using Clock = std::chrono::steady_clock;
@@ -620,12 +1001,57 @@ int Time() {
             std::nth_element(all->begin(), all->begin() + 60, all->end());
         std::printf("%-20s %10.3f %10.3f\n", kCases[what], update[60], draw[60]);
     }
+    // What the blur takes of the graphics card, on a screen of 1920 by 1080.
+    Target wide(1920, 1080);
+    struct Panels {
+        const char* name;
+        int         count;
+        float       side, blur;
+    };
+    std::printf("%-28s %10s\n", "blurred, 1920 x 1080", "GPU ms");
+    for (const Panels& one :
+         {Panels{"nothing", 0, 0, 0}, Panels{"a panel of 600, by 20", 1, 600, 20},
+          Panels{"40 slots of 90, by 20", 40, 90, 20},
+          Panels{"the whole screen, by 20", 1, 4000, 20},
+          Panels{"the whole screen, by 80", 1, 4000, 80}}) {
+        se::Scene glass("Glass", se::SceneSettings{.EnablePhysics = false});
+        Entity    root = glass.CreateEntity("Canvas");
+        root.AddComponent<se::UICanvasComponent>();
+        for (int i = 0; i < one.count; ++i) {
+            Entity e = glass.CreateEntity("Glass");
+            e.SetParent(root);
+            auto& rect = e.AddComponent<se::UIRectComponent>();
+            rect.Size  = {one.side, one.side};
+            if (one.count > 1) rect.Position = {float(i % 8) * 100 - 350, float(i / 8) * 100 - 200};
+            e.AddComponent<se::UIImageComponent>().Color            = {0, 0, 0, 0.3f};
+            e.AddComponent<se::UIEffectsComponent>().BackgroundBlur = one.blur;
+        }
+        std::vector<float> took;
+        GLuint             marks[2];
+        glGenQueries(2, marks);
+        for (int frame = 0; frame < 60; ++frame) {
+            wide.Read([&] {
+                glQueryCounter(marks[0], GL_TIMESTAMP);
+                glass.GetUI().Draw(glass, {1920.0f, 1080.0f});
+                glQueryCounter(marks[1], GL_TIMESTAMP);
+            });
+            GLuint64 from = 0, to = 0;
+            glGetQueryObjectui64v(marks[0], GL_QUERY_RESULT, &from);
+            glGetQueryObjectui64v(marks[1], GL_QUERY_RESULT, &to);
+            took.push_back(float(to - from) * 1e-6f);
+            se::Application::Get().GetWindow().SwapBuffers();
+        }
+        glDeleteQueries(2, marks);
+        std::nth_element(took.begin(), took.begin() + 30, took.end());
+        std::printf("%-28s %10.3f\n", one.name, took[30]);
+    }
     return 0;
 }
 
 }  // namespace
 
 int main(int count, char** arguments) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     const std::string_view option = count > 1 ? arguments[1] : "";
     glfwInit();
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -640,6 +1066,8 @@ int main(int count, char** arguments) {
     app.GetWindow().SetTargetFPS(0);
     if (option == "--time") return Time();
     if (option == "--hashes") return Check(true, false);
-    const int old = Check(false, false), all = Check(false, true), known = Known();
-    return old || all || known;
+    if (option == "--show") return Looks(count > 2 ? arguments[2] : "scene_ui_check.ppm");
+    const int old = Check(false, false), all = Check(false, true), known = Known(),
+              looks = Looks("");
+    return old || all || known || looks;
 }

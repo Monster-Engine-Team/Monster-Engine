@@ -24,7 +24,9 @@ uint32_t NextCodepoint(const std::string& text, size_t& at);
  */
 class UIFont {
 public:
-    UIFont(const std::string& path, float fontSize);
+    // `outline`: the letters are this many pixels fatter. `blur`: as in CSS, twice the sigma. Both are
+    // for what is drawn under a text.
+    UIFont(const std::string& path, float fontSize, float outline = 0.0f, float blur = 0.0f);
     ~UIFont();
     
     bool Load();
@@ -59,6 +61,7 @@ private:
 private:
     std::string fontPath_;
     float fontSize_ = 16.0f;
+    float outline_ = 0.0f, blur_ = 0.0f;
     
     FT_Face ftFace_ = nullptr;
     bool loaded_ = false;

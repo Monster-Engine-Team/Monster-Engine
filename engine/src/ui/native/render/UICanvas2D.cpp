@@ -4,6 +4,7 @@
 #include "engine/Log.h"
 
 #include <glad/glad.h>
+#include <gtc/packing.hpp>
 #include <stb_image.h>
 #include <algorithm>
 #include <climits>
@@ -23,11 +24,16 @@ layout(location = 1) in vec2 aUV;
 layout(location = 2) in vec4 aColor;
 layout(location = 3) in vec4 aShape;
 layout(location = 4) in vec4 aBox;
+layout(location = 5) in vec4 aColor2;
+layout(location = 6) in vec2 aBlend;
+layout(location = 7) in vec2 aArc;
 
 out vec2 vUV;
 out vec4 vColor;
 out vec4 vShape;
 out vec4 vBox;
+out vec4 vColor2;
+out vec4 vExtra;  // the place in the gradient; the arc, in radians
 out vec2 vPixel;
 
 uniform mat4 uProjection;
@@ -38,6 +44,8 @@ void main() {
     vColor = aColor;
     vShape = aShape;
     vBox = aBox;
+    vColor2 = aColor2;
+    vExtra = vec4(aBlend, aArc * 6.28318531);
     vPixel = aPos;
 }
 )";
@@ -48,6 +56,8 @@ in vec2 vUV;
 in vec4 vColor;
 in vec4 vShape;
 in vec4 vBox;
+in vec4 vColor2;
+in vec4 vExtra;
 in vec2 vPixel;
 
 out vec4 FragColor;
@@ -56,24 +66,72 @@ uniform sampler2D uTexture;
 uniform int  uCutCount;       // UICuts
 uniform vec4 uCutRows[8];
 uniform vec4 uCutCorners[4];
+uniform vec3 uBehind;         // UIBackdrop: a pixel's size in its texture, and the height of the screen
+
+// How far a point is from the edge of a box round the origin, below 0 inside.
+float BoxEdge(vec2 at, vec2 halfSize, float radius) {
+    vec2 q = abs(at) - halfSize + radius;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+}
+
+// `cover` of the box or the ring, left only within an arc.
+float InArc(float cover, vec2 at, float middle, float sweep, float line) {
+    float s = sin(middle), c = cos(middle), wide = abs(sweep);
+    vec2  p = vec2(abs(at.x * c + at.y * s), at.x * s - at.y * c);  // its middle points to +y
+    vec2  end = vec2(sin(wide), cos(wide));
+    bool  inside = atan(p.x, p.y) < wide;
+    if (sweep < 0.0 && line > 0.0) {
+        float ring = min(vShape.x, vShape.y) - line * 0.5;
+        return inside ? cover : clamp(0.5 + line * 0.5 - length(p - end * ring), 0.0, 1.0);
+    }
+    float away = dot(p, end) > 0.0 ? p.x * end.y - p.y * end.x : (inside ? -length(p) : length(p));
+    return cover * clamp(0.5 - away, 0.0, 1.0);
+}
+
+// A box with round corners under a Gaussian blur: exact along x, in eight steps along y.
+float Blurred(vec2 at, vec2 halfSize, float radius, float sigma) {
+    float from = clamp(-3.0 * sigma, at.y - halfSize.y, at.y + halfSize.y);
+    float to   = clamp(3.0 * sigma, at.y - halfSize.y, at.y + halfSize.y);
+    float step = (to - from) / 8.0, sum = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        float y    = from + (float(i) + 0.5) * step;
+        float high = min(halfSize.y - radius - abs(at.y - y), 0.0);
+        float wide = halfSize.x - radius + sqrt(max(radius * radius - high * high, 0.0));
+        vec2  x    = (at.x + vec2(-wide, wide)) * (0.70710678 / sigma), a = abs(x);
+        vec2  e    = 1.0 + (0.278393 + (0.230389 + (0.000972 + 0.078108 * a) * a) * a) * a;
+        e *= e;
+        vec2 erf = sign(x) * (1.0 - 1.0 / (e * e));
+        sum += 0.5 * (erf.y - erf.x) * exp(-0.5 * y * y / (sigma * sigma));
+    }
+    return clamp(sum * step * 0.39894228 / sigma, 0.0, 1.0);
+}
 
 void main() {
-    int mode = int(vShape.w + 0.5);
+    int  mode = int(vShape.w + 0.5);
+    vec4 tone = vExtra.xy == vec2(0.0) ? vColor : mix(vColor, vColor2, clamp(vExtra.y > 5e4 ? vExtra.x : length(vExtra.xy), 0.0, 1.0));
     if (mode == 2) {
         // Glyph: the atlas' red channel is its coverage.
         FragColor = vec4(vColor.rgb, vColor.a * texture(uTexture, vUV).r);
     } else if (mode == 1) {
         FragColor = texture(uTexture, vUV) * vColor;
     } else if (mode == 3) {
-        // Rounded box: signed distance in pixels from its edge, one pixel of coverage across it.
-        vec2  q = abs(vUV) - vShape.xy + vShape.z;
-        float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - vShape.z;
+        // Rounded box: one pixel of coverage across its edge.
+        float d = BoxEdge(vUV, vShape.xy, vShape.z);
         float cover = clamp(0.5 - d, 0.0, 1.0);
         if (vBox.z > 0.0) cover *= clamp(0.5 + d + vBox.z, 0.0, 1.0);
-        vec4 fill = vBox.w > 0.5 ? texture(uTexture, vBox.xy) * vColor : vColor;
+        if (vExtra.w != 0.0) cover = InArc(cover, vUV, vExtra.z, vExtra.w, vBox.z);
+        vec4 fill = vBox.w > 0.5 ? texture(uTexture, vBox.xy) * tone : tone;
         FragColor = vec4(fill.rgb, fill.a * cover);
     } else if (mode == 4) {
-        FragColor = vBox.w > 0.5 ? texture(uTexture, vBox.xy) * vColor : vColor;
+        FragColor = vBox.w > 0.5 ? texture(uTexture, vBox.xy) * tone : tone;
+    } else if (mode == 7) {
+        float cover = clamp(0.5 - BoxEdge(vUV, vShape.xy, vShape.z), 0.0, 1.0);
+        if (vExtra.w != 0.0) cover = InArc(cover, vUV, vExtra.z, vExtra.w, 0.0);
+        FragColor = vec4(texture(uTexture, vec2(vPixel.x, uBehind.z - vPixel.y) * uBehind.xy).rgb, vColor.a * cover);
+    } else if (mode >= 5) {
+        float cover = Blurred(vUV, vShape.xy, vShape.z, vBox.z);
+        if (mode == 6) cover *= clamp(0.5 + BoxEdge(vUV + vBox.xy, vShape.xy - vBox.w, max(vShape.z - vBox.w, 0.0)), 0.0, 1.0);
+        FragColor = vec4(vColor.rgb, vColor.a * cover);
     } else {
         FragColor = vColor;
     }
@@ -86,7 +144,7 @@ void main() {
 }
 )";
 
-constexpr float kModeFlat = 0.0f, kModeTexture = 1.0f, kModeGlyph = 2.0f, kModeRounded = 3.0f, kModeHard = 4.0f;
+constexpr float kModeFlat = 0.0f, kModeTexture = 1.0f, kModeGlyph = 2.0f, kModeRounded = 3.0f, kModeHard = 4.0f, kModeShadow = 5.0f, kModeShadowAround = 6.0f, kModeBehind = 7.0f;
 
 }  // namespace
 
@@ -168,6 +226,7 @@ void UICanvas2D::ShutdownResources() {
     for (auto& [path, texture] : textureCache_)
         if (texture.id != 0) glDeleteTextures(1, &texture.id);
     textureCache_.clear();
+    backdrop_.Release();
 
     glDeleteProgram(shaderProgram_);
     glDeleteBuffers(1, &vbo_);
@@ -317,7 +376,7 @@ void UICanvas2D::Take(UIGeometry& taken, const UICutsPtr& cuts) {
 
 void UICanvas2D::Draw(UIRetainedMesh& mesh) {
     BeginDrawing();
-    mesh.Draw(viewportSize_.y, shaderProgram_);
+    mesh.Draw(viewportSize_, shaderProgram_, backdrop_);
     EndDrawing();
 }
 
@@ -350,13 +409,14 @@ void UICanvas2D::EndDrawing() {
 void UICanvas2D::AddQuad(const UIVertex (&corners)[4]) {
     if (taken_) {
         const float mode    = corners[0].shape.w;
-        const bool  picture = mode == kModeTexture || mode == kModeGlyph || corners[0].box.w > 0.5f;
+        const bool  picture = mode == kModeTexture || mode == kModeGlyph || ((mode == kModeRounded || mode == kModeHard) && corners[0].box.w > 0.5f);
         taken_->vertices.insert(taken_->vertices.end(), corners, corners + 4);
-        taken_->textures.push_back(picture ? batchTexture_ : UIGeometry::kAnyTexture);
+        taken_->textures.push_back(mode == kModeBehind ? UIGeometry::kBackdrop : picture ? batchTexture_ : UIGeometry::kAnyTexture);
         taken_->scissors.push_back(takenScissor_);
         taken_->cuts.push_back(takenCuts_);
         return;
     }
+    if (corners[0].shape.w == kModeBehind) return;
     const uint32_t base = static_cast<uint32_t>(batchVertices_.size());
     batchVertices_.insert(batchVertices_.end(), corners, corners + 4);
     for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) batchIndices_.push_back(base + i);
@@ -372,7 +432,7 @@ void UICanvas2D::PushBox(const struct DrawBox& b, const glm::mat3& transform) {
     // The shape is measured in pixels, so that its edge is one pixel soft at any scale.
     const glm::vec2 scale{glm::length(glm::vec2(transform[0])), glm::length(glm::vec2(transform[1]))};
     if (scale.x < 1e-5f || scale.y < 1e-5f || b.rect.z <= 0.0f || b.rect.w <= 0.0f) return;
-    if (b.part.z <= b.part.x || b.part.w <= b.part.y) return;
+    if (b.part.z <= b.part.x || b.part.w <= b.part.y || b.arcSweep <= 0.0f) return;
     UseTexture(b.textureId ? b.textureId : batchTexture_);
     const glm::vec2 half   = glm::vec2(b.rect.z, b.rect.w) * scale * 0.5f;
     const float     least  = std::min(scale.x, scale.y);
@@ -381,13 +441,42 @@ void UICanvas2D::PushBox(const struct DrawBox& b, const glm::mat3& transform) {
     const glm::vec2 grow = b.hard ? glm::vec2(0.0f) : 1.0f / (glm::vec2(b.rect.z, b.rect.w) * scale);
     const float     x[2] = {b.part.x <= 0.0f ? -grow.x : b.part.x, b.part.z >= 1.0f ? 1.0f + grow.x : b.part.z};
     const float     y[2] = {b.part.y <= 0.0f ? -grow.y : b.part.y, b.part.w >= 1.0f ? 1.0f + grow.y : b.part.w};
+    const bool      arc    = b.arcSweep < 360.0f, blends = b.blend != DrawBox::Blend::None;
+    const float     middle = std::remainder(b.arcFrom + b.arcSweep * 0.5f, 360.0f) / 360.0f, sweep = b.arcSweep * 0.5f / 360.0f;
     UIVertex        quad[4];
     for (int i = 0; i < 4; ++i) {
         const glm::vec2 at{x[i == 1 || i == 2], y[i >= 2]};
         const glm::vec3 corner = transform * glm::vec3(b.rect.x + at.x * b.rect.z, b.rect.y + at.y * b.rect.w, 1.0f);
         const glm::vec2 uv     = glm::mix(glm::vec2(b.uvRect), glm::vec2(b.uvRect.z, b.uvRect.w), at);
-        quad[i] = {glm::vec2(corner), (at * 2.0f - 1.0f) * half, b.color, {half.x, half.y, radius, b.hard ? kModeHard : kModeRounded},
-                   {uv.x, uv.y, b.line * least, b.textureId ? 1.0f : 0.0f}};
+        quad[i] = {glm::vec2(corner), (at * 2.0f - 1.0f) * half, b.color, {half.x, half.y, radius, b.behind > 0.0f ? kModeBehind : b.hard ? kModeHard : kModeRounded},
+                   {uv.x, uv.y, b.behind > 0.0f ? b.behind : b.line * least, b.textureId ? 1.0f : 0.0f},
+                   blends ? glm::packUnorm4x8(b.endColor) : 0u};
+        if (blends) {
+            const glm::vec2 place = b.blendAt + at.x * b.blendX + at.y * b.blendY;
+            quad[i].blend = glm::packHalf2x16({place.x, b.blend == DrawBox::Blend::Along ? UIVertex::kAlong : place.y});
+        }
+        if (arc) quad[i].arc = glm::packSnorm2x16({middle, b.roundEnds ? -sweep : sweep});
+    }
+    AddQuad(quad);
+}
+
+void UICanvas2D::PushShadow(const struct DrawShadow& s, const glm::mat3& transform) {
+    const glm::vec2 scale{glm::length(glm::vec2(transform[0])), glm::length(glm::vec2(transform[1]))};
+    const glm::vec2 size = glm::vec2(s.rect.z, s.rect.w) + 2.0f * s.spread;
+    if (scale.x < 1e-5f || scale.y < 1e-5f || size.x <= 0.0f || size.y <= 0.0f || s.color.a <= 0.0f) return;
+    UseTexture(batchTexture_);
+    const float     least  = std::min(scale.x, scale.y);
+    const float     sigma  = std::max(s.blur * 0.5f * least, 0.35f);  // (less is an edge a pixel soft)
+    const float     grown  = s.radius > 0.0f ? std::max(s.radius + s.spread, 0.0f) : 0.0f;
+    const glm::vec2 half   = size * scale * 0.5f;
+    const float     radius = std::min(grown * least, std::min(half.x, half.y));
+    const glm::vec2 middle = glm::vec2(s.rect.x, s.rect.y) + glm::vec2(s.rect.z, s.rect.w) * 0.5f + s.offset;
+    const glm::vec2 reach  = half + 3.0f * sigma + 1.0f;
+    UIVertex        quad[4];
+    for (int i = 0; i < 4; ++i) {
+        const glm::vec2 at = reach * glm::vec2(i == 1 || i == 2 ? 1.0f : -1.0f, i >= 2 ? 1.0f : -1.0f);
+        quad[i] = {glm::vec2(transform * glm::vec3(middle + at / scale, 1.0f)), at, s.color,
+                   {half.x, half.y, radius, s.under ? kModeShadow : kModeShadowAround}, {s.offset * scale, sigma, s.spread * least}};
     }
     AddQuad(quad);
 }
@@ -436,6 +525,10 @@ void UICanvas2D::RenderCommands(const std::vector<DrawCommand>& commands) {
                 PushBox(cmd.box, cmd.transform);
                 break;
 
+            case DrawCommandType::SHADOW:
+                PushShadow(cmd.shadow, cmd.transform);
+                break;
+
             case DrawCommandType::TEXTURE: {
                 const auto& t = cmd.texture;
                 if (t.textureId == 0) break;
@@ -482,7 +575,7 @@ void UICanvas2D::RenderCommands(const std::vector<DrawCommand>& commands) {
             case DrawCommandType::TEXT: {
                 auto& fontMgr = UIFontManager::Get();
                 if (!fontMgr.IsInitialized()) break;
-                auto font = fontMgr.GetFont(cmd.textFontId, cmd.textFontSize);
+                auto font = fontMgr.GetFont(cmd.textFontId, cmd.textFontSize, cmd.textLook.outline, cmd.textLook.blur);
                 if (!font) break;
 
                 // (Glyphs are rasterized into the atlas on first use, which may grow it and so move
@@ -501,7 +594,7 @@ void UICanvas2D::RenderCommands(const std::vector<DrawCommand>& commands) {
                     if (glyph.valid)
                         quads.push_back({cursorX + glyph.bearingX, cursorY - glyph.bearingY, static_cast<float>(glyph.width), static_cast<float>(glyph.height),
                                          glyph.u0, glyph.v0, glyph.u1, glyph.v1});
-                    cursorX += placed ? glyph.exactAdvance : static_cast<float>(glyph.advance);
+                    cursorX += (placed ? glyph.exactAdvance : static_cast<float>(glyph.advance)) + cmd.textLook.spacing;
                 }
                 UseTexture(font->GetAtlasTextureId());
                 if (placed) {
@@ -660,10 +753,21 @@ void UICanvas2D::DrawBox(const struct DrawBox& box) {
     (isInOverlayMode_ ? overlayCommands_ : commands_).push_back(std::move(cmd));
 }
 
-void UICanvas2D::DrawTextIn(const std::string& text, const glm::vec2& position, const glm::vec4& color, uint32_t fontId, float pixels, float unit) {
+void UICanvas2D::DrawShadow(const struct DrawShadow& shadow) {
+    DrawCommand cmd;
+    cmd.type = DrawCommandType::SHADOW;
+    cmd.zIndex = currentZIndex_;
+    cmd.transform = GetCurrentTransform();
+    cmd.shadow = shadow;
+    (isInOverlayMode_ ? overlayCommands_ : commands_).push_back(std::move(cmd));
+}
+
+void UICanvas2D::DrawTextIn(const std::string& text, const glm::vec2& position, const glm::vec4& color, uint32_t fontId, float pixels, float unit,
+                            const UITextLook& look) {
     if (text.empty()) return;
     DrawText(text, position, color, fontId, pixels);
-    (isInOverlayMode_ ? overlayCommands_ : commands_).back().textUnit = unit;
+    DrawCommand& cmd = (isInOverlayMode_ ? overlayCommands_ : commands_).back();
+    cmd.textUnit = unit, cmd.textLook = look;
 }
 
 void UICanvas2D::DrawLine(const glm::vec2& from, const glm::vec2& to, const glm::vec4& color, float width) {

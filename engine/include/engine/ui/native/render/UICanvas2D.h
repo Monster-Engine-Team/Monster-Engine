@@ -8,6 +8,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "engine/ui/native/render/UIBackdrop.h"
 #include "engine/ui/native/render/UIRetainedMesh.h"
 
 namespace se::ui {
@@ -23,6 +24,7 @@ enum class DrawCommandType : uint8_t {
     LINE,
     CIRCLE,
     BOX,
+    SHADOW,
     POLYGON,
     SCISSOR_PUSH,
     SCISSOR_POP
@@ -88,6 +90,38 @@ struct DrawBox {
     glm::vec4 uvRect{0, 0, 1, 1};
     glm::vec4 part{0, 0, 1, 1};  // the part of the rectangle that is drawn: x0, y0, x1, y1
     bool hard = false;           // no soft edge: for pieces that touch
+
+    // A gradient: the color turns into `endColor`. For a point of the rectangle, from (0, 0) to
+    // (1, 1), blendAt + x * blendX + y * blendY goes from 0 to 1 long, or only its x from 0 to 1.
+    enum class Blend { None, Along, Around } blend = Blend::None;
+    glm::vec4 endColor{1.0f};
+    glm::vec2 blendAt{0.0f}, blendX{0.0f}, blendY{0.0f};
+
+    // Only this much of a turn round the middle, in degrees clockwise from the top.
+    float arcFrom = 0.0f, arcSweep = 360.0f;
+    bool roundEnds = false;  // of an outline with the shape of a ring
+
+    // Above 0, what is behind it with a blur of this sigma, in pixels of the screen; of its color
+    // only the opacity counts. Needs a mesh: Render skips it.
+    float behind = 0.0f;
+};
+
+// The soft shadow of a rectangle with round corners, or a glow.
+struct DrawShadow {
+    glm::vec4 rect;  // what casts it
+    glm::vec4 color;
+    float radius = 0.0f;
+    glm::vec2 offset{0.0f};
+    float blur = 0.0f;    // how far the edge is spread, in and out of it: as in CSS, twice the sigma
+    float spread = 0.0f;  // larger than what casts it by this much on each side
+    bool under = true;    // also drawn under what casts it, which may be seen through
+};
+
+// What is done to the letters of a text, in pixels of the font.
+struct UITextLook {
+    float spacing = 0.0f;  // more room after each letter
+    float outline = 0.0f;  // the letters are this much fatter
+    float blur = 0.0f;
 };
 
 struct DrawScissor {
@@ -108,6 +142,7 @@ struct DrawCommand {
         DrawLine line;
         DrawCircle circle;
         DrawBox box;
+        DrawShadow shadow;
         DrawScissor scissor;
     };
     
@@ -118,6 +153,7 @@ struct DrawCommand {
     uint32_t textFontId;
     float textFontSize;
     float textUnit = 0.0f;  // 0: placed in pixels, whatever the transform
+    UITextLook textLook;
     
     DrawCommand() : type(DrawCommandType::RECT), rectFilled{} {}
     ~DrawCommand() = default;
@@ -175,9 +211,11 @@ public:
     void DrawCircle(const glm::vec2& center, float radius, const glm::vec4& color, bool filled = true);
     // These two follow PushTransform, turns and scales included.
     void DrawBox(const struct DrawBox& box);
+    void DrawShadow(const struct DrawShadow& shadow);
     // `pixels` is the size the letters are made at; `unit` is how long one of those pixels is in the
     // current transform.
-    void DrawTextIn(const std::string& text, const glm::vec2& position, const glm::vec4& color, uint32_t fontId, float pixels, float unit);
+    void DrawTextIn(const std::string& text, const glm::vec2& position, const glm::vec4& color, uint32_t fontId, float pixels, float unit,
+                    const UITextLook& look = {});
 
     // An image file as a texture for DrawTexture (RGBA, mipmapped), loaded once per path. Returns 0
     // when the file cannot be read; `size` gets its pixel size.
@@ -230,6 +268,7 @@ private:
     // One batch: drawn when the texture it needs changes, at a scissor change and at the end.
     void PushQuad(const glm::vec2 (&corners)[4], const glm::vec2 (&uvs)[4], const glm::vec4& color, const glm::vec4& shape);
     void PushBox(const struct DrawBox& box, const glm::mat3& transform);
+    void PushShadow(const struct DrawShadow& shadow, const glm::mat3& transform);
     void AddQuad(const UIVertex (&corners)[4]);
     void UseTexture(uint32_t textureId);
     std::vector<UIVertex> batchVertices_;
@@ -250,6 +289,7 @@ private:
     uint32_t vbo_ = 0;
     uint32_t ebo_ = 0;
     uint32_t shaderProgram_ = 0;
+    UIBackdrop backdrop_;
     
     bool initialized_ = false;
 };

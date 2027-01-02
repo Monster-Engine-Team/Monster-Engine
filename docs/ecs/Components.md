@@ -24,7 +24,7 @@ Add with `entity.AddComponent<T>(args...)`. Behaviour components (derive `se::Co
 
 ## Interface
 
-`UICanvasComponent`, `UIRectComponent`, `UIImageComponent`, `UITextComponent`, `UIButtonComponent`, `UISliderComponent`, `UIToggleComponent`, `UIInputFieldComponent`, `UILayoutComponent`, `UIScrollComponent`: [Game interface](../systems/GameUI.md).
+`UICanvasComponent`, `UIRectComponent`, `UIImageComponent`, `UIEffectsComponent`, `UITextComponent`, `UIButtonComponent`, `UISliderComponent`, `UIToggleComponent`, `UIInputFieldComponent`, `UILayoutComponent`, `UIScrollComponent`: [Game interface](../systems/GameUI.md).
 
 ## Animation
 

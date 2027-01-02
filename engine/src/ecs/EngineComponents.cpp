@@ -91,7 +91,24 @@ void RegisterUI(ComponentRegistry& r) {
         .Field("fill", &UIImageComponent::Fill).Range(0, 1).Step(0.01f)
         .Field("fillFrom", &UIImageComponent::FillFrom).Options({"Left", "Right", "Top", "Bottom"})
         .Field("blocksMouse", &UIImageComponent::BlocksMouse)
-        .Field("cutsChildren", &UIImageComponent::CutsChildren);
+        .Field("cutsChildren", &UIImageComponent::CutsChildren)
+        .Field("part", &UIImageComponent::Part).Step(0.005f)
+        .Field("sliceScale", &UIImageComponent::SliceScale).Range(0, 100).Step(0.01f);
+
+    r.Register<UIEffectsComponent>("Effects")
+        .Category("UI")
+        .Field("gradient", &UIEffectsComponent::Gradient).Options({"None", "Linear", "Radial"})
+        .Field("gradientColor", &UIEffectsComponent::GradientColor).Color()
+        .Field("gradientFrom", &UIEffectsComponent::GradientFrom).Step(0.005f)
+        .Field("gradientTo", &UIEffectsComponent::GradientTo).Step(0.005f)
+        .Field("arcFrom", &UIEffectsComponent::ArcFrom).Step(1.0f)
+        .Field("arcSweep", &UIEffectsComponent::ArcSweep).Range(0, 360).Step(1.0f)
+        .Field("roundEnds", &UIEffectsComponent::RoundEnds)
+        .Field("backgroundBlur", &UIEffectsComponent::BackgroundBlur).Range(0, 200).Step(0.5f)
+        .Field("shadowColor", &UIEffectsComponent::ShadowColor).Color()
+        .Field("shadowOffset", &UIEffectsComponent::ShadowOffset).Step(0.5f)
+        .Field("shadowBlur", &UIEffectsComponent::ShadowBlur).Range(0, 1000).Step(0.5f)
+        .Field("shadowSpread", &UIEffectsComponent::ShadowSpread).Step(0.5f);
 
     r.Register<UITextComponent>("Text")
         .Category("UI")
@@ -105,6 +122,11 @@ void RegisterUI(ComponentRegistry& r) {
         .Field("lineSpacing", &UITextComponent::LineSpacing).Range(0, 10).Step(0.01f)
         .Field("shadowColor", &UITextComponent::ShadowColor).Color()
         .Field("shadowOffset", &UITextComponent::ShadowOffset).Step(0.25f)
+        .Field("shadowBlur", &UITextComponent::ShadowBlur).Range(0, 64).Step(0.25f)
+        .Field("letterSpacing", &UITextComponent::LetterSpacing).Step(0.005f)
+        .Field("outlineWidth", &UITextComponent::OutlineWidth).Range(0, 32).Step(0.25f)
+        .Field("outlineColor", &UITextComponent::OutlineColor).Color()
+        .Field("colors", &UITextComponent::Colors)
         .Field("fitContent", &UITextComponent::FitContent);
 
     auto button = r.Register<UIButtonComponent>("Button").Category("UI");

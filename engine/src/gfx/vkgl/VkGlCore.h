@@ -602,6 +602,8 @@ void        Dispatch(GLuint x, GLuint y, GLuint z, Buffer* commands = nullptr, G
 void        DispatchProgram(Program& p, GLuint x, GLuint y, GLuint z);
 void        Clear(GLbitfield mask);
 void        ClearBuffer(GLenum buffer, GLint drawbuffer, const GLfloat* value);
+// From the framebuffer read to the one drawn: its color, whole (the scissor does not cut it).
+void        BlitFramebuffer(const GLint (&from)[4], const GLint (&to)[4], bool linear);
 void        ReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void* dst);
 void        QueryBegin(Query& q);
 void        QueryEnd(Query& q);
@@ -609,6 +611,7 @@ void        QueryTimestamp(Query& q);
 bool        QueryResult(Query& q, bool wait);
 void        OnScopeEnd();                  // occlusion query split bookkeeping
 void        FrameBegin();                  // after the fence of the reused frame: queries
+void        BlitImage(const Attachment& src, const GLint (&from)[4], const Attachment& dst, const GLint (&to)[4], bool linear);
 void        CopyImage(Texture& src, GLint srcLevel, GLint sx, GLint sy, GLint sz, Texture& dst, GLint dstLevel,
                       GLint dx, GLint dy, GLint dz, GLsizei w, GLsizei h, GLsizei d);
 

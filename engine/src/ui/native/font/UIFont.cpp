@@ -5,9 +5,12 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_GLYPH_H
+#include FT_STROKER_H
 
 #include <glad/glad.h>
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace se::ui {
@@ -26,10 +29,75 @@ uint32_t NextCodepoint(const std::string& text, size_t& at) {
     return code;
 }
 
-UIFont::UIFont(const std::string& path, float fontSize)
-    : fontPath_(path), fontSize_(fontSize) {
+namespace {
+
+// A letter's coverage, one byte a pixel with no gaps.
+struct Shape {
+    std::vector<unsigned char> pixels;
+    int width = 0, height = 0, left = 0, top = 0;
+
+    void Read(const FT_Bitmap& bitmap, int fromLeft, int fromTop) {
+        width = static_cast<int>(bitmap.width), height = static_cast<int>(bitmap.rows);
+        left = fromLeft, top = fromTop;
+        pixels.resize(size_t(width) * size_t(height));
+        for (int y = 0; y < height; ++y) std::copy_n(bitmap.buffer + std::ptrdiff_t(y) * bitmap.pitch, width, pixels.data() + size_t(y) * size_t(width));
+    }
+
+    void Blur(float sigma) {
+        if (pixels.empty()) return;
+        const int reach = std::max(1, static_cast<int>(std::ceil(3.0f * sigma)));
+        std::vector<float> weight(size_t(reach) + 1);
+        float total = 0.0f;
+        for (int i = 0; i <= reach; ++i) {
+            weight[size_t(i)] = std::exp(-0.5f * float(i * i) / (sigma * sigma));
+            total += weight[size_t(i)] * (i ? 2.0f : 1.0f);
+        }
+        const int wide = width + 2 * reach, high = height + 2 * reach;
+        std::vector<float> rows(size_t(wide) * size_t(height));
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < wide; ++x) {
+                float sum = 0.0f;
+                for (int k = std::max(-reach, reach - x); k <= std::min(reach, width - 1 + reach - x); ++k)
+                    sum += weight[size_t(std::abs(k))] * pixels[size_t(y) * size_t(width) + size_t(x - reach + k)];
+                rows[size_t(y) * size_t(wide) + size_t(x)] = sum / total;
+            }
+        pixels.assign(size_t(wide) * size_t(high), 0);
+        for (int y = 0; y < high; ++y)
+            for (int x = 0; x < wide; ++x) {
+                float sum = 0.0f;
+                for (int k = std::max(-reach, reach - y); k <= std::min(reach, height - 1 + reach - y); ++k)
+                    sum += weight[size_t(std::abs(k))] * rows[size_t(y - reach + k) * size_t(wide) + size_t(x)];
+                pixels[size_t(y) * size_t(wide) + size_t(x)] = static_cast<unsigned char>(std::min(sum / total + 0.5f, 255.0f));
+            }
+        width = wide, height = high, left -= reach, top += reach;
+    }
+};
+
+// The letter that is loaded, fatter by `outline` pixels on every side.
+bool Fatten(FT_Library library, FT_GlyphSlot slot, float outline, Shape& shape) {
+    FT_Glyph glyph = nullptr;
+    FT_Stroker stroker = nullptr;
+    bool made = false;
+    if (slot->format == FT_GLYPH_FORMAT_OUTLINE && !FT_Get_Glyph(slot, &glyph) && !FT_Stroker_New(library, &stroker)) {
+        FT_Stroker_Set(stroker, static_cast<FT_Fixed>(outline * 64.0f), FT_STROKER_LINECAP_ROUND, FT_STROKER_LINEJOIN_ROUND, 0);
+        if (!FT_Glyph_StrokeBorder(&glyph, stroker, 0, 1) && !FT_Glyph_To_Bitmap(&glyph, FT_RENDER_MODE_NORMAL, nullptr, 1)) {
+            const auto bitmap = reinterpret_cast<FT_BitmapGlyph>(glyph);
+            shape.Read(bitmap->bitmap, bitmap->left, bitmap->top);
+            made = true;
+        }
+    }
+    if (stroker) FT_Stroker_Done(stroker);
+    if (glyph) FT_Done_Glyph(glyph);
+    return made;
+}
+
+}  // namespace
+
+UIFont::UIFont(const std::string& path, float fontSize, float outline, float blur)
+    : fontPath_(path), fontSize_(fontSize), outline_(outline), blur_(blur) {
     // Room for the letters of a western language at this size.
-    if (fontSize > 32.0f) atlasWidth_ = atlasHeight_ = fontSize > 72.0f ? 2048 : 1024;
+    const float room = fontSize + 2.0f * outline + 3.0f * blur;
+    if (room > 32.0f) atlasWidth_ = atlasHeight_ = room > 72.0f ? 2048 : 1024;
 }
 
 UIFont::~UIFont() {
@@ -74,7 +142,7 @@ bool UIFont::Load() {
     CreateAtlasTexture();
     
     // Pre-load ASCII characters (32-126); big letters are made when they are used.
-    for (uint32_t c = 32; c < 127 && fontSize_ <= 72.0f; ++c) {
+    for (uint32_t c = 32; c < 127 && fontSize_ <= 72.0f && outline_ <= 0.0f && blur_ <= 0.0f; ++c) {
         GetGlyph(c);
     }
     
@@ -148,19 +216,23 @@ bool UIFont::RasterizeGlyph(uint32_t codepoint, UIGlyph& outGlyph) {
     
     FT_UInt glyphIndex = FT_Get_Char_Index(ftFace_, codepoint);
     
-    FT_Error error = FT_Load_Glyph(ftFace_, glyphIndex, FT_LOAD_RENDER);
+    const bool fat   = outline_ > 0.0f;
+    FT_Error   error = FT_Load_Glyph(ftFace_, glyphIndex, fat ? FT_LOAD_NO_BITMAP : FT_LOAD_RENDER);
     if (error) {
         SE_LOG_WARN("[UIFont] Failed to load glyph for codepoint {}", codepoint);
         return false;
     }
     
     FT_GlyphSlot slot = ftFace_->glyph;
-    FT_Bitmap& bitmap = slot->bitmap;
+    Shape shape;
+    if (fat && !Fatten(UIFontManager::Get().GetFTLibrary(), slot, outline_, shape)) return false;
+    if (!fat) shape.Read(slot->bitmap, slot->bitmap_left, slot->bitmap_top);
+    if (blur_ > 0.0f) shape.Blur(blur_ * 0.5f);
     
-    outGlyph.width = static_cast<int>(bitmap.width);
-    outGlyph.height = static_cast<int>(bitmap.rows);
-    outGlyph.bearingX = slot->bitmap_left;
-    outGlyph.bearingY = slot->bitmap_top;
+    outGlyph.width = shape.width;
+    outGlyph.height = shape.height;
+    outGlyph.bearingX = shape.left;
+    outGlyph.bearingY = shape.top;
     outGlyph.advance = static_cast<int>(slot->advance.x >> 6);
     outGlyph.exactAdvance = static_cast<float>(slot->linearHoriAdvance) / 65536.0f;
     
@@ -182,8 +254,8 @@ bool UIFont::RasterizeGlyph(uint32_t codepoint, UIGlyph& outGlyph) {
     outGlyph.atlasX = atlasCursorX_;
     outGlyph.atlasY = atlasCursorY_;
     
-    if (bitmap.buffer && outGlyph.width > 0 && outGlyph.height > 0) {
-        UploadGlyphToAtlas(outGlyph, bitmap.buffer);
+    if (outGlyph.width > 0 && outGlyph.height > 0) {
+        UploadGlyphToAtlas(outGlyph, shape.pixels.data());
     }
     
     // Calculate UV coordinates
