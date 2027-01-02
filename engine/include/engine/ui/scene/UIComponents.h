@@ -279,10 +279,12 @@ struct UIScrollComponent {
     float   Speed = 60.0f;                  // a notch of the wheel
     Vector4 Bar{1.0f, 1.0f, 1.0f, 0.35f};   // no opacity: none is drawn
     Vector4 Track{0.0f, 0.0f, 0.0f, 0.0f};  // what the bar moves along
+    float   TrackWidth = 0.0f;              // 0: as wide as the bar
     float   BarWidth = 6.0f, BarRadius = 3.0f;
     float   BarMargin = 4.0f;   // from the side it is at; below 0, outside
     float   BarEnds   = 0.0f;   // room before and after the track
     float   BarLeast  = 24.0f;  // the bar is never shorter
+    float   BarMost   = 0.0f;   // nor longer; 0: no limit
     // What is in it fades over this length before an edge that hides more of it.
     float Fade = 0.0f;
 

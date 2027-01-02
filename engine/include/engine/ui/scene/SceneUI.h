@@ -167,7 +167,7 @@ class SceneUI {
     // alone what was used, or the Enter that ends a field also presses the button behind it.
     struct Used {
         bool confirm = false;  // Enter, or A
-        bool move    = false;  // the arrows, the pad or the left stick
+        bool move    = false;  // the arrows, the pad or the left stick chose or slid something
         bool typing  = false;  // a field had the keyboard, also if that Enter ended it
     };
     Used LastUsed() const;

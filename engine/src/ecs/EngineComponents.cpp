@@ -225,11 +225,13 @@ void RegisterUI(ComponentRegistry& r) {
         .Field("speed", &UIScrollComponent::Speed).Range(0, 10000).Step(1.0f)
         .Field("bar", &UIScrollComponent::Bar).Color()
         .Field("track", &UIScrollComponent::Track).Color()
+        .Field("trackWidth", &UIScrollComponent::TrackWidth).Range(0, 1000).Step(0.5f)
         .Field("barWidth", &UIScrollComponent::BarWidth).Range(0, 1000).Step(0.5f)
         .Field("barRadius", &UIScrollComponent::BarRadius).Range(0, 1000).Step(0.5f)
         .Field("barMargin", &UIScrollComponent::BarMargin).Step(0.5f)
         .Field("barEnds", &UIScrollComponent::BarEnds).Range(0, 10000).Step(1.0f)
         .Field("barLeast", &UIScrollComponent::BarLeast).Range(1, 10000).Step(1.0f)
+        .Field("barMost", &UIScrollComponent::BarMost).Range(0, 10000).Step(1.0f)
         .Field("fade", &UIScrollComponent::Fade).Range(0, 10000).Step(1.0f);
 }
 

@@ -1295,7 +1295,15 @@ int Later() {
                           at(185, -85, 1) < 20);
     Expect("its bar in the middle", at(193, 0) > 250 && at(193, -34) > 250 && at(193, -38) < 20 &&
                                         at(193, 33) > 250 && at(193, 38) < 20);
-    scroll.BarMargin = -20.0f;
+    scroll.TrackWidth = 2.0f;
+    take();
+    Expect("a track that is thinner",
+           at(193, -85, 1) > 250 && at(190, -85, 1) < 20 && at(190, 0) > 250);
+    scroll.BarMost = 20.0f;
+    take();
+    Expect("a short bar",
+           at(193, 7) > 250 && at(193, 13) < 20 && at(193, -7) > 250 && at(193, -13) < 20);
+    scroll.BarMost = 0.0f, scroll.BarMargin = -20.0f;
     take();
     Expect("beside the area", at(213, 0) > 250 && at(193, 0) < 20);
     scroll.Bar = scroll.Track = {0, 0, 0, 0}, scroll.Offset.y = 0.0f;
@@ -1402,6 +1410,12 @@ int Later() {
     Expect("a link to a group", goes(a[0], se::Key::Right, b[1]));
     a[1].GetComponent<se::UINavigationComponent>().Down = a[0];
     Expect("links in a circle", goes(a[0], se::Key::Down, a[2]));
+
+    a[0].GetComponent<se::UIRectComponent>().Size.x     = 70.0f;
+    a[0].GetComponent<se::UIRectComponent>().Position.x = 45.0f;
+    links.Left                                          = {};
+    Expect("one above another is not beside it", goes(a[2], se::Key::Left, a[2]));
+    Expect("an arrow with nowhere to go is not used", !kept.LastUsed().move);
 
     // The mouse chooses too, when it moves.
     root.HoverFocuses = true, kept.Focus({});

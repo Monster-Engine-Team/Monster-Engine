@@ -1446,8 +1446,9 @@ void DrawBars(const UINode& node) {
             continue;
         const float ends = std::max(scroll.BarEnds, 0.0f), track = room - 2.0f * ends;
         if (track <= 0.0f) continue;
+        const float most = scroll.BarMost > 0.0f ? std::min(scroll.BarMost, track) : track;
         const float size =
-            std::clamp(track * room / content, std::min(scroll.BarLeast, track), track);
+            std::clamp(track * room / content, std::min(scroll.BarLeast, most), most);
         const float at =
             ends +
             glm::clamp((axis ? scroll.Offset.y : scroll.Offset.x) / (content - room), 0.0f, 1.0f) *
@@ -1456,7 +1457,9 @@ void DrawBars(const UINode& node) {
         ui::DrawBox box;
         box.radius = scroll.BarRadius;
         if (scroll.Track.a > 0.0f) {
-            box.rect  = axis ? vec4(side, ends, wide, track) : vec4(ends, side, track, wide);
+            const float thick = scroll.TrackWidth > 0.0f ? scroll.TrackWidth : wide,
+                        from  = side + (wide - thick) * 0.5f;
+            box.rect  = axis ? vec4(from, ends, thick, track) : vec4(ends, from, track, thick);
             box.color = Toned(scroll.Track, node);
             canvas.DrawBox(box);
         }
@@ -1617,6 +1620,11 @@ class Walker {
             const float along =
                 (at[axis] + at[axis + 2] - from[axis] - from[axis + 2]) * 0.5f * to[axis];
             if (behind ? along >= -1.0f : along <= 1.0f) continue;
+            // (One above another is not beside it because it is a little shorter.)
+            const float shared =
+                std::min(at[axis + 2], from[axis + 2]) - std::max(at[axis], from[axis]);
+            if (shared > 0.5f * std::min(at[axis + 2] - at[axis], from[axis + 2] - from[axis]))
+                continue;
             const float gap =
                 std::max({0.0f, at[other] - from[other + 2], from[other] - at[other + 2]});
             const float one = along + 3.0f * gap;
@@ -2060,12 +2068,13 @@ void SceneUI::State::Walk(Scene& scene, const std::vector<UINode>& nodes, float 
     const Walker walker(nodes);
     if (walker.Empty()) return;
     Remember(scene);
-    used.confirm |= use, used.move = to != vec2(0.0f);
+    used.confirm |= use;
     const auto choose = [&](int i) {
         if (i < 0) return;
         const Entity entity = nodes[static_cast<size_t>(i)].entity;
         Focus(entity);
         reveal.push_back({entity, 0.0f});
+        used.move = to != vec2(0.0f);
     };
     const int now = walker.Of(focused), window = walker.Window();
     if (now < 0 || !walker.Usable(now) ||
@@ -2079,6 +2088,7 @@ void SceneUI::State::Walk(Scene& scene, const std::vector<UINode>& nodes, float 
     }
     if (const auto* slider = Find<UISliderComponent>(focused); slider && to.x != 0.0f) {
         const float step = slider->Whole ? 1.0f : (slider->Max - slider->Min) * 0.05f;
+        used.move        = true;
         SlideTo(scene, focused, slider->Value + step * to.x);
         return;
     }

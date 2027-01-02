@@ -90,7 +90,7 @@ ui.FocusIn(*GetScene(), menu);  // chooses a control in it
 ui.Reveal(lastEntry, 20.0f);    // scrolls until it is seen, with 20 around it
 ```
 
-The game sees the same keys. `ui.LastUsed()` tells what the last update did with them: `confirm`, `move`, `typing`. The Enter that ends a field has `confirm`, so it does not also open what is behind it.
+The game sees the same keys. `ui.LastUsed()` tells what the last update did with them: `confirm`, `move` (only if something was chosen or slid, so an arrow with nowhere to go is the game's), `typing`. The Enter that ends a field has `confirm`, so it does not also open what is behind it.
 
 ## Looks by state
 
@@ -144,7 +144,7 @@ An element with a component of the game's own is drawn again at every frame, as 
 | Text | `UITextComponent` | Any `.ttf`, UTF-8, wrapped; outline, soft shadow, `letterSpacing`. `colors`: `[#ff8844]Fire[/] sword` has two. `fitContent`: the element is as tall as its text, in a list too; and as wide, when it does not wrap. `rich`: marks for more than colors, see below |
 | Button, Slider, Toggle, InputField | `UIButtonComponent`... | Controls |
 | Layout | `UILayoutComponent` | Children in a column, a row or a grid |
-| ScrollView | `UIScrollComponent` | Shows a part of its children. `fade`: they fade before an edge that hides more. `track`, `barWidth`, `barMargin`...: its bar. `OnUIScroll` tells that it moved |
+| ScrollView | `UIScrollComponent` | Shows a part of its children. `fade`: they fade before an edge that hides more. `track`, `trackWidth`, `barWidth`, `barMargin`...: its bar. `OnUIScroll` tells that it moved |
 | Style, Navigation, FocusGroup | `UIStyleComponent`... | See above |
 
 A turned element with its anchors apart is stretched along its own width and height. With `stretchTurned` on its RectTransform it is stretched towards where its parent grew: turned by 90 degrees, a wider parent makes it taller.
